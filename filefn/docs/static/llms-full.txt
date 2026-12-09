@@ -8268,7 +8268,7 @@ Everything in this section is generated from or kept in sync with the kernel sou
 
 ## See also
 
-- [API explorer](../../api/filefn) — interactive OpenAPI explorer.
+- [API explorer](/docs/api/filefn) — interactive OpenAPI explorer.
 
 
 ---
@@ -8291,6 +8291,10 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
 - A processing service built on its own with `createProcessingService` never serves an artifact whose parent file row is missing. `getArtifactDownloadUrl` answers `404 FILEFN_NOT_FOUND` (`Artifact not found`) for it with or without a `readChecker`; before, a service without a `readChecker` signed a URL for it. An artifact whose file row exists is served as before. `createFileFn` always configured a `readChecker`, so it already behaved this way. Standalone hosts that create artifact rows without a `files` row must create the file row first.
+
+## 0.7.5
+
+- Completing an upload returns its `uploadSessionId` with `fileId` and `versionId`. After a lost response, a retry returns the version recorded for that session, even if the file has since been replaced. A legacy session without a recorded completion version still returns the file's current version and omits `uploadSessionId`.
 
 ## 0.7.0 — security
 
@@ -8806,7 +8810,7 @@ Every HTTP route filefn exposes — methods, paths, request shapes, response sha
 
 The kernel exposes 24 paths covering 27 operations. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
 
-For an interactive explorer, see the [API page](../../api/filefn).
+For an interactive explorer, see the [API page](/docs/api/filefn).
 
 ## Upload sessions
 
@@ -8919,7 +8923,7 @@ A completion publishes in two steps. After storage finalization and its checks, 
 
 ## See also
 
-- [API explorer](../../api/filefn) — full interactive spec.
+- [API explorer](/docs/api/filefn) — full interactive spec.
 - [Errors](./errors) — per-error reference.
 - [Envelopes](./envelopes) — request / response wrapper.
 

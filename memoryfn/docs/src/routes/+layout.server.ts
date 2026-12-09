@@ -1,4 +1,5 @@
 import { loadDocsSiteSource } from "$lib/server/docs-site-source";
+import { docsHasApi } from "../../../../scripts/docs-site/rails/site";
 import type { LayoutServerLoad } from "./$types";
 
 export const load: LayoutServerLoad = async () => {
@@ -9,5 +10,6 @@ export const load: LayoutServerLoad = async () => {
       siteTitle: source.siteTitle,
       config: { site: source.config.site, navigation: source.config.navigation },
     },
+    hasApi: docsHasApi(source.manifest),
   };
 };

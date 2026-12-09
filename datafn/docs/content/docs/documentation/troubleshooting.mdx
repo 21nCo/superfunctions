@@ -62,7 +62,7 @@ client.sync.connection.subscribe((conn) => {
 
 **Cause**: A reverse proxy is closing idle connections, the client reconnects, the proxy closes again. Common with default nginx config and serverless WS gateways.
 
-**Fix**: Enable WebSocket pings on the client (default: every 25s), and set the proxy's idle timeout to be **larger** than the client ping interval. Server-side, ensure `idleTimeoutMs` in `wsOptions` ≥ 30s. See [Sync over WebSocket](/docs/documentation/sync/websocket-channel).
+**Fix**: Enable WebSocket pings on the client (default: every 25s), and set the proxy's idle timeout to be **larger** than the client ping interval. Server-side, ensure `idleTimeoutMs` in `wsOptions` ≥ 30s. See [WebSockets](/docs/documentation/server/websockets).
 
 ## 5. Namespace leakage in a multi-tenant app
 

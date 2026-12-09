@@ -172,7 +172,7 @@ profileResolver: async ({ providerId, tokenSet, fetcher }) => {
 
 ## Account linking
 
-By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](../core-concepts/account-linking).
+By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](/docs/core-concepts/account-linking).
 
 ## Allowlists
 
@@ -211,8 +211,8 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 
 ## Related
 
-- [Concepts → Account linking](../core-concepts/account-linking)
+- [Concepts → Account linking](/docs/core-concepts/account-linking)
 - [Plugins → Native handoff](../native-handoff)
 - [Plugins → Two-factor](../two-factor)
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Examples → social-oauth](../examples/social-oauth)
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider)
+- [Examples → social-oauth](/docs/examples/social-oauth)

@@ -26,6 +26,12 @@ on:
       - superfunctions-docs-filefn-live-*
       - superfunctions-docs-searchfn-live-*
       - superfunctions-docs-authfn-live-*
+      - superfunctions-docs-catchfn-live-*
+      - superfunctions-docs-iconfn-live-*
+      - superfunctions-docs-logfn-live-*
+      - superfunctions-docs-uifn-live-*
+      - superfunctions-docs-watchfn-live-*
+      - superfunctions-docs-apifn-live-*
       - superfunctions-datafn-docs-live-*
       - superfunctions-extfn-docs-live-*
       - superfunctions-reviewfn-docs-live-*
@@ -43,8 +49,16 @@ on:
       - superfunctions-filefn-docs-live-*
       - superfunctions-searchfn-docs-live-*
       - superfunctions-authfn-docs-live-*
+      - superfunctions-catchfn-docs-live-*
+      - superfunctions-iconfn-docs-live-*
+      - superfunctions-logfn-docs-live-*
+      - superfunctions-uifn-docs-live-*
+      - superfunctions-watchfn-docs-live-*
+      - superfunctions-apifn-docs-live-*
     paths:
       - datafn/docs/**
+      - billfn/docs/**
+      - hostfn/docs/**
       - extfn/docs/**
       - reviewfn/docs/**
       - memoryfn/docs/**
@@ -61,11 +75,19 @@ on:
       - filefn/docs/**
       - searchfn/docs/**
       - authfn/docs/**
+      - catchfn/docs/**
+      - iconfn/docs/**
+      - logfn/docs/**
+      - uifn/docs/**
+      - watchfn/docs/**
+      - apifn/docs/**
       - docsfn/**
       - apifn/docsfn/**
       - packages/docs-theme/**
       - scripts/cloudflare-docs/**
       - scripts/docs-site/**
+      - scripts/fumadocs-static-seo.mjs
+      - scripts/fumadocs-next-config.mjs
       - package.json
       - package-lock.json
       - turbo.json
@@ -80,6 +102,8 @@ on:
         options:
           - all
           - datafn
+          - billfn
+          - hostfn
           - extfn
           - reviewfn
           - memoryfn
@@ -96,6 +120,12 @@ on:
           - filefn
           - searchfn
           - authfn
+          - catchfn
+          - iconfn
+          - logfn
+          - uifn
+          - watchfn
+          - apifn
       environment:
         description: Docs environment to deploy
         required: true

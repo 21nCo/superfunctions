@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.0.21
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Regenerate the catalog for the coarse-pointer control size tokens.
+
+## 0.0.18
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.17
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.16
+
+- Regenerate the catalog for shape-aware styled components.
+
+## 0.0.15
+
+- Regenerate the catalog for the appearance boot and apply APIs.
+
+## 0.0.14
+
+- Regenerate the catalog for the updated appearance package versions.
+
+## 0.0.13
+
+- Advance obsolete first-party dependency pins during source updates when the prior catalog records them.
+
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
 ## 0.0.11
 
 - Update the generated catalog and preset pins for `@uifn/svelte` with the ARIA reference fix.

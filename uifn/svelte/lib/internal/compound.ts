@@ -1,6 +1,6 @@
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
-import { mergePartProps, type UIFnPartProps } from '@uifn/core/parts';
+import { mergePartProps, type UIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import {
   acquireUIFnDomPlatform,
@@ -12,7 +12,7 @@ import {
   type UIFnPortalHandle,
   type UIFnPortalTarget,
 } from '@uifn/dom';
-import type { Snippet } from 'svelte';
+import type { Component, Snippet } from 'svelte';
 import type { SvelteHTMLElements } from 'svelte/elements';
 
 export type AnyRecord = Record<string, unknown>;
@@ -51,7 +51,16 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly domBindings?: readonly SvelteDomBindingInstaller[];
   /** Focus work that waits for Svelte's DOM commit; none when absent. */
   readonly commitFocus?: SvelteCommitFocus;
+  /**
+   * `field`: the primitive is a field whose `label` part names one control and
+   * whose `control` part carries that control's props. `control`: rendered
+   * inside a field, the primitive becomes that field's control.
+   */
+  readonly fieldRole?: 'field' | 'control';
 }
+
+/** Svelte context through which a field's bridge reaches the controls rendered inside it. */
+export const SVELTE_FIELD_CONTEXT = Symbol('uifn.field');
 
 export interface SveltePrimitiveRenderPayload {
   readonly props: Record<string, unknown>;
@@ -85,6 +94,20 @@ type PartArgument<TPart> = TPart extends { getProps(value: infer TValue, ...rest
   : TPart extends (value: infer TValue, ...rest: unknown[]) => unknown
     ? TValue
     : unknown;
+
+/**
+ * Extra element behaviour for one part (the native select's option sync),
+ * kept in its own module so other parts don't bundle it.
+ */
+export interface SveltePartBehavior {
+  /** Called with each node the part mounts; returns its cleanup. */
+  attach(node: HTMLElement | SVGElement, bridge: SveltePrimitiveBridge<any>): (() => void) | undefined;
+  /** Called after every state or default-content change while mounted. */
+  update(node: HTMLElement | SVGElement, bridge: SveltePrimitiveBridge<any>): void;
+  /** The default-content kind `Content` renders. */
+  readonly contentKind: string;
+  readonly Content: Component<{ content: any }>;
+}
 
 export type SveltePrimitivePartProps<
   TPart,
@@ -289,6 +312,15 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
    */
   private readonly idReferenceSources = new Map<object | string, Map<string, boolean>>();
   private projectedWithRoots = false;
+  /**
+   * The controls mounted in this field (Field.Control or an Input inside it),
+   * in claim order; the first is the field's control.
+   */
+  private readonly fieldClaimants: Array<{ readonly owner: object; readonly name: string }> = [];
+  private readonly fieldClaimantsWarned = new WeakSet<object>();
+  private fieldDuplicateCheckQueued = false;
+  /** The field control's own id when it differs from the generated control id. */
+  private fieldControlId: string | null = null;
   private idReferenceChangePending = false;
 
   constructor(
@@ -494,7 +526,101 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
       project = (props) => (value === undefined ? controllerPart.getProps(props) : controllerPart.getProps(value, props));
     }
-    return this.reconcileIdReferences(project(userProps), userProps, project, source ?? elementKey(part, value));
+    let projected = project(userProps);
+    if (this.definition.fieldRole === 'field') projected = this.projectFieldControlClaim(part, projected, userProps, source);
+    return this.reconcileIdReferences(projected, userProps, project, source ?? elementKey(part, value));
+  }
+
+  /**
+   * Claim this field for a control. The first mounted claimant (in render
+   * order, so the same on the server and the client) is the field's control;
+   * when it is released the next one takes over. A claimant that still shares
+   * the field once the current render settles is reported through the
+   * environment's `warn`, and on the console in development mode, so a control
+   * replaced by another (a keyed remount or an `{#if}` swap) is not reported.
+   */
+  claimFieldControl(owner: object, name: string): void {
+    if (this.fieldClaimants.some((claimant) => claimant.owner === owner)) return;
+    this.fieldClaimants.push({ owner, name });
+    if (this.fieldClaimants.length < 2) return;
+    // A server render never replaces a control, and tears down before a microtask runs: report now.
+    if (typeof globalThis.document === 'undefined') this.reportFieldDuplicates();
+    else this.scheduleFieldDuplicateCheck();
+  }
+
+  isFieldControlOwner(owner: object): boolean {
+    return this.fieldClaimants[0]?.owner === owner;
+  }
+
+  /** The field control's element id; the field's label follows it when it is not the generated control id. */
+  setFieldControlId(owner: object, id: string | null): void {
+    if (!this.isFieldControlOwner(owner) || id === this.fieldControlId) return;
+    this.fieldControlId = id;
+    this.emit();
+  }
+
+  releaseFieldControl(owner: object): void {
+    this.releaseIdReferenceSource(owner);
+    const index = this.fieldClaimants.findIndex((claimant) => claimant.owner === owner);
+    if (index < 0) return;
+    this.fieldClaimants.splice(index, 1);
+    if (index !== 0) return;
+    // The next claimant becomes the control and re-projects with the field's binding.
+    this.fieldControlId = null;
+    if (!this.destroyed) this.emit();
+  }
+
+  private scheduleFieldDuplicateCheck(): void {
+    if (this.fieldDuplicateCheckQueued) return;
+    this.fieldDuplicateCheckQueued = true;
+    globalThis.queueMicrotask(() => {
+      this.fieldDuplicateCheckQueued = false;
+      this.reportFieldDuplicates();
+    });
+  }
+
+  private reportFieldDuplicates(): void {
+    const [control, ...refused] = this.fieldClaimants;
+    for (const claimant of refused) {
+      if (this.fieldClaimantsWarned.has(claimant.owner)) continue;
+      this.fieldClaimantsWarned.add(claimant.owner);
+      this.warnFieldControlDuplicate(control!.name, claimant.name);
+    }
+  }
+
+  private warnFieldControlDuplicate(control: string, refused: string): void {
+    const message = `${refused} is not used as the ${this.definition.name}'s control: ${control} was rendered first. Render one control per ${this.definition.name}.`;
+    this.environment.warn?.({
+      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
+      component: this.definition.name,
+      part: 'control',
+      message,
+      details: { control, refused },
+    });
+    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
+  }
+
+  /**
+   * The label names the claimed control's own id. The control part's id and
+   * describing references belong to the claimed control: a Field.Control that
+   * lost the claim renders without them, so no id is duplicated.
+   */
+  private projectFieldControlClaim(part: string, props: UIFnPartProps, userProps: UIFnPartProps, source: object | undefined): UIFnPartProps {
+    // An app's own `for` on the label wins; only the generated target follows the control.
+    const ownFor = (userProps.attributes as Record<string, unknown> | undefined)?.for;
+    if (part === 'label' && this.fieldControlId !== null && (ownFor === undefined || ownFor === null)) {
+      return { ...props, attributes: { ...props.attributes, for: this.fieldControlId } };
+    }
+    const owner = this.fieldClaimants[0]?.owner;
+    if (part === 'control' && owner !== undefined && source !== undefined && source !== owner) {
+      const aria = { ...(props.aria as Record<string, unknown> | undefined) };
+      delete aria.describedby;
+      delete aria.errormessage;
+      const next = { ...props, aria: aria as UIFnPartProps['aria'] };
+      delete next.id;
+      return next;
+    }
+    return props;
   }
 
   /**

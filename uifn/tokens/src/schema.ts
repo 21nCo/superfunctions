@@ -106,6 +106,7 @@ export const PUBLIC_TOKEN_GROUPS = {
   },
   control: {
     size: ['sm', 'md', 'lg'],
+    coarseSize: ['sm', 'md', 'lg'],
     gap: ['sm', 'md', 'lg'],
   },
   border: {

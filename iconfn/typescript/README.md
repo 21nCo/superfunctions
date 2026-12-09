@@ -37,9 +37,9 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the policy below. |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
-Run `npx iconfn generate` after editing the config. Commit the config, lockfile,
-generated files and attribution notices. In CI, run `npx iconfn generate --check`
-to detect stale files and `npx iconfn check` to spot missing icon references.
+Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,
+generated files and attribution notices. In CI, run `npx @iconfn/cli generate --check`
+to detect stale files and `npx @iconfn/cli check` to spot missing icon references.
 Use `--config` to select a different file, `--help` for command syntax and
 `--version` for the installed CLI version.
 
@@ -65,13 +65,18 @@ When redistributing icons, include the license text and notices required by the
 upstream terms. IconFn reports license metadata as published by each set. It
 does not provide legal advice.
 
+IconFn can recognize some published license titles and individual terms in a
+compound SPDX value for diagnostics. Confirm a title with the set maintainer
+and use the published SPDX identifier. Approval for a compound value uses the
+full published value in `allowLicenses`.
+
 ## Pick icons from installed sets
 
 ```sh
-npx iconfn search arrow --set lucide --limit 10
-npx iconfn add lucide:arrow-left lucide:arrow-right
-npx iconfn add lucide:arrow-up --name ScrollToTop --generate
-npx iconfn list --json
+npx @iconfn/cli search arrow --set lucide --limit 10
+npx @iconfn/cli add lucide:arrow-left lucide:arrow-right
+npx @iconfn/cli add lucide:arrow-up --name ScrollToTop --generate
+npx @iconfn/cli list --json
 ```
 
 Search looks at icon and alias names, categories and tags in local Iconify
@@ -105,9 +110,9 @@ still track changes to the artwork.
 After upgrading an installed set, preview the changes and regenerate:
 
 ```sh
-npx iconfn diff
-npx iconfn diff --json
-npx iconfn generate --update-lock
+npx @iconfn/cli diff
+npx @iconfn/cli diff --json
+npx @iconfn/cli generate --update-lock
 ```
 
 Diff reports added, removed and changed configured icons. Remove or replace a
@@ -126,6 +131,8 @@ outputs. If generation stops, `diff` reports the pending update on stderr.
 Retry `generate` to finish it. If a write failure restored the previous pins
 and the installed sets still differ, check the diff and rerun
 `generate --update-lock`.
+
+A local SVG is validated and imported from the same file snapshot.
 
 ## Check icon usage in source files
 
@@ -150,7 +157,8 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports, sprite `Icon` names such as `name="lucide-house"`
+named index imports and re-exports, direct named CommonJS accesses and destructuring,
+and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
 string prop, a `prefix:name` literal uses that check, and a kebab-case name on
@@ -163,7 +171,12 @@ the directory or the index. Relative wrapper paths are matched from the
 source file to the configured output directory. The check follows the local name of these imports,
 ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
-supported usages are ignored.
+supported usages are ignored. A dynamic import of a configured specifier is
+unknown, including a specifier formed from string literals. A TypeScript
+`import icons = require(...)` is also unknown for a configured specifier.
+A spread can
+be unknown when another tag using the same component binding in the same file
+explicitly supplies one of the configured icon props.
 
 Missing uses fail with exit code 1. Unused configured icons are reported by
 default and also fail with `--unused-fail`. When a name cannot be resolved

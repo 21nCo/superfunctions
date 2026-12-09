@@ -1,0 +1,13 @@
+{
+  "title": "LogFn",
+  "pages": [
+    "index",
+    "entry-points",
+    "quick-start",
+    "logger",
+    "redaction",
+    "sinks",
+    "other-stages",
+    "development"
+  ]
+}

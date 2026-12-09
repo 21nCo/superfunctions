@@ -29,6 +29,7 @@
   "private": [
     { "name": "@uifn/catalog", "path": "uifn/catalog", "releaseLane": "tooling" },
     { "name": "@uifn/create", "path": "uifn/create", "releaseLane": "tooling" },
+    { "name": "@uifn/docs", "path": "uifn/docs", "releaseLane": "tooling" },
     { "name": "@uifn/catalog-react", "path": "uifn/catalogs/react", "releaseLane": "experimental-demo" },
     { "name": "@uifn/catalog-svelte", "path": "uifn/catalogs/svelte", "releaseLane": "experimental-demo" },
     { "name": "@uifn/catalog-solid", "path": "uifn/catalogs/solid", "releaseLane": "experimental-demo" },

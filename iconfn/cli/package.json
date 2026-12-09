@@ -4,7 +4,6 @@
   "description": "Generate and check icons from locally installed Iconify sets",
   "type": "module",
   "bin": { "iconfn": "./dist/cli.js" },
-  "frontDoorCli": { "checksExpectedVersion": true },
   "files": ["dist/cli.js", "README.md"],
   "scripts": {
     "build": "tsup",

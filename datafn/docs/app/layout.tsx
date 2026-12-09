@@ -1,7 +1,7 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
 import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout } from "@superfunctions/docs-theme";
+import { DocsRootLayout, docsRootMetadata } from "@superfunctions/docs-theme";
 import type { Metadata } from "next";
 
 let defaultSiteUrl = "https://datafn.dev";
@@ -13,38 +13,15 @@ if (process.env.VERCEL_ENV === "preview" && process.env.VERCEL_URL) {
 }
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? defaultSiteUrl;
 
-export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
-  title: {
-    default: "DataFn Docs",
-    template: "%s | DataFn Docs",
-  },
-  description:
-    "Documentation for DataFn, the data processing and synchronization toolkit in Superfunctions.",
-  openGraph: {
-    type: "website",
-    url: siteUrl,
-    siteName: "DataFn Docs",
-    title: "DataFn Docs",
+export const metadata: Metadata = docsRootMetadata(
+  {
+    name: "DataFn Docs",
     description:
       "Documentation for DataFn, the data processing and synchronization toolkit in Superfunctions.",
-    images: [
-      {
-        url: "/opengraph-image",
-        width: 1200,
-        height: 630,
-        alt: "DataFn Docs",
-      },
-    ],
+    siteUrl,
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "DataFn Docs",
-    description:
-      "Documentation for DataFn, the data processing and synchronization toolkit in Superfunctions.",
-    images: ["/opengraph-image"],
-  },
-};
+  process.env,
+);
 
 type DocsRootLayoutProps = Parameters<typeof DocsRootLayout>[0];
 type RootProviderProps = Parameters<typeof RootProvider>[0];

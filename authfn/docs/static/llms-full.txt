@@ -497,7 +497,7 @@ That's it.
 
 ## Related
 
-- [Quickstart](../quickstart) — every quickstart starts with `memoryAdapter`.
+- [Quickstart](/docs/quickstart) — every quickstart starts with `memoryAdapter`.
 - [Adapters → Drizzle](./drizzle), [Postgres](./postgres), [SQLite](./sqlite) — production-grade adapters.
 
 ---
@@ -1029,12 +1029,12 @@ OAuth is wired through the social-OAuth plugin. authfn ships first-class support
 
 | Provider | Setup |
 | --- | --- |
-| Google | [Plugins → Social OAuth → Google](../plugins/social-oauth/google) |
-| Apple | [Plugins → Social OAuth → Apple](../plugins/social-oauth/apple) |
-| GitHub | [Plugins → Social OAuth → GitHub](../plugins/social-oauth/github) |
-| Anything else | [Plugins → Social OAuth → Custom providers](../plugins/social-oauth/custom-providers) |
+| Google | [Plugins → Social OAuth → Google](/docs/plugins/social-oauth/google) |
+| Apple | [Plugins → Social OAuth → Apple](/docs/plugins/social-oauth/apple) |
+| GitHub | [Plugins → Social OAuth → GitHub](/docs/plugins/social-oauth/github) |
+| Anything else | [Plugins → Social OAuth → Custom providers](/docs/plugins/social-oauth/custom-providers) |
 
-Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
+Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
 
 ---
 
@@ -1474,9 +1474,9 @@ Generated sizes vary with the corpus and API schema. Prefer the short index for 
 
 # API Reference
 
-authfn generates an OpenAPI spec from the plugins you've enabled. This section will mirror that spec.
+authfn generates an OpenAPI document from the plugins you enable. The interactive reference at [/docs/api/authfn](/docs/api/authfn) renders [`content/api/authfn.json`](https://github.com/21nCo/superfunctions/blob/dev/authfn/docs/content/api/authfn.json), which `scripts/generate-openapi.mjs` regenerates on every docs build.
 
-> Stub page — wire in the generated OpenAPI document under `content/api/` and let docsfn render it as an interactive reference.
+That document covers 29 paths and 32 operations, with the password, email OTP, social OAuth, API key, two-factor, multi-region and native handoff plugins enabled. `@authfn/oauth-provider` is not included; its package README documents it. Your deployment's document depends on the plugins you actually mount.
 
 ---
 
@@ -2286,7 +2286,7 @@ import {
 throw new AuthFnConflictError('email already registered', { field: 'email' });
 ```
 
-The full class list is exported under [SDKs → Core → Error classes](../sdk/core/error-classes).
+The full class list is exported under [SDKs → Core → Public types and errors](/docs/sdk/core#public-types-and-errors).
 
 ## Related
 
@@ -6670,7 +6670,7 @@ Sign in with Apple has a few quirks compared to other OAuth providers:
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6754,7 +6754,7 @@ The kernel verifies the `identityToken` itself; it does not exchange the `author
 
 `nativeClientIds` should include the bundle ids that your app may sign in from. Multiple bundle ids are supported (development vs production).
 
-The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](../sdk/swift).
+The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
 
 ## First-time-only name
 
@@ -6846,7 +6846,7 @@ The kernel's job is to issue sessions and broadcast events. Anything else is fai
 ## Related
 
 - [Plugins → Authoring](../authoring) — full plugin authoring guide.
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
 
 ---
 
@@ -6867,7 +6867,7 @@ The GitHub provider uses standard OAuth 2.0. The default profile resolver fetche
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6956,7 +6956,7 @@ The Google provider uses standard OAuth 2.0 + OIDC. authfn fetches the user prof
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth/); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -7011,7 +7011,7 @@ google: {
 
 ## One-tap (Google Identity Services)
 
-If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](../recipes/google-one-tap).
+If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](/docs/recipes/google-one-tap).
 
 ## Scopes
 
@@ -7203,7 +7203,7 @@ profileResolver: async ({ providerId, tokenSet, fetcher }) => {
 
 ## Account linking
 
-By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](../core-concepts/account-linking).
+By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](/docs/core-concepts/account-linking).
 
 ## Allowlists
 
@@ -7242,11 +7242,11 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 
 ## Related
 
-- [Concepts → Account linking](../core-concepts/account-linking)
+- [Concepts → Account linking](/docs/core-concepts/account-linking)
 - [Plugins → Native handoff](../native-handoff)
 - [Plugins → Two-factor](../two-factor)
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Examples → social-oauth](../examples/social-oauth)
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider)
+- [Examples → social-oauth](/docs/examples/social-oauth)
 
 ---
 

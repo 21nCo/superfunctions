@@ -15,7 +15,6 @@
     "searchfn/*",
     "botfn/*",
     "hostfn/*",
-    "iconfn/bare",
     "iconfn/cli",
     "authfn/*",
     "uifn/*",
@@ -57,6 +56,10 @@
     "secfn/keys",
     "secfn/server",
     "secfn/runtime",
+    "catchfn/docs",
+    "iconfn/docs",
+    "logfn/docs",
+    "watchfn/docs",
     "secfn/docs"
   ],
   "scripts": {

@@ -440,11 +440,13 @@ export async function removeLegacyV1Grant(params: {
 }
 
 export async function resolveAccessLevelFromLegacyV1(params: {
-  db: Adapter;
+  db: Pick<Adapter, "findMany">;
   namespace: string;
   resource: string;
   recordId: string;
   actorId: string | undefined;
+  /** Let transactional callers handle read failures and retry the write. */
+  throwOnReadError?: boolean;
 }): Promise<Spv2ShareLevel | null> {
   if (!params.actorId) {
     return null;
@@ -461,7 +463,8 @@ export async function resolveAccessLevelFromLegacyV1(params: {
       where: [],
       namespace: params.namespace,
     })) as Record<string, unknown>[];
-  } catch {
+  } catch (error) {
+    if (params.throwOnReadError) throw error;
     return null;
   }
 
