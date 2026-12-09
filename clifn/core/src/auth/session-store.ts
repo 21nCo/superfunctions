@@ -19,6 +19,8 @@ interface StagedGrant {
   id: string;
   profile: CredentialProfile;
   wasActive?: true;
+  /** Superseded bearers of the installed grant, revoked only at logout or after the grant fails. */
+  retained?: true;
 }
 
 export interface CliAuthKeychain {
@@ -65,7 +67,7 @@ function readCleanupProfile(key: string): StoredProfile {
     if (!Array.isArray(pending) || !pending.every((value): value is StagedGrant => {
       const entry = requireObject(value);
       return typeof entry.id === "string" && isActiveProfile(entry.profile) &&
-        (entry.wasActive === undefined || entry.wasActive === true);
+        (entry.wasActive === undefined || entry.wasActive === true) && (entry.retained === undefined || entry.retained === true);
     }) || new Set(pending.map(({ id }) => id)).size !== pending.length) throw storeError();
     const liveKeys = [active, ...pending.map(({ profile }) => profile)]
       .filter((profile) => profile?.backend === keychainBackend).map((profile) => profile?.key);
@@ -337,14 +339,15 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    async stage(grant: CleanupGrant, { preserveBackend = false } = {}) {
+    async stage(grant: CleanupGrant, { preserveBackend = false, retained = false } = {}) {
       const state = readState();
       const value = JSON.stringify(grant);
       const useFile = preserveBackend && state.active?.backend === fileBackend;
       const backend = useFile ? undefined : await resolveKeychain();
       const id = randomUUID();
+      const flags = retained ? { retained: true as const } : {};
       if (backend && await keychainEntryMissing(id)) {
-        const entry: StagedGrant = { id, profile: { backend: keychainBackend, key: id } };
+        const entry: StagedGrant = { id, profile: { backend: keychainBackend, key: id }, ...flags };
         state.pending.push(entry);
         await writeState(state);
         try {
@@ -355,7 +358,7 @@ export function createSessionStore(
           entry.profile = fileProfile(value);
         }
       } else {
-        state.pending.push({ id, profile: fileProfile(value) });
+        state.pending.push({ id, profile: fileProfile(value), ...flags });
       }
       await writeState(state);
       return id;
@@ -378,7 +381,11 @@ export function createSessionStore(
       await writeState({ ...state, active: undefined, pending: [grant, ...state.pending] });
       return grant.id;
     },
-    pendingIds() { return readState().pending.map(({ id }) => id); },
+    pendingIds(kind: "all" | "cleanup" | "retained" = "all") {
+      return readState().pending
+        .filter(({ retained }) => kind === "all" || (kind === "retained") === (retained === true))
+        .map(({ id }) => id);
+    },
     readStaged(id: string) {
       const entry = stagedGrant(readState(), id);
       return readValue(entry.profile, storedGrant);

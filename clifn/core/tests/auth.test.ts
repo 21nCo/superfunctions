@@ -230,6 +230,13 @@ describe("CLI OAuth authentication", () => {
     return JSON.parse(Buffer.from(key, "base64url").toString("utf8"));
   }
 
+  function retainedBearers(): string[] {
+    const { pending } = readFileSession() as { pending: { retained?: true; profile: { key: string } }[] };
+    return pending.filter(({ retained }) => retained).flatMap(({ profile }) =>
+      JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8")).cleanupBearers
+        .map((entry: { accessToken: string }) => entry.accessToken));
+  }
+
   function snapshotCredentials(entries?: Map<string, string>) {
     const file = credentials();
     const profile = file.listProfiles().includes("clifn-oauth") ? file.getProfile("clifn-oauth") : undefined;
@@ -1255,6 +1262,35 @@ describe("CLI OAuth authentication", () => {
     await expectLoggedOutAndRevoked(auth, current);
   });
 
+  it("revokes a pending grant from the login scan's copy when its native entry vanishes before the sweep", async () => {
+    provider.state.independentRevocation = true;
+    const { expectNoStdout } = captureOutput();
+    const { keychain, entries } = await loggedInWithKeychain();
+    const onRevocationWarning = vi.fn();
+    const auth = createCliAuth({ ...options, keychain, onRevocationWarning });
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.refreshError = "expired";
+    provider.state.failRevocation = current;
+    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    provider.state.failRevocation = false;
+    onRevocationWarning.mockClear();
+
+    let reads = 0;
+    const get = keychain.get.getMockImplementation()!;
+    keychain.get.mockImplementation(async (service, key) => {
+      const value = await get(service, key);
+      return value?.includes(current) && ++reads > 1 ? null : value;
+    });
+    await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+    expect(reads).toBeGreaterThan(0);
+    expect(await provider.tokenStatus(current)).toBe(401);
+    expect(onRevocationWarning).not.toHaveBeenCalled();
+    keychain.get.mockImplementation(get);
+    await expectLoggedOutAndRevoked(auth, replacementAccessToken);
+    expectNativeAndLocalStoresEmpty(entries);
+    expectNoStdout();
+  });
+
   it.each([
     ["temporarily_unavailable", "temporarily_unavailable", true],
     ["unknown", "http_error", false],
@@ -1381,8 +1417,36 @@ describe("CLI OAuth authentication", () => {
     const live = bearers.slice(3);
     for (const token of expired) expect(await provider.tokenStatus(token)).toBe(401);
     for (const token of live) expect(await provider.tokenStatus(token)).toBe(204);
-    expect(readFileSession().cleanupBearers.map((entry: { accessToken: string }) => entry.accessToken)).toEqual(live.slice(0, -1));
+    expect(retainedBearers()).toEqual(live.slice(0, -1));
     await expectLoggedOutAndRevoked(auth, ...bearers);
+  });
+
+  it("keeps a refreshed session in a size-limited keychain and revokes every retained bearer on logout", async () => {
+    provider.state.independentRevocation = true;
+    const { expectNoStdout } = captureOutput();
+    const { auth, entries, keychain } = await loggedInWithKeychain();
+    const signedIn = Math.max(...[...entries.values()].map((value) => value.length));
+    // Room for the refresh markers, but not for a retained bearer.
+    const limit = signedIn + JSON.stringify({ previousAccessTokenHash: "x".repeat(43), refreshPending: true }).length;
+    let oversized = 0;
+    const set = keychain.set.getMockImplementation()!;
+    keychain.set.mockImplementation(async (service, key, value) => {
+      if (value.length > limit) {
+        oversized++;
+        throw new Error("test-keychain-value-too-large");
+      }
+      await set(service, key, value);
+    });
+    const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    const current = await auth.getAccessToken({ rejectedToken: rotated });
+
+    expect(oversized).toBe(0);
+    expect(readFileSession().active).toMatchObject({ backend: "clifn-oauth-keychain-v1" });
+    expect(JSON.stringify(readFileSession())).not.toContain("clifn-oauth-file-base64-v1");
+    expect(provider.state.revocationAttempts).toEqual([]);
+    await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated, current);
+    expectNativeAndLocalStoresEmpty(entries);
+    expectNoStdout();
   });
 
   it("retains the issuer's still-live predecessor after a client clock jump", async () => {
