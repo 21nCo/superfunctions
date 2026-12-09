@@ -65,6 +65,7 @@ export async function generate(
         const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
           namespaceMissingReferences: mode === "sprite",
           strokeTokens: mode !== "svg",
+          secondaryColor: icon.set.source !== "local",
         });
         return { icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
       }

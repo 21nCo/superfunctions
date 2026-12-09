@@ -219,6 +219,12 @@ client, for example `idNamespace="sidebar"` for icons in the sidebar root.
 Name a family once and map each supported style to its exact local icon ID.
 The default must be a key in `variants`.
 
+For supported Phosphor duotone and Solar bold/line duotone artwork, set
+`--iconfn-secondary-color` on an icon or an ancestor to change only its
+secondary layer. The fallback is `currentColor`, and the artwork keeps its
+original opacity. This also works with a same-origin external sprite. Artwork
+outside the supported set structures keeps its authored paint.
+
 ```json
 {
   "name": "Bookmark",
