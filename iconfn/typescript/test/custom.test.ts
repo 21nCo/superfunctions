@@ -231,6 +231,11 @@ describe("local SVG sets", () => {
     ["non-CSS whitespace in a paint fallback", '<style>.mark { fill: red }</style><path class="mark" style="fill:url(#paint)&#160;red"/>', ""],
     ["non-CSS whitespace in an inline paint property", '<style>.mark { fill: red }</style><path class="mark" style="fill&#160;:red"/>', ""],
     ["a non-ASCII paint keyword", '<style>.mark { fill: blue }</style><path class="mark" style="fill:blacK"/>', ""],
+    ...["initial", "unset", "revert", "revert-layer"].map((keyword) => [
+      "an overlapping inline " + keyword + " keyword",
+      '<style>.mark { fill: red }</style><g fill="blue"><path class="mark" style="fill:' + keyword + '"/></g>',
+      "",
+    ]),
     ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
     ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
   ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {

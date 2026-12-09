@@ -51,7 +51,7 @@ function supportedInlinePaint(value: string): boolean {
     const fallback = localPaint[2]?.replace(cssTrim, "");
     return !fallback || (fallback.toLowerCase() !== "inherit" && supportedInlineColor(fallback));
   }
-  return supportedInlineColor(value) || /^(?:initial|unset|revert|revert-layer)$/i.test(value);
+  return supportedInlineColor(value);
 }
 
 function readRules(css: string): Rule[] {
