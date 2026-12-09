@@ -439,6 +439,40 @@
         </DatePickerPositioner>
         <DatePickerHiddenInput />
       </DatePickerRoot>
+    {:else if slug === "context-menu" && route.fixtureId === "themes"}
+      {@const ContextMenuTrigger = componentMap.ContextMenuTrigger}
+      {@const ContextMenuPositioner = componentMap.ContextMenuPositioner}
+      {@const ContextMenuContent = componentMap.ContextMenuContent}
+      {@const ContextMenuGroup = componentMap.ContextMenuGroup}
+      {@const ContextMenuGroupLabel = componentMap.ContextMenuGroupLabel}
+      {@const ContextMenuItem = componentMap.ContextMenuItem}
+      {@const ContextMenuSeparator = componentMap.ContextMenuSeparator}
+      {@const ContextMenuSubmenuTrigger = componentMap.ContextMenuSubmenuTrigger}
+      {@const ContextMenuSubmenuContent = componentMap.ContextMenuSubmenuContent}
+      <Root {...rootProps} items={[
+        { id: "duplicate", textValue: "Duplicate project" },
+        { id: "rename", textValue: "Rename project" },
+        { id: "archive", textValue: "Archive project", disabled: true },
+        { id: "move", textValue: "Move to" },
+        { id: "shared", textValue: "Shared projects", parentId: "move" },
+      ]}>
+        <ContextMenuTrigger>Right-click this project</ContextMenuTrigger>
+        <ContextMenuPositioner>
+          <ContextMenuContent aria-label="Project actions">
+            <ContextMenuGroup value="project">
+              <ContextMenuGroupLabel value="project">Project</ContextMenuGroupLabel>
+              <ContextMenuItem value="duplicate">Duplicate project <kbd aria-hidden="true">⌘ D</kbd></ContextMenuItem>
+              <ContextMenuItem value="rename">Rename project</ContextMenuItem>
+              <ContextMenuItem value="archive">Archive project</ContextMenuItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator value="move" />
+            <ContextMenuSubmenuTrigger value="move">Move to</ContextMenuSubmenuTrigger>
+            <ContextMenuSubmenuContent value="move">
+              <ContextMenuItem value="shared">Shared projects</ContextMenuItem>
+            </ContextMenuSubmenuContent>
+          </ContextMenuContent>
+        </ContextMenuPositioner>
+      </Root>
     {:else if slug === "dialog"}
       {@const DialogRoot = componentMap.DialogRoot}
       {@const DialogTrigger = componentMap.DialogTrigger}

@@ -154,6 +154,8 @@ CSS variables:
 - `--uifn-space-4` (shared)
 - `--uifn-styled-controls-gap` (shared)
 - `--uifn-styled-controls-padding-block` (shared)
+- `--uifn-styled-controls-padding-inline` (shared)
+- `--uifn-styled-controls-size` (shared)
 - `--uifn-typography-weight-semibold` (shared)
 
 ## Package install

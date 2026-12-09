@@ -137,11 +137,13 @@ CSS variables:
 - `--uifn-control-gap` (shared)
 - `--uifn-control-padding-block` (shared)
 - `--uifn-control-padding-inline` (shared)
+- `--uifn-elevation-shadow-lg` (shared)
 - `--uifn-elevation-shadow-md` (shared)
 - `--uifn-space-1` (shared)
 - `--uifn-space-4` (shared)
 - `--uifn-styled-controls-padding-block` (shared)
 - `--uifn-styled-controls-padding-inline` (shared)
+- `--uifn-styled-controls-size` (shared)
 
 ## Package install
 

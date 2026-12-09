@@ -1319,6 +1319,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   const geometry = await assertNoMajorClipping(page, selector, {
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
+  const modal = openOverlay && ["alert-dialog", "dialog", "drawer"].includes(route.slug);
+  const foregroundSelector = modal ? `${selector}[data-uifn-part="content"]:not([hidden])` : undefined;
   const a11ySelector = route.slug === "button" && captureSelector ? captureSelector : selector;
   const a11y = await assertA11y(page, a11ySelector, {
     requiresKeyboard: requiresKeyboardEvidence(route),
@@ -1333,6 +1335,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     viewport: page.viewportSize(),
     shape,
     captureSelector,
+    // Text behind a modal scrim intentionally shares screen coordinates with the modal.
+    foregroundSelector,
     requireBaseline: true,
   });
   return { geometry, a11y, visual };
@@ -1364,6 +1368,9 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
           geometryOk: evidence.geometry.ok,
           a11yOk: evidence.a11y.ok,
           a11yViolations: evidence.a11y.violationCount,
+          ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
+          ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
+          ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
         });
       }
     }

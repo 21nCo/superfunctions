@@ -247,8 +247,8 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   };
 }
 
-async function inspectVisualDom(page) {
-  return await page.evaluate(() => {
+async function inspectVisualDom(page, foregroundSelector) {
+  return await page.evaluate((foreground) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -293,8 +293,8 @@ async function inspectVisualDom(page) {
       .map((node, index) => {
         const element = node;
         const rect = element.getBoundingClientRect();
-        const ownTextNodes = Array.from(element.childNodes)
-          .filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
+        const textChildren = foreground && !element.closest(foreground) ? [] : Array.from(element.childNodes);
+        const ownTextNodes = textChildren.filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
         const ownText = ownTextNodes.map((child) => child.textContent ?? "").join("").trim();
         const ownTextBoxes = ownTextNodes.flatMap((child) => {
           const range = document.createRange();
@@ -393,13 +393,13 @@ async function inspectVisualDom(page) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  });
+  }, foregroundSelector);
 }
 
 export async function assertVisual(page, key = {}) {
   const target = key.captureSelector ? page.locator(key.captureSelector) : page;
   const buffer = await target.screenshot({ animations: "disabled" });
-  const dom = await inspectVisualDom(page);
+  const dom = await inspectVisualDom(page, key.foregroundSelector);
   const hash = createHash("sha256").update(buffer).digest("hex");
   const screenshot = PNG.sync.read(buffer);
   const robustHashes = createRobustHashes(screenshot);

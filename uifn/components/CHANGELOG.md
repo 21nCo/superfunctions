@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+
+- Unify overlay surfaces, menu rows, and reduced-motion styles using UIfn tokens.
+
 ## 0.0.17
 
 - Refine styled controls with tokenized surfaces, sizes, and interaction states.
