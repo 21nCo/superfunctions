@@ -16,12 +16,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import {
-  ADD_GRANT_IDENTITY_SQL,
-  classifyLegacyGrantIdentities,
-  readLegacyGrantClassification,
-} from "../src/execution/migration/grant-identity.js";
+import { ADD_GRANT_IDENTITY_SQL } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
+import { rehearseInterruptedGrantClassification } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -76,7 +73,6 @@ afterEach(async () => {
 
 it("rehearses an interrupted grant classification on PostgreSQL", async () => {
   const model = GLOBAL_PERMISSIONS_TABLE;
-  const namespace = "org:owner";
   const grantTable = pgTable(model, {
     id: text("id").primaryKey(),
     resourceType: text("resource_type").notNull(),
@@ -103,47 +99,12 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
   `);
   await pg.exec(ADD_GRANT_IDENTITY_SQL);
   const db = drizzleAdapter({ db: drizzle(pg, { schema: { [model]: grantTable } }), dialect: "postgres" });
-  const rows = () => db.findMany<typeof grantTable.$inferSelect>({
-    model, namespace, orderBy: [{ field: "id", direction: "asc" }],
+  await rehearseInterruptedGrantClassification({
+    db,
+    editSecondGrant: async () => { await pg.exec(`UPDATE ${model} SET level = 'editor' WHERE id = 'b'`); },
+    editedFields: { level: "editor" },
+    grantedAt: 1_700_000_000_000,
   });
-  const recipient = { namespace: "org:recipient", principalId: "user:sam" };
-  expect((await rows()).map((row) => row.grantIdentity)).toEqual([null, null]);
-
-  await expect(classifyLegacyGrantIdentities(db, {
-    namespace,
-    verifyRecipients: async (row) => {
-      if (row.id === "b") throw new Error("interrupted");
-      expect(row.grantedAt).toBe(1_700_000_000_000);
-      return [recipient];
-    },
-  })).rejects.toThrow("interrupted");
-  expect((await rows()).map(readLegacyGrantClassification)).toMatchObject([
-    { status: "qualified", identity: { recipient, scope: { resourceId: "note-1" } } },
-    { status: "unclassified" },
-  ]);
-
-  const outcomes = await classifyLegacyGrantIdentities(db, {
-    namespace,
-    verifyRecipients: async (row) => {
-      if (row.id === "b") await pg.exec(`UPDATE ${model} SET level = 'editor' WHERE id = 'b'`);
-      return [recipient];
-    },
-  });
-  expect(outcomes).toEqual([
-    { id: "a", status: "qualified", outcome: "unchanged" },
-    { id: "b", outcome: "changed" },
-  ]);
-  expect((await rows())[1]).toMatchObject({ level: "editor", grantIdentity: null });
-  await expect(classifyLegacyGrantIdentities(db, {
-    namespace,
-    verifyRecipients: async (row) => row.level === "viewer" ? [recipient] : [],
-  })).resolves.toEqual([
-    { id: "a", status: "qualified", outcome: "unchanged" },
-    { id: "b", status: "quarantined", outcome: "written" },
-  ]);
-  const [, edited] = await rows();
-  expect(edited).toMatchObject({ level: "editor", grantedAt: 1_700_000_000_000 });
-  expect(readLegacyGrantClassification(edited)).toEqual({ status: "quarantined" });
 }, PG_TIMEOUT_MS);
 
 describe("DATA-41 revisions on PostgreSQL", { timeout: PG_TIMEOUT_MS }, () => {

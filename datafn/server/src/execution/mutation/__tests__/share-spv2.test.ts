@@ -331,13 +331,13 @@ describe("share SPV2 mutation semantics", () => {
     expect(transactionSpy).not.toHaveBeenCalled();
     const grants = await listGlobalGrants();
     if (priorShare) {
-      expect(readLegacyGrantClassification(snapshot.canonical!)).toMatchObject({ status: "qualified" });
-      expect(readLegacyGrantClassification(expectedFailedCanonical)).toEqual({ status: "quarantined" });
+      expect(readLegacyGrantClassification(snapshot.canonical!, namespace)).toMatchObject({ status: "qualified" });
+      expect(readLegacyGrantClassification(expectedFailedCanonical, namespace)).toEqual({ status: "quarantined" });
       expect(grants).toEqual([expect.objectContaining({
         level: "viewer",
         grantIdentity: expectedFailedCanonical.grantIdentity,
       })]);
-      expect(readLegacyGrantClassification(grants[0])).toEqual({ status: "unclassified" });
+      expect(readLegacyGrantClassification(grants[0], namespace)).toEqual({ status: "unclassified" });
     } else {
       expect(grants).toEqual([]);
     }

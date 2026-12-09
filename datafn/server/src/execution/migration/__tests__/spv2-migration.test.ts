@@ -127,8 +127,8 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     { id: "ambiguous", changes: {}, namespaces: ["org:east", "org:west"] },
     { id: "wrong-principal", changes: {}, namespaces: ["org:east"], principalId: "user:other" },
     { id: "broad", changes: { resourceId: null, grantKind: "scope" } },
-    { id: "wildcard", changes: { resourceId: "*" } },
-    { id: "invalid-level", changes: { level: "admin" } },
+    { id: "wildcard", changes: { resourceId: "*" }, verifyReadGuard: true },
+    { id: "invalid-level", changes: { level: "admin" }, verifyReadGuard: true },
     { id: "malformed", changes: { resourceId: " " } },
     { id: "inherited", changes: { grantKind: "relation_inherited", sourceRef: "note-1" } },
   ])("classifies the $id grant without modifying its access fields", async (fixture) => {
@@ -150,7 +150,13 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
       model, namespace: NAMESPACE, where: [{ field: "id", operator: "eq", value: row.id }],
     });
     expect(persisted).toMatchObject(row);
-    expect(readLegacyGrantClassification(persisted)).toMatchObject({ status });
+    expect(readLegacyGrantClassification(persisted, NAMESPACE)).toMatchObject({ status });
+    if (fixture.verifyReadGuard) {
+      const [version, snapshot] = JSON.parse(persisted.grantIdentity);
+      const grantIdentity = JSON.stringify([version, snapshot, "org:east"]);
+      expect(readLegacyGrantClassification({ ...persisted, grantIdentity }, NAMESPACE))
+        .toEqual({ status: "quarantined" });
+    }
   });
 
   it("TV-COMP-001-P: idempotent backfill canonicalizes active legacy grants and preserves decisions across read modes", async () => {

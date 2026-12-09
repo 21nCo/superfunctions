@@ -847,11 +847,14 @@ from authoritative evidence about the exact historical grant passed to it.
 The grant's resource namespace and a matching directory name alone are
 insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
-wildcard or inherited scope, and unsupported levels are classified for quarantine.
+a visible storage partition mismatch, wildcard or inherited scope, and
+unsupported levels are classified for quarantine.
 
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was
 read. After an interruption or concurrent edit, rerun the sweep and verify
 the evidence against the current row snapshot.
-`readLegacyGrantClassification` treats a stale marker as unclassified. Existing
-authorization continues to use the legacy lookup until the qualified cutover.
+Pass a complete stored row and the server-selected read namespace to
+`readLegacyGrantClassification(row, namespace)`. Partial rows and stale markers
+read as unclassified. Existing authorization continues to use the legacy lookup
+until the qualified cutover.

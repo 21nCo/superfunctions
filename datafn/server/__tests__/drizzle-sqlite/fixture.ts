@@ -177,12 +177,13 @@ function legacyGrantColumns() {
 }
 
 export const legacyGrantTable = sqliteTable(grantTableName, {
-  ...legacyGrantColumns(), id: text("id").primaryKey(),
+  ...legacyGrantColumns(), id: text("id").primaryKey(), resource_region: text("resource_region"),
 });
 export const drizzleSchema = {
   ...schema,
   [grantTableName]: sqliteTable(grantTableName, {
     ...legacyGrantColumns(),
+    resource_region: text("resource_region"),
     grantIdentity: text("grant_identity"),
   }),
 };

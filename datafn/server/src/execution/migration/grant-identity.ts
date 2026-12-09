@@ -19,18 +19,32 @@ export type LegacyGrantClassification =
   | { status: "quarantined" }
   | { status: "qualified"; identity: QualifiedRecordGrantIdentity };
 
-// Use the canonical stored fields shared by raw and namespaced adapter views.
-// Adapter partition columns and query decorations are separate from this marker.
+// Require the stored fields shared by raw and namespaced adapter views.
 const SNAPSHOT_FIELDS = [
   "id", "resourceType", "resourceNs", "resourceId", "principalId", "level",
   "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt",
 ] as const;
 const CLASSIFICATION_VERSION = 1;
+const hasOwnProperty = Object.prototype.hasOwnProperty;
 
 type GrantRow = Readonly<Record<string, unknown>>;
 
-function grantSnapshot(row: GrantRow): GrantRow {
-  return Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, row[field] ?? null]));
+function storedRegionField(row: GrantRow): "resourceRegion" | "resource_region" | undefined {
+  if (hasOwnProperty.call(row, "resourceRegion")) return "resourceRegion";
+  if (hasOwnProperty.call(row, "resource_region")) return "resource_region";
+}
+
+function grantSnapshot(row: GrantRow): GrantRow | null {
+  if (!SNAPSHOT_FIELDS.every((field) => hasOwnProperty.call(row, field))) return null;
+  const regionField = storedRegionField(row);
+  return {
+    ...Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, row[field] ?? null])),
+    resourceRegion: regionField ? row[regionField] ?? null : null,
+  };
+}
+
+function matchesGrantNamespace(row: GrantRow, namespace: string): boolean {
+  return row.resourceNs === namespace && (!hasOwnProperty.call(row, "__ns") || row.__ns === namespace);
 }
 
 function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | null {
@@ -48,10 +62,16 @@ function serializeClassification(snapshot: GrantRow, recipientNs: string | null)
   return JSON.stringify([CLASSIFICATION_VERSION, snapshot, recipientNs]);
 }
 
-/** Read the classification only if it still describes this exact grant. */
-export function readLegacyGrantClassification(row: GrantRow): LegacyGrantClassification {
-  if (typeof row.grantIdentity !== "string") return { status: "unclassified" };
-  if (row.__ns != null && row.__ns !== row.resourceNs) return { status: "unclassified" };
+/** Read from a complete stored row and the trusted namespace used to load it. */
+export function readLegacyGrantClassification(
+  row: GrantRow,
+  namespace: string,
+): LegacyGrantClassification {
+  if (!isGrantIdentityPart(namespace) || typeof row.grantIdentity !== "string") {
+    return { status: "unclassified" };
+  }
+  const snapshot = grantSnapshot(row);
+  if (!snapshot) return { status: "unclassified" };
   let encoded: unknown;
   try {
     encoded = JSON.parse(row.grantIdentity);
@@ -61,15 +81,17 @@ export function readLegacyGrantClassification(row: GrantRow): LegacyGrantClassif
   if (!Array.isArray(encoded)) return { status: "unclassified" };
   const recipientNs: unknown = encoded[2];
   if (recipientNs !== null && !isGrantIdentityPart(recipientNs)) return { status: "unclassified" };
-  if (row.grantIdentity !== serializeClassification(grantSnapshot(row), recipientNs)) {
+  if (row.grantIdentity !== serializeClassification(snapshot, recipientNs)) {
     return { status: "unclassified" };
   }
   if (recipientNs === null) return { status: "quarantined" };
-  const scope = recordScope(row);
-  if (!scope || !isGrantPrincipalId(row.principalId)) return { status: "quarantined" };
+  if (!matchesGrantNamespace(row, namespace)) return { status: "unclassified" };
+  const scope = recordScope(snapshot);
+  const principalId = snapshot.principalId;
+  if (!scope || !isGrantPrincipalId(principalId)) return { status: "quarantined" };
   return {
     status: "qualified",
-    identity: { recipient: { namespace: recipientNs, principalId: row.principalId }, scope },
+    identity: { recipient: { namespace: recipientNs, principalId }, scope },
   };
 }
 
@@ -113,14 +135,19 @@ export async function classifyLegacyGrantIdentities(
 
   const results: LegacyGrantClassificationResult[] = [];
   for (const row of rows) {
-    if (row.resourceNs !== namespace || (row.__ns != null && row.__ns !== namespace)) continue;
+    if (row.resourceNs !== namespace) continue;
     const id = row.id;
     if (typeof id !== "string" || id.length === 0) {
       throw new TypeError("Grant migration requires a persisted grant id");
     }
-    const snapshot = Object.freeze(grantSnapshot(row));
+    const snapshot = grantSnapshot(row);
+    if (!snapshot) throw new TypeError("Grant migration requires a complete stored grant");
     const previous = row.grantIdentity ?? null;
-    const recipients = recordScope(snapshot) && verifyRecipients ? await verifyRecipients(snapshot) : [];
+    const regionField = storedRegionField(row);
+    const physicalNamespace = hasOwnProperty.call(row, "__ns") ? row.__ns ?? null : undefined;
+    const recipients = matchesGrantNamespace(row, namespace) && recordScope(snapshot) && verifyRecipients
+      ? await verifyRecipients(Object.freeze(snapshot))
+      : [];
     const namespaceCandidate = recipients[0]?.namespace;
     const recipientNs = isGrantIdentityPart(namespaceCandidate) && recipients.every((recipient) =>
       recipient?.namespace === namespaceCandidate && recipient.principalId === snapshot.principalId,
@@ -132,11 +159,12 @@ export async function classifyLegacyGrantIdentities(
       results.push({ id, status, outcome: unchanged ? "unchanged" : "planned" });
       continue;
     }
-    const where = Object.entries({ ...snapshot, grantIdentity: previous })
-      .map(([field, value]): WhereClause => ({ field, operator: "eq", value }));
+    const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
+    where.push({ field: "grantIdentity", operator: "eq", value: previous });
+    if (regionField) where.push({ field: regionField, operator: "eq", value: snapshot.resourceRegion });
     // The namespace wrapper adds its own predicate. Preserve the physical
     // partition guard for raw adapters that expose the column.
-    if ("__ns" in row) where.push({ field: "__ns", operator: "eq", value: row.__ns ?? null });
+    if (physicalNamespace !== undefined) where.push({ field: "__ns", operator: "eq", value: physicalNamespace });
     const affected = await db.updateMany({ model, namespace, where, data: { grantIdentity } });
     results.push(affected === 1
       ? { id, status, outcome: unchanged ? "unchanged" : "written" }
