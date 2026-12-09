@@ -52,10 +52,11 @@ describe.skipIf(process.platform === "win32").each(wrapperShells)("isolated gate
     { command: "-x", code: 127, record: "reviewfn:exec:0\n" },
   ])("reports the correct launch record for $command", async ({ command, code, record }) => {
     const { request, host, store, calls, image } = isolatedFixture();
-    request.gate.argv = [command];
+    // Capture the wrapper from a valid request so the shell probe can also exercise its own argv guard.
     await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-    const { args } = calls.find(({ args }) => args[0] === "create")!;
-    const [, mode, script, ...argv] = args.slice(args.indexOf(image) + 1);
+    const create = calls.find(({ args }) => args[0] === "create");
+    if (!create) throw new Error("Gate fixture did not create a container.");
+    const [, mode, script, wrapperName] = create.args.slice(create.args.indexOf(image) + 1);
     let searchPath = "/usr/bin:/bin";
     if (command === "-x") {
       const bin = await mkdtemp(path.join(tmpdir(), "reviewfn-wrapper-bin-"));
@@ -63,8 +64,7 @@ describe.skipIf(process.platform === "win32").each(wrapperShells)("isolated gate
       await symlink("/usr/bin/true", path.join(bin, command));
       searchPath = `${bin}:${searchPath}`;
     }
-    // Stub archive extraction and run the actual wrapper with the approved argv.
-    const wrapper = exec(shell, [mode, `tar() { :; }\n${script}`, ...argv], { timeout: 5_000, env: { PATH: searchPath } });
+    const wrapper = exec(shell, [mode, `tar() { :; }\n${script}`, wrapperName, command], { timeout: 5_000, env: { PATH: searchPath } });
     if (code === 0) await expect(wrapper).resolves.toMatchObject({ stderr: record });
     else await expect(wrapper).rejects.toMatchObject({ code, stderr: record });
   });
