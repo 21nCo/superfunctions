@@ -1,0 +1,192 @@
+import { createMemoryProfileStorage } from '@uifn/theme';
+import { describe, expect, it, vi } from 'vitest';
+import { createShellLayout, SHELL_LAYOUT_STORAGE_KEY } from './layout';
+
+function viewport(initiallyNarrow = false) {
+  let matches = initiallyNarrow;
+  const active = new Set<() => void>();
+  const media = {
+    get matches() { return matches; },
+    addEventListener(_type: 'change', listener: () => void) { active.add(listener); },
+    removeEventListener(_type: 'change', listener: () => void) { active.delete(listener); },
+  };
+
+  return {
+    matchMedia: vi.fn(() => media),
+    setNarrow(narrow: boolean) {
+      matches = narrow;
+      for (const listener of active) listener();
+    },
+    get listenerCount() { return active.size; },
+  };
+}
+
+describe('createShellLayout', () => {
+  it('toggles, collapses, and hides the desktop sidebar', () => {
+    const layout = createShellLayout();
+    expect(layout.state).toMatchObject({ sidebar: 'open', sidebarWidth: 256, narrow: false, sidebarOverlayOpen: false });
+    layout.toggleSidebar();
+    expect(layout.state.sidebar).toBe('collapsed');
+    layout.setSidebarMode('hidden');
+    expect(layout.state.sidebar).toBe('hidden');
+    layout.toggleSidebar();
+    expect(layout.state.sidebar).toBe('open');
+  });
+
+  it('rounds and clamps pointer widths and supports keyboard resize steps', () => {
+    const layout = createShellLayout({ sidebar: { width: 500, minWidth: 180, maxWidth: 330 } });
+    expect(layout.sidebarWidthBounds).toEqual({ min: 180, max: 330 });
+    expect(layout.state.sidebarWidth).toBe(330);
+
+    layout.resizeSidebar(239.7);
+    expect(layout.state.sidebarWidth).toBe(240);
+    expect(layout.resizeSidebarByKey('ArrowRight')).toBe(true);
+    expect(layout.state.sidebarWidth).toBe(256);
+    expect(layout.resizeSidebarByKey('ArrowLeft', true)).toBe(true);
+    expect(layout.state.sidebarWidth).toBe(192);
+    layout.resizeSidebarByKey('ArrowLeft', true);
+    layout.resizeSidebar(Number.NaN);
+    expect(layout.state.sidebarWidth).toBe(180);
+    expect(layout.resizeSidebarByKey('Enter')).toBe(false);
+  });
+
+  it('tracks the optional right panel and top bar mode', () => {
+    const layout = createShellLayout({ rightPanel: { open: true }, topBar: 'minimal' });
+    expect(layout.state).toMatchObject({ rightPanelOpen: true, topBar: 'minimal' });
+    layout.setRightPanelOpen(false);
+    layout.setTopBarMode('full');
+    expect(layout.state).toMatchObject({ rightPanelOpen: false, topBar: 'full' });
+    const withoutPanel = createShellLayout();
+    withoutPanel.setRightPanelOpen(true);
+    expect(withoutPanel.state.rightPanelOpen).toBe(false);
+  });
+
+  it('uses a viewport overlay below the configured breakpoint', () => {
+    const media = viewport();
+    const layout = createShellLayout({ matchMedia: media.matchMedia, narrow: 640, sidebar: { mode: 'collapsed' } });
+    expect(media.matchMedia).toHaveBeenCalledWith('(width < 640px)');
+    layout.setSidebarOverlayOpen(true);
+    expect(layout.state.sidebarOverlayOpen).toBe(false);
+
+    media.setNarrow(true);
+    layout.toggleSidebar();
+    expect(layout.state).toMatchObject({ sidebar: 'collapsed', narrow: true, sidebarOverlayOpen: true });
+    layout.onNavigate();
+    expect(layout.state.sidebarOverlayOpen).toBe(false);
+    layout.toggleSidebar();
+    expect(layout.onEscape()).toBe(true);
+    expect(layout.onEscape()).toBe(false);
+
+    layout.toggleSidebar();
+    media.setNarrow(false);
+    expect(layout.state).toMatchObject({ sidebar: 'collapsed', narrow: false, sidebarOverlayOpen: false });
+    media.setNarrow(true);
+    expect(layout.state.sidebarOverlayOpen).toBe(false);
+    layout.toggleSidebar();
+    layout.setSidebarMode('hidden');
+    expect(layout.state.sidebarOverlayOpen).toBe(false);
+    layout.toggleSidebar();
+    expect(layout.state.sidebarOverlayOpen).toBe(false);
+  });
+
+  it('round-trips preferences without persisting the viewport or overlay', () => {
+    const storage = createMemoryProfileStorage();
+    const media = viewport(true);
+    const options = { storage, rightPanel: {}, matchMedia: media.matchMedia };
+    const layout = createShellLayout(options);
+
+    layout.setSidebarMode('collapsed');
+    layout.resizeSidebar(320);
+    layout.setRightPanelOpen(true);
+    layout.setTopBarMode('minimal');
+    const stored = storage.get(SHELL_LAYOUT_STORAGE_KEY);
+    layout.toggleSidebar();
+    expect(storage.get(SHELL_LAYOUT_STORAGE_KEY)).toBe(stored);
+
+    const restored = createShellLayout(options);
+    expect(restored.state).toEqual({
+      sidebar: 'collapsed',
+      sidebarWidth: 320,
+      rightPanelOpen: true,
+      topBar: 'minimal',
+      narrow: true,
+      sidebarOverlayOpen: false,
+    });
+  });
+
+  it.each([
+    ['malformed JSON', 'not a layout'],
+    ['unrecognized version', JSON.stringify({ version: 2, sidebar: 'hidden' })],
+    ['invalid fields', JSON.stringify({
+      version: 1,
+      sidebar: 'invalid',
+      sidebarWidth: -20,
+      rightPanelOpen: 'invalid',
+      topBar: 'invalid',
+      narrow: true,
+      sidebarOverlayOpen: true,
+    })],
+  ])('falls back to defaults for %s in storage', (_description, raw) => {
+    const storage = createMemoryProfileStorage();
+    storage.set('example-shell', raw);
+    const layout = createShellLayout({
+      storage, storageKey: 'example-shell', sidebar: { mode: 'collapsed', width: 290 },
+      rightPanel: { open: true }, topBar: 'minimal',
+    });
+    expect(layout.state).toEqual({
+      sidebar: 'collapsed', sidebarWidth: 290, rightPanelOpen: true,
+      topBar: 'minimal', narrow: false, sidebarOverlayOpen: false,
+    });
+  });
+
+  it('preserves valid saved fields when repairing another field', () => {
+    const storage = createMemoryProfileStorage();
+    storage.set(SHELL_LAYOUT_STORAGE_KEY, JSON.stringify({
+      version: 1, sidebar: 'collapsed', sidebarWidth: 'unknown', topBar: 'minimal',
+    }));
+    const layout = createShellLayout({ storage });
+    expect(layout.state).toMatchObject({ sidebar: 'collapsed', sidebarWidth: 256, topBar: 'minimal' });
+  });
+
+  it('keeps working when storage throws', () => {
+    const unavailable = () => { throw new Error('test storage unavailable'); };
+    const layout = createShellLayout({ storage: { get: unavailable, set: unavailable, remove: unavailable } });
+    layout.resizeSidebar(318);
+    expect(layout.state.sidebarWidth).toBe(318);
+  });
+
+  it('does not notify later subscribers with a stale layout after a reentrant resize', () => {
+    const layout = createShellLayout();
+    const widths: number[] = [];
+    layout.subscribe(state => {
+      if (state.sidebarWidth === 300) layout.resizeSidebar(320);
+    });
+    layout.subscribe(state => { widths.push(state.sidebarWidth); });
+
+    layout.resizeSidebar(300);
+    expect(widths).toEqual([256, 320]);
+  });
+
+  it('emits immutable snapshots and detaches media and subscriber listeners on destroy', () => {
+    const media = viewport();
+    const layout = createShellLayout({ matchMedia: media.matchMedia });
+    const listener = vi.fn();
+    const release = layout.subscribe(listener);
+    expect(listener).toHaveBeenCalledOnce();
+    const first = layout.state;
+    expect(Object.isFrozen(first)).toBe(true);
+    layout.resizeSidebar(290);
+    expect(first.sidebarWidth).toBe(256);
+    expect(listener).toHaveBeenCalledTimes(2);
+    layout.resizeSidebar(290);
+    release();
+
+    expect(media.listenerCount).toBe(1);
+    layout.destroy();
+    media.setNarrow(true);
+    layout.resizeSidebar(310);
+    expect(media.listenerCount).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(layout.state).toMatchObject({ narrow: false, sidebarWidth: 290 });
+  });
+});
