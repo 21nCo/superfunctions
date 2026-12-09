@@ -143,6 +143,30 @@ describe("CLI OAuth authentication", () => {
     expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
   }
 
+  function issuedExchange(operation: "login" | "refresh") {
+    const renewing = operation === "refresh";
+    return {
+      renewing,
+      newBearer: renewing ? rotatedAccessToken : replacementAccessToken,
+      newRefresh: renewing ? rotatedRefreshToken : replacementRefreshToken,
+      start(auth: CliAuth, loginOverrides?: Partial<CliLoginOptions>) {
+        return renewing
+          ? auth.getAccessToken({ rejectedToken: initialAccessToken })
+          : auth.login({ ...login, ...loginOverrides });
+      },
+    };
+  }
+
+  async function expectPriorSessionKept(reader: CliAuth, renewing: boolean) {
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    if (renewing) {
+      await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    } else {
+      await expect(reader.getAccessToken()).resolves.toBe(initialAccessToken);
+    }
+  }
+
   function expectLocalProfileRemovedWithoutRevocation() {
     expect(credentials().listProfiles()).toEqual([]);
     expect(provider.state.revocations).toEqual([]);
@@ -714,9 +738,7 @@ describe("CLI OAuth authentication", () => {
   ] as const)("revokes a vanished native %s candidate after %s (%s)", async (operation, code, variant) => {
     provider.state.independentRevocation = true;
     const { auth: reader, keychain, entries, onRevocationWarning } = await loggedInWithKeychain();
-    const renewing = operation === "refresh";
-    const newBearer = renewing ? rotatedAccessToken : replacementAccessToken;
-    const newRefresh = renewing ? rotatedRefreshToken : replacementRefreshToken;
+    const { renewing, newBearer, newRefresh, start } = issuedExchange(operation);
     const abort = new AbortController();
     let candidateVanished = false;
     keychain.set.mockImplementation(async (service, account, value) => {
@@ -740,18 +762,12 @@ describe("CLI OAuth authentication", () => {
         resolveAccount: code === "account_lookup_failed" ? async () => { throw new Error(); } : undefined,
       });
     const { expectNoStdout } = captureOutput();
-    const result = renewing
-      ? auth.getAccessToken({ rejectedToken: initialAccessToken })
-      : auth.login({ ...login, signal: abort.signal });
 
-    await expect(result).rejects.toMatchObject({ code });
+    await expect(start(auth, { signal: abort.signal })).rejects.toMatchObject({ code });
     expect(candidateVanished).toBe(true);
     expect(await provider.tokenStatus(newBearer)).toBe(401);
     expect(provider.hasActiveRefreshToken(newRefresh)).toBe(variant === "retry");
-    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing);
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
-    if (renewing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
-    else await expect(reader.getAccessToken()).resolves.toBe(initialAccessToken);
+    await expectPriorSessionKept(reader, renewing);
 
     if (variant === "retry") {
       expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "revocation_unavailable" }));
@@ -772,9 +788,7 @@ describe("CLI OAuth authentication", () => {
     provider.state.independentRevocation = true;
     const { auth: reader, keychain, onRevocationWarning } = await loggedInWithKeychain();
     const { expectNoStdout } = captureOutput();
-    const renewing = operation === "refresh";
-    const newBearer = renewing ? rotatedAccessToken : replacementAccessToken;
-    const newRefresh = renewing ? rotatedRefreshToken : replacementRefreshToken;
+    const { renewing, newBearer, newRefresh, start } = issuedExchange(operation);
     let staged = false;
     const save = keychain.set.getMockImplementation()!;
     keychain.set.mockImplementation(async (service, account, value) => {
@@ -793,14 +807,10 @@ describe("CLI OAuth authentication", () => {
     const auth = createCliAuth({ ...options, keychain, onRevocationWarning });
     factory.mockRestore();
 
-    const result = renewing ? auth.getAccessToken({ rejectedToken: initialAccessToken }) : auth.login(login);
-    await expect(result).rejects.toMatchObject({ code: "credential_store_error" });
+    await expect(start(auth)).rejects.toMatchObject({ code: "credential_store_error" });
     expect(await provider.tokenStatus(newBearer)).toBe(401);
     expect(provider.hasActiveRefreshToken(newRefresh)).toBe(false);
-    if (renewing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
-    else await expect(reader.getAccessToken()).resolves.toBe(initialAccessToken);
-    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing);
-    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    await expectPriorSessionKept(reader, renewing);
     expect(onRevocationWarning).not.toHaveBeenCalled();
     expectNoStdout();
     await reader.logout();
@@ -976,16 +986,14 @@ describe("CLI OAuth authentication", () => {
     const reader = await loggedInAuth();
     const { expectNoStdout } = captureOutput();
     const onRevocationWarning = vi.fn();
-    const renewing = operation === "refresh";
+    const { renewing, newBearer, newRefresh, start } = issuedExchange(operation);
     provider.state.reuseLoginRefreshToken = shared;
     provider.state.rotateRefreshToken = !shared;
     const auth = failProfileWrite("setProfile", renewing ? [2, 3] : [1, 2], { onRevocationWarning });
 
-    const result = renewing ? auth.getAccessToken({ rejectedToken: initialAccessToken }) : auth.login(login);
-    await expect(result).rejects.toMatchObject({ code: "credential_store_error" });
-    const newBearer = renewing ? rotatedAccessToken : replacementAccessToken;
+    await expect(start(auth)).rejects.toMatchObject({ code: "credential_store_error" });
     expect(await provider.tokenStatus(newBearer)).toBe(401);
-    expect(provider.hasActiveRefreshToken(renewing ? rotatedRefreshToken : replacementRefreshToken)).toBe(false);
+    expect(provider.hasActiveRefreshToken(newRefresh)).toBe(false);
     expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!renewing || shared);
     expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
     if (renewing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
@@ -1178,11 +1186,11 @@ describe("CLI OAuth authentication", () => {
           return fetch(input, init);
         },
       });
-      const refreshing = checkpoint === "invalid refresh";
-      if (refreshing) provider.state.refreshResponseOverrides = { expires_in: undefined };
+      const operation = checkpoint === "invalid refresh" ? "refresh" : "login";
+      const { renewing, newBearer, newRefresh, start } = issuedExchange(operation);
+      if (renewing) provider.state.refreshResponseOverrides = { expires_in: undefined };
       if (checkpoint === "malformed login") provider.state.loginResponseOverrides = { expires_in: undefined };
-      const outcome = (refreshing ? interrupted.getAccessToken({ rejectedToken: initialAccessToken }) : interrupted.login(login))
-        .catch((error: unknown) => error);
+      const outcome = start(interrupted).catch((error: unknown) => error);
       try {
         await Promise.race([reached, outcome]);
         expect(restore).toBeDefined();
@@ -1190,14 +1198,13 @@ describe("CLI OAuth authentication", () => {
         release();
         await outcome;
       }
-      if (refreshing) expect(await outcome).toMatchObject({ code: "invalid_response" });
+      if (renewing) expect(await outcome).toMatchObject({ code: "invalid_response" });
       restore!();
       const reader = createCliAuth(authOptions);
-      const newBearer = refreshing ? rotatedAccessToken : replacementAccessToken;
       if (checkpoint === "replacement") await expect(reader.getAccessToken()).resolves.toBe(newBearer);
-      if (refreshing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+      if (renewing) await expect(reader.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
       await expectLoggedOutAndRevoked(reader, initialAccessToken, newBearer);
-      for (const token of [initialRefreshToken, refreshing ? rotatedRefreshToken : replacementRefreshToken]) {
+      for (const token of [initialRefreshToken, newRefresh]) {
         expect(provider.hasActiveRefreshToken(token)).toBe(false);
       }
     },
