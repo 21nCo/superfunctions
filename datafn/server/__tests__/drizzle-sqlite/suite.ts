@@ -130,33 +130,48 @@ export function describeDrizzleSqliteConformance(
       await seedLegacyGrant(db, "c", "note-3", 1, { __ns: "org:other" });
       await harness.exec([ADD_GRANT_IDENTITY_SQL]);
       const wrapped = wrapWithRowLevelNamespace(db, { enabled: true });
+      const regionPolicy = { regionField: "resource_region" } as const;
+      const grantFields = Object.keys(await loadGrant(db, "a")).filter((field) => field !== regionPolicy.regionField);
+      const projectedDb: Pick<Adapter, "findMany" | "updateMany"> = {
+        findMany: (params) => db.findMany({ ...params, select: grantFields }),
+        updateMany: db.updateMany,
+      };
+      const classify = (verifyRecipients: ReturnType<typeof proveGrantRecipient>) =>
+        classifyLegacyGrantIdentities(db, { namespace, verifyRecipients, ...regionPolicy });
+      const rejectProof = proveGrantRecipient(() => { throw new Error("Missing region reached verifier"); });
+      expect(await classifyLegacyGrantIdentities(projectedDb, { namespace, verifyRecipients: rejectProof, ...regionPolicy }))
+        .toEqual([{ id: "a", outcome: "changed" }, { id: "b", outcome: "changed" }]);
+      expect(await loadGrant(db, "a")).toMatchObject({ grantIdentity: null });
       await rehearseInterruptedGrantClassification({
         db,
         retryDb: wrapped,
+        ...regionPolicy,
         editSecondGrant: () => harness.exec([`UPDATE ${model} SET resource_region = 'region:after' WHERE id = 'b'`]),
         editedFields: { resource_region: "region:after" },
         grantedAt: 1,
       });
 
-      const classify = (verifyRecipients = proveGrantRecipient()) =>
-        classifyLegacyGrantIdentities(db, { namespace, verifyRecipients });
+      const { resource_region: nullRegion, ...missingRegion } = await loadGrant(db, "a");
+      expect(nullRegion).toBeNull();
+      expect(readLegacyGrantClassification(missingRegion, namespace, regionPolicy)).toEqual({ status: "unclassified" });
+      const { resource_region, ...canonical } = await loadGrant(db, "b");
+      expect(readLegacyGrantClassification({ ...canonical, resourceRegion: resource_region }, namespace))
+        .toMatchObject({ status: "qualified" });
       expect(await classify(proveGrantRecipient(async (row) => {
         if (row.id === "a") {
           await harness.exec([`UPDATE ${model} SET revoked_at = 2 WHERE id = 'a'`]);
+        } else if (row.id === "b") {
+          await harness.exec([`UPDATE ${model} SET resource_region = 'region:later' WHERE id = 'b'`]);
         }
       }))).toEqual([
         { id: "a", outcome: "changed" },
-        { id: "b", status: "qualified", outcome: "unchanged" },
+        { id: "b", outcome: "changed" },
       ]);
       const { revokedAt, ...projected } = await loadGrant(db, "a");
       expect(revokedAt).toBe(2);
       expect(readLegacyGrantClassification(projected, namespace)).toEqual({ status: "unclassified" });
 
-      const { resource_region, ...canonical } = await loadGrant(db, "b");
-      expect(readLegacyGrantClassification({ ...canonical, resourceRegion: resource_region }, namespace))
-        .toMatchObject({ status: "qualified" });
-      await harness.exec([`UPDATE ${model} SET resource_region = 'region:later' WHERE id = 'b'`]);
-      expect(readLegacyGrantClassification(await loadGrant(db, "b"), namespace))
+      expect(readLegacyGrantClassification(await loadGrant(db, "b"), namespace, regionPolicy))
         .toEqual({ status: "unclassified" });
       expect((await loadGrant(db, "c")).grantIdentity).toBeNull();
     });

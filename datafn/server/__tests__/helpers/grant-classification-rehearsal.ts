@@ -49,7 +49,7 @@ export async function seedLegacyGrant(
 
 /** The dialect fixture seeds grants a and b, then applies the additive ALTER. */
 export async function rehearseInterruptedGrantClassification({
-  db, retryDb = db, editSecondGrant, editedFields, grantedAt, rowLevelNamespace,
+  db, retryDb = db, editSecondGrant, editedFields, grantedAt, rowLevelNamespace, regionField,
 }: {
   db: Adapter;
   retryDb?: Adapter;
@@ -57,6 +57,7 @@ export async function rehearseInterruptedGrantClassification({
   editedFields: GrantRow;
   grantedAt: number;
   rowLevelNamespace?: ClassifyLegacyGrantIdentitiesOptions["rowLevelNamespace"];
+  regionField?: ClassifyLegacyGrantIdentitiesOptions["regionField"];
 }): Promise<void> {
   const namespace = grantNamespace;
   const proof = proveGrantRecipient();
@@ -65,9 +66,9 @@ export async function rehearseInterruptedGrantClassification({
     identity: { recipient, scope: { resourceNs: namespace, resourceType: "notes", resourceId } },
   });
   const classify = (adapter: Adapter, verifyRecipients = proof, dryRun = false) =>
-    classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun, rowLevelNamespace });
+    classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun, rowLevelNamespace, regionField });
   const read = async (adapter: Adapter, id: string, wrappedRow = false) =>
-    readLegacyGrantClassification(await loadGrant(adapter, id), namespace, { rowLevelNamespace, wrappedRow });
+    readLegacyGrantClassification(await loadGrant(adapter, id), namespace, { rowLevelNamespace, wrappedRow, regionField });
 
   expect((await classify(db, proof, true)).map(({ outcome }) => outcome)).toEqual(["planned", "planned"]);
   expect(await loadGrant(db, "a")).toMatchObject({ grantIdentity: null });

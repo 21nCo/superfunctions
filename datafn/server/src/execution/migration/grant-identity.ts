@@ -25,38 +25,44 @@ const SNAPSHOT_FIELDS = [
   "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt",
 ] as const;
 const CLASSIFICATION_VERSION = 1;
+const REGION_FIELDS = ["resourceRegion", "resource_region"] as const;
 const hasOwnProperty = Object.prototype.hasOwnProperty;
 
 type GrantRow = Readonly<Record<string, unknown>>;
 
-interface GrantPartitionOptions {
+interface GrantStorageOptions {
   /** Match the adapter's effective policy. Defaults to the __ns discriminator. */
   rowLevelNamespace?: false | RowLevelNamespaceConfig;
+  /** Multi-region stores must declare the adapter field that holds the stored region.
+   * Omit to bind a visible region alias, or use false for stores without a region field.
+   */
+  regionField?: false | (typeof REGION_FIELDS)[number];
 }
 
-export interface ReadLegacyGrantClassificationOptions extends GrantPartitionOptions {
+export interface ReadLegacyGrantClassificationOptions extends GrantStorageOptions {
   /** Set only for rows loaded through the matching namespace wrapper. */
   wrappedRow?: boolean;
 }
 
-function partitionColumn(policy: GrantPartitionOptions["rowLevelNamespace"]): string | null {
+function partitionColumn(policy: GrantStorageOptions["rowLevelNamespace"]): string | null {
   if (policy === false || policy?.enabled === false) return null;
   const column = policy?.columnName?.trim() ?? "__ns";
   if (!column) throw new TypeError("Grant migration partition column cannot be blank");
   return column;
 }
 
-function storedRegionField(row: GrantRow): "resourceRegion" | "resource_region" | undefined {
-  if (hasOwnProperty.call(row, "resourceRegion")) return "resourceRegion";
-  if (hasOwnProperty.call(row, "resource_region")) return "resource_region";
+function storedRegion(row: GrantRow, policy: GrantStorageOptions["regionField"]) {
+  if (policy && (!hasOwnProperty.call(row, policy) || row[policy] === undefined)) return null;
+  const field = policy === false ? undefined
+    : policy ?? REGION_FIELDS.find((alias) => hasOwnProperty.call(row, alias));
+  return { field, value: field ? row[field] ?? null : null };
 }
 
-function grantSnapshot(row: GrantRow, storagePartition: string | null): GrantRow | null {
+function grantSnapshot(row: GrantRow, storagePartition: string | null, resourceRegion: unknown): GrantRow | null {
   if (!SNAPSHOT_FIELDS.every((field) => hasOwnProperty.call(row, field))) return null;
-  const regionField = storedRegionField(row);
   return {
     ...Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, row[field] ?? null])),
-    resourceRegion: regionField ? row[regionField] ?? null : null,
+    resourceRegion,
     storagePartition,
   };
 }
@@ -116,7 +122,9 @@ export function readLegacyGrantClassification(
   ) {
     return { status: "unclassified" };
   }
-  const snapshot = grantSnapshot(row, storagePartition);
+  const region = storedRegion(row, options.regionField);
+  if (!region) return { status: "unclassified" };
+  const snapshot = grantSnapshot(row, storagePartition, region.value);
   if (!snapshot) return { status: "unclassified" };
   let encoded: unknown;
   try {
@@ -143,7 +151,7 @@ export function readLegacyGrantClassification(
   };
 }
 
-export interface ClassifyLegacyGrantIdentitiesOptions extends GrantPartitionOptions {
+export interface ClassifyLegacyGrantIdentitiesOptions extends GrantStorageOptions {
   /** Server-selected namespace partition, or resource namespace when disabled. */
   namespace: string;
   /** Supply authoritative evidence for the exact historical grant snapshot.
@@ -199,10 +207,14 @@ export async function classifyLegacyGrantIdentities(
     }
     const unpartitioned = column !== null && row[column] === null;
     const storagePartition = column && !unpartitioned ? namespace : null;
-    const snapshot = grantSnapshot(row, storagePartition);
+    const region = storedRegion(row, options.regionField);
+    if (!region) {
+      results.push({ id, outcome: "changed" });
+      continue;
+    }
+    const snapshot = grantSnapshot(row, storagePartition, region.value);
     if (!snapshot) throw new TypeError("Grant migration requires a complete stored grant");
     const previous = row.grantIdentity ?? null;
-    const regionField = storedRegionField(row);
     const recipients = !unpartitioned && row.resourceNs === namespace && recordScope(snapshot) && verifyRecipients
       ? await verifyRecipients(Object.freeze(snapshot))
       : [];
@@ -219,7 +231,7 @@ export async function classifyLegacyGrantIdentities(
     }
     const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
     where.push({ field: "grantIdentity", operator: "eq", value: previous });
-    if (regionField) where.push({ field: regionField, operator: "eq", value: snapshot.resourceRegion });
+    if (region.field) where.push({ field: region.field, operator: "eq", value: region.value });
     if (column) where.push({ field: column, operator: "eq", value: storagePartition });
     const guard = { model, namespace, where };
     // A no-op update can report zero on adapters that count only changed rows.

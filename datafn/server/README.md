@@ -841,7 +841,7 @@ Existing PostgreSQL and SQLite SPV2 installations can add the nullable
 Drizzle migration. Apply the schema migration once before using the updated
 Drizzle table mapping. V1-only installations first need canonical SPV2 rows.
 
-Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, verifyRecipients, dryRun })`
+Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, regionField, verifyRecipients, dryRun })`
 from server-side migration code. Pass the effective row-level namespace policy.
 The default scans the `__ns` partition. Supply the adapter's discriminator field
 as `{ enabled: true, columnName }` for a custom column. Use `false` for a store
@@ -849,6 +849,14 @@ without row-level partitioning, which scans by `resourceNs` instead.
 With partitioning enabled, use the raw adapter to also quarantine active grants
 with a NULL discriminator in the requested resource namespace. The namespace
 wrapper cannot see those rows.
+
+Multi-region deployments must pass `regionField` as the stored adapter field
+(`"resourceRegion"` or `"resource_region"`) to both the classifier and the reader.
+Use a mapping that includes the field. A sweep reports `changed` without writing
+if the mapped row omits the declared field, and reads return `unclassified`.
+A stored NULL is valid and is compared as part of the snapshot. Omitting the
+option binds a visible region alias. A store without a region field can pass `false`.
+
 The verifier supplies recipient identities
 from authoritative evidence about the exact historical grant passed to it.
 The grant's resource namespace and a matching directory name alone are
