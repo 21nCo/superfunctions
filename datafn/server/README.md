@@ -846,13 +846,17 @@ from server-side migration code. Pass the effective row-level namespace policy.
 The default scans the `__ns` partition. Supply the adapter's discriminator field
 as `{ enabled: true, columnName }` for a custom column. Use `false` for a store
 without row-level partitioning, which scans by `resourceNs` instead.
+With partitioning enabled, use the raw adapter to also quarantine active grants
+with a NULL discriminator in the requested resource namespace. The namespace
+wrapper cannot see those rows.
 The verifier supplies recipient identities
 from authoritative evidence about the exact historical grant passed to it.
 The grant's resource namespace and a matching directory name alone are
 insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
-a grant stored in a partition other than its resource namespace, wildcard or
-inherited scope, and unsupported levels are classified for quarantine.
+a missing or mismatched partition when partitioning is enabled, wildcard or
+inherited scope, unsupported levels, and malformed timestamps are classified for
+quarantine.
 
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was

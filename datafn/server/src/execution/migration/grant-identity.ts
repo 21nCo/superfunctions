@@ -61,10 +61,25 @@ function grantSnapshot(row: GrantRow, storagePartition: string | null): GrantRow
   };
 }
 
+function timestampIdentity(value: unknown): string | null | { invalid: string; value?: string } {
+  if (value === null) return null;
+  if (
+    typeof value === "bigint" ||
+    (typeof value === "number" && Number.isSafeInteger(value)) ||
+    (typeof value === "string" && /^-?\d+$/.test(value))
+  ) return BigInt(value).toString();
+  // Keep malformed values distinct from valid timestamps, including null.
+  return {
+    invalid: typeof value,
+    value: typeof value === "string" || typeof value === "number" ? String(value) : undefined,
+  };
+}
+
 function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | null {
   const { resourceNs, resourceType, resourceId } = row;
   if (
     row.grantKind !== "record" || row.sourceRef != null || row.revokedAt != null ||
+    typeof timestampIdentity(row.grantedAt) !== "string" ||
     !isGrantIdentityPart(row.id) ||
     !isGrantPrincipalId(row.principalId) || !normalizeShareLevel(row.level) ||
     !isGrantIdentityPart(resourceNs) || !isGrantIdentityPart(resourceType) ||
@@ -74,7 +89,12 @@ function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | nul
 }
 
 function serializeClassification(snapshot: GrantRow, recipientNs: string | null): string {
-  return JSON.stringify([CLASSIFICATION_VERSION, snapshot, recipientNs]);
+  // The verifier and guarded write still use the adapter's native values.
+  return JSON.stringify([CLASSIFICATION_VERSION, {
+    ...snapshot,
+    grantedAt: timestampIdentity(snapshot.grantedAt),
+    revokedAt: timestampIdentity(snapshot.revokedAt),
+  }, recipientNs]);
 }
 
 /** Read from a complete stored row and the trusted namespace used to load it. */
@@ -87,13 +107,16 @@ export function readLegacyGrantClassification(
     return { status: "unclassified" };
   }
   const column = partitionColumn(options.rowLevelNamespace);
-  const inPartition = column
-    ? (hasOwnProperty.call(row, column) ? row[column] === namespace : options.wrappedRow === true)
-    : row.resourceNs === namespace;
-  if (!inPartition) {
+  const storagePartition = !column ? null : hasOwnProperty.call(row, column)
+    ? row[column]
+    : options.wrappedRow === true ? namespace : undefined;
+  if (
+    (storagePartition !== namespace && storagePartition !== null) ||
+    (storagePartition === null && row.resourceNs !== namespace)
+  ) {
     return { status: "unclassified" };
   }
-  const snapshot = grantSnapshot(row, column ? namespace : null);
+  const snapshot = grantSnapshot(row, storagePartition);
   if (!snapshot) return { status: "unclassified" };
   let encoded: unknown;
   try {
@@ -108,7 +131,9 @@ export function readLegacyGrantClassification(
     return { status: "unclassified" };
   }
   if (recipientNs === null) return { status: "quarantined" };
-  if (row.resourceNs !== namespace) return { status: "unclassified" };
+  if (row.resourceNs !== namespace || (column && storagePartition === null)) {
+    return { status: "unclassified" };
+  }
   const scope = recordScope(snapshot);
   const principalId = snapshot.principalId;
   if (!scope || !isGrantPrincipalId(principalId)) return { status: "quarantined" };
@@ -147,16 +172,24 @@ export async function classifyLegacyGrantIdentities(
   if (!isGrantIdentityPart(namespace)) throw new TypeError("Invalid grant migration namespace");
   const model = GLOBAL_PERMISSIONS_TABLE;
   const column = partitionColumn(options.rowLevelNamespace);
-  const namespaceWhere: WhereClause = { field: column ?? "resourceNs", operator: "eq", value: namespace };
-  const rows = await db.findMany<Record<string, unknown>>({
+  const resourceNamespace: WhereClause = { field: "resourceNs", operator: "eq", value: namespace };
+  const findActiveGrants = (scope: WhereClause[]) => db.findMany<GrantRow>({
     model,
     namespace,
     where: [
-      namespaceWhere,
+      ...scope,
       { field: "revokedAt", operator: "eq", value: null },
     ],
     orderBy: [{ field: "id", direction: "asc" }],
   });
+  const rows = await findActiveGrants(column ? [{ ...resourceNamespace, field: column }] : [resourceNamespace]);
+  if (column) {
+    const unpartitioned = await findActiveGrants([resourceNamespace, { field: column, operator: "eq", value: null }]);
+    for (const row of unpartitioned) {
+      // The wrapper substitutes its namespace predicate and strips the discriminator.
+      if (hasOwnProperty.call(row, column) && row[column] === null) rows.push(row);
+    }
+  }
 
   const results: LegacyGrantClassificationResult[] = [];
   for (const row of rows) {
@@ -164,12 +197,13 @@ export async function classifyLegacyGrantIdentities(
     if (typeof id !== "string") {
       throw new TypeError("Grant migration requires a persisted grant id");
     }
-    // Both the raw predicate and the wrapper select the physical partition.
-    const snapshot = grantSnapshot(row, column ? namespace : null);
+    const unpartitioned = column !== null && row[column] === null;
+    const storagePartition = column && !unpartitioned ? namespace : null;
+    const snapshot = grantSnapshot(row, storagePartition);
     if (!snapshot) throw new TypeError("Grant migration requires a complete stored grant");
     const previous = row.grantIdentity ?? null;
     const regionField = storedRegionField(row);
-    const recipients = row.resourceNs === namespace && recordScope(snapshot) && verifyRecipients
+    const recipients = !unpartitioned && row.resourceNs === namespace && recordScope(snapshot) && verifyRecipients
       ? await verifyRecipients(Object.freeze(snapshot))
       : [];
     const namespaceCandidate = recipients[0]?.namespace;
@@ -186,7 +220,7 @@ export async function classifyLegacyGrantIdentities(
     const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
     where.push({ field: "grantIdentity", operator: "eq", value: previous });
     if (regionField) where.push({ field: regionField, operator: "eq", value: snapshot.resourceRegion });
-    if (column) where.push(namespaceWhere);
+    if (column) where.push({ field: column, operator: "eq", value: storagePartition });
     const affected = await db.updateMany({ model, namespace, where, data: { grantIdentity } });
     results.push(affected === 1
       ? { id, status, outcome: unchanged ? "unchanged" : "written" }

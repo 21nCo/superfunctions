@@ -122,13 +122,17 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
   });
 
   it.each([
-    { id: "proven-group", changes: { principalId: "team-blue" }, status: "qualified" },
+    { id: "proven-group", changes: { principalId: "team-blue" }, status: "qualified", verifyTimestampAliases: true },
     { id: "unproven", changes: {}, namespaces: [] },
     { id: "ambiguous", changes: {}, namespaces: ["org:east", "org:west"] },
     { id: "wrong-principal", changes: {}, namespaces: ["org:east"], principalId: "user:other" },
     { id: "broad", changes: { resourceId: null, grantKind: "scope" } },
     { id: "wildcard", changes: { resourceId: "*" }, verifyReadGuard: true },
     { id: "invalid-level", changes: { level: "admin" }, verifyReadGuard: true },
+    { id: "fractional-timestamp", changes: { grantedAt: 1.5 }, verifyReadGuard: true },
+    { id: "nonfinite-timestamp", changes: { grantedAt: Infinity }, verifyReadGuard: true },
+    { id: "unsafe-timestamp", changes: { grantedAt: Number.MAX_SAFE_INTEGER + 1 } },
+    { id: "noninteger-timestamp-string", changes: { grantedAt: "1.5" } },
     { id: "malformed", changes: { resourceId: " " } },
     { id: "inherited", changes: { grantKind: "relation_inherited", sourceRef: "note-1" } },
   ])("classifies the $id grant without modifying its access fields", async (fixture) => {
@@ -139,17 +143,19 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     };
     const model = GLOBAL_PERMISSIONS_TABLE;
     await harness.db.create({ model, data: row, namespace: NAMESPACE });
-    const result = await classifyLegacyGrantIdentities(harness.db, {
+    const classify = () => classifyLegacyGrantIdentities(harness.db, {
       namespace: NAMESPACE,
       rowLevelNamespace: false,
       verifyRecipients: async () => (fixture.namespaces ?? ["org:east"])
         .map((namespace) => ({ namespace, principalId: fixture.principalId ?? row.principalId })),
     });
     const status = fixture.status ?? "quarantined";
+    const result = await classify();
     expect(result).toEqual([{ id: row.id, status, outcome: "written" }]);
-    const persisted = await harness.db.findOne({
-      model, namespace: NAMESPACE, where: [{ field: "id", operator: "eq", value: row.id }],
-    });
+    const target = {
+      model, namespace: NAMESPACE, where: [{ field: "id", operator: "eq" as const, value: row.id }],
+    };
+    const persisted = await harness.db.findOne(target);
     expect(persisted).toMatchObject(row);
     const read = (row: Record<string, unknown>) =>
       readLegacyGrantClassification(row, NAMESPACE, { rowLevelNamespace: false });
@@ -159,6 +165,15 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
       const grantIdentity = JSON.stringify([version, snapshot, "org:east"]);
       expect(read({ ...persisted, grantIdentity }))
         .toEqual({ status: "quarantined" });
+    }
+    if (fixture.verifyTimestampAliases) {
+      expect(read({ ...persisted, revokedAt: 2n })).toEqual({ status: "unclassified" });
+      for (const grantedAt of [String(row.grantedAt), BigInt(row.grantedAt)]) {
+        expect(read({ ...persisted, grantedAt })).toMatchObject({ status: "qualified" });
+        await harness.db.updateMany({ ...target, data: { grantedAt, grantIdentity: null } });
+        expect(await classify()).toEqual(result);
+        expect(await harness.db.findOne(target)).toMatchObject({ grantIdentity: persisted.grantIdentity, grantedAt });
+      }
     }
   });
 
