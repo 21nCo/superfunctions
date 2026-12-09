@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { sha256, DEFAULT_POLICY, FileArtifactStore } from "@superfunctions/reviewfn-core";
 import { initializeConfiguration, loadConfig } from "../src/config.js";
 import { LocalIsolatedExecutionAdapter, runProcess } from "../src/execution.js";
@@ -132,25 +132,6 @@ it("classifies non-UTF-8 output as interrupted capture", async () => {
   const script = "require('node:fs').writeSync(1, Buffer.from([255]));";
   const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 2_000, 32);
   expect(result).toMatchObject({ exitCode: 0, incompleteCapture: true, outputLimited: false });
-});
-it.each([
-  { absent: false, warnings: 1 },
-  { absent: true, warnings: 0 },
-])("requires Docker cleanup confirmation for proof (container absent=$absent)", async ({ absent, warnings }) => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const { request, host, store, calls } = isolatedFixture({ setup: {
-      rm: (args: string[]) => ({ exitCode: 1, stderr: absent ? `Error response from daemon: No such container: ${args[2]}\n` : "fixture removal error" }),
-    } });
-    const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-    expect(receipt.terminal).toEqual(absent ? { status: "completed", exitCode: 0 } : { status: "crashed", reason: "cleanup" });
-    expect(receipt.cleanup).toEqual(absent ? undefined : { container: "unconfirmed" });
-    expect("stdout" in receipt || "stderr" in receipt).toBe(absent);
-    expect(calls.at(-1)?.args.slice(0, 2)).toEqual(["rm", "--force"]);
-    expect(warn).toHaveBeenCalledTimes(warnings);
-  } finally {
-    warn.mockRestore();
-  }
 });
 describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boundary", () => {
   it("binds receipt digests to the exact retained redacted log bytes", async () => {

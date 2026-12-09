@@ -80,7 +80,8 @@ interface GateExecutionRequest {
 
 type GateExecutionFailure =
   | { status: "not-run"; reason: "invalid-input" | "setup" | "missing-command" | "launch-failed" }
-  | { status: "crashed"; reason: "interrupted-capture" | "signal" | "cleanup" | "log-retention" }
+  | { status: "crashed"; reason: "interrupted-capture" | "signal" | "log-retention" }
+  | { status: "crashed"; reason: "cleanup"; exitCode: number }
   | { status: "timed-out" | "canceled" | "output-limited" };
 
 interface GateCleanup {
@@ -276,7 +277,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       }, cleanup);
       if (signal?.aborted) return failed({ status: "canceled" });
       if (capture.status !== "completed") return failed(capture);
-      if (cleanup.container || cleanup.archive) return failed({ status: "crashed", reason: "cleanup" });
+      if (cleanup.container || cleanup.archive) {
+        return failed({ status: "crashed", reason: "cleanup", exitCode: capture.exitCode });
+      }
       retainingLogs = true;
       const stdout = await this.retainGateLog("test-stdout", capture.stdout, policy);
       if (signal?.aborted) return failed({ status: "canceled" });

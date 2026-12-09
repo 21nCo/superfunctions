@@ -47,6 +47,7 @@ test("binds the committed archive and literal argv despite Docker creation warni
 async function assertCompleted({ request, host, store }, exitCode) {
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   assert.deepEqual(receipt.terminal, { status: "completed", exitCode });
+  assert.equal(receipt.cleanup, undefined);
   assert.equal((await verifyLiveGateReceipt(request, receipt, store)).status, "verified");
 }
 
@@ -158,36 +159,40 @@ function assertCleanupAttempts({ calls }, attempts) {
   return name;
 }
 
-for (const absent of [false, true]) {
-  test(`retries cleanup until ${absent ? "the daemon confirms absence" : "removal succeeds"}`, async t => {
+for (const [name, absent, expectedAttempts] of [
+  ["retries cleanup until removal succeeds", false, 2],
+  ["retries cleanup until the daemon confirms absence", true, 2],
+  ["accepts immediate confirmation that the container is absent", true, 1],
+]) {
+  test(name, async t => {
     const warnings = t.mock.method(console, "warn", () => {});
     let attempts = 0;
     const fixture = isolatedFixture({
       setup: { rm: ([, , name]) => {
         const missing = `Error response from daemon: No such container: ${name}\n`;
-        if (++attempts === 1) return { exitCode: 1, stderr: `${missing}fixture removal error\n` };
+        if (++attempts < expectedAttempts) return { exitCode: 1, stderr: `${missing}fixture removal error\n` };
         return absent ? { exitCode: 1, stderr: missing } : { exitCode: 0 };
       } },
     });
     fixture.request.signal = new AbortController().signal;
     await assertCompleted(fixture, 0);
-    assertCleanupAttempts(fixture, 2);
+    assertCleanupAttempts(fixture, expectedAttempts);
     assert.equal(warnings.mock.callCount(), 0);
   });
 }
 
-for (const [name, options, terminal] of [
+for (const [name, options, terminal, removal = { timedOut: true, exitCode: null }] of [
   ["timeout", { execution: { timedOut: true } }, { status: "timed-out" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
   ["create exception", { setup: { create: new Error("fixture create error") } }, { status: "not-run", reason: "setup" }],
   ["attach exception", { execution: new Error("fixture attach error") }, { status: "not-run", reason: "setup" }],
-  ["completed capture", {}, { status: "crashed", reason: "cleanup" }],
+  ["completed capture", { execution: { exitCode: 7 } }, { status: "crashed", reason: "cleanup", exitCode: 7 }, { exitCode: 1, stderr: "fixture removal error" }],
 ]) {
   test(`flags unconfirmed container removal after ${name}`, async t => {
     const warnings = t.mock.method(console, "warn", () => {});
     const fixture = isolatedFixture({
       ...options,
-      setup: { ...options.setup, rm: { timedOut: true, exitCode: null } },
+      setup: { ...options.setup, rm: removal },
     });
     await assertNoProof(fixture, fixture.store, terminal, "rm", { container: "unconfirmed" });
     assert.equal(fixture.retained.size, 0);
@@ -198,8 +203,8 @@ for (const [name, options, terminal] of [
 
 for (const timedOut of [true, false]) {
   test(`flags archive cleanup failure without proof (timeout=${timedOut})`, async () => {
-    const fixture = isolatedFixture({ execution: { timedOut }, archiveCleanupError: new Error("fixture archive cleanup error") });
-    const terminal = timedOut ? { status: "timed-out" } : { status: "crashed", reason: "cleanup" };
+    const fixture = isolatedFixture({ execution: { timedOut, exitCode: timedOut ? 0 : 7 }, archiveCleanupError: new Error("fixture archive cleanup error") });
+    const terminal = timedOut ? { status: "timed-out" } : { status: "crashed", reason: "cleanup", exitCode: 7 };
     await assertNoProof(fixture, fixture.store, terminal, "rm", { archive: "failed" });
     assert.equal(fixture.retained.size, 0);
   });
