@@ -1,0 +1,24 @@
+apifn/docs/content/docs/reference/collections.md
+  s_baff4645bebecd::t_cbbe466ea80e20 77
+apifn/docs/content/docs/reference/docsfn.md
+  s_baff4645bebecd::t_267b71bc051a04 51
+apifn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_d46a9fca796980 637
+  s_baff4645bebecd::t_b3e6b2d9cdac0b 1374
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2820cb4de24b549f60f6924a2049df70651c8bf4",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

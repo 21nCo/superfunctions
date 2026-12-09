@@ -1,0 +1,31 @@
+packages/docs-theme/src/metadata.ts
+  s_baff4645bebecd::t_dee1739f48dbc0 120-125,128-130,133,140-141,143-147
+packages/docs-theme/tests/theme.test.mjs
+  s_baff4645bebecd::t_fc128cdc112aef 94-103,107,109-110,113-116
+billfn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_28910d3c93b83d 57
+datafn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_036149f0c3a865 71
+hostfn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_03f2bad60cba8c 48
+packages/docs-theme/src/index.ts
+  s_baff4645bebecd::t_652a74d81c150a 11
+searchfn/docs/app/docs/[[...slug]]/page.tsx
+  s_baff4645bebecd::t_c5d524a52a0d01 57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a4b04eafce1e003e8cd32e10abda8a320a64e436",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
