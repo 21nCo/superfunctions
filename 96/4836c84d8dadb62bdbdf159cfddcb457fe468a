@@ -1,0 +1,19 @@
+iconfn/typescript/test/nucleum-consumer.test.ts
+  s_9083e7dd5824c3::t_778a673dffd9e0 1,24,27-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "964836c84d8dadb62bdbdf159cfddcb457fe468a",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

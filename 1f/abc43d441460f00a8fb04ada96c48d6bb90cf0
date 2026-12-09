@@ -1,0 +1,19 @@
+iconfn/typescript/test/body.test.ts
+  s_74f7f885fe33e2::t_bf8d57571edfe7 174-182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1fabc43d441460f00a8fb04ada96c48d6bb90cf0",
+  "prompts": {},
+  "sessions": {
+    "s_74f7f885fe33e2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "afa6c2a5-b1ba-438f-85b8-08573dc1235c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

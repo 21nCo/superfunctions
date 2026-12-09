@@ -1,0 +1,22 @@
+iconfn/typescript/test/duotone-color.test.ts
+  s_9083e7dd5824c3::t_cbaf18f308438e 15-18,28-32,52,66
+iconfn/typescript/src/generate/duotone.ts
+  s_9083e7dd5824c3::t_cbaf18f308438e 41-56,71,75-81,83-86,88
+  s_9083e7dd5824c3::t_18c77b0fb016da 16-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e2774556323cc44a75e3f4f1d68e94e9888a2b56",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
