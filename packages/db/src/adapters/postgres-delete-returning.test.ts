@@ -68,6 +68,10 @@ function byId<T extends { itemId: string }>(rows: T[]) {
   return [...rows].sort((left, right) => left.itemId.localeCompare(right.itemId));
 }
 
+function expectSingleDeleteReturningSince(statements: string[], start: number) {
+  expect(statements.slice(start)).toEqual([expect.stringMatching(/^delete .*"stored_item".* returning /i)]);
+}
+
 describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open }) => {
   let pg: PGlite;
   let root: Adapter;
@@ -124,7 +128,7 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
         const { tenantId: _tenantId, ...row } = logicalRow(id, 'alpha');
         return row;
       }));
-      expect(statements.slice(before)).toEqual([expect.stringMatching(/^delete .*"stored_item".* returning /i)]);
+      expectSingleDeleteReturningSince(statements, before);
       expect(await deleteRows(trx, { model: 'item', namespace: 'alpha', where })).toEqual([]);
       throw rollback;
     }, isolation)).rejects.toBe(rollback);
@@ -168,7 +172,7 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
       expect(settings).toEqual([{ isolation: 'read committed' }]);
       const before = statements.length;
       const rows = await deleteRows(trx, { model: 'item', where: whereActive });
-      expect(statements.slice(before)).toEqual([expect.stringMatching(/^delete .*"stored_item".* returning /i)]);
+      expectSingleDeleteReturningSince(statements, before);
       return rows;
     }, isolation);
     expect(byId(returned)).toEqual(byId(native.rows.map((row) => logicalRow(row.item_id, row.tenant_id))));
