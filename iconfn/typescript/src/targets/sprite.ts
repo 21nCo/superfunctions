@@ -2,7 +2,7 @@ import { generatedBy, svgAttribution } from "../generate/headers.js";
 import type { Emitter } from "./index.js";
 import { reactSpriteComponent } from "./sprite-react.js";
 import { svelteSpriteComponent } from "./sprite-svelte.js";
-import { interactionModule } from "./interaction.js";
+import { interactionFiles } from "./interaction.js";
 
 export function symbolName(name: string): string {
   return name.replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
@@ -68,7 +68,7 @@ export const emitSprite: Emitter = (icons, { spriteUrl = "./sprite.svg" }) => {
     { path: "sprite.svg", contents: svg },
     { path: "index.ts", contents: index },
     ...variants,
-    ...(hasFamilies ? [interactionModule] : []),
+    ...(hasFamilies ? interactionFiles : []),
     { path: "Icon.tsx", contents: reactSpriteComponent(hasFamilies) },
     { path: "Icon.svelte", contents: svelteSpriteComponent(hasFamilies) },
   ];

@@ -142,7 +142,9 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
   }));
   const checker = join(dirname(require.resolve("svelte-check/package.json")), "bin", "svelte-check");
   const args = [checker, "--workspace", project, "--tsconfig", "tsconfig.json"];
-  expect(execFileSync(process.execPath, args, childOptions())).toContain("found 0 errors and 0 warnings");
+  const checked = spawnSync(process.execPath, args, childOptions());
+  expect(checked.stdout).toContain("found 0 errors and 0 warnings");
+  expect(checked.status).toBe(0);
   writeFileSync(app, [...imports, '<Heart variant="duotone" />', '<Icon name="heart" variant="outline" />'].join("\n"));
   const rejected = spawnSync(process.execPath, args, childOptions());
   expect(rejected.status).toBe(1);
