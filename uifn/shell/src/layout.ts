@@ -97,7 +97,11 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
   const defaultWidth = positivePixels(options.sidebar?.width) ?? 256;
   const defaultSidebar = isSidebarMode(options.sidebar?.mode) ? options.sidebar.mode : 'open';
   const defaultTopBar = isTopBarMode(options.topBar) ? options.topBar : 'full';
-  const narrowBreakpoint = positivePixels(options.narrow) ?? 768;
+  const requestedBreakpoint = options.narrow;
+  const narrowBreakpoint = typeof requestedBreakpoint === 'number'
+    && Number.isFinite(requestedBreakpoint) && requestedBreakpoint >= 1
+    ? requestedBreakpoint
+    : 768;
   const matchMedia = options.matchMedia ?? globalThis.matchMedia?.bind(globalThis);
   const media = matchMedia?.(`(width < ${narrowBreakpoint}px)`);
   const storage = options.storage;

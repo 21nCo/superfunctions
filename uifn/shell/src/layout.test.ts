@@ -65,10 +65,10 @@ describe('createShellLayout', () => {
     expect(withoutPanel.state.rightPanelOpen).toBe(false);
   });
 
-  it('uses a viewport overlay below the configured breakpoint', () => {
+  it.each([640, 640.4])('uses a viewport overlay below %s CSS pixels', (narrow) => {
     const media = viewport();
-    const layout = createShellLayout({ matchMedia: media.matchMedia, narrow: 640, sidebar: { mode: 'collapsed' } });
-    expect(media.matchMedia).toHaveBeenCalledWith('(width < 640px)');
+    const layout = createShellLayout({ matchMedia: media.matchMedia, narrow, sidebar: { mode: 'collapsed' } });
+    expect(media.matchMedia).toHaveBeenCalledWith(`(width < ${narrow}px)`);
     layout.setSidebarOverlayOpen(true);
     expect(layout.state.sidebarOverlayOpen).toBe(false);
 
