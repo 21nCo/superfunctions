@@ -44,8 +44,9 @@
   );
   // Open the tab a saved #fragment names, on load and after each client-side page change. This
   // runs after SvelteKit has finished its own scroll handling, so the scroll to the tabs sticks.
-  afterNavigate(() => {
-    selectTabFromHash(location.hash);
+  // Back and Forward keep the position SvelteKit restored, so they select the tab without scrolling.
+  afterNavigate((navigation) => {
+    selectTabFromHash(location.hash, document, navigation.type !== "popstate");
   });
 </script>
 

@@ -70,4 +70,17 @@ describe("content tab selection from the URL fragment", () => {
     expect(selectTabFromHash("")).toBe(false);
     expect(clicked).toEqual([]);
   });
+
+  it("can select without scrolling", async () => {
+    const { selectTabFromHash } = await import("./rails/tab-keys");
+    const { clicked } = mountTabs(["TypeScript", "Python"]);
+    let scrolled = 0;
+    const group = document.querySelector<HTMLElement>("[data-docsfn-tabs]")!;
+    group.scrollIntoView = () => { scrolled += 1; };
+    expect(selectTabFromHash("#python", document, false)).toBe(true);
+    expect(clicked).toEqual(["Python"]);
+    expect(scrolled).toBe(0);
+    expect(selectTabFromHash("#python")).toBe(true);
+    expect(scrolled).toBe(1);
+  });
 });

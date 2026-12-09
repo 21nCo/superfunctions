@@ -26,12 +26,13 @@ export function tabKeydown(event: KeyboardEvent): void {
 
 // Content tabs replaced some sections that used to be headings (for example "## Python"), so
 // saved links such as #python no longer match an element. When the URL fragment names no element
-// but matches a tab's label slug, select that tab and scroll its tab group into view.
+// but matches a tab's label slug, select that tab and (unless scroll is false) scroll its tab
+// group into view.
 export function tabSlug(label: string): string {
   return label.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-export function selectTabFromHash(hash: string, root: Document = document): boolean {
+export function selectTabFromHash(hash: string, root: Document = document, scroll = true): boolean {
   let fragment: string;
   try {
     fragment = decodeURIComponent(hash.replace(/^#/, ""));
@@ -43,7 +44,7 @@ export function selectTabFromHash(hash: string, root: Document = document): bool
   for (const tab of root.querySelectorAll<HTMLElement>('[data-docsfn-tabs] [role="tablist"] [role="tab"]')) {
     if (tabSlug(tab.textContent ?? "") !== wanted) continue;
     if (tab.getAttribute("aria-selected") !== "true") tab.click();
-    tab.closest("[data-docsfn-tabs]")?.scrollIntoView?.();
+    if (scroll) tab.closest("[data-docsfn-tabs]")?.scrollIntoView?.();
     return true;
   }
   return false;
