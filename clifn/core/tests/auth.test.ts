@@ -1278,6 +1278,25 @@ describe("CLI OAuth authentication", () => {
     await expectLoggedOutAndRevoked(auth, initialAccessToken, current);
   });
 
+  it("keeps a reissued bearer's retained record when a same-grant login is cancelled before install", async () => {
+    provider.state.independentRevocation = true;
+    provider.state.rotateRefreshToken = false;
+    const { keychain } = await loggedInWithKeychain();
+    const auth = createCliAuth({ ...options, keychain, onRevocationWarning: vi.fn() });
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.reuseLoginRefreshToken = true;
+    provider.state.loginResponseOverrides = { access_token: initialAccessToken };
+    const controller = new AbortController();
+    const set = keychain.set.getMockImplementation()!;
+    keychain.set.mockImplementation(async (service, key, value) => {
+      await set(service, key, value);
+      if (value.includes("cleanupBearers") && value.includes(current)) controller.abort();
+    });
+    await expect(auth.login({ ...login, signal: controller.signal })).rejects.toMatchObject({ code: "cancelled" });
+    await expect(auth.getAccessToken()).resolves.toBe(current);
+    await expectLoggedOutAndRevoked(auth, initialAccessToken, current);
+  });
+
   it("cancels re-login during the pending grant scan before resolving the account", async () => {
     provider.state.independentRevocation = true;
     const { keychain } = await loggedInWithKeychain();

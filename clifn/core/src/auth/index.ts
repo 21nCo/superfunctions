@@ -266,17 +266,22 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     const bearer = { issuer, clientId, accessToken, accessExpiryTick };
     const next = { issuer, clientId, accessToken: nextAccessToken };
     let held = !isLive(bearer) || accessToken === nextAccessToken;
+    const reissuedIds: string[] = [];
     for (const id of store.pendingIds("retained")) {
       // An unreadable entry stays for logout, which reports what it cannot revoke.
       const saved = (await store.readStaged(id).catch(() => undefined))?.cleanupBearers;
+      if (saved && !saved.some(isLive)) await store.saveStaged(id, undefined).catch(() => undefined);
       // A bearer that becomes current again is retained with its new deadline once superseded.
-      if (saved && !saved.some((entry) => isLive(entry) && !sameBearer(entry, next))) {
-        await store.saveStaged(id, undefined).catch(() => undefined);
-        continue;
-      }
-      held ||= saved?.some((entry) => isLive(entry) && sameBearer(entry, bearer)) ?? false;
+      // Drop its old record only after the replacement commits (dropReissued).
+      else if (saved && !saved.some((entry) => isLive(entry) && !sameBearer(entry, next))) reissuedIds.push(id);
+      else held ||= saved?.some((entry) => isLive(entry) && sameBearer(entry, bearer)) ?? false;
     }
-    if (!held) return store.stage({ issuer, clientId, cleanupBearers: [bearer] }, { preserveBackend, retained: true });
+    const retainedId = held ? undefined
+      : await store.stage({ issuer, clientId, cleanupBearers: [bearer] }, { preserveBackend, retained: true });
+    const dropReissued = async () => {
+      for (const id of reissuedIds) await store.saveStaged(id, undefined).catch(() => undefined);
+    };
+    return { retainedId, dropReissued };
   }
 
   /** Extend the installed grant's protection to its journaled logout-only bearers. */
@@ -447,11 +452,14 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             checkCancellation(signal);
           }
           if (previousSession?.cleanupBearers) session.cleanupBearers = previousSession.cleanupBearers;
-          if (previousSession && shared) retainedId = await retainSupersededBearer(previousSession, session.accessToken);
+          const retention = previousSession && shared
+            ? await retainSupersededBearer(previousSession, session.accessToken) : undefined;
+          retainedId = retention?.retainedId;
           if (session.account !== null || session.cleanupBearers) await store.saveStaged(staged.id, session);
           checkCancellation(signal);
           const retainPrevious = previousSession ? !shared : previous?.keychainUnreadable;
           previousId = await store.install(staged.id, { retainPrevious, signal });
+          await retention?.dropReissued();
         } catch (loginError) {
           // The installed session still holds this bearer, so drop the entry without revoking it.
           if (retainedId) await store.saveStaged(retainedId, undefined).catch(() => undefined);
@@ -482,7 +490,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           throw unstaged ? error : loginError;
         }
         const { warning } = await revokeStagedGrants({
-          protectedGrant: session,
+          protectedGrant: await withRetainedBearers(session, scannedRetained),
           known: priorEndpoints && previousSession ? { issuer: previousSession.issuer, endpoints: priorEndpoints } : { issuer, endpoints },
           cachedGrant: previousId && previousSession ? { id: previousId, grant: previousSession } : undefined,
           sweep: "cleanup",
@@ -560,8 +568,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         let retainedId: string | undefined;
         try {
           if (error || !staged || !replacement) throw error;
-          retainedId = await retainSupersededBearer(session, replacement.accessToken, true);
+          const retention = await retainSupersededBearer(session, replacement.accessToken, true);
+          retainedId = retention.retainedId;
           await store.install(staged.id);
+          await retention.dropReissued();
         } catch (refreshError) {
           // The saved session still holds the superseded bearer, so drop its entry without revoking it.
           if (retainedId) await store.saveStaged(retainedId, undefined).catch(() => undefined);
