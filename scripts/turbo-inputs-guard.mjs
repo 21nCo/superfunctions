@@ -13,7 +13,7 @@
 //      vitest.workerd.config.ts, as string literals or form 2;
 //   4. relative paths (`./…`, `../…`) in the package.json script that runs a cacheable task and in its npm `pre` and
 //      `post` hooks, as module reads of that task only, so a root script a hook runs has its own reads checked.
-// It reads JavaScript and TypeScript files, the scripts and markup expressions of Svelte, Vue and Astro components, and
+// It reads JavaScript and TypeScript files, the scripts and markup expressions of Svelte and Astro components, and
 // the import and export blocks and `{…}` expressions of MDX files (see tokensOf).
 // Paths built from other values are computed reads, deferred to SFNS-306, and so is a name bound to a path that is
 // only ever the base of other paths. These targets are skipped: one with no tracked file (a file the task writes or
@@ -40,11 +40,11 @@ import { fileURLToPath } from "node:url";
 
 const posix = path.posix;
 export const CACHEABLE_TASKS = ["build", "typecheck", "test", "lint"];
-const SCANNED_FILE = /\.(?:[cm]?[jt]sx?|svelte|vue|astro|mdx)$/;
+const SCANNED_FILE = /\.(?:[cm]?[jt]sx?|svelte|astro|mdx)$/;
 // Files that may hold JSX. TypeScript's `<Type>value` assertions are valid only in .ts, .mts and .cts files.
 const JSX_FILE = /\.(?:[cm]?jsx?|tsx)$/;
 const CONFIG_FILE = /(?:^|\/)(?:vitest|vite)(?:\.[\w-]+)?\.config\.[cm]?[jt]s$/;
-const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".svelte", ".vue", ".d.ts", ".d.mts", ".d.cts"];
+const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".svelte", ".d.ts", ".d.mts", ".d.cts"];
 const TYPE_VARIANTS = [".ts", ".tsx", ".d.ts", ".mts", ".d.mts", ".cts", ".d.cts"];
 const PATH_MODULES = new Set(["path", "node:path", "path/posix", "node:path/posix"]);
 const URL_MODULES = new Set(["url", "node:url"]);
@@ -339,14 +339,13 @@ export function tokenize(source, { jsx = false, at, line: firstLine = 1 } = {}) 
   return tokens;
 }
 
-// The tokens of a file's code. Svelte, Vue and Astro components hold code in their <script> blocks (and an Astro
-// component in its frontmatter), and in the expressions of their markup: Svelte and Astro `{…}` (text, attribute
-// values, spreads and Svelte blocks), Vue `{{ … }}` and Vue directive values (v-*, :prop, @event, #slot). MDX holds code
-// in top-level import and export blocks and in `{…}` expressions, including those in JSX attributes. HTML comments,
+// The tokens of a file's code. Svelte and Astro components hold code in their <script> blocks (and an Astro
+// component in its frontmatter) and in markup expressions such as text, attributes, spreads and Svelte blocks.
+// MDX holds code in top-level import and export blocks and in `{…}` expressions, including JSX attributes. HTML comments,
 // <style> blocks, prose and fenced or inline code are not code. Each region's tokens end with a ";" so regions never
 // join into one expression.
 function tokensOf(file, source) {
-  if (!/\.(?:svelte|vue|astro|mdx)$/.test(file)) return tokenize(source, { jsx: JSX_FILE.test(file) });
+  if (!/\.(?:svelte|astro|mdx)$/.test(file)) return tokenize(source, { jsx: JSX_FILE.test(file) });
   const lineStarts = [0];
   for (let k = source.indexOf("\n"); k !== -1; k = source.indexOf("\n", k + 1)) lineStarts.push(k + 1);
   const lineAt = (offset) => {
@@ -387,7 +386,6 @@ function tokensOf(file, source) {
     return tokens;
   }
   const kind = file.slice(file.lastIndexOf(".") + 1);
-  const braces = kind !== "vue";
   const jsx = kind === "astro";
   // A Svelte or Astro `{…}`; a Svelte block's closing tag ({/if}) holds no code.
   const brace = (at) => (kind === "svelte" && source[at + 1] === "/" ? skipPast("}", at, "a Svelte block tag", at) : expression(at, jsx));
@@ -401,7 +399,7 @@ function tokensOf(file, source) {
       if (k >= source.length) fail("an unclosed tag", at);
       if (source.startsWith("/>", k)) return k + 2;
       if (source[k] === ">") break;
-      if (braces && source[k] === "{") {
+      if (source[k] === "{") {
         k = brace(k);
         continue;
       }
@@ -419,20 +417,13 @@ function tokensOf(file, source) {
       if (quote === '"' || quote === "'") {
         const open = k;
         k += 1;
-        if (!braces) {
-          const end = skipPast(quote, k, "an unterminated attribute value", open) - 1;
-          if (/^(?:v-|[:@#])/.test(attribute[0])) code(k, end, false);
-          if (attribute[0] === "lang") lang = source.slice(k, end);
-          k = end + 1;
-          continue;
-        }
         while (source[k] !== quote) {
           if (k >= source.length) fail("an unterminated attribute value", open);
           k = source[k] === "{" ? brace(k) : k + 1;
         }
         if (attribute[0] === "lang") lang = source.slice(open + 1, k);
         k += 1;
-      } else if (braces && quote === "{") {
+      } else if (quote === "{") {
         k = brace(k);
       } else {
         while (k < source.length && !/[\s>]/.test(source[k]) && !source.startsWith("/>", k)) k += 1;
@@ -461,8 +452,7 @@ function tokensOf(file, source) {
     if (source.startsWith("<!--", i)) i = skipPast("-->", i + 4, "an unterminated HTML comment", i);
     else if (source[i] === "<" && /[A-Za-z]/.test(source[i + 1] ?? "")) i = tag(i);
     else if (source[i] === "<" && source[i + 1] === "/") i = skipPast(">", i, "an unclosed tag", i);
-    else if (braces && source[i] === "{") i = brace(i);
-    else if (!braces && source.startsWith("{{", i)) i = expression(i, false);
+    else if (source[i] === "{") i = brace(i);
     else i += 1;
   }
   return tokens;
