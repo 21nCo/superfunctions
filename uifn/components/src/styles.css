@@ -3238,16 +3238,18 @@
     touch-action: none;
   }
 
-  /* A fading surface must stop receiving pointer and keyboard input as soon as it closes. */
-  @supports (interactivity: inert) {
-    :where(
-      :is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"], [data-uifn-component="popover"], [data-uifn-component="hover-card"], [data-uifn-component="tooltip"], [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="backdrop"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-part="submenuContent"]),
-      [data-uifn-component="toast"][data-uifn-part="root"]
-    ) {
+  :where(
+    :is([data-uifn-component="dialog"], [data-uifn-component="alert-dialog"], [data-uifn-component="drawer"], [data-uifn-component="popover"], [data-uifn-component="hover-card"], [data-uifn-component="tooltip"], [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="backdrop"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-part="submenuContent"]),
+    [data-uifn-component="toast"][data-uifn-part="root"]
+  ) {
+    transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard);
+
+    @starting-style { opacity: 0; }
+
+    /* Delay hiding only when a closing surface can stop receiving pointer and keyboard input. */
+    @supports (interactivity: inert) {
       transition: opacity var(--uifn-motion-duration-fast) var(--uifn-motion-easing-standard),
         display var(--uifn-motion-duration-fast) allow-discrete;
-
-      @starting-style { opacity: 0; }
 
       &:where([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"]) {
         interactivity: inert;

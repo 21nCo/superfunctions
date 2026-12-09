@@ -1289,7 +1289,7 @@ async function assertScenarioBehavior(page, route, selector) {
 
 async function openOverlayForVisual(page, route, selector) {
   const part = route.slug === "toast" ? "root" : "content";
-  const surfaceSelector = `${selector}[data-uifn-part="${part}"]:not([hidden], [data-state="closed"])`;
+  const surfaceSelector = `${selector}[data-uifn-part="${part}"]:not([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"])`;
   const surface = page.locator(`${surfaceSelector}:visible`).first();
   if (part === "content" && !(await surface.count())) {
     const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
@@ -1297,7 +1297,9 @@ async function openOverlayForVisual(page, route, selector) {
   }
   await surface.waitFor();
   await surface.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  return surfaceSelector;
+  // The browser and Playwright assertions must use the same visible element.
+  await surface.evaluate(node => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
 }
 
 async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay) {
@@ -1329,7 +1331,11 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   const a11y = await assertA11y(page, a11ySelector, {
     requiresKeyboard: requiresKeyboardEvidence(route),
   });
-  const surfaceA11y = surface ? await assertA11y(page, surface) : undefined;
+  const surfaceOutsideA11yScope = surface && await page.locator(surface).evaluate(
+    (node, scope) => !document.querySelector(scope)?.contains(node),
+    a11ySelector,
+  );
+  const surfaceA11y = surfaceOutsideA11yScope ? await assertA11y(page, surface) : undefined;
   const visual = await assertVisual(page, {
     framework,
     family: route.family,
