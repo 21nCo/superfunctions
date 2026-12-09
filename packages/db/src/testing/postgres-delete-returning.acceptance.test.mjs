@@ -31,6 +31,7 @@ const schema = {
 const isoDate = '2026-12-04T12:30:00.000Z';
 const jsonString = '{"keptAsText":true}';
 const stored = { id: 'deleted-item', active: 1, metadata: JSON.stringify(jsonString), updatedAt: isoDate, tenant: 'alpha' };
+const decodedFields = { active: true, metadata: jsonString, updatedAt: new Date(isoDate) };
 
 class RecordingTransaction {
   calls = [];
@@ -76,7 +77,7 @@ test('schema and namespace wrappers forward the bound delete and decode rows onc
     assert.deepEqual(tx.calls, []);
 
     assert.deepEqual(await trx.deleteManyReturning(params), [
-      { id: 'deleted-item', active: true, metadata: jsonString, updatedAt: new Date(isoDate) },
+      { id: 'deleted-item', ...decodedFields },
     ]);
     assert.deepEqual(tx.calls, [{
       ...params,
@@ -101,9 +102,7 @@ test('a schema applied directly to a transaction encodes the predicate and decod
   const metadata = { field: 'metadata', operator: 'eq', value: jsonString };
   const params = { model: 'item', where: [active, metadata] };
 
-  assert.deepEqual(await wrapped.deleteManyReturning(params), [{
-    ...stored, active: true, metadata: jsonString, updatedAt: new Date(isoDate),
-  }]);
+  assert.deepEqual(await wrapped.deleteManyReturning(params), [{ ...stored, ...decodedFields }]);
   assert.deepEqual(tx.calls, [{
     ...params,
     where: [{ ...active, value: 1 }, { ...metadata, value: stored.metadata }],
@@ -121,9 +120,7 @@ test('a namespace applied directly to a transaction scopes the delete', async ()
 
   const params = { model: 'item', namespace: 'alpha', where: [] };
   const { tenant: _tenant, ...row } = stored;
-  assert.deepEqual(await wrapped.deleteManyReturning(params), [{
-    ...row, active: true, metadata: jsonString, updatedAt: new Date(isoDate),
-  }]);
+  assert.deepEqual(await wrapped.deleteManyReturning(params), [{ ...row, ...decodedFields }]);
   assert.deepEqual(tx.calls, [{
     ...params, where: [{ field: 'tenant', operator: 'eq', value: 'alpha' }],
   }]);
