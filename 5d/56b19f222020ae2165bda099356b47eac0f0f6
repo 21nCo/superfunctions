@@ -1,0 +1,19 @@
+reviewfn/cli/test/rev37-isolated.contract.test.mjs
+  s_de596c052a29af::t_6c6f6a9c952b41 1-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d56b19f222020ae2165bda099356b47eac0f0f6",
+  "prompts": {},
+  "sessions": {
+    "s_de596c052a29af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "738fe58b-7f7f-4972-b385-69b75122dbfe",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
