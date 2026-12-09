@@ -1,6 +1,6 @@
 import { EVIDENCE_SCHEMA_VERSION, freezeEvent, takeSeq, type NetworkEvidenceEvent, type NetworkTransport } from "../events.js";
 import { redactHeaders, redactUrl } from "../utils/redaction.js";
-import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
+import { RingBuffer, assertCapacity, type CollectResult, type CollectWindow } from "../utils/ring-buffer.js";
 import { MAX_ENTRY_BYTES, serializeEntry, truncateToBytes } from "../utils/serialization.js";
 
 export type IgnorePattern = string | RegExp;
@@ -615,7 +615,7 @@ export class NetworkCollector {
 
   constructor(maxSize = 20, private readonly options: NetworkCollectorOptions = {}) {
     assertCapacity(maxSize);
-    this.events = new RingBuffer(maxSize);
+    this.events = new RingBuffer(maxSize, { trackEvictions: true });
   }
 
   start(): void {
@@ -654,6 +654,10 @@ export class NetworkCollector {
   /** Captured events, oldest first, optionally limited to a time window. */
   collect(window?: CollectWindow): NetworkEvidenceEvent[] {
     return this.events.query(window);
+  }
+
+  collectWithStats(window?: CollectWindow): CollectResult<NetworkEvidenceEvent> {
+    return this.events.queryWithStats(window);
   }
 
   clear(): void {
