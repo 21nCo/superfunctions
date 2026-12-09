@@ -99,7 +99,9 @@ it("types per-icon React variants and renders omitted, explicit and legacy varia
     'import type { IconName } from "./sprite/index.js";',
     'export const dynamicIcon = (name: IconName) => <Icon name={name} />;',
     'export const examples = [<Bookmark />, <Bookmark variant="solid" />, <PhHeart />,',
-    '  <Icon name="bookmark" />, <Icon name="bookmark" variant="solid" />, <Icon name="ph-heart" />];',
+    '  <Icon name="bookmark" />, <Icon name="bookmark" variant="solid" />, <Icon name="ph-heart" />,',
+    '  <Bookmark hoverVariant="solid" activeVariant="duotone" />,',
+    '  <Icon name="bookmark" hoverVariant="solid" activeVariant="duotone" />];',
     '// @ts-expect-error The heart only has a solid style.',
     'void <Heart variant="duotone" />;',
     '// @ts-expect-error The selected name controls valid sprite styles.',
@@ -170,13 +172,17 @@ it("types per-icon Svelte variants and renders the same viewBoxes and sprite IDs
     'import PhHeart from "./svelte/PhHeart.js";',
     'import Icon from "./sprite/Icon.js";',
     'const examples = [[Bookmark, {}], [Bookmark, {variant: "solid"}], [PhHeart, {}],',
-    '  [Icon, {name: "bookmark"}], [Icon, {name: "bookmark", variant: "solid"}], [Icon, {name: "ph-heart"}]];',
+    '  [Icon, {name: "bookmark"}], [Icon, {name: "bookmark", variant: "solid"}], [Icon, {name: "ph-heart"}],',
+    '  [Bookmark, {hoverVariant: "solid", activeVariant: "duotone"}],',
+    '  [Icon, {name: "bookmark", hoverVariant: "solid", activeVariant: "duotone"}]];',
     'console.log(JSON.stringify(examples.map(([Component, props]) => render(Component, {props}).body)));',
   ].join("\n")], childOptions());
   expectRendered(JSON.parse(output));
 }, 45_000);
 
-function expectRendered([outline, solid, legacy, spriteOutline, spriteSolid, spriteLegacy]: string[]) {
+function expectRendered([
+  outline, solid, legacy, spriteOutline, spriteSolid, spriteLegacy, interactive, interactiveSprite,
+]: string[]) {
   expect(outline).toContain('<path d="M0 0h8"');
   expect(solid).toContain("<circle");
   expect(solid).toContain('viewBox="0 0 22 25"');
@@ -187,4 +193,8 @@ function expectRendered([outline, solid, legacy, spriteOutline, spriteSolid, spr
   expect(spriteSolid).toContain('href="/assets/sprite.svg#bookmark--solid"');
   expect(spriteSolid).toContain('viewBox="0 0 22 25"');
   expect(spriteLegacy).toContain('href="/assets/sprite.svg#ph-heart"');
+  expect(interactive).toMatch(/data-iconfn-state="hover"[^>]*><circle/);
+  expect(interactive).toMatch(/data-iconfn-state="active"[^>]*><defs/);
+  expect(interactiveSprite).toMatch(/data-iconfn-state="hover"[^>]*><use href="\/assets\/sprite\.svg#bookmark--solid"/);
+  expect(interactiveSprite).toMatch(/data-iconfn-state="active"[^>]*><use href="\/assets\/sprite\.svg#bookmark--duotone"/);
 }
