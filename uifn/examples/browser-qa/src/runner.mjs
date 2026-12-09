@@ -1315,8 +1315,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   return { geometry, a11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector }) {
-  const entries = [];
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector }, entries) {
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
   for (const theme of themes) {
@@ -1479,6 +1478,7 @@ export async function runBrowserQa({ command, argv }) {
 
         for (const route of routes) {
           const id = `${framework}:${route.path}`;
+          const visualMatrix = [];
           let traceChunkOpen = false;
           try {
             if (traceEnabled) {
@@ -1493,7 +1493,8 @@ export async function runBrowserQa({ command, argv }) {
                     server.baseUrl,
                     framework,
                     route,
-                    visualMatrixOptions(shared, filters)
+                    visualMatrixOptions(shared, filters),
+                    visualMatrix
                   ),
                 }
               : await withRouteTimeout(
@@ -1621,7 +1622,11 @@ export async function runBrowserQa({ command, argv }) {
             artifacts.push(...routeArtifacts);
             const routeFailure = [...failures].reverse().find((failure) => failure.framework === framework && failure.route === route.path);
             if (routeFailure && routeArtifacts.length) routeFailure.artifacts = routeArtifacts;
-            checks.at(-1).evidence = sanitizeEvidence({ ...checks.at(-1).evidence, artifacts: routeArtifacts });
+            checks.at(-1).evidence = sanitizeEvidence({
+              ...checks.at(-1).evidence,
+              ...(visualMatrix.length ? { visualMatrix } : {}),
+              artifacts: routeArtifacts,
+            });
             progress({ phase: "route:end", framework, route: route.path, status: "failed" });
           }
         }

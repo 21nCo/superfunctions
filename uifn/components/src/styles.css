@@ -943,6 +943,7 @@
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger-outline"]) {
     --uifn-action-border: var(--uifn-component-danger);
     --uifn-action-fg: var(--uifn-component-danger);
+    --uifn-action-hover-bg: var(--uifn-action-bg);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
@@ -2998,7 +2999,7 @@
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]),
-    [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
+    [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:not([data-uifn-unstyled="true"]))::placeholder {
     color: var(--uifn-component-fg-muted);
     opacity: 1;
@@ -3020,6 +3021,9 @@
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="field"][data-uifn-part="control"] > :is(input, textarea)
   ):where([aria-invalid="true"], [data-invalid="true"]),
+  :where(
+    [data-uifn-component="field"][data-uifn-part="control"]:is([aria-invalid="true"], [data-invalid="true"]) > :is(input, textarea)
+  ),
   :where([data-uifn-component="input-group"][data-uifn-part="root"]:has(:is(input, textarea)[aria-invalid="true"])) {
     border-color: var(--uifn-component-danger);
   }
@@ -3141,33 +3145,39 @@
     --uifn-styled-controls-padding-inline: var(--uifn-space-5, 1.25rem);
   }
 
+  :where([data-uifn-component="password-input"]:is([data-uifn-part="root"], [data-uifn-density])) {
+    --uifn-password-input-size: initial;
+    --uifn-password-input-gap: initial;
+    --uifn-password-input-padding-block: initial;
+    --uifn-password-input-padding-inline: initial;
+  }
+
   :where([data-uifn-component="password-input"][data-uifn-size="sm"]:not([data-uifn-unstyled="true"])) {
-    --uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);
-    --uifn-styled-controls-gap: var(--uifn-control-gap-sm, .375rem);
-    --uifn-styled-controls-padding-block: var(--uifn-space-1, .25rem);
-    --uifn-styled-controls-padding-inline: var(--uifn-space-2, .5rem);
+    --uifn-password-input-size: var(--uifn-control-size-sm, 2rem);
+    --uifn-password-input-gap: var(--uifn-control-gap-sm, .375rem);
+    --uifn-password-input-padding-block: var(--uifn-space-1, .25rem);
+    --uifn-password-input-padding-inline: var(--uifn-space-2, .5rem);
   }
 
   :where([data-uifn-component="password-input"][data-uifn-size="md"]:not([data-uifn-unstyled="true"])) {
-    --uifn-styled-controls-size: var(--uifn-control-size-md, 2.5rem);
-    --uifn-styled-controls-gap: var(--uifn-control-gap-md, .5rem);
-    --uifn-styled-controls-padding-block: var(--uifn-space-2, .5rem);
-    --uifn-styled-controls-padding-inline: var(--uifn-space-3, .75rem);
+    --uifn-password-input-size: var(--uifn-control-size-md, 2.5rem);
+    --uifn-password-input-gap: var(--uifn-control-gap-md, .5rem);
+    --uifn-password-input-padding-block: var(--uifn-space-2, .5rem);
+    --uifn-password-input-padding-inline: var(--uifn-space-3, .75rem);
   }
 
   :where([data-uifn-component="password-input"][data-uifn-size="lg"]:not([data-uifn-unstyled="true"])) {
-    --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
-    --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
-    --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
-    --uifn-styled-controls-padding-inline: var(--uifn-space-5, 1.25rem);
+    --uifn-password-input-size: var(--uifn-control-size-lg, 3rem);
+    --uifn-password-input-gap: var(--uifn-control-gap-lg, .75rem);
+    --uifn-password-input-padding-block: var(--uifn-space-3, .75rem);
+    --uifn-password-input-padding-inline: var(--uifn-space-5, 1.25rem);
   }
 
   :where([data-uifn-density]:is([data-uifn-density="compact"], [data-uifn-density="comfortable"], [data-uifn-density="spacious"])),
-  :where([data-uifn-component="password-input"]:is([data-uifn-size="sm"], [data-uifn-size="md"], [data-uifn-size="lg"]):not([data-uifn-unstyled="true"])),
   :where(
     [data-uifn-component]:is(
       [data-uifn-component="button"], [data-uifn-component="toggle"], [data-uifn-component="input"],
-      [data-uifn-component="textarea"], [data-uifn-component="input-group"], [data-uifn-component="password-input"],
+      [data-uifn-component="textarea"], [data-uifn-component="input-group"],
       [data-uifn-component="field"], [data-uifn-component="badge"]
     ):not([data-uifn-size], [data-uifn-unstyled="true"])
   ) {
@@ -3175,6 +3185,13 @@
     --uifn-control-gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap-md, .5rem));
     --uifn-control-padding-block: var(--uifn-styled-controls-padding-block, var(--uifn-space-2, .5rem));
     --uifn-control-padding-inline: var(--uifn-styled-controls-padding-inline, var(--uifn-space-3, .75rem));
+  }
+
+  :where([data-uifn-component="password-input"]:not([data-uifn-unstyled="true"])) {
+    --uifn-control-block-size: var(--uifn-password-input-size, var(--uifn-styled-controls-size, var(--uifn-control-size-md, 2.5rem)));
+    --uifn-control-gap: var(--uifn-password-input-gap, var(--uifn-styled-controls-gap, var(--uifn-control-gap-md, .5rem)));
+    --uifn-control-padding-block: var(--uifn-password-input-padding-block, var(--uifn-styled-controls-padding-block, var(--uifn-space-2, .5rem)));
+    --uifn-control-padding-inline: var(--uifn-password-input-padding-inline, var(--uifn-styled-controls-padding-inline, var(--uifn-space-3, .75rem)));
   }
 
   :where([dir="rtl"] [data-uifn-component]) {

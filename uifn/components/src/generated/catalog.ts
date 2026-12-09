@@ -8688,6 +8688,22 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-password-input-gap",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-padding-block",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-padding-inline",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-size",
+        "scope": "component"
+      },
+      {
         "name": "--uifn-shape-control-radius",
         "scope": "shared"
       },

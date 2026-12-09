@@ -28195,8 +28195,8 @@
         "password-input-solid-package",
         "password-input-solid-source"
       ],
-      "markdownSha256": "187e172e93c5676f48ed42a55e754de81f13865253cf63a3660d756bf16a92b2",
-      "htmlSha256": "5222765d2169c9102668616b0ff1e173154a8641d13b274b32ccb50b8b95c3cd"
+      "markdownSha256": "827e112c144a4f0e7ce470b8c09b179341ee12fb980879168d52abc4e0de3ebf",
+      "htmlSha256": "539071e5a750d35d68c2b7320fe44f8344cc1ef893e5366cac9cc9605a788e9a"
     },
     {
       "primitive": "pin-input",
