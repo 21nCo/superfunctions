@@ -15,18 +15,19 @@ test("binds the committed archive and literal argv despite Docker creation warni
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   assert.deepEqual(await verifyLiveGateReceipt({ ...request, attemptId: "fixture-retry" }, receipt, store), { status: "failed", reason: "binding-mismatch" });
   assert.deepEqual([await store.get(receipt.stdout.id), await store.get(receipt.stderr.id)], [Buffer.from(gateOutput.stdout), Buffer.from(gateOutput.stderr)]);
-  assert.deepEqual(calls.map(({ tool, args }) => [tool, args[0]]), [["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "inspect"], ["docker", "logs"], ["docker", "rm"]]);
-  assert.deepEqual(calls[0].args, ["ls-tree", "-r", "-l", request.commit]);
-  assert.deepEqual(calls[2].args, ["--git-dir", path.join(owned, "archive.git"), "archive", "--format=tar", `--output=${archive}`, request.commit]);
-  assert.deepEqual(calls[3].args, ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"]);
+  assert.deepEqual(calls.map(({ tool, args }) => [tool, args[0]]), [["git", "rev-parse"], ["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "inspect"], ["docker", "logs"], ["docker", "rm"]]);
+  const [verify, inventory, , archiveCall, inspectImage, create, attach, inspect, logs, remove] = calls;
+  assert.deepEqual(verify.args, ["rev-parse", "--verify", "--end-of-options", `${request.commit}^{commit}`]);
+  assert.deepEqual(inventory.args, ["ls-tree", "-r", "-l", request.commit]);
+  assert.deepEqual(archiveCall.args, ["--git-dir", path.join(owned, "archive.git"), "archive", "--format=tar", `--output=${archive}`, request.commit]);
+  assert.deepEqual(inspectImage.args, ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"]);
   assert.deepEqual(fileWrites, [[path.join(owned, "archive.git", "info", "attributes"), "* -export-ignore -export-subst\n"], [archive, 0o444]]);
-  const [create, attach, inspect, logs, remove] = calls.slice(4);
   assert.ok(!create.args.includes("--rm"));
   for (const option of ["--log-driver=local", "--log-opt=mode=blocking", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--user=65534:65534", "--workdir=/workspace"]) assert.ok(create.args.includes(option), option);
   assert.equal(create.args[create.args.indexOf("--mount") + 1], `type=bind,source=${archive},target=/input/source.tar,readonly`);
-  const [shell, mode, script, argZero, ...argv] = create.args.slice(create.args.indexOf(image) + 1);
+  const [shell, mode, script, argZero, , ...argv] = create.args.slice(create.args.indexOf(image) + 1);
   assert.deepEqual([shell, mode, argZero], ["sh", "-c", "reviewfn-test"]);
-  assert.match(script, /exec "\$@"$/);
+  assert.match(script, /exec node -e "\$supervisor" -- "\$@"$/);
   assert.deepEqual(argv, request.gate.argv);
   const name = create.args[create.args.indexOf("--name") + 1];
   assert.ok(create.budget > Buffer.byteLength(createWarning));
@@ -48,7 +49,7 @@ async function assertCompleted({ request, host, store }, exitCode) {
   assert.equal((await verifyLiveGateReceipt(request, receipt, store)).status, "verified");
 }
 
-for (const exitCode of [1, 7, 125, 137, 200, 255]) {
+for (const exitCode of [1, 7, 124, 125, 126, 127, 137, 200, 255]) {
   test(`retains confirmed exit ${exitCode} after the daemon logs match the attached streams`, async () => {
     const fixture = isolatedFixture({ execution: { exitCode } });
     await assertCompleted(fixture, exitCode);
@@ -57,6 +58,10 @@ for (const exitCode of [1, 7, 125, 137, 200, 255]) {
 }
 
 const failureCases = [
+  ["tree ID", { setup: { "rev-parse": { exitCode: 128 } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
+  ["tag ID peeling to a commit", { setup: { "rev-parse": { stdout: `${"c".repeat(40)}\n` } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
+  ["unexpected commit response", { setup: { "rev-parse": args => ({ stdout: `${args.at(-1).slice(0, 40)} extra\n` }) } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
+  ["interrupted commit resolution", { setup: { "rev-parse": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "rev-parse"],
   ["container creation", { setup: { create: { exitCode: 125 } } }, { status: "not-run", reason: "setup" }],
   ["container attach failure", { execution: { exitCode: 125, stderr: "docker setup failed\nreviewfn:exec:1\n" } }, { status: "not-run", reason: "setup" }],
   ["image setup", { setup: { image: { exitCode: 1 } } }, { status: "not-run", reason: "setup" }, "image"],
@@ -66,8 +71,10 @@ const failureCases = [
   ["setup cancellation", { setup: { create: { canceled: true } } }, { status: "canceled" }],
   ["timeout before launch record", { execution: { stderr: "", timedOut: true } }, { status: "not-run", reason: "setup" }],
   ["missing Docker client", { execution: new Error("fixture spawn error") }, { status: "not-run", reason: "setup" }],
-  ["missing command after a creation warning", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:0\n" } }, { status: "not-run", reason: "missing-command" }],
-  ...[126, 127].map(exitCode => [`ambiguous exec exit ${exitCode}`, { execution: { exitCode } }, { status: "crashed", reason: "interrupted-capture" }]),
+  ["missing command after a creation warning", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:ENOENT\n" } }, { status: "not-run", reason: "missing-command" }],
+  ["non-executable command", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:EACCES\n" } }, { status: "not-run", reason: "launch-failed" }],
+  ["child signal", { execution: { exitCode: 124, stderr: "reviewfn:exec:1\nreviewfn:signal:SIGKILL\n" } }, { status: "crashed", reason: "signal" }],
+  ["child signal with trailing descendant output", { execution: { exitCode: 124, stderr: "reviewfn:exec:1\nreviewfn:signal:SIGKILL\nlate log\n" } }, { status: "crashed", reason: "signal" }],
   ["interrupted capture", { execution: { incompleteCapture: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["attach exit disagrees with the daemon", { execution: { exitCode: 1 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["high attach exit disagrees with the daemon", { execution: { exitCode: 137 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
@@ -101,6 +108,7 @@ for (const [name, options, terminal, lastStep = "rm"] of failureCases) {
     const fixture = isolatedFixture({ maxOutputBytes: 59, ...options });
     await assertNoProof(fixture, fixture.store, terminal, lastStep);
     assert.equal(fixture.retained.size, 0);
+    if (lastStep === "rev-parse") assert.equal(fixture.calls.length, 1);
     if (terminal.reason === "setup" && options.setup) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
   });
 }
@@ -138,14 +146,14 @@ for (const absent of [false, true]) {
 }
 
 for (const timedOut of [true, false]) {
-  test(`warns once after three failed removals and preserves the ${timedOut ? "timeout" : "completed"} terminal`, async t => {
+  test(`warns once and withholds proof after three failed removals (timeout=${timedOut})`, async t => {
     const warnings = t.mock.method(console, "warn", () => {});
     const fixture = isolatedFixture({
       execution: { timedOut },
       setup: { rm: { timedOut: true, exitCode: null } },
     });
-    if (timedOut) await assertNoProof(fixture, fixture.store, { status: "timed-out" });
-    else await assertCompleted(fixture, 0);
+    await assertNoProof(fixture, fixture.store, timedOut ? { status: "timed-out" } : { status: "crashed", reason: "cleanup" });
+    assert.equal(fixture.retained.size, 0);
     const name = assertCleanupAttempts(fixture, 3);
     assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [[`ReviewFn could not remove isolated gate container ${name}.`]]);
   });

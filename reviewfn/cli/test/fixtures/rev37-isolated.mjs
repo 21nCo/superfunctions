@@ -29,6 +29,7 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
     runProcess: async (tool, args, cwd, timeout, budget, signal) => {
       calls.push({ tool, args, cwd, timeout, budget, signal });
       let result = { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false, outputLimited: false, runtimeMs: 1 };
+      if (tool === "git" && args[0] === "rev-parse") result.stdout = `${args.at(-1).replace(/\^\{commit\}$/, "")}\n`;
       if (tool === "git" && args[0] === "ls-tree") result.stdout = `100644 blob ${reviewedBlob} 8\tREADME.md\n`;
       if (tool === "docker" && args[0] === "image") result.stdout = `${image}\n`;
       if (tool === "docker" && args[0] === "create") result.stderr = createWarning;

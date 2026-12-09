@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, writeFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -41,32 +41,41 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
   expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
   expect(sha256(bytes)).toBe(receipt.stdout.digest);
 });
-const wrapperShells = ["/bin/sh"];
-if (existsSync("/bin/dash")) wrapperShells.push("/bin/dash");
-describe.skipIf(process.platform === "win32").each(wrapperShells)("isolated gate wrapper under %s", shell => {
+describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => {
+  const started = "reviewfn:exec:1\n";
   it.each([
-    { command: "true", code: 0, record: "reviewfn:exec:1\n" },
-    { command: "/usr/bin/true", code: 0, record: "reviewfn:exec:1\n" },
-    { command: "exit", code: 127, record: "reviewfn:exec:0\n" },
-    { command: "reviewfn-fixture-missing-tool", code: 127, record: "reviewfn:exec:0\n" },
-    { command: "-x", code: 127, record: "reviewfn:exec:0\n" },
-  ])("reports the correct launch record for $command", async ({ command, code, record }) => {
+    { name: "normal exit", args: ["true"], code: 0 },
+    { name: "child exit 126", args: ["sh", "-c", "exit 126"], code: 126 },
+    { name: "child exit 127", args: ["sh", "-c", "exit 127"], code: 127 },
+    { name: "missing command", args: ["reviewfn-fixture-missing-tool"], code: 127, record: "reviewfn:exec:0:ENOENT\n" },
+    { name: "non-executable path", args: [], denied: "absolute", code: 127, record: "reviewfn:exec:0:EACCES\n" },
+    { name: "non-executable PATH match", args: [], denied: "search", code: 127, record: "reviewfn:exec:0:EACCES\n" },
+    { name: "child killed by a signal", args: [process.execPath, "-e", "process.kill(process.pid, 'SIGKILL')"], code: 124, record: "reviewfn:signal:SIGKILL\n" },
+    { name: "archive setup failure", args: ["true"], code: 125, tarStatus: 1 },
+    ...["/bin/sh", "/bin/dash"].filter(shell => existsSync(shell)).map(shell => ({
+      name: `literal arguments under ${shell}`, shell, args: ["printf", "%s", "two words $(echo literal)"], code: 0, stdout: "two words $(echo literal)",
+    })),
+  ])("reports $name", async ({ args, code, denied, record = "", shell = "/bin/sh", stdout = "", tarStatus = 0 }) => {
     const { request, host, store, calls, image } = isolatedFixture();
-    // Capture the wrapper from a valid request so the shell probe can also exercise its own argv guard.
     await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
     const create = calls.find(({ args }) => args[0] === "create");
     if (!create) throw new Error("Gate fixture did not create a container.");
-    const [, mode, script, wrapperName] = create.args.slice(create.args.indexOf(image) + 1);
-    let searchPath = "/usr/bin:/bin";
-    if (command === "-x") {
+    const [, mode, script, wrapperName, supervisor] = create.args.slice(create.args.indexOf(image) + 1);
+    let command = args;
+    let searchPath = `${path.dirname(process.execPath)}:/usr/bin:/bin`;
+    if (denied) {
       const bin = await mkdtemp(path.join(tmpdir(), "reviewfn-wrapper-bin-"));
       roots.push(bin);
-      await symlink("/usr/bin/true", path.join(bin, command));
+      const filename = "reviewfn-fixture-denied-tool";
+      const executable = path.join(bin, filename);
+      await writeFile(executable, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
       searchPath = `${bin}:${searchPath}`;
+      command = [denied === "absolute" ? executable : filename];
     }
-    const wrapper = exec(shell, [mode, `tar() { :; }\n${script}`, wrapperName, command], { timeout: 5_000, env: { PATH: searchPath } });
-    if (code === 0) await expect(wrapper).resolves.toMatchObject({ stderr: record });
-    else await expect(wrapper).rejects.toMatchObject({ code, stderr: record });
+    const wrapper = exec(shell, [mode, `tar() { return ${tarStatus}; }\n${script}`, wrapperName, supervisor, ...command], { timeout: 5_000, env: { PATH: searchPath } });
+    const stderr = tarStatus ? "" : started + record;
+    if (code === 0) await expect(wrapper).resolves.toEqual({ stdout, stderr });
+    else await expect(wrapper).rejects.toMatchObject({ code, stdout, stderr });
   });
 });
 it("retains the launch record when the child exceeds the stdout budget", async () => {
@@ -83,14 +92,15 @@ it("classifies non-UTF-8 output as interrupted capture", async () => {
 it.each([
   { absent: false, warnings: 1 },
   { absent: true, warnings: 0 },
-])("handles Docker cleanup with container absent=$absent independently of proof", async ({ absent, warnings }) => {
+])("requires Docker cleanup confirmation for proof (container absent=$absent)", async ({ absent, warnings }) => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     const { request, host, store, calls } = isolatedFixture({ setup: {
       rm: (args: string[]) => ({ exitCode: 1, stderr: absent ? `Error response from daemon: No such container: ${args[2]}\n` : "fixture removal error" }),
     } });
     const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-    expect(receipt.terminal).toEqual({ status: "completed", exitCode: 0 });
+    expect(receipt.terminal).toEqual(absent ? { status: "completed", exitCode: 0 } : { status: "crashed", reason: "cleanup" });
+    expect("stdout" in receipt || "stderr" in receipt).toBe(absent);
     expect(calls.at(-1)?.args.slice(0, 2)).toEqual(["rm", "--force"]);
     expect(warn).toHaveBeenCalledTimes(warnings);
   } finally {

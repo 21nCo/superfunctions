@@ -10,25 +10,31 @@ import { isolatedGitEnvironment, sha256, redactText, type ArtifactStore, type Ex
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const STARTED = "reviewfn:exec:1\n";
-const MISSING = "reviewfn:exec:0\n";
+const SIGNAL_EXIT = 124;
 // Only the trusted wrapper can write the first attached stderr record. Setup runs separately.
-const GATE_SCRIPT = `tar --no-same-owner -xf /input/source.tar -C /workspace >/dev/null 2>&1 || exit 125
-has_executable() {
-  case "$1" in
-    -*) return 1 ;;
-    */*) [ -f "$1" ] && [ -x "$1" ]; return ;;
-  esac
-  search_path=\${PATH-}
-  while :; do
-    directory=\${search_path%%:*}
-    candidate=\${directory:-.}/$1
-    if [ -f "$candidate" ] && [ -x "$candidate" ]; then return 0; fi
-    case "$search_path" in *:*) search_path=\${search_path#*:} ;; *) return 1 ;; esac
-  done
+const GATE_SUPERVISOR = `
+const { writeSync } = require("node:fs");
+const { spawn } = require("node:child_process");
+const [command, ...args] = process.argv.slice(1);
+function launchFailed(error) {
+  writeSync(2, "reviewfn:exec:0:" + (error.code || "UNKNOWN") + "\\n");
+  process.exitCode = 127;
 }
-if ! has_executable "$1"; then printf '%s' '${MISSING}' >&2; exit 127; fi
-printf '%s' '${STARTED}' >&2
-exec "$@"`;
+writeSync(2, ${JSON.stringify(STARTED)});
+try {
+  spawn(command, args, { stdio: "inherit", shell: false })
+    .once("error", launchFailed)
+    .once("exit", (code, signal) => {
+      if (signal) writeSync(2, "reviewfn:signal:" + signal + "\\n");
+      process.exitCode = signal ? ${SIGNAL_EXIT} : code;
+    });
+} catch (error) {
+  launchFailed(error);
+}`;
+const GATE_SCRIPT = `tar --no-same-owner -xf /input/source.tar -C /workspace >/dev/null 2>&1 || exit 125
+supervisor=$1
+shift
+exec node -e "$supervisor" -- "$@"`;
 const TEST_SCRIPT = 'tar --no-same-owner -xf /input/source.tar -C /workspace && exec "$@"';
 
 interface ProcessResult {
@@ -42,6 +48,7 @@ interface ProcessResult {
   runtimeMs: number;
   outputLimited: boolean;
   incompleteCapture?: boolean;
+  cleanupUnconfirmed?: boolean;
 }
 
 const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, chmod, rm };
@@ -57,8 +64,8 @@ interface GateExecutionRequest {
 }
 
 type GateExecutionFailure =
-  | { status: "not-run"; reason: "invalid-input" | "setup" | "missing-command" }
-  | { status: "crashed"; reason: "interrupted-capture" | "log-retention" }
+  | { status: "not-run"; reason: "invalid-input" | "setup" | "missing-command" | "launch-failed" }
+  | { status: "crashed"; reason: "interrupted-capture" | "signal" | "cleanup" | "log-retention" }
   | { status: "timed-out" | "canceled" | "output-limited" };
 
 type GateExecutionReceipt = LiveGateReceipt & { terminal: { status: "completed" } | GateExecutionFailure };
@@ -72,6 +79,7 @@ function interruption(result: ProcessResult, signal?: AbortSignal): GateExecutio
 }
 
 class CanceledSetup extends Error {}
+class InvalidCommit extends Error {}
 
 function requireSetup(result: ProcessResult, message: string, signal?: AbortSignal): void {
   const terminal = interruption(result, signal);
@@ -104,6 +112,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     const owned = await this.host.mkdtemp(path.join(tmpdir(), "reviewfn-execution-"));
     const archive = path.join(owned, "source.tar");
     try {
+      const resolved = await this.host.runProcess("git", ["rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`], root, 10_000, 64_000, signal);
+      if (interruption(resolved, signal)) requireSetup(resolved, "Unable to verify the reviewed commit.", signal);
+      if (resolved.exitCode !== 0 || resolved.stdout !== `${commit.toLowerCase()}\n`) throw new InvalidCommit("Execution requires the reviewed commit object ID.");
       const inventory = await this.host.runProcess("git", ["ls-tree", "-r", "-l", commit], root, 30_000, 5_000_000, signal);
       requireSetup(inventory, "Unable to inventory reviewed commit within the archive budget.", signal);
       const totalSize = inventory.stdout.split("\n").reduce((sum, line) => sum + Number(line.match(/^\d+ blob [a-f0-9]+\s+(\d+)\t/)?.[1] ?? 0), 0);
@@ -135,8 +146,11 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--memory-swap=512m", "--cpus=1",
       "--user=65534:65534", "--tmpfs=/workspace:rw,nosuid,nodev,size=268435456,mode=1777",
       "--tmpfs=/tmp:rw,nosuid,nodev,size=67108864,mode=1777", "--mount", `type=bind,source=${archive},target=/input/source.tar,readonly`,
-      "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test", ...command,
+      "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test",
+      ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
+    let result: ProcessResult;
+    let removed: boolean;
     try {
       if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal);
 
@@ -144,28 +158,29 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
       requireSetup(created, "Unable to create isolated gate container.", signal);
       const captureBudget = budget + STARTED.length;
-      const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
-      if (interruption(result, signal) || !result.stderr.startsWith(STARTED)) return result;
-      const exitCode = result.exitCode!;
-      const confirmed = await this.confirmsGateExit(root, name, result, captureBudget, signal);
-      // The wrapper records launch before exec, so shell exec failures (126/127) remain ambiguous.
-      if (confirmed && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 && exitCode !== 126 && exitCode !== 127) return result;
-      return { ...result, incompleteCapture: true };
+      result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
+      if (!interruption(result, signal) && result.stderr.startsWith(STARTED)) {
+        const exitCode = result.exitCode!;
+        if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255 ||
+            !await this.confirmsGateExit(root, name, result, captureBudget, signal)) result.incompleteCapture = true;
+      }
     } finally {
       // Container teardown kills all descendants even after their parent exits or detaches.
-      await this.removeContainer(root, name, kind);
+      removed = await this.removeContainer(root, name, kind);
     }
+    return { ...result, cleanupUnconfirmed: !removed };
   }
 
-  private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<void> {
+  private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<boolean> {
     const attempts = kind === "gate" ? 3 : 1;
     const missing = `Error response from daemon: No such container: ${name}`;
     for (let attempt = 0; attempt < attempts; attempt++) {
       const removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
       if (!removed || interruption(removed)) continue;
-      if (removed.exitCode === 0 || (removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return;
+      if (removed.exitCode === 0 || (removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return true;
     }
     if (kind === "gate") console.warn(`ReviewFn could not remove isolated gate container ${name}.`);
+    return false;
   }
 
   private async confirmsGateExit(root: string, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<boolean> {
@@ -202,22 +217,28 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         const result = await this.runCommand(root, archive, image, argv, "gate", policy.limits.testTimeoutMs, budget, signal);
         const interrupted = interruption(result, signal);
         if (interrupted?.status === "canceled") return failed(interrupted);
-        if (!result.stderr.startsWith(STARTED)) {
-          const missing = !interrupted && result.exitCode === 127 && result.stderr.startsWith(MISSING);
-          return failed({ status: "not-run", reason: missing ? "missing-command" : "setup" });
-        }
+        if (!result.stderr.startsWith(STARTED)) return failed({ status: "not-run", reason: "setup" });
         if (interrupted) return failed(interrupted);
         if (result.outputBytes - STARTED.length > budget) return failed({ status: "output-limited" });
         const exitCode = result.exitCode!;
+        const stderrText = result.stderr.slice(STARTED.length);
+        // A child can mimic a failure record, which can only withhold proof. A descendant can write after a signal record.
+        if (exitCode === 127) {
+          const launchError = /^reviewfn:exec:0:([A-Z][A-Z0-9_]*)\n$/.exec(stderrText);
+          if (launchError) return failed({ status: "not-run", reason: launchError[1] === "ENOENT" ? "missing-command" : "launch-failed" });
+        }
+        if (exitCode === SIGNAL_EXIT && /reviewfn:signal:SIG[A-Z0-9]+\n/.test(stderrText)) return failed({ status: "crashed", reason: "signal" });
+        if (result.cleanupUnconfirmed) return failed({ status: "crashed", reason: "cleanup" });
         retainingLogs = true;
         const stdout = await this.retainGateLog("test-stdout", result.stdout, policy);
         if (signal?.aborted) return failed({ status: "canceled" });
-        const stderr = await this.retainGateLog("test-stderr", result.stderr.slice(STARTED.length), policy);
+        const stderr = await this.retainGateLog("test-stderr", stderrText, policy);
         return { ...binding, terminal: { status: "completed", exitCode }, stdout, stderr };
       });
       return signal?.aborted ? failed({ status: "canceled" }) : receipt;
     } catch (error) {
       if (signal?.aborted || error instanceof CanceledSetup) return failed({ status: "canceled" });
+      if (error instanceof InvalidCommit) return failed({ status: "not-run", reason: "invalid-input" });
       return failed(retainingLogs ? { status: "crashed", reason: "log-retention" } : { status: "not-run", reason: "setup" });
     }
   }
@@ -257,7 +278,7 @@ export async function runProcess(command: string, args: string[], cwd: string, t
   if (signal?.aborted) return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false };
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const env = command === "git" ? isolatedGitEnvironment() : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
+    const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
     const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     let bytes = 0;
