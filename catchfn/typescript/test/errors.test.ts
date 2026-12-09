@@ -352,23 +352,32 @@ describe("ErrorCollector", () => {
       "    at fn (https://example.com/(asset)?" + "token=test-value&".repeat(size / 16) + "token=test-value:9:2" + ")".repeat(size),
       "    at https://example.com/asset:" + "9".repeat(size) + "x",
     ].join("\n");
-    const small = makeStack(4_096);
-    const large = makeStack(32_768);
-    const output = redactStack(large);
+    const stacks = [4_096, 8_192, 16_384, 32_768].map(makeStack);
+    const output = redactStack(stacks[3]!);
     expect(output).not.toContain("test-value");
     expect(output).toContain("[REDACTED_URL])");
-    const median = (stack: string) => {
-      const durations = Array.from({ length: 5 }, () => {
-        const start = performance.now();
-        for (let index = 0; index < 5; index += 1) redactStack(stack);
-        return performance.now() - start;
-      });
-      return durations.sort((a, b) => a - b)[2]!;
-    };
-    // Warm both paths before timing. Eight times the input leaves room for
-    // allocator noise but must stay well below quadratic growth (64 times).
-    redactStack(small);
-    expect(median(large) / median(small)).toBeLessThan(24);
+    for (let warmup = 0; warmup < 10; warmup += 1) {
+      for (const stack of stacks) redactStack(stack);
+    }
+
+    // Measure CPU time so pauses while another process runs do not count.
+    // Rotate the size order and take the fastest samples to limit GC noise.
+    const fastest = stacks.map(() => Infinity);
+    for (let sample = 0; sample < 12; sample += 1) {
+      for (let offset = 0; offset < stacks.length; offset += 1) {
+        const index = (sample + offset) % stacks.length;
+        const start = process.cpuUsage();
+        redactStack(stacks[index]!);
+        const { user, system } = process.cpuUsage(start);
+        fastest[index] = Math.min(fastest[index]!, user + system);
+      }
+    }
+
+    // Fit log2(time) against the four log2 size offsets (0, 1, 2, 3). Their
+    // mean is 1.5 and their squared deviations sum to 5. Linear work has a
+    // slope of 1, while quadratic work has a slope of 2.
+    const slope = fastest.reduce((sum, time, index) => sum + (index - 1.5) * Math.log2(time), 0) / 5;
+    expect(slope, `Fastest CPU samples (µs): ${fastest.join(", ")}`).toBeLessThan(1.6);
   });
 
   it.each([
