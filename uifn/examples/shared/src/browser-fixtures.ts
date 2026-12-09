@@ -479,7 +479,9 @@ function activateOverlayFixture(
     trigger.removeAttribute('aria-expanded');
   } else {
     trigger.setAttribute('aria-controls', contentId);
-    trigger.setAttribute('aria-expanded', String(!content.hidden));
+    if (root.getAttribute('data-uifn-component') !== 'context-menu') {
+      trigger.setAttribute('aria-expanded', String(!content.hidden));
+    }
   }
   content.setAttribute('data-uifn-overlay-content', 'true');
   if (options.qaStressFixture) {

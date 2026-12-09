@@ -546,7 +546,7 @@
           <DrawerBackdrop />
           <DrawerPositioner>
             <DrawerContent>
-              <DrawerHandle aria-hidden="true" />
+              <DrawerHandle />
               <DrawerTitle>Filter activity</DrawerTitle>
               <DrawerDescription>Narrow the workspace feed without leaving the page.</DrawerDescription>
               <form class="catalog-drawer-form" onsubmit={(event) => event.preventDefault()}>

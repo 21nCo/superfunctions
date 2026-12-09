@@ -367,6 +367,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-scrim-fallback",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
         "scope": "shared"
       },
@@ -4243,6 +4247,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-scrim-fallback",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
         "scope": "shared"
       },
@@ -4566,6 +4574,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-scrim-fallback",
         "scope": "shared"
       },
       {

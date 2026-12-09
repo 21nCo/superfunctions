@@ -250,7 +250,10 @@
      * order then lets nested dialogs paint above their parent as a unit. */
     z-index: 50;
     inset: 0;
-    background: var(--uifn-color-overlay-scrim, oklch(from var(--uifn-component-fg) min(l, .22) min(c, .04) h / 56%));
+    /* Use the light system foreground as a dark fallback for pages without a scrim token. */
+    color-scheme: only light;
+    --uifn-component-scrim-fallback: CanvasText;
+    background: var(--uifn-color-overlay-scrim, color-mix(in srgb, var(--uifn-component-scrim-fallback) 56%, transparent));
     -webkit-backdrop-filter: blur(var(--uifn-space-1, calc(var(--uifn-control-padding-block) / 2)));
     backdrop-filter: blur(var(--uifn-space-1, calc(var(--uifn-control-padding-block) / 2)));
   }
@@ -991,7 +994,7 @@
 
   :where([data-uifn-component="toast"][data-uifn-part="root"]) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) fit-content(calc(100% / 3)) fit-content(calc(100% / 3));
     align-items: center;
     inline-size: min(100%, calc(var(--uifn-space-4, 1rem) * 24));
     gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
@@ -1018,6 +1021,10 @@
   :where([data-uifn-component="toast"][data-uifn-part="root"]:has(> [data-uifn-part="title"]):has(> [data-uifn-part="description"]) >
     [data-uifn-component="toast"]:is([data-uifn-part="action"], [data-uifn-part="close"])) {
     grid-row: 1 / span 2;
+  }
+
+  :where([data-uifn-component="toast"]:is([data-uifn-part="title"], [data-uifn-part="description"], [data-uifn-part="action"], [data-uifn-part="close"])) {
+    overflow-wrap: anywhere;
   }
 
   :where([data-uifn-component="toast"][data-uifn-part="action"]) {

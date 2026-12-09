@@ -1491,8 +1491,8 @@
         "alert-dialog-solid-package",
         "alert-dialog-solid-source"
       ],
-      "markdownSha256": "575bf8e5f2f1b9de06a4811810f4f8fe331193ed3950af10514fb1663d05b841",
-      "htmlSha256": "caca3b2f91833860af7f6e074e950dc097a327e25cbc6e6fd6c1b00bec774bbf"
+      "markdownSha256": "2a5cc69dc186deebaf74cd591bbc149a8765b5d49d7b0e1ba1da63580ad5c38a",
+      "htmlSha256": "01c3c6b973458009dab298e60acd7d5b1752415dd75ea96be726bc148dc3c9b3"
     },
     {
       "primitive": "angle-slider",
@@ -13335,8 +13335,8 @@
         "dialog-solid-package",
         "dialog-solid-source"
       ],
-      "markdownSha256": "e7d0f52f4cf00bfac9e4cf287841e7918a95dcad5d4230df86d84cf90b669bcf",
-      "htmlSha256": "761c0fd1d9eddd9a20013fd6522af58ba5c77aa67dad605ab0c9fdb3c0e28963"
+      "markdownSha256": "0bb99aedb9183b21060497b3d32788401d87c5052ef7dd45bb663bd274060b15",
+      "htmlSha256": "c4e6b66b21096e532c0a6f33458a0399fc6cd45514ec1e9d7f7d5d5876552246"
     },
     {
       "primitive": "drawer",
@@ -14159,8 +14159,8 @@
         "drawer-solid-package",
         "drawer-solid-source"
       ],
-      "markdownSha256": "ddae0df579a7c32b845972404a3a7416e267faac22991b3d357710120f107688",
-      "htmlSha256": "a404082d86befbbd11b3dfe1b591fe8cb066d9c81c3b4e5fa54719d55feb3079"
+      "markdownSha256": "30e6675255638553c558bac6a9fffdaf01780e2052a0024dd5f9604ca5ecc1b6",
+      "htmlSha256": "279b70cd01056101af8292ad869294ae8b9b0aef5113faf83720358e52605d02"
     },
     {
       "primitive": "editable",

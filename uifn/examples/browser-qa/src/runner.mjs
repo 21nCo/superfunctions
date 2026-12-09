@@ -652,10 +652,11 @@ async function assertOverlay(page, route, selector) {
   const fixtureMatches =
     !route.fixtureId ||
     await box.getAttribute("data-uifn-collision-case") === fixtureId;
-  const [ariaControls, ariaDescribedBy, ariaExpanded, contentId, contentRole, contentAlign] = await Promise.all([
+  const [ariaControls, ariaDescribedBy, ariaExpanded, triggerState, contentId, contentRole, contentAlign] = await Promise.all([
     trigger.getAttribute("aria-controls"),
     trigger.getAttribute("aria-describedby"),
     trigger.getAttribute("aria-expanded"),
+    trigger.getAttribute("data-state"),
     content.getAttribute("id"),
     content.getAttribute("role"),
     content.getAttribute("data-align"),
@@ -663,7 +664,8 @@ async function assertOverlay(page, route, selector) {
   const controlsMatch = route.slug === "tooltip"
     ? Boolean(ariaDescribedBy && contentId && ariaDescribedBy === contentId)
     : Boolean(ariaControls && contentId && ariaControls === contentId);
-  const expandedMatch = route.slug === "tooltip" || ariaExpanded === "true";
+  const expandedMatch = route.slug === "tooltip" ||
+    (route.slug === "context-menu" ? ariaExpanded === null && triggerState === "open" : ariaExpanded === "true");
   const alignmentDelta = triggerBox && contentBox
     ? contentAlign === "center"
       ? Math.abs(
@@ -1317,6 +1319,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   });
   const surface = openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
   const geometry = await assertNoMajorClipping(page, surface ?? selector, {
+    containInViewport: Boolean(surface),
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
   const modal = openOverlay && ["alert-dialog", "dialog", "drawer"].includes(route.slug);

@@ -137,6 +137,7 @@ CSS variables:
 - `--uifn-component-radius-lg` (shared)
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
+- `--uifn-component-scrim-fallback` (shared)
 - `--uifn-component-shadow` (shared)
 - `--uifn-component-shadow-overlay` (shared)
 - `--uifn-control-block-size` (shared)
