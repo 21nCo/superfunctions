@@ -10,11 +10,9 @@ register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
 const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../src/execution.ts");
 
 test("binds the committed archive and literal argv despite Docker creation warnings", async () => {
-  const { host, store, retained, request, calls, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48, execution: { exitCode: 7 } });
+  const { host, store, retained, request, calls, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48 });
   const { policy } = request;
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-  assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 7 });
-  assert.equal((await verifyLiveGateReceipt(request, receipt, store)).status, "verified");
   assert.deepEqual(await verifyLiveGateReceipt({ ...request, attemptId: "fixture-retry" }, receipt, store), { status: "failed", reason: "binding-mismatch" });
   assert.deepEqual([await store.get(receipt.stdout.id), await store.get(receipt.stderr.id)], [Buffer.from(gateOutput.stdout), Buffer.from(gateOutput.stderr)]);
   assert.deepEqual(calls.map(({ tool, args }) => [tool, args[0]]), [["git", "ls-tree"], ["git", "clone"], ["git", "--git-dir"], ["docker", "image"], ["docker", "create"], ["docker", "start"], ["docker", "inspect"], ["docker", "logs"], ["docker", "rm"]]);
@@ -44,13 +42,19 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: "unverified-logs" });
 });
 
-test("retains a real exit 1 only after the daemon logs match the attached streams", async () => {
-  const { request, host, store, calls } = isolatedFixture({ execution: { exitCode: 1 } });
+async function assertCompleted({ request, host, store }, exitCode) {
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
-  assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 1 });
+  assert.deepEqual(receipt.terminal, { status: "completed", exitCode });
   assert.equal((await verifyLiveGateReceipt(request, receipt, store)).status, "verified");
-  assert.deepEqual(calls.slice(-3).map(({ args }) => args[0]), ["inspect", "logs", "rm"]);
-});
+}
+
+for (const exitCode of [1, 7, 125, 137, 200, 255]) {
+  test(`retains confirmed exit ${exitCode} after the daemon logs match the attached streams`, async () => {
+    const fixture = isolatedFixture({ execution: { exitCode } });
+    await assertCompleted(fixture, exitCode);
+    assert.deepEqual(fixture.calls.slice(-3).map(({ args }) => args[0]), ["inspect", "logs", "rm"]);
+  });
+}
 
 const failureCases = [
   ["container creation", { setup: { create: { exitCode: 125 } } }, { status: "not-run", reason: "setup" }],
@@ -63,11 +67,10 @@ const failureCases = [
   ["timeout before launch record", { execution: { stderr: "", timedOut: true } }, { status: "not-run", reason: "setup" }],
   ["missing Docker client", { execution: new Error("fixture spawn error") }, { status: "not-run", reason: "setup" }],
   ["missing command after a creation warning", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:0\n" } }, { status: "not-run", reason: "missing-command" }],
-  ["Docker failure after launch", { execution: { exitCode: 125 } }, { status: "crashed", reason: "interrupted-capture" }],
-  ["ambiguous exec failure", { execution: { exitCode: 126 } }, { status: "crashed", reason: "interrupted-capture" }],
-  ["ambiguous signal exit", { execution: { exitCode: 137 } }, { status: "crashed", reason: "interrupted-capture" }],
+  ...[126, 127].map(exitCode => [`ambiguous exec exit ${exitCode}`, { execution: { exitCode } }, { status: "crashed", reason: "interrupted-capture" }]),
   ["interrupted capture", { execution: { incompleteCapture: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["attach exit disagrees with the daemon", { execution: { exitCode: 1 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["high attach exit disagrees with the daemon", { execution: { exitCode: 137 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["matching exit 1 with an attach error", { execution: { exitCode: 1 }, setup: { logs: { stderr: "reviewfn:exec:1\n" } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["matching exit 0 with truncated stdout", { setup: { logs: { stdout: `${gateOutput.stdout}more diagnostics\n` } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["matching exit 1 with unavailable daemon logs", { execution: { exitCode: 1 }, setup: { logs: { exitCode: 1 } } }, { status: "crashed", reason: "interrupted-capture" }],
@@ -99,6 +102,52 @@ for (const [name, options, terminal, lastStep = "rm"] of failureCases) {
     await assertNoProof(fixture, fixture.store, terminal, lastStep);
     assert.equal(fixture.retained.size, 0);
     if (terminal.reason === "setup" && options.setup) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
+  });
+}
+
+function assertCleanupAttempts({ calls }, attempts) {
+  const create = calls.find(({ args }) => args[0] === "create");
+  const name = create.args[create.args.indexOf("--name") + 1];
+  const removals = calls.filter(({ args }) => args[0] === "rm");
+  assert.equal(removals.length, attempts);
+  assert.deepEqual(calls.slice(-attempts), removals);
+  for (const { args, signal, timeout } of removals) {
+    assert.deepEqual(args, ["rm", "--force", name]);
+    assert.equal(signal, undefined);
+    assert.equal(timeout, 10_000);
+  }
+  return name;
+}
+
+for (const absent of [false, true]) {
+  test(`retries cleanup until ${absent ? "the daemon confirms absence" : "removal succeeds"}`, async t => {
+    const warnings = t.mock.method(console, "warn", () => {});
+    let attempts = 0;
+    const fixture = isolatedFixture({
+      setup: { rm: ([, , name]) => {
+        const missing = `Error response from daemon: No such container: ${name}\n`;
+        if (++attempts === 1) return { exitCode: 1, stderr: `${missing}fixture removal error\n` };
+        return absent ? { exitCode: 1, stderr: missing } : { exitCode: 0 };
+      } },
+    });
+    fixture.request.signal = new AbortController().signal;
+    await assertCompleted(fixture, 0);
+    assertCleanupAttempts(fixture, 2);
+    assert.equal(warnings.mock.callCount(), 0);
+  });
+}
+
+for (const timedOut of [true, false]) {
+  test(`warns once after three failed removals and preserves the ${timedOut ? "timeout" : "completed"} terminal`, async t => {
+    const warnings = t.mock.method(console, "warn", () => {});
+    const fixture = isolatedFixture({
+      execution: { timedOut },
+      setup: { rm: { timedOut: true, exitCode: null } },
+    });
+    if (timedOut) await assertNoProof(fixture, fixture.store, { status: "timed-out" });
+    else await assertCompleted(fixture, 0);
+    const name = assertCleanupAttempts(fixture, 3);
+    assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [[`ReviewFn could not remove isolated gate container ${name}.`]]);
   });
 }
 
@@ -137,7 +186,7 @@ test("snapshots approved argv and returns no proof when cancellation arrives dur
 test("rejects malformed argv and already-canceled attempts before preparing an archive", async () => {
   const { request, host, store, calls, cleaned } = isolatedFixture();
   const adapter = new LocalIsolatedExecutionAdapter(store, host);
-  for (const argv of [["node", "bad\0arg"], ["node", "\ud800"], Array(1)]) {
+  for (const argv of [["node", "bad\0arg"], ["node", "\ud800"], Array(1), ["-x"]]) {
     const receipt = await adapter.runGate({ ...request, gate: { ...request.gate, argv } });
     assert.deepEqual(receipt.terminal, { status: "not-run", reason: "invalid-input" });
   }

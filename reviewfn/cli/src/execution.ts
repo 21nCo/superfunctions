@@ -146,19 +146,26 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const captureBudget = budget + STARTED.length;
       const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
       if (interruption(result, signal) || !result.stderr.startsWith(STARTED)) return result;
-      // Docker's reserved statuses and encoded signals overlap command exits.
       const exitCode = result.exitCode!;
-      if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode >= 125) return { ...result, incompleteCapture: true };
-      if (await this.confirmsGateExit(root, name, result, captureBudget, signal)) return result;
+      const confirmed = await this.confirmsGateExit(root, name, result, captureBudget, signal);
+      // The wrapper records launch before exec, so shell exec failures (126/127) remain ambiguous.
+      if (confirmed && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 && exitCode !== 126 && exitCode !== 127) return result;
       return { ...result, incompleteCapture: true };
     } finally {
       // Container teardown kills all descendants even after their parent exits or detaches.
-      const removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
-      if (kind === "gate" && (!removed || interruption(removed) ||
-          (removed.exitCode !== 0 && removed.stderr.trim() !== `Error response from daemon: No such container: ${name}`))) {
-        console.warn(`ReviewFn could not remove isolated gate container ${name}.`);
-      }
+      await this.removeContainer(root, name, kind);
     }
+  }
+
+  private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<void> {
+    const attempts = kind === "gate" ? 3 : 1;
+    const missing = `Error response from daemon: No such container: ${name}`;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
+      if (!removed || interruption(removed)) continue;
+      if (removed.exitCode === 0 || (removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return;
+    }
+    if (kind === "gate") console.warn(`ReviewFn could not remove isolated gate container ${name}.`);
   }
 
   private async confirmsGateExit(root: string, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<boolean> {
@@ -184,7 +191,8 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
         typeof runId !== "string" || !runId || typeof attemptId !== "string" || !attemptId ||
         typeof gate.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(gate.id) || !argv.length ||
-        argv.some(part => typeof part !== "string" || !part.trim() || part.includes("\0") || Buffer.from(part).toString() !== part)) {
+        argv.some(part => typeof part !== "string" || !part.trim() || part.includes("\0") || Buffer.from(part).toString() !== part) ||
+        argv[0].startsWith("-")) {
       return failed({ status: "not-run", reason: "invalid-input" });
     }
     let retainingLogs = false;
