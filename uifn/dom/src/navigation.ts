@@ -274,7 +274,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
 
         if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
         const menu = content();
-        if (!menu?.contains(target) || menu.scrollHeight <= menu.clientHeight) return;
+        if (!menu || target.closest('[role="menu"]') !== menu || menu.scrollHeight <= menu.clientHeight) return;
         // Reveal the active row without moving the page behind the menu.
         const item = target.getBoundingClientRect();
         const padding = scope.window.getComputedStyle(menu);
