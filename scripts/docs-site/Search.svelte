@@ -4,6 +4,8 @@
   let dialog: HTMLDialogElement;
   let input: HTMLInputElement;
   let trigger: HTMLButtonElement;
+  let returnFocus: HTMLElement | null = null;
+  let pressedOutside = false;
   let query = $state("");
   let results = $state<DocsSearchRuntimeResultItem[]>([]);
   let pending = $state(false);
@@ -18,20 +20,37 @@
   });
 
   function openSearch() {
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      const active = document.activeElement;
+      returnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+      dialog.showModal();
+    }
     input.focus();
   }
 
-  // A click on the backdrop lands on the <dialog> element itself (the panel inside it has
-  // no gap around it), so that closes the search; clicks in the panel never reach here.
-  function closeOnBackdrop(event: MouseEvent) {
-    if (event.target === dialog) dialog.close();
+  // Outside the dialog's box (its border included) is the backdrop. A click only closes the
+  // search when both the press and the release were there, so a drag that starts or ends in the
+  // panel (selecting text, dragging the scrollbar) keeps it open.
+  function outside(event: MouseEvent) {
+    const box = dialog.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
   }
 
-  // However the dialog closes (backdrop, Escape, the Close button or a result), focus goes back
-  // to the search button. A result link navigates away, which moves focus anyway.
+  function pressOnBackdrop(event: PointerEvent) {
+    pressedOutside = event.target === dialog && outside(event);
+  }
+
+  function closeOnBackdrop(event: MouseEvent) {
+    if (pressedOutside && event.target === dialog && outside(event)) dialog.close();
+    pressedOutside = false;
+  }
+
+  // Focus goes back to what had it when the search opened, or to the search button when
+  // nothing did (Safari doesn't focus a clicked button). A result link navigates away anyway.
   function restoreFocus() {
-    trigger?.focus();
+    const target = returnFocus?.isConnected ? returnFocus : trigger;
+    returnFocus = null;
+    target?.focus();
   }
 
   function shortcut(event: KeyboardEvent) {
@@ -63,7 +82,7 @@
   Search <span aria-hidden="true">⌘/Ctrl K</span>
 </button>
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dialog} aria-labelledby="docs-search-title" onclick={closeOnBackdrop} onclose={restoreFocus}>
+<dialog bind:this={dialog} aria-labelledby="docs-search-title" onpointerdown={pressOnBackdrop} onclick={closeOnBackdrop} onclose={restoreFocus}>
   <div class="search-panel">
     <div class="search-heading">
       <h2 id="docs-search-title">Search documentation</h2>
@@ -87,7 +106,7 @@
   .docsfn-search-trigger span { font-size: .7rem; color: var(--docsfn-color-muted); }
   /* Tailwind's base reset sets margin: 0 on every element, which removes the browser's
      margin: auto that centres a modal <dialog>; set it back. Padding and scrolling sit on the inner
-     panel, so a click on the dialog element itself can only be a backdrop click. */
+     panel, so the panel never reports the dialog element as the click target. */
   dialog { box-sizing: border-box; width: min(38rem, calc(100vw - 2rem)); margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--docsfn-color-border); border-radius: .75rem; background: var(--docsfn-color-surface); color: var(--docsfn-color-fg); }
   .search-panel { box-sizing: border-box; max-height: min(80vh, calc(100dvh - 2rem)); overflow: auto; padding: 1.25rem; }
   dialog::backdrop { background: rgb(15 23 42 / .45); }
