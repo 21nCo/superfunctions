@@ -92,12 +92,18 @@ function isCleanupBearers(value: unknown): value is CleanupBearer[] {
 
 function storedGrant(value: string): CleanupGrant {
   try {
-    const { issuer, clientId, accessToken, refreshToken, cleanupBearers, cleanupOnly } = requireObject(JSON.parse(value));
+    const {
+      issuer, clientId, accessToken, refreshToken, cleanupBearers, refreshPending, pendingAccessToken,
+    } = requireObject(JSON.parse(value));
     if (typeof issuer === "string" && typeof clientId === "string" &&
         (accessToken === undefined || isBearer(accessToken)) &&
         (refreshToken === undefined || isOpaqueCredential(refreshToken)) &&
+        (pendingAccessToken === undefined || (refreshPending === true && isBearer(pendingAccessToken))) &&
         (cleanupBearers === undefined || isCleanupBearers(cleanupBearers))) {
-      return { issuer, clientId, accessToken, refreshToken, cleanupBearers: cleanupOnly === true ? cleanupBearers : undefined };
+      const retained = pendingAccessToken === undefined
+        ? cleanupBearers
+        : [...(cleanupBearers ?? []), { issuer, clientId, accessToken: pendingAccessToken }];
+      return { issuer, clientId, accessToken, refreshToken, cleanupBearers: retained };
     }
   } catch {
     throw storeError();
@@ -280,11 +286,11 @@ export function createSessionStore(
     return entry;
   }
 
-  async function saveStaged(id: string, value?: CleanupGrant, cleanupOnly?: true): Promise<void> {
+  async function saveStaged(id: string, value?: CleanupGrant): Promise<void> {
     const state = readState();
     const entry = stagedGrant(state, id);
     if (value) {
-      const encoded = JSON.stringify({ ...value, cleanupOnly });
+      const encoded = JSON.stringify(value);
       if (entry.profile.backend === keychainBackend) {
         try {
           await useKeychain((backend) => backend.set(service, entry.profile.key, encoded));
@@ -353,6 +359,12 @@ export function createSessionStore(
       else retire(state, state.active);
       state.active = entry.profile;
       await writeState(state, signal);
+    },
+    async stageActive() {
+      const state = readState();
+      if (!state.active) return;
+      const grant = { id: randomUUID(), profile: state.active };
+      await writeState({ ...state, active: undefined, pending: [grant, ...state.pending] });
     },
     pendingIds() { return readState().pending.map(({ id }) => id); },
     async readStaged(id: string) {

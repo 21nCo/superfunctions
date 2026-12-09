@@ -26,6 +26,7 @@ export async function startAuthProvider() {
     beforeRefreshResponse: undefined as (() => Promise<void>) | undefined,
     loseRefreshResponse: false,
     failRevocation: false as boolean | string,
+    unsupportedRevocationToken: undefined as string | undefined,
     accessRevocationError: undefined as "unsupported_token_type" | "temporarily_unavailable" | undefined,
     accessOnly: false,
     firstAccessToken: initialAccessToken,
@@ -112,6 +113,10 @@ export async function startAuthProvider() {
     if (url.pathname === "/tenant/revoke") {
       const token = form.get("token") ?? "";
       state.revocationAttempts.push(token);
+      if (state.unsupportedRevocationToken === token) {
+        grantError("unsupported_token_type");
+        return;
+      }
       if (state.accessRevocationError && form.get("token_type_hint") === "access_token") {
         grantError(state.accessRevocationError, state.accessRevocationError === "unsupported_token_type" ? 400 : 503);
         return;

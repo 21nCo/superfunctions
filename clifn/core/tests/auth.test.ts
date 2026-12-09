@@ -512,7 +512,7 @@ describe("CLI OAuth authentication", () => {
     expect(await auth.getAccessToken()).toBe(initialAccessToken);
 
     provider.state.failRevocation = true;
-    await expect(auth.logout()).rejects.toMatchObject({ code: "temporarily_unavailable" });
+    await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
     expect(entries.size).toBe(1);
     provider.state.failRevocation = false;
     await auth.logout();
@@ -616,7 +616,7 @@ describe("CLI OAuth authentication", () => {
       expect(await provider.tokenStatus(initialAccessToken)).toBe(missing ? 204 : 401);
       expect(stderr).toHaveBeenCalledWith(missing
         ? "The previous keychain session could not be read. Its OAuth grant may remain active.\n"
-        : "The issuer could not complete access token revocation. The bearer may stay valid until it expires.\n");
+        : "The issuer could not revoke all OAuth credentials. A bearer may stay valid until it expires.\n");
       expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("may still hold OAuth credentials"));
       expectNoStdout();
     });
@@ -635,6 +635,24 @@ describe("CLI OAuth authentication", () => {
     expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
   });
 
+  it("revokes a retired keychain session and its superseded bearer after unlock", async () => {
+    provider.state.independentRevocation = true;
+    provider.state.reuseLoginRefreshToken = true;
+    const { auth, keychain, entries } = await loggedInWithKeychain();
+    await expectReplacementLogin(auth);
+
+    provider.state.reuseLoginRefreshToken = false;
+    keychain.get.mockRejectedValue(new Error("test-keychain-locked"));
+    await auth.login(login);
+    const newestBearer = "test-login-access-token-2";
+    await expect(auth.getAccessToken()).resolves.toBe(newestBearer);
+    keychain.get.mockReset();
+
+    await expectLoggedOutAndRevoked(auth, initialAccessToken, replacementAccessToken, newestBearer);
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(false);
+    expectNativeAndLocalStoresEmpty(entries);
+  });
+
   it("clears the local pointer and reports incomplete revocation for a missing keychain entry", async () => {
     const { auth } = await unavailableKeychainAuth("missing");
     await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
@@ -646,10 +664,10 @@ describe("CLI OAuth authentication", () => {
     it("keeps the profile for revocation after access to the keychain is restored", async () => {
       const { auth, keychain } = await unavailableKeychainAuth(failure);
       const file = credentials();
-      const previous = file.getProfile("clifn-oauth");
       const logout = auth.logout();
       await expect(logout).rejects.toMatchObject({ code: "revocation_unavailable" });
-      expect(file.getProfile("clifn-oauth")).toEqual(previous);
+      expect(file.listProfiles()).toEqual(["clifn-oauth"]);
+      await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
       await expect(logout).rejects.toThrow(
         "The keychain session could not be read. Unlock the keychain and retry logout, or remove local credentials with logout({ revoke: false }).",
       );
@@ -999,6 +1017,42 @@ describe("CLI OAuth authentication", () => {
   });
 
   it.each([
+    ["revocation_unavailable", true],
+    ["revocation_unsupported", false],
+  ] as const)("revokes all other credentials when the active refresh token yields %s", async (code, retry) => {
+    provider.state.independentRevocation = true;
+    provider.state.reuseLoginRefreshToken = true;
+    const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+    await expectReplacementLogin(auth);
+
+    provider.state.reuseLoginRefreshToken = false;
+    provider.state.loginResponseOverrides = { expires_in: undefined };
+    provider.state.failRevocation = true;
+    await expect(auth.login(login)).rejects.toMatchObject({ code: "invalid_response" });
+    const pendingBearer = "test-login-access-token-2";
+    const pendingRefresh = "test-login-refresh-token-2";
+    expect(provider.hasActiveRefreshToken(pendingRefresh)).toBe(true);
+
+    provider.state.failRevocation = retry ? initialRefreshToken : false;
+    provider.state.unsupportedRevocationToken = retry ? undefined : initialRefreshToken;
+    await expect(auth.logout()).rejects.toMatchObject({ code });
+    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
+    for (const bearer of [initialAccessToken, replacementAccessToken, pendingBearer]) {
+      expect(await provider.tokenStatus(bearer)).toBe(401);
+    }
+    expect(provider.hasActiveRefreshToken(pendingRefresh)).toBe(false);
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
+
+    provider.state.failRevocation = false;
+    provider.state.unsupportedRevocationToken = undefined;
+    provider.state.revocationAttempts.length = 0;
+    await createCliAuth(options).logout();
+    expect(provider.state.revocationAttempts).toEqual(retry ? [initialRefreshToken] : []);
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(!retry);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it.each([
     ["logout", "unsupported_token_type", "revocation_unsupported"],
     ["logout", "temporarily_unavailable", "revocation_unavailable"],
     ["local cleanup", "temporarily_unavailable", "revocation_unavailable"],
@@ -1084,7 +1138,7 @@ describe("CLI OAuth authentication", () => {
     await loggedInAuth();
     const auth = operation === "login" ? failProfileWrite("setProfile", 2) : failProfileWrite("removeProfile", 1);
     await expect(operation === "login" ? auth.login(login) : auth.logout()).rejects.toMatchObject({
-      code: "credential_store_error",
+      code: operation === "login" ? "credential_store_error" : "revocation_unavailable",
     });
     const reader = createCliAuth(options);
     if (operation === "login") await expect(reader.getAccessToken()).resolves.toBe(initialAccessToken);
@@ -1098,7 +1152,7 @@ describe("CLI OAuth authentication", () => {
   it("clears an access-only session and reports unsupported revocation", async () => {
     const auth = await loggedInAccessOnlyAuth();
     provider.state.accessRevocationError = "temporarily_unavailable";
-    await expect(auth.logout()).rejects.toMatchObject({ code: "temporarily_unavailable" });
+    await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
     await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
 
     provider.state.accessRevocationError = "unsupported_token_type";
@@ -1122,8 +1176,9 @@ describe("CLI OAuth authentication", () => {
     const fetcher = vi.fn(fetch);
     const auth = await loggedInAuth({ fetch: fetcher });
     fetcher.mockRejectedValue(new Error("test-issuer-offline"));
-    await expect(auth.logout()).rejects.toMatchObject({ code: "network_error" });
+    await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
     expect(credentials().listProfiles()).toEqual(["clifn-oauth"]);
+    await expect(auth.getAccessToken()).rejects.toMatchObject({ code: "login_required" });
 
     fetcher.mockClear();
     await auth.logout({ revoke: false });
