@@ -156,7 +156,7 @@ export function inlineSourceStyles(
       const inline = readInlineStyle(authored, tag.local);
       for (const { property, original } of inline) {
         if (!winners.has(property)) continue;
-        const declaration = original.split(";", 1)[0];
+        const declaration = original.replace(/^(?:[ \t\r\n\f]+|\/\*[\s\S]*?\*\/)+/, "").split(";", 1)[0];
         if (declaration.includes("/*")) unsupported("a comment overlaps stylesheet paint in an inline declaration");
         const rawPaint = declaration.slice(declaration.indexOf(":") + 1).replace(cssTrim, "");
         if (!supportedInlinePaint(rawPaint)) unsupported("overlapping inline paint uses an unsupported value");

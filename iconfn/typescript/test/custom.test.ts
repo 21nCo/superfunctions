@@ -256,6 +256,7 @@ describe("local SVG sets", () => {
       '<circle fill="pink" cx="12" cy="12" r="2"/>',
       '<ellipse class="-special" cx="6" cy="6" rx="2" ry="1"/>',
       '<circle class="a" style="fill:hsl(120 50 50);opacity:/* dim */ .5; /* end */" cx="7" cy="7" r="1"/>',
+      '<circle class="a" style="opacity:.5; /* before; fill */ fill:teal; /* after fill */" cx="8" cy="7" r="1"/>',
       '<defs><linearGradient id="paint"><stop stop-color="black"/></linearGradient></defs>',
       '<circle class="a" style="fill:url(#paint)red" cx="8" cy="8" r="1"/>',
     ].join(""));
@@ -281,6 +282,7 @@ describe("local SVG sets", () => {
       expect(output).toContain('fill="pink"');
       expect(output).toContain('fill="navy"');
       expect(output).toContain('fill="hsl(120 50 50)"');
+      expect(output).toContain('fill="teal"');
       expect(output).toMatch(/fill="url\(#[^)]*\)red"/);
       expect(output).not.toContain('<style');
     }
