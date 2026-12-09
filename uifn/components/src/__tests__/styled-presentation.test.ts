@@ -3,12 +3,17 @@ import { describe, expect, it } from 'vitest';
 
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
+const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
 
-function declarationsFor(selector: string): string {
+function declarationBlocksFor(selector: string): string[] {
   return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
     .filter(([, selectors]) => selectors.includes(selector))
-    .map(([, , declarations]) => declarations)
-    .join('\n');
+    .map(([, , declarations]) => declarations);
+}
+
+function declarationsFor(selector: string): string {
+  return declarationBlocksFor(selector).join('\n');
 }
 
 describe('styled presentation contract', () => {
@@ -52,17 +57,50 @@ describe('styled presentation contract', () => {
   it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
     expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent))');
     expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
-    expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 28%, transparent))');
-    expect(sourceStyles).toContain('box-shadow: 0 0 0 .1875rem var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 18%, transparent))');
+    expect(sourceStyles).toContain('outline-width: max(2px, var(--uifn-border-width-strong, 2px))');
+    expect(sourceStyles).toContain('outline-color: var(--uifn-color-focus-ring, var(--uifn-component-accent))');
   });
 
   it('sizes avatars through public UIFn size tokens', () => {
-    expect(sourceStyles).toContain('--uifn-avatar-size: 4rem');
+    expect(sourceStyles).toContain('--uifn-avatar-size: calc(var(--uifn-styled-controls-size, var(--uifn-control-size-md, 2.5rem)) + var(--uifn-space-6, 1.5rem))');
     expect(sourceStyles).toContain('inline-size: var(--uifn-avatar-size)');
     expect(sourceStyles).toContain('[data-uifn-size="sm"], [data-uifn-size="icon-sm"]');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-sm, 2rem)');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-md, 2.5rem)');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-lg, 3rem)');
+  });
+
+  it.each([
+    ['button', 'root', '--uifn-action-hover-bg'],
+    ['toggle', 'root', '--uifn-action-border'],
+    ['input', 'root', '--uifn-component-bg'],
+    ['input-group', 'root', '--uifn-color-focus-ring'],
+    ['password-input', 'input', '--uifn-component-border'],
+    ['textarea', 'root', '--uifn-control-block-size'],
+    ['field', 'label', '--uifn-typography-weight-semibold'],
+    ['badge', 'root', '--uifn-badge-bg'],
+    ['skeleton', 'root', '--uifn-motion-duration-slow'],
+    ['avatar', 'root', '--uifn-avatar-size'],
+  ])('styles %s using public tokens', (component, part, token) => {
+    const selector = `[data-uifn-component="${component}"][data-uifn-part="${part}"]`;
+    const blocks = declarationBlocksFor(selector);
+    expect(blocks.join('\n')).toContain(`var(${token}`);
+    const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
+    for (const [, property, value] of declarations) {
+      if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
+      const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
+      const unexpected = terms.filter(term => !(
+        term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
+      ));
+      expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
+    }
+  });
+
+  it('keeps the validated accent text and subtle surface together on hover', () => {
+    const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
+    expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');
+    expect(declarations).toContain('--uifn-action-fg: var(--uifn-color-accent-text,');
+    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
   });
 
   it('positions every public Drawer side from the core data-side contract', () => {

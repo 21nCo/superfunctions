@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
 ## 0.0.23
 
 - Update exact UIfn package versions for the new theme color roles.

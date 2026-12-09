@@ -17,6 +17,19 @@ const viewports = {
 const shapeBaselineRoute = "/components/tabs/qa/themes";
 const shapePresets = ["square", "soft", "round"];
 const shapeThemes = ["light", "dark"];
+const styledControls = new Set([
+  "avatar", "badge", "button", "field", "input", "input-group", "password-input", "skeleton", "textarea", "toggle",
+]);
+
+function visualMatrixOptions(shared, filters) {
+  const themes = filters.shapeOnly || filters.controlsOnly ? shapeThemes : shared.workbenchThemes;
+  return {
+    themes: filters.theme ? [filters.theme] : themes,
+    viewportIds: filters.viewport ? [filters.viewport] : filters.controlsOnly ? ["desktop", "mobile"] : Object.keys(viewports),
+    shapes: filters.controlsOnly ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
+    captureSelector: filters.controlsOnly ? ".fixture-grid" : undefined,
+  };
+}
 
 function buildShared() {
   const result = spawnSync("npm", ["--workspace", "@uifn/examples-shared", "run", "build"], {
@@ -238,16 +251,15 @@ function summarizeChecks(checks, failures) {
   };
 }
 
-function coverageFor(shared, frameworks, routes, filters, shard) {
+function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
   const routeProfiles = new Set(routes.flatMap((route) => [
     route.profile,
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
-  const themes = filters.theme ? [filters.theme] :
-    filters.shapeOnly ? shapeThemes : filters.scope === "visual" ? shared.workbenchThemes : ["light"];
-  const viewportIds = filters.viewport ? [filters.viewport] :
-    filters.scope === "visual" ? Object.keys(viewports) : ["desktop"];
+  const { themes, viewportIds, shapes } = filters.scope === "visual"
+    ? visualMatrixOptions(shared, filters)
+    : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -269,8 +281,11 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      executedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
-        (filters.shapeOnly ? shapePresets.length : 1),
+      plannedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
+        shapes.length,
+      executedCells: filters.scope === "visual"
+        ? checks.reduce((count, check) => count + (check.evidence.visualMatrix?.length ?? 0), 0)
+        : checks.length,
     },
     shard,
   };
@@ -1261,7 +1276,7 @@ async function assertScenarioBehavior(page, route, selector) {
   });
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape) {
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector) {
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
   if (shape) params.set("shape", shape);
@@ -1281,7 +1296,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   const geometry = await assertNoMajorClipping(page, selector, {
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
-  const a11y = await assertA11y(page, selector, {
+  const a11ySelector = route.slug === "button" && captureSelector ? captureSelector : selector;
+  const a11y = await assertA11y(page, a11ySelector, {
     requiresKeyboard: requiresKeyboardEvidence(route),
   });
   const visual = await assertVisual(page, {
@@ -1293,21 +1309,20 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     theme,
     viewport: page.viewportSize(),
     shape,
+    captureSelector,
     requireBaseline: true,
   });
   return { geometry, a11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, themes, viewportIds, shapeOnly) {
-  const entries = [];
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector }, entries) {
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
-      const shapes = shapeOnly ? shapePresets : [undefined];
       for (const shape of shapes) {
         const evidence = await withRouteTimeout(
-          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape),
+          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector),
           { route, framework, timeoutMs, theme, viewport: viewportId }
         );
         entries.push({
@@ -1352,6 +1367,15 @@ async function newFrameworkBrowserPage(options) {
 
 export async function runBrowserQa({ command, argv }) {
   const filters = parseFilters(argv);
+  if (filters.shapeOnly && filters.controlsOnly) throw new Error("Choose one of --shape-only and --controls-only");
+  if (filters.controlsOnly) {
+    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
+      if (filters[name] && filters[name] !== value) throw new Error(`--controls-only requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--controls-only requires a light or dark theme");
+    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--controls-only requires a desktop or mobile viewport");
+  }
   if (filters.shapeOnly) {
     const required = { scope: "visual", framework: "svelte", route: shapeBaselineRoute, viewport: "desktop" };
     for (const [name, value] of Object.entries(required)) {
@@ -1364,8 +1388,10 @@ export async function runBrowserQa({ command, argv }) {
   const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
-  let routes = shared.workbenchRoutes.filter((route) => routeMatches(route, filters));
-  if (!routes.length && filters.route && !filters.shapeOnly) {
+  let routes = shared.workbenchRoutes.filter((route) =>
+    routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
+  );
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;
@@ -1452,6 +1478,7 @@ export async function runBrowserQa({ command, argv }) {
 
         for (const route of routes) {
           const id = `${framework}:${route.path}`;
+          const visualMatrix = [];
           let traceChunkOpen = false;
           try {
             if (traceEnabled) {
@@ -1466,9 +1493,8 @@ export async function runBrowserQa({ command, argv }) {
                     server.baseUrl,
                     framework,
                     route,
-                    filters.theme ? [filters.theme] : filters.shapeOnly ? shapeThemes : shared.workbenchThemes,
-                    filters.viewport ? [filters.viewport] : Object.keys(viewports),
-                    filters.shapeOnly
+                    visualMatrixOptions(shared, filters),
+                    visualMatrix
                   ),
                 }
               : await withRouteTimeout(
@@ -1596,7 +1622,11 @@ export async function runBrowserQa({ command, argv }) {
             artifacts.push(...routeArtifacts);
             const routeFailure = [...failures].reverse().find((failure) => failure.framework === framework && failure.route === route.path);
             if (routeFailure && routeArtifacts.length) routeFailure.artifacts = routeArtifacts;
-            checks.at(-1).evidence = sanitizeEvidence({ ...checks.at(-1).evidence, artifacts: routeArtifacts });
+            checks.at(-1).evidence = sanitizeEvidence({
+              ...checks.at(-1).evidence,
+              ...(visualMatrix.length ? { visualMatrix } : {}),
+              artifacts: routeArtifacts,
+            });
             progress({ phase: "route:end", framework, route: route.path, status: "failed" });
           }
         }
@@ -1614,7 +1644,7 @@ export async function runBrowserQa({ command, argv }) {
   }
 
   const summary = summarizeChecks(checks, failures);
-  const coverage = coverageFor(shared, frameworks, routes, filters, sharded.shard);
+  const coverage = coverageFor(shared, frameworks, routes, filters, sharded.shard, checks);
   return finalizeBrowserResult(shared, {
     ok: failures.length === 0,
     command,
