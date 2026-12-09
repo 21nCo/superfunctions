@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NotFoundError } from '../../adapter/errors.js';
 import type { Adapter } from '../../adapter/types.js';
 import { pgliteAsPool } from '../../testing/pglite-pool.mjs';
+import { expectDeleteManyReturningCapability } from '../../testing/transaction-conformance.js';
 import { kyselyAdapter, type KyselyDialect } from './index.js';
 
 interface Item {
@@ -168,8 +169,7 @@ describe.each(dialects)('kyselyAdapter on $name', ({ dialect, open }) => {
     });
 
     it('offers delete results only in a PostgreSQL transaction', async () => {
-      const supported = await adapter.transaction(async (trx) => 'deleteManyReturning' in trx);
-      expect(supported).toBe(dialect === 'postgres');
+      await expectDeleteManyReturningCapability(adapter, dialect === 'postgres');
     });
   });
 

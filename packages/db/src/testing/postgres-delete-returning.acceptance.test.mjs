@@ -34,10 +34,25 @@ const stored = { id: 'deleted-item', active: 1, metadata: JSON.stringify(jsonStr
 
 class RecordingTransaction {
   calls = [];
+  lifecycle = [];
 
-  async deleteManyReturning(params) {
+  deleteManyReturning = this.recordDelete;
+
+  async recordDelete(params) {
     this.calls.push(params);
     return params.where.some(({ value }) => value === 'missing') ? [] : [stored];
+  }
+
+  async transaction() {
+    assert.fail('the delete must use the current transaction');
+  }
+
+  async commit() {
+    this.lifecycle.push('commit');
+  }
+
+  async rollback() {
+    this.lifecycle.push('rollback');
   }
 }
 
@@ -80,8 +95,7 @@ test('schema and namespace wrappers forward the bound delete and decode rows onc
 });
 
 test('a schema applied directly to a transaction encodes the predicate and decodes rows once', async () => {
-  // Like the driver adapters, expose the method as an own property.
-  const tx = { calls: [], deleteManyReturning: RecordingTransaction.prototype.deleteManyReturning };
+  const tx = new RecordingTransaction();
   const wrapped = withSchema(withSchema(tx));
   const active = { field: 'active', operator: 'eq', value: true };
   const metadata = { field: 'metadata', operator: 'eq', value: jsonString };
@@ -94,13 +108,32 @@ test('a schema applied directly to a transaction encodes the predicate and decod
     ...params,
     where: [{ ...active, value: 1 }, { ...metadata, value: stored.metadata }],
   }]);
+  await wrapped.commit();
+  await wrapped.rollback();
+  assert.deepEqual(tx.lifecycle, ['commit', 'rollback']);
+});
+
+test('a namespace applied directly to a transaction scopes the delete', async () => {
+  const tx = new RecordingTransaction();
+  const wrapped = namespaced(withSchema(tx));
+  await assert.rejects(wrapped.deleteManyReturning({ model: 'item', where: [] }), NamespaceRequiredError);
+  assert.deepEqual(tx.calls, []);
+
+  const params = { model: 'item', namespace: 'alpha', where: [] };
+  const { tenant: _tenant, ...row } = stored;
+  assert.deepEqual(await wrapped.deleteManyReturning(params), [{
+    ...row, active: true, metadata: jsonString, updatedAt: new Date(isoDate),
+  }]);
+  assert.deepEqual(tx.calls, [{
+    ...params, where: [{ field: 'tenant', operator: 'eq', value: 'alpha' }],
+  }]);
 });
 
 test('wrappers preserve the absence of the transaction capability', async () => {
-  const tx = { deleteManyReturning: undefined };
-  assert.equal('deleteManyReturning' in withSchema(tx), false);
+  const tx = Object.assign(new RecordingTransaction(), { deleteManyReturning: undefined });
   const root = rootFor(tx);
   for (const wrap of [withSchema, namespaced, (adapter) => namespaced(withSchema(adapter))]) {
+    assert.equal('deleteManyReturning' in wrap(tx), false);
     await wrap(root).transaction(async (trx) => {
       assert.equal('deleteManyReturning' in trx, false);
     });

@@ -43,14 +43,24 @@ const drivers = [
           if (event.level === 'query') statements.push(event.query.sql);
         },
       });
-      return { adapter: kyselyAdapter({ db, dialect: 'postgres', schema: { item: 'storedItem' }, adapterSchema: schema }), close: () => db.destroy() };
+      const config = { db, dialect: 'postgres', schema: { item: 'storedItem' } } as const;
+      return {
+        adapter: kyselyAdapter({ ...config, adapterSchema: schema }),
+        unconfigured: kyselyAdapter(config),
+        close: () => db.destroy(),
+      };
     },
   },
   {
     name: 'Drizzle',
     open(pg: PGlite, statements: string[]) {
       const db = drizzle(pg, { schema: { item }, logger: { logQuery: (sql) => statements.push(sql) } });
-      return { adapter: drizzleAdapter({ db, dialect: 'postgres', adapterSchema: schema }), close: () => pg.close() };
+      const config = { db, dialect: 'postgres' } as const;
+      return {
+        adapter: drizzleAdapter({ ...config, adapterSchema: schema }),
+        unconfigured: drizzleAdapter(config),
+        close: () => pg.close(),
+      };
     },
   },
 ];
@@ -75,6 +85,7 @@ function expectSingleDeleteReturningSince(statements: string[], start: number) {
 describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open }) => {
   let pg: PGlite;
   let root: Adapter;
+  let unconfigured: Adapter;
   let close: () => Promise<void>;
   const statements: string[] = [];
 
@@ -92,7 +103,7 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
   beforeAll(async () => {
     pg = new PGlite();
     close = () => pg.close();
-    ({ adapter: root, close } = open(pg, statements));
+    ({ adapter: root, unconfigured, close } = open(pg, statements));
     await pg.exec(`CREATE TABLE stored_item (
       item_id text PRIMARY KEY, tenant_id text, is_active integer, content_json text, updated_at text
     );
@@ -139,6 +150,19 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
     expect(byId(committed).map(({ itemId }) => itemId)).toEqual(['a', 'b', 'd']);
     expect(await storedRows()).toEqual(initialRows.filter((row) => row.tenant_id === 'beta'));
     expect(await storedRows('item')).toEqual(decoy);
+  });
+
+  it('uses a schema applied directly to the driver transaction', async () => {
+    const deleted = await unconfigured.transaction(async (trx) => {
+      const wrapped = wrapWithSchema(trx, schema);
+      const before = statements.length;
+      const rows = await deleteRows(wrapped, { model: 'item', where: whereActive });
+      expectSingleDeleteReturningSince(statements, before);
+      return rows;
+    }, isolation);
+
+    expect(byId(deleted)).toEqual([logicalRow('a', 'alpha'), logicalRow('b', 'alpha'), logicalRow('c', 'beta')]);
+    expect((await storedRows()).map((row) => row.item_id)).toEqual(['d']);
   });
 
   it('matches one native DELETE RETURNING when a delete trigger can change a competing match', async () => {

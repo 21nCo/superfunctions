@@ -156,10 +156,15 @@ export function transformWhereForStorage(
 }
 
 function wrapAdapterBaseWithSchema(
-  adapter: Adapter | TransactionAdapter,
+  adapter: (Adapter | TransactionAdapter) & Pick<TransactionAdapter, "deleteManyReturning">,
   schema: TableSchemaMap,
 ) {
+  const { deleteManyReturning, ...source } = adapter;
+  const executeDelete = typeof deleteManyReturning === "function"
+    ? deleteManyReturning.bind(adapter)
+    : undefined;
   return {
+    ...source,
     id: adapter.id,
     name: adapter.name,
     version: adapter.version,
@@ -241,6 +246,15 @@ function wrapAdapterBaseWithSchema(
           transformWhereForStorage(schema, params.model, params.where) ??
           params.where,
       }),
+    ...(executeDelete && {
+      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        const rows = await executeDelete<T>({
+          ...params,
+          where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,
+        });
+        return rows.map((row) => transformRecordForRuntime(schema, params.model, row));
+      },
+    }),
     upsert: async <T = any>(params: UpsertParams): Promise<T> =>
       transformRecordForRuntime(
         schema,
@@ -300,8 +314,10 @@ export function wrapWithSchema(
   const schema = unhandledCodecSchema(adapter, requestedSchema);
 
   return registerAdapterCodecs({
-    ...adapter,
     ...wrapAdapterBaseWithSchema(adapter, schema),
+    // Driver transactions can also expose the root-style transaction method.
+    ...("commit" in adapter && typeof adapter.commit === "function" && { commit: adapter.commit.bind(adapter) }),
+    ...("rollback" in adapter && typeof adapter.rollback === "function" && { rollback: adapter.rollback.bind(adapter) }),
     transaction: <R>(
       callback: (trx: TransactionAdapter) => Promise<R>,
       options?: Parameters<Adapter["transaction"]>[1],
@@ -336,20 +352,8 @@ function wrapTransactionWithSchema(
   requestedSchema: TableSchemaMap,
 ): TransactionAdapter {
   const schema = unhandledCodecSchema(adapter, requestedSchema);
-  const { deleteManyReturning, ...transaction } = adapter;
-  const executeDelete = typeof deleteManyReturning === "function" ? deleteManyReturning.bind(adapter) : undefined;
   return registerAdapterCodecs({
-    ...transaction,
     ...wrapAdapterBaseWithSchema(adapter, schema),
-    ...(executeDelete && {
-      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
-        const rows = await executeDelete<T>({
-          ...params,
-          where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,
-        });
-        return rows.map((row) => transformRecordForRuntime(schema, params.model, row));
-      },
-    }),
     commit: () => adapter.commit(),
     rollback: () => adapter.rollback(),
   }, combinedCodecSchema(adapter, requestedSchema));
