@@ -128,7 +128,7 @@ channels fail rather than overwriting stable installations. The workflow removes
 existing stable `latest`. For an already-published prerelease, dispatch its
 immutable release tag with `channel_only=true`: this verifies registry identity
 and reconciles tags without installing, packing or republishing the artifact.
-`@uifn/patterns` and `@uifn/sf` remain experimental. Packages publish through
+`@uifn/patterns`, `@uifn/sf`, and `@uifn/shell` use the experimental lane. Packages publish through
 npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
 the artifact without `id-token` permission; a separate `publish` job downloads
 that exact tarball and runs `npm publish` with npm 11.21.0 and `id-token: write`.

@@ -37,7 +37,8 @@
     { "id": "@uifn/vue", "lifecycle": "current-decommission-phase-01", "owner": "uifn-maintainer", "reviewCadenceDays": 7 },
     { "id": "@uifn/angular", "lifecycle": "current-decommission-phase-01", "owner": "uifn-maintainer", "reviewCadenceDays": 7 },
     { "id": "@uifn/patterns", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
-    { "id": "@uifn/sf", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 }
+    { "id": "@uifn/sf", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
+    { "id": "@uifn/shell", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 }
   ],
   "domServices": [
     { "id": "root-scope-modality-tabbability", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
@@ -105,6 +106,7 @@
     { "id": "verify:uifn-release", "owner": "uifn-maintainer", "reviewCadenceDays": 7 },
     { "id": "verify:uifn-secrets", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
     { "id": "verify:uifn-sf", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
+    { "id": "verify:uifn-shell", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "verify:uifn-stories", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
     { "id": "verify:uifn-visual", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
     { "id": "verify:uifn-workbench", "owner": "uifn-maintainer", "reviewCadenceDays": 14 }
