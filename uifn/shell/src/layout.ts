@@ -178,15 +178,17 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
     apply({ sidebarOverlayOpen: state.narrow && open });
   }
 
-  const onMediaChange = () => {
+  let notifyViewport: (() => void) | undefined = () => {
     const narrow = media?.matches ?? false;
     if (narrow !== state.narrow) apply({ narrow, sidebarOverlayOpen: false });
   };
+  const onMediaChange = () => notifyViewport?.();
   let stopMedia: (() => void) | undefined;
-  if (media?.addEventListener && media.removeEventListener) {
+  const hasLegacyListenerPair = media?.addListener && media.removeListener;
+  if (media?.addEventListener && (media.removeEventListener || !hasLegacyListenerPair)) {
     media.addEventListener('change', onMediaChange);
     stopMedia = () => media.removeEventListener?.('change', onMediaChange);
-  } else if (media?.addListener && media.removeListener) {
+  } else if (media?.addListener) {
     media.addListener(onMediaChange);
     stopMedia = () => media.removeListener?.(onMediaChange);
   }
@@ -236,6 +238,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       if (destroyed) return;
       destroyed = true;
       listeners.clear();
+      notifyViewport = undefined;
       stopMedia?.();
     },
   };

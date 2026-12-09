@@ -33,7 +33,7 @@
   "author": "21n",
   "license": "MIT",
   "engines": {
-    "node": ">=18 <23"
+    "node": ">=20 <23"
   },
   "repository": {
     "type": "git",

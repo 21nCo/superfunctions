@@ -2,13 +2,19 @@ import { createMemoryProfileStorage } from '@uifn/theme';
 import { describe, expect, it, vi } from 'vitest';
 import { createShellLayout, SHELL_LAYOUT_STORAGE_KEY } from './layout';
 
-function viewport(initiallyNarrow = false) {
+function viewport(initiallyNarrow = false, registration: 'modern' | 'add-only' | 'legacy-pair' = 'modern') {
   let matches = initiallyNarrow;
   const active = new Set<() => void>();
+  const add = (listener: () => void) => { active.add(listener); };
+  const remove = (listener: () => void) => { active.delete(listener); };
   const media = {
     get matches() { return matches; },
-    addEventListener(_type: 'change', listener: () => void) { active.add(listener); },
-    removeEventListener(_type: 'change', listener: () => void) { active.delete(listener); },
+    addEventListener(_type: 'change', listener: () => void) { add(listener); },
+    removeEventListener: registration === 'modern'
+      ? (_type: 'change', listener: () => void) => { remove(listener); }
+      : undefined,
+    addListener: registration === 'legacy-pair' ? add : undefined,
+    removeListener: registration === 'legacy-pair' ? remove : undefined,
   };
 
   return {
@@ -232,11 +238,21 @@ describe('createShellLayout', () => {
     expect(layout.state.sidebarWidth).toBe(300);
   });
 
-  it('emits immutable snapshots and detaches media and subscriber listeners on destroy', () => {
-    const media = viewport();
-    const layout = createShellLayout({ matchMedia: media.matchMedia });
+  it('unsubscribes while the layout stays active', () => {
+    const layout = createShellLayout();
     const listener = vi.fn();
     const release = layout.subscribe(listener);
+    release();
+    layout.resizeSidebar(290);
+    expect(layout.state.sidebarWidth).toBe(290);
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it.each(['modern', 'add-only', 'legacy-pair'] as const)('stops notifying live subscribers on destroy with a %s media source', (registration) => {
+    const media = viewport(false, registration);
+    const layout = createShellLayout({ matchMedia: media.matchMedia });
+    const listener = vi.fn();
+    layout.subscribe(listener);
     expect(listener).toHaveBeenCalledOnce();
     const first = layout.state;
     expect(Object.isFrozen(first)).toBe(true);
@@ -244,14 +260,15 @@ describe('createShellLayout', () => {
     expect(first.sidebarWidth).toBe(256);
     expect(listener).toHaveBeenCalledTimes(2);
     layout.resizeSidebar(290);
-    release();
+    media.setNarrow(true);
+    expect(layout.state.narrow).toBe(true);
 
     expect(media.listenerCount).toBe(1);
     layout.destroy();
-    media.setNarrow(true);
+    media.setNarrow(false);
     layout.resizeSidebar(310);
-    expect(media.listenerCount).toBe(0);
-    expect(listener).toHaveBeenCalledTimes(2);
-    expect(layout.state).toMatchObject({ narrow: false, sidebarWidth: 290 });
+    expect(media.listenerCount).toBe(registration === 'add-only' ? 1 : 0);
+    expect(listener).toHaveBeenCalledTimes(3);
+    expect(layout.state).toMatchObject({ narrow: true, sidebarWidth: 290 });
   });
 });
