@@ -1,5 +1,5 @@
 import { clampRangeValue } from '@uifn/core/algorithms';
-import type { AppearanceProfileStorage, ThemePreferenceEnvironment } from '@uifn/theme';
+import type { AppearanceProfileStorage, ThemeDirection, ThemePreferenceEnvironment } from '@uifn/theme';
 
 export type SidebarMode = 'open' | 'collapsed' | 'hidden';
 export type TopBarMode = 'full' | 'minimal';
@@ -35,7 +35,7 @@ export interface ShellLayout {
   setSidebarMode(mode: SidebarMode): void;
   toggleSidebar(): void;
   resizeSidebar(width: number): void;
-  resizeSidebarByKey(key: string, shiftKey?: boolean): boolean;
+  resizeSidebarByKey(key: string, shiftKey?: boolean, direction?: ThemeDirection): boolean;
   setSidebarOverlayOpen(open: boolean): void;
   setRightPanelOpen(open: boolean): void;
   setTopBarMode(mode: TopBarMode): void;
@@ -86,15 +86,15 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
   const storageKey = options.storageKey ?? SHELL_LAYOUT_STORAGE_KEY;
   const stored = readStoredLayout(options.storage, storageKey);
   const hasRightPanel = options.rightPanel !== undefined;
+  const defaultPanelOpen = options.rightPanel?.open === true;
+  const savedPanelOpen = typeof stored.rightPanelOpen === 'boolean' ? stored.rightPanelOpen : undefined;
   const listeners = new Set<(state: ShellLayoutState) => void>();
 
   let destroyed = false;
   let state: ShellLayoutState = Object.freeze({
     sidebar: isSidebarMode(stored.sidebar) ? stored.sidebar : defaultSidebar,
     sidebarWidth: clampWidth(positivePixels(stored.sidebarWidth) ?? defaultWidth),
-    rightPanelOpen: hasRightPanel && (
-      typeof stored.rightPanelOpen === 'boolean' ? stored.rightPanelOpen : options.rightPanel?.open === true
-    ),
+    rightPanelOpen: hasRightPanel && (savedPanelOpen ?? defaultPanelOpen),
     topBar: isTopBarMode(stored.topBar) ? stored.topBar : defaultTopBar,
     narrow: media?.matches ?? false,
     sidebarOverlayOpen: false,
@@ -107,7 +107,8 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
 
     state = Object.freeze({ ...state, ...change });
     if (persist && options.storage) {
-      const { sidebar, sidebarWidth, rightPanelOpen, topBar } = state;
+      const { sidebar, sidebarWidth, topBar } = state;
+      const rightPanelOpen = hasRightPanel ? state.rightPanelOpen : savedPanelOpen;
       try {
         options.storage.set(storageKey, JSON.stringify({ version: storageVersion, sidebar, sidebarWidth, rightPanelOpen, topBar }));
       } catch {
@@ -128,11 +129,11 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
 
   function setSidebarMode(sidebar: SidebarMode): void {
     if (!isSidebarMode(sidebar)) return;
-    apply(sidebar === 'hidden' ? { sidebar, sidebarOverlayOpen: false } : { sidebar }, true);
+    apply({ sidebar }, true);
   }
 
   function setSidebarOverlayOpen(open: boolean): void {
-    apply({ sidebarOverlayOpen: state.narrow && state.sidebar !== 'hidden' && open });
+    apply({ sidebarOverlayOpen: state.narrow && open });
   }
 
   const onMediaChange = () => {
@@ -169,10 +170,11 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       else setSidebarMode(state.sidebar === 'open' ? 'collapsed' : 'open');
     },
     resizeSidebar,
-    resizeSidebarByKey(key, shiftKey = false) {
+    resizeSidebarByKey(key, shiftKey = false, direction = 'ltr') {
       if (destroyed || (key !== 'ArrowLeft' && key !== 'ArrowRight')) return false;
       const step = shiftKey ? 64 : 16;
-      resizeSidebar(state.sidebarWidth + (key === 'ArrowLeft' ? -step : step));
+      const grows = direction === 'rtl' ? key === 'ArrowLeft' : key === 'ArrowRight';
+      resizeSidebar(state.sidebarWidth + (grows ? step : -step));
       return true;
     },
     setSidebarOverlayOpen,

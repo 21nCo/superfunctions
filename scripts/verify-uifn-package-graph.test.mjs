@@ -12,7 +12,8 @@ function clone(value) {
 }
 
 test('TV-SCOPE-001-P validates the live stable/private/experimental DAG', () => {
-  const result = runPackageGraphVerification({ stableOnly: process.env.UIFN_EXPERIMENTAL_ABSENT === '1' });
+  const stableOnly = process.env.UIFN_PACKAGE_GRAPH_STABLE_ONLY === '1' || process.env.UIFN_EXPERIMENTAL_ABSENT === '1';
+  const result = runPackageGraphVerification({ stableOnly });
   assert.equal(result.ok, true, JSON.stringify(result.failures, null, 2));
   assert.deepEqual(result.stableFrameworks, ['react', 'svelte', 'solid']);
   assert.equal(result.packages.stable.length, 16);

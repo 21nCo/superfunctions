@@ -48,6 +48,10 @@ describe('createShellLayout', () => {
     layout.resizeSidebar(Number.NaN);
     expect(layout.state.sidebarWidth).toBe(180);
     expect(layout.resizeSidebarByKey('Enter')).toBe(false);
+    layout.resizeSidebarByKey('ArrowLeft', false, 'rtl');
+    expect(layout.state.sidebarWidth).toBe(196);
+    layout.resizeSidebarByKey('ArrowRight', true, 'rtl');
+    expect(layout.state.sidebarWidth).toBe(180);
   });
 
   it('tracks the optional right panel and top bar mode', () => {
@@ -82,11 +86,11 @@ describe('createShellLayout', () => {
     expect(layout.state).toMatchObject({ sidebar: 'collapsed', narrow: false, sidebarOverlayOpen: false });
     media.setNarrow(true);
     expect(layout.state.sidebarOverlayOpen).toBe(false);
-    layout.toggleSidebar();
     layout.setSidebarMode('hidden');
-    expect(layout.state.sidebarOverlayOpen).toBe(false);
     layout.toggleSidebar();
-    expect(layout.state.sidebarOverlayOpen).toBe(false);
+    expect(layout.state).toMatchObject({ sidebar: 'hidden', sidebarOverlayOpen: true });
+    layout.onNavigate();
+    expect(layout.state).toMatchObject({ sidebar: 'hidden', sidebarOverlayOpen: false });
   });
 
   it('round-trips preferences without persisting the viewport or overlay', () => {
@@ -112,6 +116,24 @@ describe('createShellLayout', () => {
       narrow: true,
       sidebarOverlayOpen: false,
     });
+  });
+
+  it('preserves the panel preference when a shell does not offer a panel', () => {
+    const storage = createMemoryProfileStorage();
+    const withPanel = createShellLayout({ storage, rightPanel: {} });
+    withPanel.setRightPanelOpen(true);
+    const withoutPanel = createShellLayout({ storage });
+    withoutPanel.resizeSidebar(310);
+    expect(withoutPanel.state.rightPanelOpen).toBe(false);
+    expect(createShellLayout({ storage, rightPanel: {} }).state).toMatchObject({
+      sidebarWidth: 310, rightPanelOpen: true,
+    });
+  });
+
+  it('lets a newly available panel use its own default', () => {
+    const storage = createMemoryProfileStorage();
+    createShellLayout({ storage }).resizeSidebar(310);
+    expect(createShellLayout({ storage, rightPanel: { open: true } }).state.rightPanelOpen).toBe(true);
   });
 
   it.each([

@@ -25,9 +25,9 @@ unsubscribe();
 layout.destroy();
 ```
 
-The desktop sidebar can be open, collapsed, or hidden. Below the configured breakpoint, the sidebar toggles as an overlay. Navigation and Escape close it. `onEscape()` reports whether it handled Escape. Overlay visibility stays local to the current viewport. Desktop preferences survive viewport changes.
+The desktop sidebar can be open, collapsed, or hidden. Below the configured breakpoint, the sidebar toggles as an overlay even when the desktop sidebar is hidden. Navigation and Escape close it. `onEscape()` reports whether it handled Escape. Overlay visibility stays local to the current viewport. Desktop preferences survive viewport changes.
 
-Sidebar widths round to whole pixels and stay within `sidebarWidthBounds`. `resizeSidebarByKey(key, shiftKey)` moves the width 16 pixels per horizontal arrow press, or 64 with Shift. The right panel becomes available when the `rightPanel` option is supplied.
+Sidebar widths round to whole pixels and stay within `sidebarWidthBounds`. `resizeSidebarByKey(key, shiftKey, direction)` moves the width 16 pixels per horizontal arrow press, or 64 with Shift. Pass `rtl` when the sidebar is on the right in a right-to-left layout. The right panel becomes available when the `rightPanel` option is supplied.
 
 `state` is a read-only snapshot. Subscribers receive the current snapshot immediately, so the controller can supply a Svelte readable store. `destroy()` detaches the viewport listener and releases subscriptions. In a non-browser environment the layout starts in desktop mode. Pass `matchMedia` to supply a different viewport source.
 
