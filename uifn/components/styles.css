@@ -494,7 +494,7 @@
     z-index: 60;
   }
 
-  :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]) {
+  :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]:has([data-uifn-context-menu-scroll])) {
     inline-size: max-content;
     max-inline-size: min(
       calc(100vw - var(--uifn-control-block-size)),
@@ -522,7 +522,8 @@
     [data-uifn-component="select"][data-uifn-part="item"],
     [data-uifn-component="combobox"][data-uifn-part="item"],
     [data-uifn-component="autocomplete"][data-uifn-part="item"],
-    [data-uifn-component="listbox"][data-uifn-part="item"]
+    [data-uifn-component="listbox"][data-uifn-part="item"],
+    [data-uifn-component="context-menu"][data-uifn-part="item"]:not([data-uifn-context-menu-scroll] *)
   ) {
     display: flex;
     inline-size: 100%;
@@ -535,7 +536,10 @@
     padding: .4rem .625rem;
   }
 
-  :where([data-uifn-component="select"][data-uifn-part="groupLabel"]) {
+  :where(
+    [data-uifn-component="select"][data-uifn-part="groupLabel"],
+    [data-uifn-component="context-menu"][data-uifn-part="groupLabel"]:not([data-uifn-context-menu-scroll] *)
+  ) {
     padding: .375rem .625rem .25rem;
     color: var(--uifn-component-fg-muted);
     font-size: .6875rem;
@@ -555,7 +559,7 @@
     [data-uifn-component="menu"][data-uifn-part="content"],
     [data-uifn-component="menu"][data-uifn-part="submenuContent"],
     [data-uifn-component="context-menu"][data-uifn-part="content"],
-    [data-uifn-component="context-menu"][data-uifn-part="submenuContent"],
+    [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"][data-uifn-part="submenuContent"],
     [data-uifn-component="menubar"][data-uifn-part="content"],
     [data-uifn-component="menubar"][data-uifn-part="submenuContent"],
     [data-uifn-component="popover"][data-uifn-part="content"],
@@ -574,6 +578,13 @@
       var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
   }
 
+  :where([data-uifn-component="context-menu"][data-uifn-part="content"]:not([data-uifn-context-menu-scroll])) {
+    min-inline-size: 14rem;
+    gap: .25rem;
+    border-width: 1px;
+    padding: .375rem;
+  }
+
   :where([data-uifn-component="context-menu"][data-uifn-part="content"][data-uifn-context-menu-scroll]) {
     min-inline-size: min(
       calc(var(--uifn-space-4, 1rem) * 14),
@@ -589,7 +600,21 @@
   }
 
   :where(
-    :is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"])
+    [data-uifn-component="context-menu"][data-uifn-part="submenuTrigger"]:not([data-uifn-context-menu-scroll] *)
+  ) {
+    display: flex;
+    inline-size: 100%;
+    min-block-size: 2.25rem;
+    align-items: center;
+    justify-content: space-between;
+    border: 0;
+    background: transparent;
+    padding: .4rem .625rem;
+    text-align: start;
+  }
+
+  :where(
+    :is([data-uifn-component="menu"], [data-uifn-component="menubar"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"])
   ) {
     display: flex;
     inline-size: 100%;
@@ -608,13 +633,13 @@
   }
 
   :where(
-    :is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]) :is(svg[aria-hidden="true"], kbd)
+    :is([data-uifn-component="menu"], [data-uifn-component="menubar"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]) :is(svg[aria-hidden="true"], kbd)
   ) {
     flex: none;
   }
 
   :where(
-    :is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]) kbd
+    :is([data-uifn-component="menu"], [data-uifn-component="menubar"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]) kbd
   ) {
     margin-inline-start: auto;
     color: var(--uifn-component-fg-muted);
@@ -644,7 +669,7 @@
   }
 
   :where(
-    :is([data-uifn-component="menu"], [data-uifn-component="context-menu"])[data-uifn-part="groupLabel"]
+    :is([data-uifn-component="menu"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"])[data-uifn-part="groupLabel"]
   ) {
     padding: var(--uifn-space-1, var(--uifn-control-gap)) var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
     color: var(--uifn-component-fg-muted);
@@ -652,13 +677,28 @@
     font-weight: var(--uifn-typography-weight-semibold, 600);
   }
 
-  :where(:is([data-uifn-component="menu"], [data-uifn-component="context-menu"])[data-uifn-part="separator"]) {
+  :where([data-uifn-component="context-menu"][data-uifn-part="separator"]:not([data-uifn-context-menu-scroll] *)) {
+    block-size: 1px;
+    margin: .25rem .375rem;
+    background: var(--uifn-component-border);
+  }
+
+  :where(:is([data-uifn-component="menu"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"])[data-uifn-part="separator"]) {
     block-size: var(--uifn-component-border-width);
     margin: var(--uifn-space-1, calc(var(--uifn-control-gap) / 2));
     background: var(--uifn-component-border);
   }
 
-  :where(:is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"])[data-uifn-part="submenuTrigger"])::after {
+  :where([data-uifn-component="context-menu"][data-uifn-part="submenuTrigger"]:not([data-uifn-context-menu-scroll] *))::after {
+    content: "";
+    inline-size: .5rem;
+    block-size: .5rem;
+    border-block-start: .125rem solid currentColor;
+    border-inline-end: .125rem solid currentColor;
+    transform: rotate(45deg);
+  }
+
+  :where(:is([data-uifn-component="menu"], [data-uifn-component="menubar"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"])[data-uifn-part="submenuTrigger"])::after {
     content: "";
     inline-size: var(--uifn-space-2, var(--uifn-control-gap));
     block-size: var(--uifn-space-2, var(--uifn-control-gap));
@@ -668,7 +708,7 @@
     rotate: 45deg;
   }
 
-  :where(:is([data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"])[data-uifn-part="submenuTrigger"]:dir(rtl))::after {
+  :where(:is([data-uifn-component="menu"], [data-uifn-component="menubar"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"])[data-uifn-part="submenuTrigger"]:dir(rtl))::after {
     rotate: -45deg;
   }
 
