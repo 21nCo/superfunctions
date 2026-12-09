@@ -165,16 +165,28 @@ function isValidOwnershipMapping(ownership: unknown): boolean {
     if (typeof tool !== "string" || !tool) return false;
     const descriptor = Object.getOwnPropertyDescriptor(ownership, tool);
     if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) return false;
-    const names: unknown = descriptor.value;
-    return (
-      Array.isArray(names) &&
-      Array.from(names).every((name) =>
-        typeof name === "string" && name.length > 0 &&
-        !["__proto__", "constructor", "prototype"].includes(name),
-      ) &&
-      new Set(names).size === names.length
-    );
+    return isValidOwnershipNames(descriptor.value);
   });
+}
+
+function isValidOwnershipNames(names: unknown): boolean {
+  if (!Array.isArray(names) || Object.getPrototypeOf(names) !== Array.prototype) return false;
+  const { length } = names;
+  // The only own keys may be length and the dense indices. Iteration and
+  // indexed reads must agree without invoking any custom accessors.
+  if (Reflect.ownKeys(names).length !== length + 1) return false;
+  const seen = new Set<string>();
+  for (let index = 0; index < length; index++) {
+    const descriptor = Object.getOwnPropertyDescriptor(names, index);
+    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) return false;
+    const name: unknown = descriptor.value;
+    if (
+      typeof name !== "string" || !name ||
+      ["__proto__", "constructor", "prototype"].includes(name) || seen.has(name)
+    ) return false;
+    seen.add(name);
+  }
+  return true;
 }
 
 function assertClientProfileDefinitions<TContext>(
@@ -190,7 +202,7 @@ function assertClientProfileDefinitions<TContext>(
     if (ownership !== undefined && !isValidOwnershipMapping(ownership)) {
       throw new McpFnClientProfileError(
         "MCPFN_INVALID_CLIENT_PROFILE",
-        "Server-owned arguments must map tools to unique root property names using enumerable string data properties",
+        "Server-owned arguments must map tools to plain arrays of unique root property names using enumerable data properties",
       );
     }
     const key = `${profile.id}@${profile.version}`;

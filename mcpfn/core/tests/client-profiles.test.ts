@@ -489,24 +489,69 @@ describe("McpFn client profiles", () => {
     expectCompileError(registration, code);
   });
 
-  it.each(["non-enumerable", "accessor", "symbol"] as const)(
-    "rejects a %s ownership key in profile validation and policy compilation",
-    (kind) => {
+  it.each<{
+    shape: string;
+    ownership: (readName: () => string) => McpFnClientProfile["serverOwnedArguments"];
+  }>([
+    {
+      shape: "non-enumerable tool key",
+      ownership: () => Object.defineProperty({}, "lookup", { value: ["tenantId"] }),
+    },
+    {
+      shape: "accessor tool key",
+      ownership: (readName) => Object.defineProperty({}, "lookup", {
+        enumerable: true, get: () => [readName()],
+      }),
+    },
+    {
+      shape: "symbol tool key",
+      ownership: () => Object.defineProperty({}, Symbol("lookup"), {
+        enumerable: true, value: ["tenantId"],
+      }),
+    },
+    {
+      shape: "custom iterator on the names array",
+      ownership: (readName) => ({
+        lookup: Object.defineProperty(["query"], Symbol.iterator, {
+          value: function* () { yield readName(); },
+        }),
+      }),
+    },
+    {
+      shape: "accessor names element",
+      ownership: (readName) => ({
+        lookup: Object.defineProperty(["tenantId"], "0", { enumerable: true, get: readName }),
+      }),
+    },
+    { shape: "sparse names array", ownership: () => ({ lookup: new Array<string>(1) }) },
+    {
+      shape: "names array subclass",
+      ownership: () => {
+        class ArgumentNames extends Array<string> {}
+        return { lookup: new ArgumentNames("tenantId") };
+      },
+    },
+    {
+      shape: "extra names array property",
+      ownership: () => ({ lookup: Object.assign(["tenantId"], { extra: true }) }),
+    },
+    {
+      shape: "non-enumerable names element",
+      ownership: () => ({ lookup: Object.defineProperty(["tenantId"], "0", { enumerable: false }) }),
+    },
+  ])(
+    "rejects a $shape in profile validation and policy compilation",
+    ({ ownership }) => {
       const registration = ownershipRegistration();
-      const readOwnership = vi.fn(() => ["tenantId"]);
-      const key = kind === "symbol" ? Symbol("lookup") : "lookup";
-      const descriptor = kind === "accessor"
-        ? { enumerable: true, get: readOwnership }
-        : { enumerable: kind !== "non-enumerable", value: ["tenantId"] };
-      registration.second.serverOwnedArguments = Object.defineProperty({}, key, descriptor);
-      registration.second.enrichArguments = undefined;
+      const readName = vi.fn(() => "tenantId");
+      registration.second.serverOwnedArguments = ownership(readName);
 
       const code = "MCPFN_INVALID_CLIENT_PROFILE";
       expect(() => validateMcpFnClientProfiles({
         profiles: registration.profiles, resolveVerifiedIdentity: () => undefined,
       })).toThrow(expect.objectContaining({ code }));
       expectCompileError(registration, code);
-      expect(readOwnership).not.toHaveBeenCalled();
+      expect(readName).not.toHaveBeenCalled();
     },
   );
 
