@@ -277,6 +277,15 @@ describe("CLI OAuth authentication", () => {
     expect(onRevocationWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code }));
   }
 
+  /** Rotate the initial bearer, then fail revocation of the current one while clearing an expired refresh grant. */
+  async function stageFailedRefreshRevocation(auth: CliAuth) {
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.refreshError = "expired";
+    provider.state.failRevocation = current;
+    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    return current;
+  }
+
   function holdRefreshResponse() {
     let acknowledge!: () => void;
     let release!: () => void;
@@ -1222,10 +1231,7 @@ describe("CLI OAuth authentication", () => {
   it.each(["account", "scope"] as const)("rejects a login %s containing a bearer pending cleanup after invalid refresh", async (output) => {
     provider.state.independentRevocation = true;
     const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
-    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
-    provider.state.refreshError = "expired";
-    provider.state.failRevocation = current;
-    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    const current = await stageFailedRefreshRevocation(auth);
 
     const replacement = createCliAuth({ ...options, resolveAccount: async () => output === "account" ? current : null });
     if (output === "scope") provider.state.responseScope = current;
@@ -1236,14 +1242,41 @@ describe("CLI OAuth authentication", () => {
     await expectLoggedOutAndRevoked(auth, current);
   });
 
+  it("lets re-login retry a retained bearer whose revocation failed when the grant became unrenewable", async () => {
+    provider.state.independentRevocation = true;
+    const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.refreshError = "expired";
+    provider.state.failRevocation = initialAccessToken;
+    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    provider.state.failRevocation = false;
+    await expectReplacementLogin(auth);
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    await expectLoggedOutAndRevoked(auth, replacementAccessToken);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
+  it("keeps a retained bearer of the installed grant when a failed same-grant login returns it", async () => {
+    provider.state.independentRevocation = true;
+    provider.state.rotateRefreshToken = false;
+    const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+    provider.state.reuseLoginRefreshToken = true;
+    provider.state.loginResponseOverrides = { access_token: initialAccessToken };
+    const resolveAccount = async () => { throw new Error("test-account-lookup-failure"); };
+    await expect(createCliAuth({ ...options, resolveAccount }).login(login)).rejects.toMatchObject({ code: "account_lookup_failed" });
+    expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+    expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
+    await expect(auth.getAccessToken()).resolves.toBe(current);
+    await expectLoggedOutAndRevoked(auth, initialAccessToken, current);
+  });
+
   it("cancels re-login during the pending grant scan before resolving the account", async () => {
     provider.state.independentRevocation = true;
     const { keychain } = await loggedInWithKeychain();
     const auth = createCliAuth({ ...options, keychain, onRevocationWarning: vi.fn() });
-    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
-    provider.state.refreshError = "expired";
-    provider.state.failRevocation = current;
-    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    const current = await stageFailedRefreshRevocation(auth);
 
     const controller = new AbortController();
     const get = keychain.get.getMockImplementation()!;
@@ -1268,10 +1301,7 @@ describe("CLI OAuth authentication", () => {
     const { keychain, entries } = await loggedInWithKeychain();
     const onRevocationWarning = vi.fn();
     const auth = createCliAuth({ ...options, keychain, onRevocationWarning });
-    const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
-    provider.state.refreshError = "expired";
-    provider.state.failRevocation = current;
-    await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+    const current = await stageFailedRefreshRevocation(auth);
     provider.state.failRevocation = false;
     onRevocationWarning.mockClear();
 

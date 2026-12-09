@@ -301,10 +301,14 @@ export function createSessionStore(
     const state = readState();
     const entry = stagedGrant(state, id);
     if (value) {
+      // Credentials left after a revocation attempt are ordinary cleanup that login retries.
+      const released = entry.retained === true;
+      delete entry.retained;
       const encoded = JSON.stringify(value);
       if (entry.profile.backend === keychainBackend) {
         try {
           await useKeychain((backend) => backend.set(service, entry.profile.key, encoded));
+          if (released) await writeState(state);
           return;
         } catch {
           // A private file copy supersedes the native entry only after it commits.
