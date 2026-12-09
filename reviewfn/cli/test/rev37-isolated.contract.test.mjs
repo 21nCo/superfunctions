@@ -89,6 +89,8 @@ const failureCases = [
   ["container OOM kill", { containerState: { OOMKilled: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["timeout", { execution: { timedOut: true } }, { status: "timed-out" }],
   ["runner overflow", { execution: { outputLimited: true } }, { status: "output-limited" }],
+  ["stdout overflow before the launch record arrives", { execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
+  ["stderr-only overflow with no launch record", { execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "not-run", reason: "setup" }],
   ["command overflow within wrapper allowance", { execution: { stdout: "é".repeat(25) } }, { status: "output-limited" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
 ];

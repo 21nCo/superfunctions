@@ -48,7 +48,8 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
       const override = setup?.[args[0]];
       if (override instanceof Error) throw override;
       result = { ...result, ...(typeof override === "function" ? override(args) : override) };
-      return { outputBytes: Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr), ...result };
+      const stdoutBytes = result.stdoutBytes ?? Buffer.byteLength(result.stdout);
+      return { stdoutBytes, outputBytes: stdoutBytes + Buffer.byteLength(result.stderr), ...result };
     },
   };
   const { store, retained } = memoryArtifactStore();

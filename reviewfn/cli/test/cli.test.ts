@@ -78,11 +78,18 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
     else await expect(wrapper).rejects.toMatchObject({ code, stdout, stderr });
   });
 });
-it("retains the launch record when the child exceeds the stdout budget", async () => {
+describe("stdout overflow", () => {
   const launch = "reviewfn:exec:1\n";
-  const script = `const {writeSync} = require('node:fs'); writeSync(2, ${JSON.stringify(launch)}); writeSync(1, 'x'.repeat(64));`;
-  const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 2_000, 32, undefined, Buffer.byteLength(launch));
-  expect(result).toMatchObject({ stderr: launch, stdout: "", timedOut: false, outputLimited: true });
+  const writeLaunch = `writeSync(2, ${JSON.stringify(launch)})`;
+  const writeOutput = "writeSync(1, 'x'.repeat(64))";
+  it.each([
+    { order: "launch record first", writes: `${writeLaunch}; ${writeOutput};`, stderr: launch },
+    { order: "stdout first", writes: `${writeOutput}; setTimeout(() => ${writeLaunch}, 1_000);`, stderr: "" },
+  ])("counts discarded stdout bytes with $order", async ({ writes, stderr }) => {
+    const script = `const {writeSync} = require('node:fs'); ${writes}`;
+    const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 5_000, 32, undefined, Buffer.byteLength(launch));
+    expect(result).toMatchObject({ stderr, stdout: "", stdoutBytes: 64, timedOut: false, outputLimited: true });
+  });
 });
 it("classifies non-UTF-8 output as interrupted capture", async () => {
   const script = "require('node:fs').writeSync(1, Buffer.from([255]));";

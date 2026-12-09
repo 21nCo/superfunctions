@@ -43,6 +43,7 @@ interface ProcessResult {
   stdout: string;
   stderr: string;
   outputBytes: number;
+  stdoutBytes: number;
   timedOut: boolean;
   canceled: boolean;
   runtimeMs: number;
@@ -217,7 +218,10 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         const result = await this.runCommand(root, archive, image, argv, "gate", policy.limits.testTimeoutMs, budget, signal);
         const interrupted = interruption(result, signal);
         if (interrupted?.status === "canceled") return failed(interrupted);
-        if (!result.stderr.startsWith(STARTED)) return failed({ status: "not-run", reason: "setup" });
+        const launched = result.stderr.startsWith(STARTED);
+        // Docker sends client diagnostics to stderr. Gate stdout can arrive before the launch record.
+        if (result.outputLimited && (launched || result.stdoutBytes > 0)) return failed({ status: "output-limited" });
+        if (!launched) return failed({ status: "not-run", reason: "setup" });
         if (interrupted) return failed(interrupted);
         if (result.outputBytes - STARTED.length > budget) return failed({ status: "output-limited" });
         const exitCode = result.exitCode!;
@@ -275,13 +279,14 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
 }
 
 export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, stderrPrefixBytes = 0): Promise<ProcessResult> {
-  if (signal?.aborted) return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false };
+  if (signal?.aborted) return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false };
   return new Promise((resolve, reject) => {
     const started = Date.now();
     const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
     const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     let bytes = 0;
+    let stdoutBytes = 0;
     let timedOut = false, canceled = false, outputLimited = false;
     let streamFailed = false;
     const kill = () => { try { process.platform === "win32" ? child.kill("SIGKILL") : process.kill(-child.pid!, "SIGKILL"); } catch { /* process group already gone */ } };
@@ -293,6 +298,7 @@ export async function runProcess(command: string, args: string[], cwd: string, t
       const prefix = target === "stderr" ? Math.min(stderrPrefixBytes, chunk.length) : 0;
       stderrPrefixBytes -= prefix;
       bytes += chunk.length;
+      if (target === "stdout") stdoutBytes += chunk.length;
       if (bytes > maxOutputBytes) {
         // Retain the gate's launch record even if a stdout chunk exhausted the shared budget first.
         if (prefix) output.stderr.push(Buffer.from(chunk.subarray(0, prefix)));
@@ -313,7 +319,7 @@ export async function runProcess(command: string, args: string[], cwd: string, t
       cleanup();
       const stdout = Buffer.concat(output.stdout);
       const stderr = Buffer.concat(output.stderr);
-      resolve({ exitCode: outputLimited ? null : exitCode, signal: exitSignal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, incompleteCapture: streamFailed || !child.stdout.readableEnded || !child.stderr.readableEnded || !isUtf8(stdout) || !isUtf8(stderr), timedOut, canceled, outputLimited, runtimeMs: Date.now() - started });
+      resolve({ exitCode: outputLimited ? null : exitCode, signal: exitSignal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, stdoutBytes, incompleteCapture: streamFailed || !child.stdout.readableEnded || !child.stderr.readableEnded || !isUtf8(stdout) || !isUtf8(stderr), timedOut, canceled, outputLimited, runtimeMs: Date.now() - started });
     });
   });
 }
