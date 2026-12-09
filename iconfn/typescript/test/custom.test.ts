@@ -230,6 +230,7 @@ describe("local SVG sets", () => {
     ["a CSS-wide keyword used as a paint fallback", '<style>.mark { fill: red }</style><path class="mark" style="fill:url(#paint) inherit"/>', ""],
     ["non-CSS whitespace in a paint fallback", '<style>.mark { fill: red }</style><path class="mark" style="fill:url(#paint)&#160;red"/>', ""],
     ["non-CSS whitespace in an inline paint property", '<style>.mark { fill: red }</style><path class="mark" style="fill&#160;:red"/>', ""],
+    ["a non-ASCII paint keyword", '<style>.mark { fill: blue }</style><path class="mark" style="fill:blacK"/>', ""],
     ["a priority declaration", '<style>.mark { fill: red !important } path.mark { fill: blue }</style><path class="mark" d="M1 1L10 1L10 10z"/>', ""],
     ["a prefixed style element", '<draw:style>.mark { fill: blue }</draw:style>', 'xmlns:draw="http://www.w3.org/2000/svg"'],
   ])("refuses an unselected SVG with %s before writing either target", async (_form, body, props) => {
@@ -260,6 +261,8 @@ describe("local SVG sets", () => {
       '<circle class="a" style="opacity:.5; /* before; fill */ fill:teal; /* after fill */" cx="8" cy="7" r="1"/>',
       '<defs><linearGradient id="paint"><stop stop-color="black"/></linearGradient></defs>',
       '<circle class="a" style="fill:url(#paint)red" cx="8" cy="8" r="1"/>',
+      '<circle class="a" style="fill:r&#101;d" cx="9" cy="8" r="1"/>',
+      "<circle class='a' style='fill:orange' cx='10' cy='8' r='1'/>",
     ].join(""));
     config({ targets: [
       { framework: "svg", outDir: "svg" },
@@ -285,6 +288,8 @@ describe("local SVG sets", () => {
       expect(output).toContain('fill="hsl(120 50 50)"');
       expect(output).toContain('fill="teal"');
       expect(output).toMatch(/fill="url\(#[^)]*\)red"/);
+      expect(output).toMatch(/<circle\b(?=[^>]*\bcx="9")(?=[^>]*\bfill="red")/);
+      expect(output).toMatch(/<circle\b(?=[^>]*\bcx="10")(?=[^>]*\bfill="orange")/);
       expect(output).not.toContain('<style');
     }
   });

@@ -20,6 +20,7 @@ function unsupported(detail: string): never {
 }
 
 function supportedPaint(value: string): boolean {
+  if (!/^[#A-Za-z0-9]+$/.test(value)) return false;
   const color = value.toLowerCase();
   return /^(?:#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8})$/.test(color) ||
     paintKeywords.has(color) || Object.hasOwn(colorKeywords, color);
@@ -167,7 +168,6 @@ export function inlineSourceStyles(
       }
       for (const { property } of inline) winners.delete(property);
     }
-    if (!winners.size) continue;
     for (const [property, { value }] of winners) {
       try {
         readInlineStyle(property + ":" + value, tag.local);
