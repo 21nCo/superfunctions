@@ -142,7 +142,8 @@ try {
     };
     install([cli, lucide]);
     const cliBin = join(temp, cli.installed, cli.manifest.bin.iconfn);
-    const invoke = (...args) => run(process.execPath, [cliBin, ...args], temp);
+    const invokeFrom = (directory, ...args) => run(process.execPath, [cliBin, ...args], directory);
+    const invoke = (...args) => invokeFrom(temp, ...args);
     const scopedCli = `${cli.manifest.name}@${cli.manifest.version}`;
     assert.equal(runNpm(["exec", "--offline", "--", scopedCli, "--version"], temp), cli.manifest.version);
     assert.equal(invoke("--version"), cli.manifest.version);
@@ -175,7 +176,7 @@ try {
       { file: "src/app.tsx", line: 1, kind: "import", name: "MissingIcon" },
     ]);
     await verifyTreeShaking(temp, icons, invoke);
-    verifyExamples(temp, invoke, icons);
+    verifyExamples(temp, invokeFrom, icons);
     console.log(`Checked ${cli.archive.filename}: scoped CLI invocation, generated examples and source checks`);
   }
 } finally {

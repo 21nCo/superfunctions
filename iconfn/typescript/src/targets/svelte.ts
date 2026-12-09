@@ -1,11 +1,15 @@
 import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
+import { familyComponentData } from "./family.js";
 import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
-function component({ name, icon, license, instanceParts, tokenStroke }: PreparedIcon): string {
-  const details = attribution(license).replace(/-(?=-)/g, "- ");
-  const hasIds = instanceParts.length > 1;
+function component({ name, icon, license, instanceParts, tokenStroke, family }: PreparedIcon): string {
+  const styles = family && familyComponentData(family);
+  const details = (styles?.attribution ?? [attribution(license)]).join("\n").replace(/-(?=-)/g, "- ");
+  const hasIds = styles?.hasIds ?? instanceParts.length > 1;
+  const hasTokenStroke = styles?.hasTokenStroke ?? tokenStroke;
+  const tokenWidth = styles ? "tokenWidth" : "strokeToken";
   return [
     `<!-- ${generatedBy}\n${details}\n-->`,
     '<script lang="ts">',
@@ -14,6 +18,7 @@ function component({ name, icon, license, instanceParts, tokenStroke }: Prepared
     '  type IconProps = Omit<SVGAttributes<SVGSVGElement>, "children"> & {',
     "    size?: string | number;",
     "    title?: string;",
+    ...(styles ? [`    ${styles.prop}`] : []),
     ...(hasIds ? ["    idNamespace?: string;"] : []),
     "    children?: never;",
     "  };",
@@ -21,30 +26,32 @@ function component({ name, icon, license, instanceParts, tokenStroke }: Prepared
     sizeLookup.replace(/^/gm, "  "),
     strokeLookup.replace(/^/gm, "  "),
     "",
-    `  let { size = "1em", title, class: classValue, className, width, height, stroke, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
+    `  let { ${styles ? `variant = ${styles.default}, ` : ""}size = "1em", title, class: classValue, className, width, height, stroke, tabindex,${hasIds ? " idNamespace," : ""} children: _children, ...rest }: IconProps = $props();`,
     "  const iconSize = $derived(resolveSize(size));",
     "  const strokeToken = $derived(resolveStroke(stroke));",
+    ...(styles ? [`  ${styles.declaration}`, `  const selected = $derived(${styles.selection});`] : []),
+    ...(styles && hasTokenStroke ? ["  const tokenWidth = $derived(selected.tokenStroke ? strokeToken : undefined);"] : []),
     ...(hasIds ? [
       '  const encode = (value: string) => value.replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       "  const instanceId = $props.id();",
       "  const instance = encode(instanceId);",
       '  const namespace = $derived(idNamespace ? encode(idNamespace) + "-" : "");',
-      `  const body = $derived(${JSON.stringify(instanceParts)}.join("iconfn-${name}-" + namespace + instance + "-"));`,
-    ] : [`  const body = ${JSON.stringify(icon.body)};`]),
+      `  const body = $derived(${styles ? "selected.parts" : JSON.stringify(instanceParts)}.join("iconfn-${name}-" + namespace + instance + "-"));`,
+    ] : [styles ? "  const body = $derived(selected.parts[0]);" : `  const body = ${JSON.stringify(icon.body)};`]),
     "</script>",
     "",
     "<svg",
     "  {...{ ...rest, tabindex: title ? tabindex : undefined }}",
     '  xmlns="http://www.w3.org/2000/svg"',
-    ...(icon.body.includes("xlink:href=") ? ['  xmlns:xlink="http://www.w3.org/1999/xlink"'] : []),
+    ...((styles?.hasXlink ?? icon.body.includes("xlink:href=")) ? ['  xmlns:xlink="http://www.w3.org/1999/xlink"'] : []),
     "  class={classValue ?? className}",
-    `  viewBox={rest.viewBox ?? "0 0 ${icon.width} ${icon.height}"}`,
+    `  viewBox={rest.viewBox ?? ${styles ? "selected.viewBox" : `"0 0 ${icon.width} ${icon.height}"`}}`,
     "  width={width ?? iconSize}",
     "  height={height ?? iconSize}",
     "  stroke={strokeToken ? undefined : stroke}",
-    ...(tokenStroke ? [
-      '  stroke-width={strokeToken ?? rest["stroke-width"]}',
-      `  ${svelteStrokeStyle("strokeToken")}`,
+    ...(hasTokenStroke ? [
+      `  stroke-width={${tokenWidth} ?? rest["stroke-width"]}`,
+      `  ${svelteStrokeStyle(tokenWidth)}`,
     ] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',

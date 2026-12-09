@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { SaxesParser } from "saxes";
 import type { IconFnConfig } from "./config.js";
 import { checkSvgStyleDeclaration, prepareIconBody } from "./generate/body.js";
+import { inlineSourceStyles } from "./custom-styles.js";
 import { isWithinDirectory } from "./paths.js";
 import { fileEntry, readStableFile } from "./stable-file.js";
 import { closestIconNames, createIconResolver, findInstalledSet, toResolvedIcon, type ResolvedIcon } from "./resolve.js";
@@ -30,11 +31,37 @@ const rootAttributes = new Set([
 ]);
 const fillable = new Set(["circle", "ellipse", "path", "polygon", "polyline", "rect", "text", "textPath", "tspan", "use"]);
 const inheritedFills = new Set(["", "inherit", "unset", "revert", "revert-layer"]);
-const pathNumber = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
-const pathPair = `${pathNumber}(?:[\\s,]+|(?=[+-]))${pathNumber}`;
-const straightPath = new RegExp(
-  `^\\s*[Mm]\\s*${pathPair}\\s*(?:[Ll]\\s*${pathPair}|[HhVv]\\s*${pathNumber})\\s*[Zz]?\\s*$`, "i",
-);
+const pathNumber = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/iy;
+
+function singleStraightSegment(path: string): boolean {
+  let offset = 0;
+  const skipWhitespace = () => {
+    while (/[ \t\r\n]/.test(path[offset] ?? "")) offset++;
+  };
+  const number = (commaAllowed: boolean) => {
+    skipWhitespace();
+    if (commaAllowed && path[offset] === ",") {
+      offset++;
+      skipWhitespace();
+    }
+    // The longest SVG number ends before the next sign or decimal point.
+    pathNumber.lastIndex = offset;
+    if (!pathNumber.exec(path)) return false;
+    offset = pathNumber.lastIndex;
+    return true;
+  };
+  skipWhitespace();
+  if (!/[Mm]/.test(path[offset++] ?? "") || !number(false) || !number(true)) return false;
+  skipWhitespace();
+  const command = path[offset] ?? "";
+  const explicit = /[LlHhVv]/.test(command);
+  if (explicit) offset++;
+  if (!number(!explicit) || (!/[HhVv]/.test(command) && !number(true))) return false;
+  skipWhitespace();
+  if (/[Zz]/.test(path[offset] ?? "")) offset++;
+  skipWhitespace();
+  return offset === path.length;
+}
 
 async function loadTools(require: NodeRequire): Promise<Tools> {
   let entry: string;
@@ -94,18 +121,19 @@ function svgFiles(directory: string, report: (message: string) => void): Map<str
   return files;
 }
 
-function checkInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: SourceTools): boolean {
+function readInlineStyle(css: string, element: string, { getCssTokens, presentationByElement }: SourceTools) {
   const supported = Object.hasOwn(presentationByElement, element) ? presentationByElement[element] : undefined;
   // Iconify locates tokens in a lowercased copy and slices the original text.
   if (css.toLowerCase().length !== css.length) {
     throw new Error("SVG inline style contains a character that changes length when lowercased. Use SVG attributes or replace that character.");
   }
-  const tokens = getCssTokens(`.iconfn-source { ${css} }`);
+  const source = ".iconfn-source { " + css + " }";
+  const tokens = getCssTokens(source);
   if (!Array.isArray(tokens)) throw new Error("invalid SVG inline style");
   if (tokens[0]?.type !== "selector" || tokens.at(-1)?.type !== "close") {
     throw new Error("expected only declarations in the SVG inline style");
   }
-  for (const token of tokens.slice(1, -1)) {
+  return tokens.slice(1, -1).map((token, index) => {
     if (token.type !== "rule") throw new Error("expected only declarations in the SVG inline style");
     const property = token.prop.trim().toLowerCase();
     if (token.prop.includes("\\") || token.value.includes("\\")) throw new Error("CSS escapes are unsupported in imported SVG styles");
@@ -119,8 +147,9 @@ function checkInlineStyle(css: string, element: string, { getCssTokens, presenta
       throw new Error(`unsupported inline SVG property ${JSON.stringify(property)} on <${element}>`);
     }
     checkSvgStyleDeclaration(property, token.value);
-  }
-  return tokens.length > 2;
+    const original = source.slice(token.index, tokens[index + 2].index);
+    return { property, original };
+  });
 }
 
 // Check source constructs that a cleanup tool might remove before the shared
@@ -153,8 +182,8 @@ function checkSource(contents: string, tools: SourceTools): void {
         throw new Error("non-default root preserveAspectRatio is unsupported. Use the default fitting or adjust the source viewBox and drawing.");
       }
       if (name === "style") {
-        const hasDeclarations = checkInlineStyle(value, tag.local, tools);
-        if (atRoot && hasDeclarations) hasRootPaint = true;
+        const declarations = readInlineStyle(value, tag.local, tools);
+        if (atRoot && declarations.length) hasRootPaint = true;
       }
       if (local.toLowerCase() === "href" && !/^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(value)) {
         throw new Error(`${name} must be a local fragment`);
@@ -203,7 +232,7 @@ function fillCoverage(root: SvgElement) {
     } else if (fillable.has(element.tag)) {
       // A single straight segment has no area, even with implicit closure.
       result = !(element.tag === "path" && element.children.length === 0 &&
-        !animatedPaths.has(String(element.attribs.id ?? "")) && straightPath.test(String(element.attribs.d ?? "")));
+        !animatedPaths.has(String(element.attribs.id ?? "")) && singleStraightSegment(String(element.attribs.d ?? "")));
     } else {
       result = element.children.some((child) => child.type === "tag" &&
         inheritedFills.has(String(child.attribs.fill ?? "").trim().toLowerCase()) && paintsFill(child));
@@ -255,9 +284,9 @@ function importSet(
       const expected = fileEntry(path);
       const contents = readStableFile(path, expected).toString("utf8");
       if (realpathSync.native(directory) !== directory) throw new Error("the source directory changed during import");
-      checkSource(contents, tools);
-      // Run Iconify's cleanup on the same bytes that passed the source check.
-      const source = new tools.SVG(contents);
+      const lowered = inlineSourceStyles(contents, (css, element) => readInlineStyle(css, element, tools));
+      checkSource(lowered, tools);
+      const source = new tools.SVG(lowered);
       tools.cleanupSVG(source, {});
       imported.fromSVG(name, source);
       const svg = imported.toSVG(name);

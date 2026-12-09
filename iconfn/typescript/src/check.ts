@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { globSync } from "tinyglobby";
 import { parseJavaScript, scanIconSource, type SourceUse } from "./check-source.js";
-import { componentName, iconReference, loadConfig, resolveOutputDirectory, type IconFnConfig } from "./config.js";
+import { componentName, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory, type IconFnConfig } from "./config.js";
 import { isGenerated } from "./generate/headers.js";
 import { isWithinDirectory } from "./paths.js";
 import { symbolName } from "./targets/sprite.js";
@@ -61,8 +61,7 @@ export interface CheckResult {
   unknown: Location[];
 }
 
-function projectFiles(configDir: string, config: IconFnConfig, configPath: string): string[] {
-  const include = config.check?.include ?? defaultIncludes;
+function projectFiles(configDir: string, configPath: string, include = defaultIncludes): string[] {
   for (const entry of include) {
     const pattern = entry.replace(/^!/, "");
     if (!pattern || /^(?:[A-Za-z]:|\/)|[\\\u0000]|(?:^|[\/{,])\.\.(?:$|[\/,}])/.test(pattern)) {
@@ -87,10 +86,20 @@ function lineNumbers(source: string): Uint32Array {
 }
 
 export function checkIcons(configPath: string): CheckResult {
-  const { config, configDir } = loadConfig(configPath);
-  const components = new Map(config.icons.map((icon) => [componentName(icon), iconReference(icon)]));
-  const symbols = new Map([...components].map(([name, ref]) => [symbolName(name), ref]));
-  const refs = new Set(components.values());
+  const { config, icons, configDir } = readConfigSnapshot(configPath);
+  const components = new Map<string, string>();
+  const iconsByRef = new Map<string, Set<string>>();
+  for (const { entry: icon, logical } of icons) {
+    const name = componentName(icon);
+    const usage = logical || isIconStyleFamily(icon) ? name : iconReference(icon);
+    components.set(name, usage);
+    for (const ref of iconReferences(icon)) {
+      const candidates = iconsByRef.get(ref) ?? new Set<string>();
+      candidates.add(usage);
+      iconsByRef.set(ref, candidates);
+    }
+  }
+  const symbols = new Map([...components].map(([name, usage]) => [symbolName(name), usage]));
   const imports = configuredImports(config.targets);
   const sprites = spriteImports(configDir, configPath, config.targets);
   const settings = { imports: new Set(imports.keys()), sprite: sprites.length > 0,
@@ -99,7 +108,7 @@ export function checkIcons(configPath: string): CheckResult {
   const used = new Set<string>();
   const require = createRequire(join(configDir, "iconfn.config.json"));
   let svelte: typeof import("svelte/compiler") | undefined;
-  for (const file of projectFiles(configDir, config, configPath)) {
+  for (const file of projectFiles(configDir, configPath, config.check?.include)) {
     const extension = extname(file).toLowerCase();
     if (!supported.has(extension)) continue;
     const path = realpathSync.native(join(configDir, file));
@@ -125,28 +134,30 @@ export function checkIcons(configPath: string): CheckResult {
       spritePaths.add(target ? (target.startsWith("../") || target === ".." ? target : `./${target}`) : ".");
       for (const alias of aliases) spritePaths.add(alias);
     }
-    scanIconSource(tree, { ...settings, spritePaths }, (use) => (uses[use.offset] ??= []).push(use));
+    scanIconSource(tree, { ...settings, spritePaths, declarationFile: /\.d\.[cm]?ts$/i.test(file) }, (use) => (uses[use.offset] ??= []).push(use));
     // Svelte stores markup and script syntax separately. Emit diagnostics in
     // source order without sorting all the usages.
     for (const atOffset of uses) {
       if (!atOffset) continue;
-      for (const { kind, offset, name, module } of atOffset) {
+      for (const { kind, offset, name, module, possible } of atOffset) {
         const location = { file, line: lines[offset] ?? 1, kind };
         if (name === undefined) {
           result.unknown.push(location);
           continue;
         }
         const exports = module === undefined ? undefined : imports.get(module);
-        const ref = kind === "import" ? (exports?.components ? components.get(name) : undefined)
-          : kind === "sprite" ? symbols.get(name) : refs.has(name) ? name : undefined;
-        if (!ref && exports?.support.has(name)) continue;
-        if (ref) used.add(ref);
-        else result.missing.push({ ...location, name });
+        const refs = kind === "import" ? (exports?.components ? components.get(name) : undefined)
+          : kind === "sprite" ? symbols.get(name) : iconsByRef.get(name);
+        if (typeof refs === "string") used.add(refs);
+        else if (refs) for (const ref of refs) used.add(ref);
+        else if (!possible && !exports?.support.has(name)) {
+          result.missing.push({ ...location, name });
+        }
       }
     }
   }
   // A dynamic name might reference any configured icon, so avoid reporting
   // an unused icon when a supported usage could not be resolved statically.
-  if (!result.unknown.length) result.unused = [...refs].filter((ref) => !used.has(ref)).sort();
+  if (!result.unknown.length) result.unused = [...new Set(components.values())].filter((icon) => !used.has(icon)).sort();
   return result;
 }

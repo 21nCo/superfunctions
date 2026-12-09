@@ -7,6 +7,7 @@ export interface SourceUse {
   offset: number;
   name?: string;
   module?: string;
+  possible?: boolean;
 }
 
 type SyntaxNode = Record<string, unknown> & { type: string };
@@ -15,6 +16,7 @@ interface ScanSettings {
   imports: ReadonlySet<string>;
   stringProps: ReadonlySet<string>;
   sprite: boolean;
+  declarationFile?: boolean;
   spritePaths: ReadonlySet<string>;
 }
 
@@ -40,11 +42,23 @@ function offset(node: SyntaxNode): number {
   return typeof node.start === "number" ? node.start : 0;
 }
 
+const transparentExpressions = new Set([
+  "ChainExpression", "ParenthesizedExpression", "TSAsExpression", "TSSatisfiesExpression",
+  "TSNonNullExpression", "TSTypeAssertion", "TSInstantiationExpression",
+]);
+
+function unwrapExpression(value: unknown): unknown {
+  let node = syntax(value);
+  while (node && transparentExpressions.has(node.type)) node = syntax(node.expression);
+  return node;
+}
+
 function staticSpecifier(value: unknown, budget = { remaining: 128 }): string | undefined {
   if (budget.remaining-- <= 0) return;
   const literal = stringLiteral(value);
   if (literal !== undefined) return literal;
   const node = syntax(value);
+  if (node && transparentExpressions.has(node.type)) return staticSpecifier(node.expression, budget);
   if (node?.type === "BinaryExpression" && node.operator === "+") {
     const left = staticSpecifier(node.left, budget);
     const right = staticSpecifier(node.right, budget);
@@ -93,16 +107,17 @@ function scanImport(node: SyntaxNode, imports: ScanSettings["imports"], emit: (u
 }
 
 function scanRequire(
-  node: SyntaxNode, parent: SyntaxNode | undefined, container: SyntaxNode | undefined,
+  node: SyntaxNode, expression: SyntaxNode, parent: SyntaxNode | undefined, discardedParent: boolean | undefined,
   source: string, emit: (use: SourceUse) => void,
 ): void {
   const use = (part: SyntaxNode, name?: string) => emit({ kind: "import", offset: offset(part), name, module: source });
-  if ((parent?.type === "MemberExpression" || parent?.type === "OptionalMemberExpression") && parent.object === node) {
+  if ((parent?.type === "MemberExpression" || parent?.type === "OptionalMemberExpression") && parent.object === expression) {
     use(parent, parent.computed ? staticSpecifier(parent.property) : identifier(parent.property));
     return;
   }
-  const binding = parent?.type === "VariableDeclarator" && parent.init === node ? syntax(parent.id)
-    : parent?.type === "AssignmentExpression" && parent.operator === "=" && parent.right === node ? syntax(parent.left) : undefined;
+  const binding = parent?.type === "VariableDeclarator" && parent.init === expression ? syntax(parent.id)
+    : (parent?.type === "AssignmentPattern" || (parent?.type === "AssignmentExpression" && parent.operator === "=")) &&
+      parent.right === expression ? syntax(parent.left) : undefined;
   if (binding?.type === "ObjectPattern") {
     for (const item of items(binding.properties)) {
       const property = syntax(item);
@@ -110,7 +125,7 @@ function scanRequire(
       const name = property.computed ? staticSpecifier(property.key) : identifier(property.key) ?? stringLiteral(property.key);
       use(property, name);
     }
-    if (parent?.type === "AssignmentExpression" && container?.type !== "ExpressionStatement") use(node);
+    if (parent?.type === "AssignmentExpression" && !discardedParent) use(node);
     return;
   }
   use(node);
@@ -174,6 +189,7 @@ function collectNames(value: unknown, names: Set<string>): void {
 
 interface Bindings {
   names: Set<string>;
+  conditionalNames?: Set<string>;
   namespaces?: Map<string, Bindings>;
   imports?: Map<string, boolean>;
 }
@@ -195,26 +211,37 @@ const runtimeDeclarations = new Set(["FunctionDeclaration", "ClassDeclaration", 
 
 const erasedDeclarations = new Set(["TSInterfaceDeclaration", "TSTypeAliasDeclaration", "TSDeclareFunction", "EmptyStatement"]);
 
-function isRuntimeDeclaration(node: SyntaxNode): boolean {
-  if (node.declare || node.importKind === "type" || node.exportKind === "type" || erasedDeclarations.has(node.type)) return false;
+function namespaceEmits(node: SyntaxNode, includeConstEnums: boolean): boolean {
+  if (node.type === "ExportNamedDeclaration" && node.declaration) {
+    const child = syntax(node.declaration);
+    return child !== undefined && namespaceEmits(child, includeConstEnums);
+  }
+  if (node.type === "TSInterfaceDeclaration" || node.type === "TSTypeAliasDeclaration" ||
+    node.importKind === "type" || node.exportKind === "type" || node.type === "ImportDeclaration") return false;
+  if (node.type === "TSEnumDeclaration" && node.const === true) return includeConstEnums;
+  if (node.type === "TSImportEqualsDeclaration") return node.isExport === true;
   if (node.type === "TSModuleDeclaration") {
     const body = syntax(node.body);
-    return body !== undefined && isRuntimeDeclaration(body);
+    return body === undefined || namespaceEmits(body, includeConstEnums);
   }
   if (node.type === "TSModuleBlock") {
     return items(node.body).some((item) => {
-      const declaration = syntax(item);
-      // A private alias can be erased along with a type-only namespace.
-      // Any statement that uses it at runtime still gives the namespace a value.
-      return declaration !== undefined && (declaration.type !== "TSImportEqualsDeclaration" || declaration.isExport === true) &&
-        isRuntimeDeclaration(declaration);
+      const child = syntax(item);
+      return child !== undefined && namespaceEmits(child, includeConstEnums);
     });
   }
-  if (node.type === "ExportNamedDeclaration" && node.declaration) {
-    const declaration = syntax(node.declaration);
-    return declaration !== undefined && isRuntimeDeclaration(declaration);
-  }
+  // Even erased statements such as a trailing semicolon or an ambient value
+  // declaration can make TypeScript instantiate the enclosing namespace.
   return true;
+}
+
+function isRuntimeDeclaration(node: SyntaxNode, includeConstEnums = true): boolean {
+  return !node.declare && node.importKind !== "type" && !erasedDeclarations.has(node.type) &&
+    (node.type === "TSImportEqualsDeclaration" || namespaceEmits(node, includeConstEnums));
+}
+
+function bindingNames(declaration: SyntaxNode, owner: Bindings): Set<string> {
+  return isRuntimeDeclaration(declaration, false) ? owner.names : owner.conditionalNames ??= new Set();
 }
 
 function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
@@ -230,11 +257,13 @@ function enterScope(node: SyntaxNode, parent: SourceScope): SourceScope {
       const inBlock = parent.exportedHere ??= new Set();
       for (const name of exported) {
         inBlock.add(name);
-        parent.namespace.names.add(name);
+        bindingNames(declaration, parent.namespace).add(name);
       }
     }
   }
-  if (runtimeDeclarations.has(node.type) && isRuntimeDeclaration(node)) collectNames(node.id, parent.names);
+  if (runtimeDeclarations.has(node.type) && isRuntimeDeclaration(node)) {
+    collectNames(node.id, bindingNames(node, parent));
+  }
   if (node.type === "VariableDeclaration" && !node.declare) {
     let owner = parent;
     if (node.kind === "var") while (owner.parent && !owner.functionScope) owner = owner.parent;
@@ -270,7 +299,7 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
     const shared = dotted || container?.type === "ExportNamedDeclaration";
     const owner = shared ? parent.namespace ?? parent : parent;
     if (dotted) {
-      owner.names.add(name);
+      bindingNames(node, owner).add(name);
       (parent.exportedHere ??= new Set()).add(name);
     }
     const namespaces = owner.namespaces ??= new Map();
@@ -307,10 +336,12 @@ function childScope(node: SyntaxNode, key: string, parent: SourceScope, containe
   return parent;
 }
 
-function bindingScope(scope: SourceScope, name: string): Bindings | undefined {
+function bindingScope(scope: SourceScope, name: string, includeConditional = true): Bindings | undefined {
+  const hasName = (owner: Bindings, name: string) =>
+    owner.names.has(name) || (includeConditional && owner.conditionalNames?.has(name));
   for (let current: SourceScope | undefined = scope; current; current = current.parent) {
-    if (current.imports?.has(name) || (current.names.has(name) && !current.exportedHere?.has(name))) return current;
-    if (current.namespace?.names.has(name)) return current.namespace;
+    if (current.imports?.has(name) || (hasName(current, name) && !current.exportedHere?.has(name))) return current;
+    if (current.namespace && hasName(current.namespace, name)) return current.namespace;
   }
 }
 
@@ -396,22 +427,33 @@ export function scanIconSource(
   // comment contents cannot be mistaken for source syntax.
   const root: SourceScope = { names: new Set() };
   const instance: SourceScope = { names: new Set(), parent: root, functionScope: true };
-  const pending: Array<{ value: unknown; scope: SourceScope; parent?: SyntaxNode; container?: SyntaxNode }> = [
-    { value: tree, scope: root },
+  type Context = { parent?: SyntaxNode; discardedParent?: boolean };
+  type Position = Context & { expression: SyntaxNode };
+  const pending: Array<Context & { value: unknown; scope: SourceScope; ambient?: boolean; wrapper?: Position; discarded?: boolean }> = [
+    { value: tree, scope: root, ambient: settings.declarationFile },
   ];
-  const requires: Array<{ node: SyntaxNode; scope: SourceScope; source: string; parent?: SyntaxNode; container?: SyntaxNode }> = [];
+  const requires: Array<Position & { node: SyntaxNode; scope: SourceScope; source: string }> = [];
   const tags: Array<{ node: SyntaxNode; scope: SourceScope }> = [];
   while (pending.length) {
     const state = pending.pop()!;
     const node = syntax(state.value);
     if (!node) continue;
     const scope = enterScope(node, state.scope);
-    if (moduleReferences.has(node.type)) scanImport(node, settings.imports, emit);
-    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && identifier(node.callee) === "require") {
+    const ambient = state.ambient || (node.type === "TSModuleDeclaration" && !!node.declare);
+    if (node.type === "LabeledStatement" && state.parent?.type === "Program" && scope === instance &&
+      identifier(node.label) === "$") {
+      const assignment = syntax(syntax(node.body)?.expression);
+      if (assignment?.type === "AssignmentExpression" && assignment.operator === "=") collectNames(assignment.left, instance.names);
+    }
+    if (!ambient && moduleReferences.has(node.type)) {
+      scanImport(node, settings.imports, emit);
+    }
+    if ((node.type === "CallExpression" || node.type === "OptionalCallExpression") && identifier(unwrapExpression(node.callee)) === "require") {
       const args = items(node.arguments);
-      const source = args.length === 1 ? stringLiteral(args[0]) : undefined;
+      const source = args.length === 1 ? staticSpecifier(args[0]) : undefined;
       if (source !== undefined && settings.imports.has(source)) {
-        requires.push({ node, scope, source, parent: state.parent, container: state.container });
+        const position = state.wrapper ?? { expression: node, parent: state.parent, discardedParent: state.discardedParent };
+        requires.push({ ...position, node, scope, source });
       }
     }
     if (node.type === "ImportDeclaration") scanBindings(node, settings.spritePaths, scope.imports ??= new Map());
@@ -429,14 +471,28 @@ export function scanIconSource(
       const nested = node === tree && node.type === "Root" && (key === "fragment" || key === "instance")
         ? instance : childScope(node, key, scope, state.parent);
       if (Array.isArray(value)) {
-        for (let entry = value.length - 1; entry >= 0; entry--) pending.push({ value: value[entry], scope: nested, parent: node, container: state.parent });
+        for (let entry = value.length - 1; entry >= 0; entry--) {
+          const discarded = node.type === "SequenceExpression" && key === "expressions" &&
+            (entry < value.length - 1 || state.discarded);
+          pending.push({ value: value[entry], scope: nested, parent: node, discardedParent: state.discarded, ambient, discarded });
+        }
       } else {
-        pending.push({ value, scope: nested, parent: node, container: state.parent });
+        const wrapper = key === "expression" && transparentExpressions.has(node.type)
+          ? state.wrapper ?? { expression: node, parent: state.parent, discardedParent: state.discardedParent } : undefined;
+        const forwardsResult = wrapper || (node.type === "ConditionalExpression" && (key === "consequent" || key === "alternate")) ||
+          (node.type === "LogicalExpression" && key === "right");
+        const discarded = (forwardsResult && state.discarded) ||
+          (key === "expression" && node.type === "ExpressionStatement") ||
+          (key === "argument" && node.type === "UnaryExpression" && node.operator === "void") ||
+          (node.type === "ForStatement" && (key === "init" || key === "update"));
+        pending.push({ value, scope: nested, parent: node, discardedParent: state.discarded, ambient, wrapper, discarded });
       }
     }
   }
-  for (const { node, scope, source, parent, container } of requires) {
-    if (!bindingScope(scope, "require")) scanRequire(node, parent, container, source, emit);
+  for (const { node, expression, scope, source, parent, discardedParent } of requires) {
+    if (bindingScope(scope, "require", false)) continue;
+    const possible = bindingScope(scope, "require") !== undefined;
+    scanRequire(node, expression, parent, discardedParent, source, (use) => emit({ ...use, possible }));
   }
   // Learn explicit configured props from the same component binding in this
   // file. A spread on an unobserved component is unrelated to icon usage.
@@ -445,20 +501,29 @@ export function scanIconSource(
     const tag = settings.stringProps.size ? componentTag(node) : undefined;
     if (!tag) return;
     const { binding, name } = tag;
-    const owner = bindingScope(scope, binding) ?? root;
-    let components = propsByScope.get(owner);
-    if (!components) propsByScope.set(owner, components = new Map());
-    let props = components.get(name);
-    if (!props) components.set(name, props = new Set());
-    for (const entry of items(node.attributes)) {
+    const explicit = items(node.attributes).flatMap((entry) => {
       const attribute = syntax(entry);
-      if (attribute?.type !== "JSXAttribute" && attribute?.type !== "Attribute") continue;
+      if (attribute?.type !== "JSXAttribute" && attribute?.type !== "Attribute") return [];
       const key = attributeName(attribute.name);
-      if (key !== undefined && settings.stringProps.has(key)) props.add(key);
-    }
-    return props;
+      return key !== undefined && settings.stringProps.has(key) ? [key] : [];
+    });
+    // TypeScript may preserve or erase a const-enum-only namespace. Record
+    // explicit props on both possible bindings before inspecting spreads.
+    const owners = new Set([bindingScope(scope, binding) ?? root, bindingScope(scope, binding, false) ?? root]);
+    return Array.from(owners, (owner) => {
+      let components = propsByScope.get(owner);
+      if (!components) propsByScope.set(owner, components = new Map());
+      let props = components.get(name);
+      if (!props) components.set(name, props = new Set());
+      for (const key of explicit) props.add(key);
+      return props;
+    });
   });
-  for (const [index, { node, scope }] of tags.entries()) scanAttributes(node, settings, scope, tagProps[index], emit);
+  for (const [index, { node, scope }] of tags.entries()) {
+    const candidates = tagProps[index];
+    const inferred = candidates?.length === 2 ? new Set(candidates.flatMap((props) => [...props])) : candidates?.[0];
+    scanAttributes(node, settings, scope, inferred, emit);
+  }
 }
 
 export function parseJavaScript(source: string, file: string): unknown {
