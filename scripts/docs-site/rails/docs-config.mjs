@@ -36,7 +36,7 @@ export function railsDocsConfig({ product, title, description }) {
         docs: { title: "Documentation", root: true, include: ["docs/**"] },
       },
     },
-    search: { enabled: true, scopes: ["docs"], bodyIndexing: "summary" },
+    search: { enabled: true, scopes: ["docs"], bodyIndexing: "full" },
     auth: { enabled: false, mode: "public" },
     analytics: { enabled: false, provider: "watchfn", respectDnt: true },
   };

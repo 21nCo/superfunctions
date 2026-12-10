@@ -12,7 +12,7 @@
   <title>Blog — {data.source.siteTitle}</title>
 </svelte:head>
 
-<main class="blog-list docsfn-layout" id="rails-content" tabindex="-1">
+<main class="blog-list docsfn-layout" id="content" tabindex="-1">
   <header class="blog-list-header">
     <h1>Blog</h1>
     <p class="blog-list-intro">Release notes and announcements.</p>

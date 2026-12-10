@@ -16,7 +16,7 @@
   {/if}
 </svelte:head>
 
-<main id="rails-content" tabindex="-1">
+<main id="content" tabindex="-1">
 <article class="blog-post docsfn-layout">
   <header class="blog-post-header">
     <h1>{data.post.title}</h1>

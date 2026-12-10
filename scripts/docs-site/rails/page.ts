@@ -2,6 +2,7 @@ import { loadDocsPage } from "../page";
 import { railsHomeCards, type RailsHomeCard } from "./site";
 import { wrapTables } from "./scroll-tables";
 import { addTabAnchors } from "./tab-anchors";
+import { bodyRepeatsDescription } from "./inline-code";
 
 type LoadDocsPageInput = Parameters<typeof loadDocsPage>[0];
 
@@ -15,6 +16,8 @@ export interface RailsPageMeta {
   cards: RailsHomeCard[];
   /** Whether the page shows its title and description above the content (its source has no H1). */
   showTitle: boolean;
+  /** Whether the description shows under the title: not when the body opens with the same text. */
+  showLede: boolean;
 }
 
 /** loadDocsPage plus what the Rails design needs: the home card grid and page meta. */
@@ -34,6 +37,7 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     markdownPath: data.routeEntry.kind === "page" ? `${route}.md` : undefined,
     cards,
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
+    showLede: page === undefined || !bodyRepeatsDescription(page.body, data.surface.description),
   };
   // Wide tables on every page scroll inside their own focusable region, so a phone-width
   // page never scrolls sideways. @docsfn/core highlights code blocks when it compiles them.
