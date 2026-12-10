@@ -61,7 +61,7 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-variant="outline"]');
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-density="spacious"]');
     expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::before');
-    expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="input"])::placeholder');
+    expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]))::placeholder');
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {
@@ -170,7 +170,7 @@ describe('styled presentation contract', () => {
     expect(selected).toContain('background: var(--uifn-selection-selected-bg);');
     expect(sourceStyles).toContain('--uifn-selection-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));');
     const activeSelected = sourceStyles.match(
-      /\):where\(\[aria-selected="true"\], \[data-state="checked"\]\):where\(\[tabindex="0"\][^{]*\{([^}]+)\}/,
+      /\[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(\[tabindex="0"\], \[data-highlighted\][^{]*\{([^}]+)\}/,
     )?.[1];
     expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
   });
@@ -191,7 +191,7 @@ describe('styled presentation contract', () => {
       .map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim());
     expect(removed).toHaveLength(1);
     const items = removed[0].replace(/^:where\(|\):where\(:hover, :focus-visible\)$/g, '').split(',').map(item => item.trim());
-    for (const item of items) expect(item).toMatch(/\[data-uifn-part="control"\]:not\(\[data-uifn-unstyled="true"\]\) > \[data-uifn-part="(?:trigger|input)"\]$/);
+    for (const item of items) expect(item).toMatch(/\[data-uifn-part="control"\]:not\(\[data-uifn-unstyled="true"\]\) > \[data-uifn-component="(?:select|combobox)"\]\[data-uifn-part="(?:trigger|input)"\]$/);
   });
 
   it('keeps a standalone select trigger or combobox input drawn as a field', () => {
@@ -207,8 +207,17 @@ describe('styled presentation contract', () => {
     const hoverRule = invalidRule.lastIndexOf('[data-uifn-component="combobox"][data-uifn-part="input"]:is(:hover, [aria-expanded="true"])');
     expect(hoverRule).toBeGreaterThan(0);
     expect(sourceStyles).not.toMatch(/\[data-uifn-part="root"\][^,{]*> :is\(\[data-uifn-part="trigger"\], \[data-uifn-part="input"\]\)/);
-    expect(declarationsFor('[data-uifn-component="select"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="trigger"]'))
+    expect(declarationsFor('[data-uifn-component="select"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-component="select"][data-uifn-part="trigger"]'))
       .toContain('background: var(--uifn-component-bg-muted);');
+  });
+
+  it('scopes every descendant part selector in the selection section to its component', () => {
+    const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'))
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    const unscoped = [...section.matchAll(/(?<![\])"\w])\[data-uifn-part="[\w-]+"\]/g)]
+      .filter(match => section[match.index - 1] !== ')' && !section.slice(match.index - 2, match.index).endsWith('> '))
+      .map(match => section.slice(Math.max(0, match.index - 80), match.index + 40));
+    expect(unscoped).toEqual([]);
   });
 
   it('skips pseudo-element decorations on unstyled parts', () => {
@@ -225,8 +234,8 @@ describe('styled presentation contract', () => {
   });
 
   it('keeps placeholder pseudo-elements outside :where() so they match', () => {
-    expect(sourceStyles).toContain(':where([data-uifn-component="combobox"][data-uifn-part="input"])::placeholder');
-    expect(sourceStyles).toContain(':where([data-uifn-component="command"][data-uifn-part="input"])::placeholder');
+    expect(sourceStyles).toContain(':where([data-uifn-component="combobox"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]))::placeholder');
+    expect(sourceStyles).toContain(':where([data-uifn-component="command"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]))::placeholder');
     expect(sourceStyles).not.toMatch(/::placeholder\)/);
   });
 
