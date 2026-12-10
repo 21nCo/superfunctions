@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
-const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText)$/i;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
 // Transition lists name the animated properties and their easing keyword.
 const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
@@ -155,8 +155,8 @@ describe('styled presentation contract', () => {
 
   it('sizes selection controls from the nearest density', () => {
     const shared = declarationsFor('[data-uifn-component="radio-group"]\n  )');
-    expect(shared).toContain('--uifn-selection-size: var(--uifn-styled-controls-size, var(--uifn-control-block-size));');
-    expect(shared).toContain('--uifn-selection-padding-inline: var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));');
+    expect(shared).toContain('--uifn-selection-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, var(--uifn-control-block-size)));');
+    expect(shared).toContain('--uifn-selection-padding-inline: var(--uifn-selection-padding-inline-override, var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline)));');
     expect(declarationsFor('[data-uifn-component="command"][data-uifn-part="item"]')).toContain('min-block-size: var(--uifn-selection-size);');
     expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="trigger"]'))
       .toContain('min-block-size: calc(var(--uifn-selection-size) - var(--uifn-selection-inset) * 2);');
@@ -176,14 +176,24 @@ describe('styled presentation contract', () => {
     expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
   });
 
-  it('lets an explicit size prop win over any density, including one on the same root', () => {
-    const preferences = sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'));
-    const spacious = preferences.indexOf(':where([data-uifn-density="spacious"]) {');
-    for (const [size, token] of [['sm', 'var(--uifn-control-size-sm, 2rem)'], ['md', 'var(--uifn-control-size-md, 2.5rem)'], ['lg', 'var(--uifn-control-size-lg, 3rem)']]) {
-      const rule = preferences.indexOf(`)[data-uifn-part="root"][data-uifn-size="${size}"]\n  ) {\n    --uifn-styled-controls-size: ${token};`);
-      expect(rule, size).toBeGreaterThan(spacious);
+  it('lets an explicit size prop win over any density without changing nested controls', () => {
+    const shared = declarationsFor('[data-uifn-component="radio-group"]\n  )');
+    expect(shared).toContain('--uifn-selection-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, var(--uifn-control-block-size)));');
+    const sizedRules = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, selectors]) => /\)\[data-uifn-part="root"\]\[data-uifn-size="(?:sm|md|lg)"\]/.test(selectors));
+    expect(sizedRules).toHaveLength(3);
+    for (const [, , body] of sizedRules) {
+      expect(body).toContain('--uifn-selection-size-override: var(--uifn-control-size-');
+      expect(body).not.toContain('--uifn-styled-controls-');
     }
-    expect(preferences).toMatch(/\[data-uifn-component="radio-group"\]\n    \)\[data-uifn-part="root"\]\[data-uifn-size="sm"\]/);
+    const reset = sourceStyles.indexOf('--uifn-selection-size-override: initial;');
+    expect(reset).toBeGreaterThan(0);
+    expect(reset).toBeLessThan(sourceStyles.indexOf('--uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);'));
+    expect(sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'))).not.toContain('selection-size-override');
+  });
+
+  it('keeps tab and toggle labels at their width and scrolls an overflowing track', () => {
+    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="list"],\n    [data-uifn-component="toggle-group"][data-uifn-part="root"]\n  )')).toContain('overflow-x: auto;');
+    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="trigger"],\n    [data-uifn-component="toggle-group"][data-uifn-part="item"]\n  )')).toContain('flex: none;');
   });
 
   it('removes the native trigger outline only inside a styled control that draws the focus ring', () => {

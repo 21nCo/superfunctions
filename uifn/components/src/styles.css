@@ -2896,10 +2896,10 @@
     [data-uifn-component="checkbox-group"],
     [data-uifn-component="radio-group"]
   ) {
-    --uifn-selection-size: var(--uifn-styled-controls-size, var(--uifn-control-block-size));
-    --uifn-selection-gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
-    --uifn-selection-padding-block: var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block));
-    --uifn-selection-padding-inline: var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
+    --uifn-selection-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, var(--uifn-control-block-size)));
+    --uifn-selection-gap: var(--uifn-selection-gap-override, var(--uifn-styled-controls-gap, var(--uifn-control-gap)));
+    --uifn-selection-padding-block: var(--uifn-selection-padding-block-override, var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block)));
+    --uifn-selection-padding-inline: var(--uifn-selection-padding-inline-override, var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline)));
     --uifn-selection-inset: var(--uifn-space-1, .25rem);
     --uifn-selection-box: calc(var(--uifn-selection-size) / 2);
     --uifn-selection-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
@@ -2910,6 +2910,67 @@
       border-color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
+  }
+
+  /*
+   * An explicit size prop on a selection root wins over any density, including one on the same root. It sets
+   * selection-only variables, so other components nested inside keep the density, and each selection root starts
+   * from no override so a nested selection control follows its own size.
+   */
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"]
+  ) {
+    --uifn-selection-size-override: initial;
+    --uifn-selection-gap-override: initial;
+    --uifn-selection-padding-block-override: initial;
+    --uifn-selection-padding-inline-override: initial;
+  }
+
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"][data-uifn-size="sm"]
+  ) {
+    --uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);
+    --uifn-selection-gap-override: var(--uifn-control-gap-sm, .375rem);
+    --uifn-selection-padding-block-override: var(--uifn-space-1, .25rem);
+    --uifn-selection-padding-inline-override: var(--uifn-space-2, .5rem);
+  }
+
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"][data-uifn-size="md"]
+  ) {
+    --uifn-selection-size-override: var(--uifn-control-size-md, 2.5rem);
+    --uifn-selection-gap-override: var(--uifn-control-gap-md, .5rem);
+    --uifn-selection-padding-block-override: var(--uifn-space-2, .5rem);
+    --uifn-selection-padding-inline-override: var(--uifn-space-3, .75rem);
+  }
+
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"][data-uifn-size="lg"]
+  ) {
+    --uifn-selection-size-override: var(--uifn-control-size-lg, 3rem);
+    --uifn-selection-gap-override: var(--uifn-control-gap-lg, .75rem);
+    --uifn-selection-padding-block-override: var(--uifn-space-3, .75rem);
+    --uifn-selection-padding-inline-override: var(--uifn-space-5, 1.25rem);
   }
 
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
@@ -3385,10 +3446,20 @@
     align-items: stretch;
     inline-size: fit-content;
     max-inline-size: 100%;
+    /* Triggers keep their label width; a track wider than its container scrolls instead of overlapping labels. */
+    overflow-x: auto;
+    scrollbar-width: thin;
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     background: var(--uifn-component-bg-muted);
     gap: var(--uifn-selection-inset);
     padding: calc(var(--uifn-selection-inset) - var(--uifn-component-border-width));
+  }
+
+  :where(
+    [data-uifn-component="tabs"][data-uifn-part="trigger"],
+    [data-uifn-component="toggle-group"][data-uifn-part="item"]
+  ) {
+    flex: none;
   }
 
   :where(
@@ -3844,49 +3915,6 @@
   }
 
   :where([data-uifn-density="spacious"]) {
-    --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
-    --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
-    --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
-    --uifn-styled-controls-padding-inline: var(--uifn-space-5, 1.25rem);
-  }
-
-  /* An explicit size prop on a selection root wins over any density, including one on the same root. */
-  :where(
-    :is(
-      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
-      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
-      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"][data-uifn-size="sm"]
-  ) {
-    --uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);
-    --uifn-styled-controls-gap: var(--uifn-control-gap-sm, .375rem);
-    --uifn-styled-controls-padding-block: var(--uifn-space-1, .25rem);
-    --uifn-styled-controls-padding-inline: var(--uifn-space-2, .5rem);
-  }
-
-  :where(
-    :is(
-      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
-      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
-      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"][data-uifn-size="md"]
-  ) {
-    --uifn-styled-controls-size: var(--uifn-control-size-md, 2.5rem);
-    --uifn-styled-controls-gap: var(--uifn-control-gap-md, .5rem);
-    --uifn-styled-controls-padding-block: var(--uifn-space-2, .5rem);
-    --uifn-styled-controls-padding-inline: var(--uifn-space-3, .75rem);
-  }
-
-  :where(
-    :is(
-      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
-      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
-      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"][data-uifn-size="lg"]
-  ) {
     --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
     --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
     --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
