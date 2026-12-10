@@ -172,6 +172,7 @@ describe('styled presentation contract', () => {
     const activeSelected = sourceStyles.match(
       /\[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(\[tabindex="0"\], \[data-highlighted\][^{]*\{([^}]+)\}/,
     )?.[1];
+    expect(sourceStyles).toContain(':where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {');
     expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
   });
 

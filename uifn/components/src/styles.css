@@ -3175,7 +3175,7 @@
     [data-uifn-component="select"][data-uifn-part="item"],
     [data-uifn-component="combobox"][data-uifn-part="item"],
     [data-uifn-component="command"][data-uifn-part="item"]
-  ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])) {
+  ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));
   }
 
