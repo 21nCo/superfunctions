@@ -351,10 +351,6 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-color-danger-contrast",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-overlay-scrim",
         "scope": "shared"
       },
@@ -364,6 +360,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-danger-contrast",
         "scope": "shared"
       },
       {

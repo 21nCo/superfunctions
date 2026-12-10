@@ -121,7 +121,6 @@ Stable data attributes:
 
 CSS variables:
 
-- `--uifn-color-danger-contrast` (shared)
 - `--uifn-color-overlay-scrim` (shared)
 - `--uifn-color-surface-overlay` (shared)
 - `--uifn-component-accent` (shared)
@@ -132,6 +131,7 @@ CSS variables:
 - `--uifn-component-border-strong` (shared)
 - `--uifn-component-border-width` (shared)
 - `--uifn-component-danger` (shared)
+- `--uifn-component-danger-contrast` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
 - `--uifn-component-radius-lg` (shared)
