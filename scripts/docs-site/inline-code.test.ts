@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodyRepeatsDescription, firstParagraph, inlineCode } from "./rails/inline-code";
+import { inlineCode, openingParagraph, repeatsDescription, visibleText } from "./rails/inline-code";
 
 describe("card titles with inline code", () => {
   it("splits single-backtick spans into code runs", () => {
@@ -46,28 +46,34 @@ describe("card titles with inline code", () => {
 });
 
 describe("page lede", () => {
-  it("reads the first paragraph as plain text", () => {
-    expect(firstParagraph("\n\nLoad an *IconFn* `config`\nfrom disk.\n\nSecond.")).toBe("load an iconfn config from disk.");
+  const paragraph = (text: string) => [{ type: "paragraph", text }];
+
+  it("reads the first paragraph of the compiled page, after an H1", () => {
+    expect(openingParagraph([{ type: "heading", level: 1, text: "Title" }, { type: "paragraph", text: "Load  an\nIconFn config." }])).toBe("Load an IconFn config.");
+    expect(openingParagraph([{ type: "heading", level: 2, text: "Install" }, { type: "paragraph", text: "Run it." }])).toBeUndefined();
+    expect(openingParagraph(undefined)).toBeUndefined();
   });
 
-  it("is dropped when the body opens with the description", () => {
+  it("shows the description as a reader sees it", () => {
+    expect(visibleText("Use `createWatch()` and \\*name")).toBe("Use createWatch() and *name");
+  });
+
+  it("is dropped when the page opens with the description", () => {
     const description = "Load an IconFn JSON configuration and resolve icon data.";
-    expect(bodyRepeatsDescription("Load an IconFn JSON configuration and resolve icon data.\n\n```sh\nnpm i\n```", description)).toBe(true);
-    expect(bodyRepeatsDescription("Load an IconFn JSON\nconfiguration and resolve icon data. More text.", description)).toBe(true);
+    expect(repeatsDescription(openingParagraph(paragraph(description)), description)).toBe(true);
+    expect(repeatsDescription("Load an IconFn JSON configuration and resolve icon data. More text.", description)).toBe(true);
+    // A link in the paragraph reads as its text.
+    expect(repeatsDescription("Runnable examples for each package.", "Runnable examples for each package.")).toBe(true);
+    expect(repeatsDescription("Use _count.", "Use `_count`.")).toBe(true);
   });
 
-  it("is kept when the body says something else first", () => {
-    expect(bodyRepeatsDescription("## Install\n\nRun it.", "Install and run.")).toBe(false);
-    expect(bodyRepeatsDescription("Anything.", undefined)).toBe(false);
-    expect(bodyRepeatsDescription("Anything.", "")).toBe(false);
-  });
-
-  it("keeps identifier spelling and needs a sentence boundary", () => {
-    expect(bodyRepeatsDescription("Run with FOOBAR.", "Run with FOO_BAR.")).toBe(false);
-    expect(bodyRepeatsDescription("Set ENV_`VAR`.", "Set ENVVAR.")).toBe(false);
-    expect(bodyRepeatsDescription("Use `_count`.", "Use count.")).toBe(false);
-    expect(bodyRepeatsDescription("Use `_count`.", "Use `_count`.")).toBe(true);
-    expect(bodyRepeatsDescription("Installation takes two steps.", "Install")).toBe(false);
-    expect(bodyRepeatsDescription("Install the package first.", "Install")).toBe(false);
+  it("is kept when the page says something else first", () => {
+    expect(repeatsDescription(undefined, "Install and run.")).toBe(false);
+    expect(repeatsDescription("Anything.", undefined)).toBe(false);
+    expect(repeatsDescription("Anything.", "")).toBe(false);
+    expect(repeatsDescription("Run with FOOBAR.", "Run with FOO_BAR.")).toBe(false);
+    expect(repeatsDescription("Match *name.", "Match name.")).toBe(false);
+    expect(repeatsDescription("Installation takes two steps.", "Install")).toBe(false);
+    expect(repeatsDescription("Install the package first.", "Install")).toBe(false);
   });
 });

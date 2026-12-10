@@ -2,7 +2,7 @@ import { loadDocsPage } from "../page";
 import { railsHomeCards, type RailsHomeCard } from "./site";
 import { wrapTables } from "./scroll-tables";
 import { addTabAnchors } from "./tab-anchors";
-import { bodyRepeatsDescription } from "./inline-code";
+import { openingParagraph, repeatsDescription } from "./inline-code";
 
 type LoadDocsPageInput = Parameters<typeof loadDocsPage>[0];
 
@@ -37,7 +37,7 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     markdownPath: data.routeEntry.kind === "page" ? `${route}.md` : undefined,
     cards,
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
-    showLede: page === undefined || !bodyRepeatsDescription(page.body, data.surface.description),
+    showLede: page === undefined || !repeatsDescription(openingParagraph(data.compiled?.blocks), data.surface.description),
   };
   // Wide tables on every page scroll inside their own focusable region, so a phone-width
   // page never scrolls sideways. @docsfn/core highlights code blocks when it compiles them.

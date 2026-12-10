@@ -66,46 +66,27 @@ function findClosingRun(label: string, from: number, length: number): number {
   return -1;
 }
 
-/** Drops asterisk emphasis from prose. Underscores stay: they are too often part of a name. */
-function stripEmphasis(text: string): string {
-  return text.replace(/\*+/g, "");
+/** A short Markdown label as the text a reader sees: code spans without their backticks, escapes resolved. */
+export function visibleText(label: string): string {
+  return inlineCode(label).map((part) => part.text).join("").replace(/\s+/g, " ").trim();
+}
+
+/** The first block of compiled page content as visible text, when it is a paragraph. */
+export function openingParagraph(blocks: ReadonlyArray<{ type: string; text?: string; level?: number }> | undefined): string | undefined {
+  const first = blocks?.find((block) => !(block.type === "heading" && block.level === 1));
+  return first?.type === "paragraph" && typeof first.text === "string" ? first.text.replace(/\s+/g, " ").trim() : undefined;
 }
 
 /**
- * Markdown prose as plain text, for comparing a description with a paragraph: code spans keep
- * their literal text without the backticks, asterisk emphasis goes, and whitespace collapses.
- * Anything else must match exactly, so a lede is only ever hidden when the body repeats it.
+ * Whether a page opens by repeating its own description, so a lede above it would say the same
+ * thing twice. `opening` is the visible text of the page's first paragraph (from the compiled
+ * page, so links and emphasis read as they render). The description has to be that whole
+ * paragraph, or its first full sentence: ending in sentence punctuation followed by a space.
  */
-function plain(text: string): string {
-  return inlineCode(text)
-    .map((part) => (part.code ? part.text : stripEmphasis(part.text)))
-    .join("")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-/** The first paragraph of a Markdown body (front matter already removed), as plain text. */
-export function firstParagraph(body: string): string {
-  const lines = body.replace(/^\s+/, "").split("\n");
-  const paragraph: string[] = [];
-  for (const line of lines) {
-    if (line.trim() === "") break;
-    paragraph.push(line);
-  }
-  return plain(paragraph.join(" "));
-}
-
-/**
- * Whether a page body opens with its own description, so a lede above it would repeat it.
- * The description has to be the whole first paragraph, or its first full sentence: the
- * match must end with sentence punctuation followed by a space, never inside a word.
- */
-export function bodyRepeatsDescription(body: string, description: string | undefined): boolean {
-  if (!description) return false;
-  const lede = plain(description);
+export function repeatsDescription(opening: string | undefined, description: string | undefined): boolean {
+  if (!opening || !description) return false;
+  const lede = visibleText(description);
   if (lede.length === 0) return false;
-  const opening = firstParagraph(body);
   if (opening === lede) return true;
   return /[.!?:]$/.test(lede) && opening.startsWith(`${lede} `);
 }
