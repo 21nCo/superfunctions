@@ -3543,6 +3543,13 @@
     flex: none;
   }
 
+  /* A label wrapped in an element inside a tab or toggle shrinks with the trigger and ellipsizes. */
+  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]) > :not(svg, img)) {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* A text-only item is a block box so a long label ellipsizes; items with an icon, and tabs or toggles with any child element, keep the centred flex row and gap. */
   :where([data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img)), :is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(*))) {
     display: block;
