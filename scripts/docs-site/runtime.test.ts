@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createDocsSiteRuntime } from "./runtime";
-import { buildManifest, resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
+import { buildManifest, compileSvelteContent, resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
 import { loadDocsPage } from "./page";
 
 // Keep the real manifest/provider pipeline; inject one transient initialization failure.
 vi.mock("@docsfn/core", async (original) => {
   const core = await original<typeof import("@docsfn/core")>();
-  return { ...core, buildManifest: vi.fn(core.buildManifest) };
+  return { ...core, buildManifest: vi.fn(core.buildManifest), compileSvelteContent: vi.fn(core.compileSvelteContent) };
 });
 const config: DocsConfig = {
   schemaVersion: 1,
@@ -15,7 +15,7 @@ const config: DocsConfig = {
   navigation: { sidebars: { docs: { root: true, include: ["docs/**"] } } },
   search: { enabled: false, scopes: ["docs"] },
 };
-beforeEach(() => { vi.mocked(buildManifest).mockClear(); });
+beforeEach(() => { vi.mocked(buildManifest).mockClear(); vi.mocked(compileSvelteContent).mockClear(); });
 
 describe("bundled DocsFn provider", () => {
   it.each(["\n", "\r\n", "BOM"])("preserves structured YAML and source paths with %s", async (ending) => {
@@ -79,7 +79,12 @@ describe("bundled DocsFn provider", () => {
     const [left, right] = await Promise.all([runtime.loadDocsSiteSource(), runtime.loadDocsSiteSource()]);
     expect(left).toBe(right);
     expect(buildManifest).toHaveBeenCalledTimes(1);
+    // Search, the feed and the cache summary don't compile pages; each page compiles once, on demand.
+    await runtime.createDocsSiteSearchRuntime();
+    expect((await runtime.getDocsSiteCompiledCacheSummary()).pageKeys).toEqual(["page|docs:index.md|svelte|none"]);
+    expect(compileSvelteContent).not.toHaveBeenCalled();
     expect(await runtime.getCompiledDocsPage("docs:index.md")).toBe(await runtime.getCompiledDocsPage("docs:index.md"));
+    expect(compileSvelteContent).toHaveBeenCalledTimes(1);
     await expect(runtime.getCompiledDocsPage("docs:missing.md")).rejects.toMatchObject({ code: "DOCS_ARTIFACT_INVALID" });
     const other = createDocsSiteRuntime(config, { "../../../guide/index.md": "# Other" }, {});
     expect(await other.loadDocsSiteSource()).not.toBe(left);
