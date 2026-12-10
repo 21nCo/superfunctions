@@ -13,7 +13,8 @@
 // Nothing here goes through a shell. The CLI or npm starts with an argument array (shell: false), the program is
 // either this Node.js or npm, and the names and version that make up the npm command come from this package's own
 // manifest and are checked before use: package names must be valid npm names and the version strict semver, so none
-// can carry an option or a path. The command's own arguments reach the CLI unchanged, after npm's `--`.
+// can carry an option or a path. The command's own arguments go to the installed CLI unchanged, or to npm unchanged
+// after its `--`; npm exec then starts the CLI's bin itself, with its own argument escaping.
 //
 // The release gate keeps this file byte-for-byte identical to the shared template in every bare package.
 import { spawn } from 'node:child_process';
@@ -42,7 +43,9 @@ const SCOPED_NAME = new RegExp(`^@${NAME_PART}/${NAME_PART}$`);
 const NUMBER = '(?:0|[1-9][0-9]*)';
 const IDENTIFIER = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
 const SEMVER = new RegExp(`^${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-${IDENTIFIER}(?:\\.${IDENTIFIER})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
-const validName = (name, pattern) => typeof name === 'string' && name.length <= 214 && pattern.test(name);
+// npm also refuses these as package names.
+const RESERVED_NAMES = new Set(['node_modules', 'favicon.ico']);
+const validName = (name, pattern) => typeof name === 'string' && name.length <= 214 && pattern.test(name) && !RESERVED_NAMES.has(name);
 
 // The CLI's bin file in packageDir, as a real path: undefined unless packageDir holds the CLI at this exact version
 // with a bin named after this package that exists and, once symlinks are resolved, stays inside the CLI package.

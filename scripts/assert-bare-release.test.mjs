@@ -591,7 +591,9 @@ test('shim: hostile arguments reach the installed CLI unchanged and run no shell
   assert.throws(() => readFileSync(pwned), /ENOENT/);
 });
 
-test('shim: hostile arguments reach npm only after its --, as single arguments, and run no shell', t => {
+// The stand-in npm records what the shim hands npm and runs the CLI directly. This checks the shim-to-npm handoff only:
+// real npm exec then starts the CLI's bin with its own argument escaping, which this test does not cover.
+test('shim: hostile arguments reach npm only after its --, as single arguments, and the shim runs no shell', t => {
   const { root, shim } = installedProduct(t, { installedCli: null });
   const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
   const pwned = path.join(root, 'pwned');
@@ -620,6 +622,8 @@ test('shim: refuses names and versions in its manifest that are not valid npm na
     [{ name: 'fixture$(touch pwned)' }, /has no valid unscoped npm package name/],
     [{ name: '../fixture' }, /has no valid unscoped npm package name/],
     [{ name: '@fixture/scoped' }, /has no valid unscoped npm package name/],
+    [{ name: 'node_modules' }, /has no valid unscoped npm package name/],
+    [{ name: 'favicon.ico' }, /has no valid unscoped npm package name/],
   ];
   for (const [fields, message] of hostile) {
     await t.test(JSON.stringify(fields), t => {
