@@ -355,8 +355,9 @@ don't capture `Authorization` headers or message bodies.
   `POST /v1/admin/reconcile` once the queue is back.
 - **Before a change:** record a D1 Time Travel bookmark with
   `wrangler d1 time-travel info <database>`, and keep the previous Worker version and Email Routing
-  rule so you can roll back. To roll D1 back, run
-  `wrangler d1 time-travel restore <database> --bookmark=<bookmark>`. Don't rely on
+  rule so you can roll back. Rolling back the Worker usually keeps the current D1 data; restoring
+  D1 to the bookmark erases mail and credentials written since, so follow the
+  [rollback steps](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) before you restore. Don't rely on
   `wrangler d1 export`: MailFn's search index is an FTS5 virtual table, and D1 can't export a
   database with virtual tables into a dump it can import again.
 - **Raw messages and attachments** live in R2, not D1, so a D1 restore doesn't bring them back. R2
