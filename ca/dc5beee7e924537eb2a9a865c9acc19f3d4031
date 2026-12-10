@@ -1,0 +1,64 @@
+docsfn/svelte/src/CodeTokens.svelte
+  s_37fe05d949cb1e::t_ead1ccf7eb147e 1-11
+docsfn/docs/content/docs/api/core/markdown.md
+  s_37fe05d949cb1e::t_8223e60be8d453 22-23
+docsfn/core/package.json
+  s_37fe05d949cb1e::t_2e801c05e1967f 51-54
+docsfn/core/src/highlight-code.ts
+  s_37fe05d949cb1e::t_2ca706f591c84e 20-21,44
+  s_37fe05d949cb1e::t_2e801c05e1967f 1-19,22-43,45-51
+docsfn/svelte/src/DocsContent.svelte
+  s_37fe05d949cb1e::t_ead1ccf7eb147e 14,153
+docsfn/react/src/theme-base.css
+  s_37fe05d949cb1e::t_d1c02ef865cf09 330-347
+docsfn/core/src/types.ts
+  s_37fe05d949cb1e::t_2e801c05e1967f 255-260,265
+docsfn/core/src/highlight-code.test.ts
+  s_37fe05d949cb1e::t_0428a299cfd34c 1-43
+docsfn/react/src/DocsContent.test.tsx
+  s_37fe05d949cb1e::t_9b7460340601eb 20-28
+  s_37fe05d949cb1e::t_8f208b67a56590 64
+docsfn/svelte/src/highlight.test.ts
+  s_37fe05d949cb1e::t_a57eb8fc3eeb53 2-3,13
+  s_37fe05d949cb1e::t_9b7460340601eb 4-10,36-71
+  s_37fe05d949cb1e::t_9344a9d893bc84 1,11-12,14-35
+docsfn/core/src/code-colors.ts
+  s_37fe05d949cb1e::t_2e801c05e1967f 1-5
+docsfn/core/src/browser.ts
+  s_37fe05d949cb1e::t_2e801c05e1967f 56-57
+  s_37fe05d949cb1e::t_ead1ccf7eb147e 43
+docsfn/react/src/DocsContent.tsx
+  s_37fe05d949cb1e::t_ead1ccf7eb147e 19,69-87
+docsfn/svelte/src/theme-base.css
+  s_37fe05d949cb1e::t_65d028f1e69874 560-577
+docsfn/core/src/markdown.ts
+  s_37fe05d949cb1e::t_2e801c05e1967f 9,508,872
+docsfn/svelte/src/DocsContent.test.ts
+  s_37fe05d949cb1e::t_6c277612ebacb4 84
+package-lock.json
+  s_412371f984860e::t_d6f5c73a2da475 33905-33908
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cadc5beee7e924537eb2a9a865c9acc19f3d4031",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_412371f984860e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-ca53-7ce0-af3a-51b1591ecb99",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

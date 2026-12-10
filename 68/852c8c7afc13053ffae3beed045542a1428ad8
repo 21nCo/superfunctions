@@ -1,0 +1,257 @@
+probefn/packages/browser-runner/test/checkpoint-source.test.ts
+  s_89f357bba3b89c::t_8c45c193ace870 50-51,71-73,84,86-89,153-157,172-174
+  s_5d848906752b41::t_5c4218f431ebfd 52,74-76,90-93,112-119,124,152,164,168-171
+  h_2d4740d904158b 187-190
+probefn/packages/mcp-server/test/flow-continuity.test.ts
+  s_a4d92b4db81679::t_b2072073b96b7b 75
+probefn/packages/core/src/checkpoints.ts
+  s_e1c5fc1a65c0cf::t_711945f4bae733 131
+  s_89f357bba3b89c::t_3b823f424be481 21-29,34-35,100-101,105-122,126-127
+  s_e1c5fc1a65c0cf::t_c1c4f74bdc2cfa 124
+  s_d73a806a79cb09::t_104b2d4b208432 102
+  s_dd65152103a88d::t_6e8bc75913fe94 14
+  s_e1c5fc1a65c0cf::t_a28701718129b2 132-133
+  s_e800a7a669d34c::t_18112290dec328 104
+  h_2d4740d904158b 11,123,125,239-243,245
+probefn/packages/core/src/checkpoint-html.ts
+  s_0d82e790b37cc5::t_b94645793cfc39 4
+  s_e8c6b8c4800f05::t_dc180cacae56fd 3,69,140,161-164
+  s_42b78d919d4140::t_eb6e2170e4d318 110-111,123,125
+  s_7bffded5ba0587::t_5500260b69930f 1,232-233
+  h_2d4740d904158b 95,127,158-160,165-166
+  s_5b8bf8db395bf3::t_a7129d4b2039f4 66-68,70-73,76,94,96,99-105,112-114,137-139
+  s_bd23567a0a7bd2::t_e889c32c531210 25,27,38,42,46,64,150,157,195-196,198,200-201,209,237,239-240,242,253-255
+  s_9305e16a52922b::t_2a96d0acd97d35 74-75,115-122,124,126,128-133,141-142,144
+  s_fdd53f34ddcbdc::t_028c927ac4962c 106-109
+  s_fcdcb2a2dfd75e::t_270e4af354b5ac 154
+  s_89f357bba3b89c::t_dec05da13afdba 2,39,43-44,47-51,54-60,65,82-86,88,90-91,147-149,151,156,167-188,190,193,197,199,202-203,208,210-231,234-236,238,241,243-251,256-267,269-270
+  s_08314f7d0f536c::t_286539d4895494 53,77-79
+  s_5b8bf8db395bf3::t_de2fa4e5085f95 93
+probefn/packages/storage/src/redaction.ts
+  s_d73a806a79cb09::t_66d69a3505ca75 102,104
+  s_89f357bba3b89c::t_c9d4db3fb44a3e 122,130,133
+  s_0d82e790b37cc5::t_589c7b653a01fd 99
+  s_dd65152103a88d::t_ee8942521c36dc 88,92,127,129,131-132,134-136
+  s_abb3fe3704fb33::t_430de9d13e0575 97-98
+  h_2d4740d904158b 147-148,158,161,167
+probefn/admin/src/__tests__/admin.test.ts
+  s_3a772a444be2d8::t_5b940e03b07040 217-218,224,234-235,249
+  s_a4d92b4db81679::t_f2d5124be07bbd 4
+  s_3a772a444be2d8::t_29272b673b7368 214-216
+  s_3a772a444be2d8::t_83331ee324386e 246-248
+  s_3a772a444be2d8::t_86e58959523596 250-252
+  h_2d4740d904158b 116,121-124,213,239-245,253,305
+probefn/packages/browser-runner/src/checkpoint-source.ts
+  s_b3e59b3f3ffb30::t_6db63e80d1e197 1,4,16
+probefn/README.md
+  s_42b78d919d4140::t_a30971821275bb 131-134
+  s_89dd0bdec14cf7::t_eee2653b940376 120-126
+  s_676a639bb2addd::t_d3caf72348561d 127-130
+  s_42b78d919d4140::t_d66354a443b825 135-136
+probefn/packages/browser-runner/src/checkpoint-accessibility.ts
+  s_89f357bba3b89c::t_2b3afee5b402b7 1-165
+probefn/packages/core/test/video-stream.test.ts
+  s_a4d92b4db81679::t_6be1f4c79b1b51 17
+probefn/packages/core/test/checkpoints.test.ts
+  s_bd23567a0a7bd2::t_7caa19b103a1f0 39-41
+  s_abb3fe3704fb33::t_fb0e9c57d7270a 43-44,54-56
+  s_e1c5fc1a65c0cf::t_1776349c535139 60-62,65-66,91
+  h_2d4740d904158b 57-59
+  s_89f357bba3b89c::t_340c05e9c371e3 31-38,42,48
+  s_e1c5fc1a65c0cf::t_19b94d05b18b2b 88-90
+  s_e1c5fc1a65c0cf::t_2a905097874dfd 92-94
+  h_2d4740d904158b 13,74-83,86-87,95-99,101-102,104
+probefn/packages/browser-runner/test/video.test.ts
+  s_a4d92b4db81679::t_1288b5eb78f503 65
+probefn/packages/core/src/checkpoint-redaction.ts
+  h_2d4740d904158b 106,110-113,120,157,170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "68852c8c7afc13053ffae3beed045542a1428ad8",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_08314f7d0f536c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1bc700d-de01-4806-b8ac-1cd26768bd8d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_0d82e790b37cc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25329-c4be-7a13-b769-214de89230df",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_3a772a444be2d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c7f29dba-8d15-49bd-a8b0-8075be812941",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_42b78d919d4140": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25605-13c6-71f2-99bf-33faea99f87e",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_5b8bf8db395bf3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3eb31aa-1bf3-4dae-b67f-485fc8dadafc",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_5d848906752b41": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "64b27006-d720-4d28-b98c-49f273ea5eb7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_676a639bb2addd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4009f950-4063-401d-a30c-801e1a4cfe21",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_7bffded5ba0587": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c3735079-c062-47cb-9b7c-1dcfe0272944",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_89dd0bdec14cf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0af60f88-1abf-4984-b3c2-46bf97c0ccc3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_89f357bba3b89c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d859e52-ff34-4f9b-8dd2-45b883e6fec9",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9305e16a52922b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9333680-f297-4252-ba9e-24084792af71",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_a4d92b4db81679": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2539a-5956-7c23-b066-7b5b71f1b7db",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_abb3fe3704fb33": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c96ac1a2-5afa-4d0b-a0f7-987e3021a087",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_b3e59b3f3ffb30": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a250c6-4f6d-7802-b49e-212a7cec2f95",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_bd23567a0a7bd2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fb3-34a5-7152-9299-ddfcc259747b",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_d73a806a79cb09": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b30a2f41-4b1c-49c3-b7bf-8d5e4ba90b5e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_dd65152103a88d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f12-5893-75f1-bfef-79c6ad9dd35e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e1c5fc1a65c0cf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a13e18-4241-7662-a24f-782076addabe",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e800a7a669d34c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "615d85fb-c19a-4df0-bcc7-2d0686426daf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e8c6b8c4800f05": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e3b31537-8211-4899-a1fd-0be6f7d73934",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_fcdcb2a2dfd75e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81fb7ffd-838b-4bcd-a4af-89ed017db815",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_fdd53f34ddcbdc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25627-2842-7642-a81f-0996f4f865f3",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

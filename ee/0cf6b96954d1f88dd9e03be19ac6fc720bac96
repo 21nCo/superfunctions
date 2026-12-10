@@ -1,0 +1,25 @@
+flowfn/typescript/src/adapters/redis.test.ts
+  s_a6703520c60f3e::t_6c207134ad30e0 266
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_a6703520c60f3e::t_a19d119bf47935 886-888,905,910,921-922
+flowfn/typescript/src/adapters/redis.ts
+  s_a6703520c60f3e::t_86e19bb716f505 923-925,982
+flowfn/typescript/src/storage/workflow-control.ts
+  s_a6703520c60f3e::t_eed0eb0aa98574 114-116,118,121,126,215-216,220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ee0cf6b96954d1f88dd9e03be19ac6fc720bac96",
+  "prompts": {},
+  "sessions": {
+    "s_a6703520c60f3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5d6117c-3ad7-42d1-ba8e-161d3260d584",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

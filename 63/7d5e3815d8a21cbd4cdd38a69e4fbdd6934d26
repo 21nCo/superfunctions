@@ -1,0 +1,31 @@
+probefn/packages/browser-runner/src/index.ts
+  s_a646ea6aa90f77::t_a42514d781eb24 7
+probefn/README.md
+  s_a646ea6aa90f77::t_a42514d781eb24 142,145
+probefn/apps/cli/package.json
+  s_a646ea6aa90f77::t_a42514d781eb24 13
+probefn/bare/scripts/build.mjs
+  s_a646ea6aa90f77::t_a42514d781eb24 24-28,30-37
+probefn/packages/browser-runner/src/install.ts
+  s_a646ea6aa90f77::t_a42514d781eb24 1-11
+probefn/apps/cli/src/commands/browsers.ts
+  s_a646ea6aa90f77::t_a42514d781eb24 2,8,20-21,30
+package-lock.json
+  s_a646ea6aa90f77::t_7be9689a03955f 69095
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "637d5e3815d8a21cbd4cdd38a69e4fbdd6934d26",
+  "prompts": {},
+  "sessions": {
+    "s_a646ea6aa90f77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "de196de5-285b-413b-a70e-189c8f18826c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

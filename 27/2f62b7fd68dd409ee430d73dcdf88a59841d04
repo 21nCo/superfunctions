@@ -1,0 +1,21 @@
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_96734d977c11fc::t_2969eeb995a80a 222-232,283,298,303-313,357-361,371-374,377-381
+flowfn/typescript/src/core/scheduler-committed-wake.test.ts
+  s_96734d977c11fc::t_66442edec3bced 1-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "272f62b7fd68dd409ee430d73dcdf88a59841d04",
+  "prompts": {},
+  "sessions": {
+    "s_96734d977c11fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dd55c266-e3fa-4f4a-9ae2-2a22c48ccb9a",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

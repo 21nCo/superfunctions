@@ -1,0 +1,31 @@
+scripts/docs-site/rails/inline-code.ts
+  s_3e39240d168de3::t_2ae12efb8da80d 204,208-222,227-228,230-231
+  s_3e39240d168de3::t_1d1384038b6d5b 223-226,229
+  s_0f48d892a34454::t_74d14cd7b883ee 232
+scripts/docs-site/inline-code.test.ts
+  s_3e39240d168de3::t_3b690aa2f0cdbd 94-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "374547f40ca2415f714362f357b2a9885a1e6390",
+  "prompts": {},
+  "sessions": {
+    "s_0f48d892a34454": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "af11e203-7eb4-4532-bf81-01bbd16bb8ff",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

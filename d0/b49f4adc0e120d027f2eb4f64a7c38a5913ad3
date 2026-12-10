@@ -1,0 +1,44 @@
+probefn/bare/scripts/build.mjs
+  s_a646ea6aa90f77::t_4aa83c210d7927 1-25,29,31-33,51-60,62-64
+  s_a646ea6aa90f77::t_c5e2e20535776e 34-50,61
+  s_a646ea6aa90f77::t_769bce136969e8 26-28,30
+probefn/bare/test/bundle.test.mjs
+  s_a646ea6aa90f77::t_c42fbdf71fb72c 1-39
+probefn/bare/scripts/verify-install.mjs
+  s_a646ea6aa90f77::t_367ba5e504f236 1-6,8-21,23-56
+  s_a646ea6aa90f77::t_eecde1706c3074 7,22
+probefn/bare/CHANGELOG.md
+  s_a646ea6aa90f77::t_e24f443af4fc20 1-7
+release-packages.json
+  s_a646ea6aa90f77::t_854377a9fe707c 219-220
+probefn/bare/package.json
+  s_a646ea6aa90f77::t_4aa83c210d7927 1-56
+probefn/bare/README.md
+  s_a646ea6aa90f77::t_e24f443af4fc20 1-120
+probefn/apps/cli/src/index.ts
+  s_a646ea6aa90f77::t_854377a9fe707c 43-46
+superfunctions.owners.json
+  s_a646ea6aa90f77::t_77514fec3fb24a 183
+package.json
+  s_a646ea6aa90f77::t_854377a9fe707c 38
+package-lock.json
+  s_a646ea6aa90f77::t_c6a96c1537d864 43,57179-57182,69112-69134
+probefn/README.md
+  s_a646ea6aa90f77::t_541de21ee4974e 139-147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d0b49f4adc0e120d027f2eb4f64a7c38a5913ad3",
+  "prompts": {},
+  "sessions": {
+    "s_a646ea6aa90f77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "de196de5-285b-413b-a70e-189c8f18826c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

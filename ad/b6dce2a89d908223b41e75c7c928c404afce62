@@ -1,0 +1,45 @@
+flowfn/typescript/docs/durable-scheduling.md
+  s_c3ffc990ba41f0::t_bea13266fb76f4 29,37-39,71-73
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_79ecff1a9a0c10::t_535c88f3fed782 70-72,222,231,235,239,244,308,316-324,326-336,339-341,343-345,368-369
+flowfn/typescript/src/core/scheduler-completion.test.ts
+  s_c3ffc990ba41f0::t_deabc9aa89f662 57,95,97-111,113-142
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_c3ffc990ba41f0::t_32147d6471b504 178,214-215,220,236
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_b542ef17385305::t_ce3879aec66c0d 177,186,196,198,503,564
+flowfn/typescript/src/storage/workflow-control.ts
+  s_b542ef17385305::t_3215d88df31015 63-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "adb6dce2a89d908223b41e75c7c928c404afce62",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b542ef17385305": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a250b4-410d-7511-87e6-e19de7a74d09",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_c3ffc990ba41f0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24ff3-da35-7e53-865a-e8fb627e14d7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+authfn/docs/content/docs/quickstart/swift.md
+  s_3e39240d168de3::t_d1912ed5d47e6c 113
+authfn/docs/content/docs/recipes/native-mobile-handoff.md
+  s_3e39240d168de3::t_ffe8add0513397 65
+authfn/docs/content/docs/sdk/swift.md
+  s_3e39240d168de3::t_1aa6408423bc4c 98
+authfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_d39b95e1def9e9 8140,9379,11903
+mdfn/docs/content/docs/reference/components-react.md
+  s_3e39240d168de3::t_19c20445ec79ae 7
+mdfn/docs/content/docs/reference/components-solid.md
+  s_3e39240d168de3::t_03e3f18b84b090 7
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_3e39240d168de3::t_8f422440f35fbc 7
+mdfn/docs/content/docs/reference/filefn.md
+  s_3e39240d168de3::t_12546b5f74e55a 7
+secfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_d9a83ed6cb60d1 81
+secfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_2889592eaca1bd 105
+sendfn/docs/content/docs/channels.md
+  s_3e39240d168de3::t_da6191d98e39a8 29-32
+sendfn/docs/content/docs/providers.md
+  s_3e39240d168de3::t_e252da3b789ce6 79-80
+sendfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_a061cfbd744ef0 67-70,380-381
+mdfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_3e091f93038a1a 307,367,403,756
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4d015cee6f8cd00169ffe3327b26e1f17729b5eb",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

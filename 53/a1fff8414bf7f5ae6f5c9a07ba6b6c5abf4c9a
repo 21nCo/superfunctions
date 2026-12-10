@@ -1,0 +1,74 @@
+memoryfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+plugfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/tab-hash.test.ts
+  s_3e39240d168de3::t_3f5e4e053b7e2a 99-102
+extfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+devfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+mcpfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+mdfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/BlogPost.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 21
+scripts/docs-site/rails/rails.css
+  s_3e39240d168de3::t_4a140bd9d57d21 202,557
+scripts/docs-site/BlogIndex.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 17
+iconfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 77,128,138
+catchfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+langfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+mailfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/rails/RailsShell.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 60
+secfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+uifn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/inline-code.test.ts
+  s_3e39240d168de3::t_2b93c086d3ed23 28-34,67
+authfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+clifn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+sendfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+filefn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/rails/tab-anchors.ts
+  s_3e39240d168de3::t_2b93c086d3ed23 60
+apifn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+watchfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+logfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_4a140bd9d57d21 9
+scripts/docs-site/rails/inline-code.ts
+  s_3e39240d168de3::t_a7f15f604a275e 7-9
+  s_3e39240d168de3::t_2b93c086d3ed23 15-16,23-24,69,71,76-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "53a1fff8414bf7f5ae6f5c9a07ba6b6c5abf4c9a",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

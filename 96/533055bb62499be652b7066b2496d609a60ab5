@@ -1,0 +1,47 @@
+probefn/README.md
+  s_676a639bb2addd::t_d3caf72348561d 127-132,137-139,146
+probefn/packages/core/src/checkpoint-html.ts
+  s_e8c6b8c4800f05::t_dc180cacae56fd 3,88-90,121,127-128,151,156-158,160,172,178-181,189-192,223-224,226,345-347,349-352,355-356,365,391,395,405-422,424,482,507,536-538,541,559,574,576,580,585,589,593,597,600-601,606,608,610
+probefn/packages/core/test/checkpoints.test.ts
+  s_676a639bb2addd::t_7473c2dc09a693 4,8,24,48-49,55-58,77,116-144,151-153,169,172,175,191,216,244-247,251,265,277,280,285
+probefn/packages/storage/src/redaction.ts
+  s_e8c6b8c4800f05::t_9e0373a68a5e73 192-193,195-196,255,259
+probefn/packages/storage/test/redaction.test.ts
+  s_676a639bb2addd::t_21d00ea42c806d 4,82,87,89
+probefn/test/checkpoint-redaction.ts
+  s_676a639bb2addd::t_a0506c720bd80f 1-9
+probefn/packages/browser-runner/test/checkpoint-source.test.ts
+  s_b7ad336f3937e9::t_54743d504ab310 62-64,136-149,233,246-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96533055bb62499be652b7066b2496d609a60ab5",
+  "prompts": {},
+  "sessions": {
+    "s_676a639bb2addd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4009f950-4063-401d-a30c-801e1a4cfe21",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_b7ad336f3937e9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a254c2-eaa2-7353-b248-72b477dbebc0",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e8c6b8c4800f05": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e3b31537-8211-4899-a1fd-0be6f7d73934",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

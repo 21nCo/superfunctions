@@ -1,0 +1,19 @@
+flowfn/typescript/src/storage/shutdown-contract.ts
+  s_79ecff1a9a0c10::t_3beb14aa9f4262 8-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bf817d1b6080c25d4c27a559987f9c0cf49e3722",
+  "prompts": {},
+  "sessions": {
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
