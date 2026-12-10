@@ -181,11 +181,13 @@ export type LegacyGrantClassificationResult = { id: string; storagePartition: un
   | { outcome: "planned" | "unchanged" | "written"; status: "qualified" | "quarantined" }
 );
 
+type GrantCandidate = { row: GrantRow; storagePartition: unknown };
+
 async function selectGrantCandidates(
   db: Pick<Adapter, "findMany">,
   namespace: string,
   column: string | null,
-): Promise<{ row: GrantRow; storagePartition: unknown }[]> {
+): Promise<GrantCandidate[]> {
   const resourceNamespace: WhereClause = { field: "resourceNs", operator: "eq", value: namespace };
   const findActiveGrants = (scope: WhereClause[]) => db.findMany<GrantRow>({
     model: GLOBAL_PERMISSIONS_TABLE,
@@ -219,19 +221,36 @@ async function selectGrantCandidates(
       candidates.push({ row, storagePartition });
     }
   }
-  // Keep native values as the two parts of the key so null, strings and
-  // malformed scalars with the same spelling stay distinct.
-  const seen = new Map<unknown, Set<unknown>>();
-  return candidates.filter(({ row, storagePartition }) => {
-    let partitions = seen.get(row.id);
+  return candidates;
+}
+
+function groupGrantCandidates(candidates: GrantCandidate[]): GrantCandidate[][] {
+  const byId = new Map<unknown, Map<unknown, GrantCandidate[]>>();
+  const groups: GrantCandidate[][] = [];
+  for (const candidate of candidates) {
+    const { row, storagePartition } = candidate;
+    let partitions = byId.get(row.id);
     if (!partitions) {
-      partitions = new Set();
-      seen.set(row.id, partitions);
+      partitions = new Map();
+      byId.set(row.id, partitions);
     }
-    if (partitions.has(storagePartition)) return false;
-    partitions.add(storagePartition);
-    return true;
-  });
+    const partitionKey = guardValueKey(storagePartition);
+    let group = partitions.get(partitionKey);
+    if (!group) {
+      group = [];
+      partitions.set(partitionKey, group);
+      groups.push(group);
+    }
+    group.push(candidate);
+  }
+  return groups;
+}
+
+function guardValueKey(value: unknown): unknown {
+  if (typeof value === "string") return `text:${value}`;
+  if (value instanceof ArrayBuffer) value = new Uint8Array(value);
+  if (value instanceof Uint8Array) return `bytes:${value.join(",")}`;
+  return value;
 }
 
 /** Classify canonical SPV2 rows in place. Each write compares the source row and
@@ -250,47 +269,56 @@ export async function classifyLegacyGrantIdentities(
   const column = partitionColumn(options.rowLevelNamespace);
   const candidates = await selectGrantCandidates(db, namespace, column);
   const results: LegacyGrantClassificationResult[] = [];
-  for (const { row, storagePartition } of candidates) {
-    const id = row.id;
+  for (const group of groupGrantCandidates(candidates)) {
+    const { row: firstRow, storagePartition } = group[0]!;
+    const id = firstRow.id;
     if (typeof id !== "string") {
       throw new TypeError("Grant migration requires a persisted grant id");
     }
     const key = { id, storagePartition };
-    const region = storedRegion(row, regionField);
-    if (region === null) {
-      results.push({ ...key, outcome: "changed" });
-      continue;
+    const snapshots: { snapshot: GrantRow; previous: unknown; where: WhereClause[]; count: number }[] = [];
+    for (const { row } of group) {
+      const region = storedRegion(row, regionField);
+      if (region === null) {
+        results.push({ ...key, outcome: "changed" });
+        continue;
+      }
+      const snapshot = grantSnapshot(row, storagePartition, region);
+      if (!snapshot) throw new TypeError("Grant migration requires a complete stored grant");
+      const previous = row.grantIdentity ?? null;
+      const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
+      where.push({ field: "grantIdentity", operator: "eq", value: previous });
+      if (region) where.push({ field: region.field, operator: "eq", value: region.value });
+      if (column) where.push({ field: column, operator: "eq", value: storagePartition });
+      // Identical rows match a single guarded statement. Compare its actual
+      // bindings, since the marker normalizes some adapter values.
+      const identical = snapshots.find((entry) =>
+        entry.where.every(({ value }, index) => guardValueKey(value) === guardValueKey(where[index]!.value)),
+      );
+      if (identical) identical.count++;
+      else snapshots.push({ snapshot, previous, where, count: 1 });
     }
-    const snapshot = grantSnapshot(row, storagePartition, region);
-    if (!snapshot) throw new TypeError("Grant migration requires a complete stored grant");
-    const previous = row.grantIdentity ?? null;
-    const belongsToPartition = !column || storagePartition === namespace;
-    const recipients = belongsToPartition && row.resourceNs === namespace && recordScope(snapshot) && verifyRecipients
-      ? await verifyRecipients(Object.freeze(snapshot))
-      : [];
-    const namespaceCandidate = recipients[0]?.namespace;
-    const recipientNs = isGrantIdentityPart(namespaceCandidate) && recipients.every((recipient) =>
-      recipient?.namespace === namespaceCandidate && recipient.principalId === snapshot.principalId,
-    ) ? namespaceCandidate : null;
-    const grantIdentity = serializeClassification(snapshot, recipientNs);
-    const status = recipientNs === null ? "quarantined" : "qualified";
-    const unchanged = previous === grantIdentity;
-    if (dryRun) {
-      results.push({ ...key, status, outcome: unchanged ? "unchanged" : "planned" });
-      continue;
+    for (const { snapshot, previous, where, count } of snapshots) {
+      const belongsToPartition = !column || storagePartition === namespace;
+      const recipients = group.length === 1 && belongsToPartition && snapshot.resourceNs === namespace &&
+        recordScope(snapshot) && verifyRecipients ? await verifyRecipients(Object.freeze(snapshot)) : [];
+      const namespaceCandidate = recipients[0]?.namespace;
+      const recipientNs = isGrantIdentityPart(namespaceCandidate) && recipients.every((recipient) =>
+        recipient?.namespace === namespaceCandidate && recipient.principalId === snapshot.principalId,
+      ) ? namespaceCandidate : null;
+      const grantIdentity = serializeClassification(snapshot, recipientNs);
+      const status = recipientNs === null ? "quarantined" : "qualified";
+      const unchanged = previous === grantIdentity;
+      const guard = { model, namespace, where };
+      // No-op updates can report zero, so confirm every matching row by reading.
+      const matched = dryRun || (unchanged
+        ? (await db.findMany(guard)).length === count
+        : (await db.updateMany({ ...guard, data: { grantIdentity } })) === count);
+      const result: LegacyGrantClassificationResult = matched
+        ? { ...key, status, outcome: unchanged ? "unchanged" : dryRun ? "planned" : "written" }
+        : { ...key, outcome: "changed" };
+      for (let index = 0; index < count; index++) results.push({ ...result });
     }
-    const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
-    where.push({ field: "grantIdentity", operator: "eq", value: previous });
-    if (region) where.push({ field: region.field, operator: "eq", value: region.value });
-    if (column) where.push({ field: column, operator: "eq", value: storagePartition });
-    const guard = { model, namespace, where };
-    // A no-op update can report zero on adapters that count only changed rows.
-    const matched = unchanged
-      ? (await db.findMany({ ...guard, limit: 1 })).length === 1
-      : (await db.updateMany({ ...guard, data: { grantIdentity } })) === 1;
-    results.push(matched
-      ? { ...key, status, outcome: unchanged ? "unchanged" : "written" }
-      : { ...key, outcome: "changed" });
   }
   return results;
 }

@@ -178,6 +178,7 @@ function legacyGrantColumns() {
 
 const legacyGrantStorageColumns = () => ({
   ...legacyGrantColumns(),
+  __ns: text("__ns"),
   resource_region: text("resource_region"),
   tenantPartition: text("tenant_key"),
 });

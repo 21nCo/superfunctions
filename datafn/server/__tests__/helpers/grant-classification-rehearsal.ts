@@ -33,7 +33,7 @@ export async function seedLegacyGrant(
   resourceId: string,
   grantedAt: number,
   storageFields: Partial<Record<
-    "__ns" | "tenant_key" | "resource_id" | "resource_ns" | "resource_region" | "revoked_at",
+    "__ns" | "tenant_key" | "resource_id" | "resource_ns" | "resource_region" | "revoked_at" | "level",
     RawSqlValue
   >> = {},
 ): Promise<void> {

@@ -309,7 +309,7 @@ export function describeDrizzleSqliteConformance(
       expect((await loadGrant(db, "f")).grantIdentity).toBeNull();
     });
 
-    it("classifies each active stored grant key even when different partitions share an id", async () => {
+    it("classifies each active physical grant even when id and partition repeat", async () => {
       const namespace = grantNamespace;
       const other = "org:other";
       const partitions = [
@@ -323,13 +323,17 @@ export function describeDrizzleSqliteConformance(
             id,
             storagePartition: value,
             resourceNs,
+            level: "viewer",
             candidate: eligible === "partition" || (eligible === "resource" && resourceNs === namespace),
             status: eligible === "partition" && resourceNs === namespace ? "qualified" : "quarantined",
           })),
         ),
       );
-      const seed: Parameters<typeof createLegacyGrantStore>[0] = rows.map(({ id, storagePartition, resourceNs }) =>
-        [id, { __ns: storagePartition, resource_id: `note-${id}`, resource_ns: resourceNs, resource_region: "region:test" }],
+      // SQLite allows duplicate composite primary keys when the partition is NULL.
+      const nullRows = rows.filter(({ candidate, storagePartition }) => candidate && storagePartition === null);
+      rows.push(...nullRows.map((row) => ({ ...row, level: row.id === "shared-0" ? "editor" : row.level })));
+      const seed: Parameters<typeof createLegacyGrantStore>[0] = rows.map(({ id, storagePartition, resourceNs, level }) =>
+        [id, { __ns: storagePartition, resource_id: `note-${id}`, resource_ns: resourceNs, resource_region: "region:test", level }],
       );
       seed.push(["revoked", { __ns: namespace, revoked_at: 2 }]);
       const { db, wrapped } = await createLegacyGrantStore(seed, undefined, partitionedLegacyGrantTable);
@@ -346,12 +350,14 @@ export function describeDrizzleSqliteConformance(
           id: row.id, storagePartition: row.storagePartition, status: row.status, outcome: outcome(row),
         }));
       const check = (results: Awaited<ReturnType<typeof classify>>, entries: ReturnType<typeof expected>) => {
-        expect(results.map(({ id }) => id).sort()).toEqual(entries.map(({ id }) => id).sort());
-        expect(results).toEqual(expect.arrayContaining(entries));
+        const resultKeys = (values: typeof results | typeof entries) => values.map((entry) =>
+          JSON.stringify([entry.id, entry.storagePartition, entry.outcome, "status" in entry ? entry.status : null]),
+        ).sort();
+        expect(resultKeys(results)).toEqual(resultKeys(entries));
       };
       const readAll = () => db.findMany({
         model: GLOBAL_PERMISSIONS_TABLE, namespace,
-        orderBy: [{ field: "id", direction: "asc" }, { field: "__ns", direction: "asc" }],
+        orderBy: ["id", "__ns", "level"].map((field) => ({ field, direction: "asc" })),
       });
       const originals = await readAll();
       check(await classify(db, true), expected(candidates, () => "planned"));
@@ -359,18 +365,20 @@ export function describeDrizzleSqliteConformance(
 
       const interrupted: Adapter = {
         ...db,
-        updateMany(params) {
-          if (params.where?.find(({ field }) => field === "__ns")?.value !== namespace) {
-            throw new Error("interrupted before supplementary classification");
+        async updateMany(params) {
+          const count = await db.updateMany(params);
+          if (params.where?.find(({ field }) => field === "id")?.value === "unique-0-2") {
+            expect(count).toBe(2);
+            throw new Error("interrupted after writing duplicate snapshots");
           }
-          return db.updateMany(params);
+          return count;
         },
       };
-      await expect(classify(interrupted)).rejects.toThrow("interrupted before supplementary classification");
+      await expect(classify(interrupted)).rejects.toThrow("interrupted after writing duplicate snapshots");
       const stablePartition = expected(partitionCandidates, () => "unchanged");
       check(await classify(wrapped), stablePartition);
       check(await classify(db), expected(candidates, ({ storagePartition }) =>
-        storagePartition === namespace ? "unchanged" : "written",
+        storagePartition === namespace || storagePartition === null ? "unchanged" : "written",
       ));
 
       const persisted = await readAll();

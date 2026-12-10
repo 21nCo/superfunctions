@@ -156,7 +156,8 @@ Pass `false` for a store without a region field. If a row omits the declared fie
 the classifier leaves its marker untouched and the reader returns `unclassified`.
 
 Each classifier result includes the grant `id` and its `storagePartition`, which
-is the stored discriminator or `null` for an unpartitioned store.
+is the stored discriminator or `null` for an unpartitioned store. If multiple
+active candidates share the pair, the sweep reports and quarantines each row.
 
 ### Indexes
 

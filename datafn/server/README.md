@@ -872,7 +872,8 @@ Use a lossless bigint or decimal-string mapping to persist the quarantine.
 
 Each result includes the grant `id` and its `storagePartition`, which is the
 stored discriminator or `null` for an unpartitioned store. The pair distinguishes
-grants with the same ID in different partitions.
+grants with the same ID in different partitions. If multiple active candidates
+share the pair, the sweep reports and quarantines each physical row.
 
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was
