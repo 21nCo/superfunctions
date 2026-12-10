@@ -19,18 +19,18 @@ BillFn Phase 2 adds a native Apple surface instead of forcing embedded apps to p
 The three Swift products come from the `super-functions` repository's root package (`SuperfunctionsSwift`, iOS 16 and macOS 13), the package Xcode resolves when you add the repository. Pin it to the exact commit of a BillFn Swift release. Each release is marked by a `billfn-swift-v<version>` tag, which SwiftPM cannot resolve as a version (it only resolves plain `v<semver>` tags), so look the commit up and pin that:
 
 ```sh
-git ls-remote --tags https://github.com/21nCo/super-functions.git 'billfn-swift-v*'
+git ls-remote --tags https://github.com/21nCo/superfunctions.git 'billfn-swift-v*'
 ```
 
 Use the commit SHA of the tag for the release you want (for an annotated tag, the SHA on its `^{}` line).
 
-In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/21nCo/super-functions.git`, set the dependency rule to **Commit** with that SHA, and add the products you use to your app target.
+In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/21nCo/superfunctions.git`, set the dependency rule to **Commit** with that SHA, and add the products you use to your app target.
 
 In a `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/super-functions.git", revision: "<release commit SHA>"),
+    .package(url: "https://github.com/21nCo/superfunctions.git", revision: "<release commit SHA>"),
 ],
 targets: [
     .target(
@@ -63,7 +63,7 @@ let manageAction = BillFnStoreKit.makeManageSubscriptionAction()
 print(manageAction.url ?? "")
 ```
 
-The full sample lives in [native-apple.swift](https://github.com/21nCo/super-functions/blob/dev/billfn/swift/examples/native-apple.swift).
+The full sample lives in [native-apple.swift](https://github.com/21nCo/superfunctions/blob/dev/billfn/swift/examples/native-apple.swift).
 
 ## StoreKit 2
 
@@ -126,7 +126,7 @@ Task {
 
 Outgoing messages carry transaction identifiers, the app account token and billing state, so they need the same care as incoming ones: post `transaction.updated` events and the replies to bridge requests only to the trusted main-frame document, and drop a reply when the page that asked has navigated away. The simplest way is to keep the bridge web view on the trusted origin (refuse other navigations in `WKNavigationDelegate`). A web view that may navigate elsewhere cannot rely on a `webView.url` check before sending, because a delivery can land after the page changes: it should stop delivering bridge messages as soon as a navigation starts, and deliver only to a document it has confirmed as trusted.
 
-The full sample lives in [embedded-web.swift](https://github.com/21nCo/super-functions/blob/dev/billfn/swift/examples/embedded-web.swift).
+The full sample lives in [embedded-web.swift](https://github.com/21nCo/superfunctions/blob/dev/billfn/swift/examples/embedded-web.swift).
 
 ## Bridge protocol
 

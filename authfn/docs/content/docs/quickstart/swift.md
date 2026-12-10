@@ -12,7 +12,7 @@ description: Sign into authfn from a SwiftUI app using bearer tokens, native App
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 …and depend on the products you need:

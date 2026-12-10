@@ -272,7 +272,7 @@ Sample payload shape:
     "id": 9,
     "number": 42,
     "title": "Conduct phase 1",
-    "html_url": "https://github.com/21nCo/super-functions/pull/42",
+    "html_url": "https://github.com/21nCo/superfunctions/pull/42",
     "merged": true
   },
   "repository": {
@@ -295,7 +295,7 @@ Sample payload shape:
     "id": 5,
     "number": 42,
     "title": "Issue title",
-    "html_url": "https://github.com/21nCo/super-functions/issues/42"
+    "html_url": "https://github.com/21nCo/superfunctions/issues/42"
   },
   "comment": {
     "id": 10,

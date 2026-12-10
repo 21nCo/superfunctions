@@ -59,7 +59,7 @@
     "@superfunctions/db": "^0.3.0 || ^0.4.0"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

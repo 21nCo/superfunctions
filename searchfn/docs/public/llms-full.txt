@@ -1115,7 +1115,7 @@ Both tiers are production-ready. The built-in engine powers offline-first apps a
 - [AI Resources](/docs/ai-resources) — llms.txt, MCP server, agent skills, and IDE setup.
 
 ----
-Part of [Super functions](https://github.com/21nCo/super-functions) and built with care at [21n](https://21n.co).
+Part of [Super functions](https://github.com/21nCo/superfunctions) and built with care at [21n](https://21n.co).
 
 
 
@@ -1238,7 +1238,7 @@ const admin = createSearchFnAdminAdapter(service);
 
 The host must authenticate the operator, enforce permission and scope in the shared admin dispatcher, and audit writes. The bound capability lists or gets adapter backends, index collections, and health. It can index one document, batch-index, remove a document, and clear an index. Removal and clear are destructive operations requiring confirmation. The package exports a broader action inventory, but the current domain adapter does not mount reindex, schema, synonym, ranking, key rotation, or snapshot restore actions.
 
-Document targets use `resource:id`. Percent-encode resource names containing `:`; use `resource:number:<id>` for a numeric ID and `resource:string:<percent-encoded-id>` for an arbitrary string ID. Cursors are bound to scope and the list query. See the [capability source](https://github.com/21nCo/super-functions/blob/dev/searchfn/admin/src/index.ts) and [domain service](https://github.com/21nCo/super-functions/blob/dev/searchfn/admin/src/domain-service.ts) for exact operation schemas.
+Document targets use `resource:id`. Percent-encode resource names containing `:`; use `resource:number:<id>` for a numeric ID and `resource:string:<percent-encoded-id>` for an arbitrary string ID. Cursors are bound to scope and the list query. See the [capability source](https://github.com/21nCo/superfunctions/blob/dev/searchfn/admin/src/index.ts) and [domain service](https://github.com/21nCo/superfunctions/blob/dev/searchfn/admin/src/domain-service.ts) for exact operation schemas.
 
 
 
@@ -2016,7 +2016,7 @@ Description: Add SearchFn to a Swift project.
 ## Package.swift
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions", from: "0.2.0"),
+.package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
 .product(name: "SearchFnConvenience", package: "super-functions"),
 ```
 
@@ -2030,7 +2030,7 @@ Description: Add SearchFn to a Swift project.
 
 ## In Xcode
 
-File → Add Package Dependencies → enter `https://github.com/21nCo/super-functions`. Pick the products you need.
+File → Add Package Dependencies → enter `https://github.com/21nCo/superfunctions`. Pick the products you need.
 
 ## Min platform
 
@@ -4888,7 +4888,7 @@ for spec, handler in plugin["routes"].items():
 
 The handler returns an envelope with `ok`. Translate `ok: False` into an appropriate HTTP status, and keep the response body for callers. The handlers do not authenticate, rate-limit, or configure CORS. Gate indexing behind an operator permission and apply a read policy to search. Framework examples: [FastAPI](/docs/quickstart/fastapi), [Starlette](/docs/quickstart/starlette), and [Flask](/docs/quickstart/flask).
 
-The host must provision the index table; see [setup](/docs/documentation/python/setup). The [source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
+The host must provision the index table; see [setup](/docs/documentation/python/setup). The [source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
 
 
 
@@ -6742,7 +6742,7 @@ Run `uvicorn myapp.app:app` (adjust to your module), then POST JSON to `/searchf
 
 An empty index request forwards `{}` and indexes all configured resources. Malformed JSON and non-object payloads return a 400 error envelope.
 
-The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md).
+The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md).
 
 See [Python setup](/docs/documentation/python/setup) and [HTTP mount](/docs/documentation/python/http-mount).
 
@@ -6851,7 +6851,7 @@ For a synchronous Flask host, the wrapper runs each async handler in its own eve
 
 An empty index request forwards `{}` and indexes all configured resources. Malformed JSON and non-object payloads return a 400 error envelope.
 
-The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md).
+The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md).
 
 See [Python setup](/docs/documentation/python/setup) and [HTTP mount](/docs/documentation/python/http-mount).
 
@@ -7122,7 +7122,7 @@ Run `uvicorn myapp.app:app` (adjust to your module). Authenticate search request
 
 An empty index request forwards `{}` and indexes all configured resources. Malformed JSON and non-object payloads return a 400 error envelope.
 
-The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md).
+The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md).
 
 See [Python setup](/docs/documentation/python/setup) and [HTTP mount](/docs/documentation/python/http-mount).
 
@@ -7234,11 +7234,11 @@ The Swift package is standalone — it doesn't require the SearchFn TypeScript s
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions", from: "0.2.0"),
+.package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
 .product(name: "SearchFnConvenience", package: "super-functions"),
 ```
 
-Or in Xcode → File → Add Packages → `https://github.com/21nCo/super-functions`.
+Or in Xcode → File → Add Packages → `https://github.com/21nCo/superfunctions`.
 
 ## 2. In-memory client
 
@@ -9991,7 +9991,7 @@ SearchFn is in 0.x — minor versions may include breaking changes when called o
 ## See also
 
 - [Configuration](/docs/reference/configuration)
-- [GitHub releases](https://github.com/21nCo/super-functions/releases)
+- [GitHub releases](https://github.com/21nCo/superfunctions/releases)
 
 
 
@@ -10719,7 +10719,7 @@ plugin = create_searchfn_server({
 
 `index_data(schema, db, model=None, table_prefix="_searchfn_")` scans string fields and replaces term rows for each source record. `search_index(schema, db, query, model=None, limit=20, table_prefix="_searchfn_")` ranks by matching index-row count. Hits contain `id`, `model`, `score`, and sorted `matches`. Ties sort by model and record ID. The host provisions the `<table_prefix>index` table, authorizes routes, and decides when to reindex.
 
-Read [setup](/docs/documentation/python/setup), [indexing](/docs/documentation/python/indexing), [search](/docs/documentation/python/search), and [HTTP mount](/docs/documentation/python/http-mount) for integration details. The [source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
+Read [setup](/docs/documentation/python/setup), [indexing](/docs/documentation/python/indexing), [search](/docs/documentation/python/search), and [HTTP mount](/docs/documentation/python/http-mount) for integration details. The [source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
 
 
 

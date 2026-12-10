@@ -41,7 +41,7 @@ test('custom navigation and reserved branch characters preserve the public URL c
   }, '/reference');
   assert.deepEqual(options, {
     nav: { title: 'API & Guides', url: '/reference' },
-    githubUrl: 'https://github.com/21nCo/super-functions/tree/release%2Fdocs%20%231%3Fpreview%3Dtrue',
+    githubUrl: 'https://github.com/21nCo/superfunctions/tree/release%2Fdocs%20%231%3Fpreview%3Dtrue',
   });
 });
 

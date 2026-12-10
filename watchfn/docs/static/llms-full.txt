@@ -120,9 +120,9 @@ Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@w
 
 ## Pages
 
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md): ingest and query events in memory, then switch to SQLite.
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md): what each import contains.
-- [Behaviour](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/behaviour.md): validation, storage, queries, lifecycle and HTTP routes.
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/quick-start.md): ingest and query events in memory, then switch to SQLite.
+- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/entry-points.md): what each import contains.
+- [Behaviour](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/behaviour.md): validation, storage, queries, lifecycle and HTTP routes.
 
 ---
 
@@ -155,7 +155,7 @@ await watch.stop();
 
 ## Durable SQLite storage
 
-`@watchfn/core/sqlite` is part of the [unreleased version](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md).
+`@watchfn/core/sqlite` is part of the [unreleased version](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/index.md).
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
 

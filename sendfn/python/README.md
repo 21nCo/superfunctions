@@ -268,5 +268,5 @@ MIT License - see LICENSE file for details.
 ## Links
 
 - [Documentation](https://sendfn.com/docs)
-- [GitHub](https://github.com/21nCo/super-functions)
-- [Issues](https://github.com/21nCo/super-functions/issues)
+- [GitHub](https://github.com/21nCo/superfunctions)
+- [Issues](https://github.com/21nCo/superfunctions/issues)

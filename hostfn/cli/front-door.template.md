@@ -1131,7 +1131,7 @@ hostfn/
 
 ```bash
 # Clone and install this package
-git clone https://github.com/21nCo/super-functions.git
+git clone https://github.com/21nCo/superfunctions.git
 cd super-functions/hostfn/cli
 npm install --workspaces=false
 
