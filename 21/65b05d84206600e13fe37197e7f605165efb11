@@ -1,0 +1,19 @@
+apifn/admin/turbo.json
+  s_c69c290c0b3d97::t_adccae794af25f 15,33,51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2165b05d84206600e13fe37197e7f605165efb11",
+  "prompts": {},
+  "sessions": {
+    "s_c69c290c0b3d97": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25961-f6b1-75a2-9dfb-925b473b8540",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

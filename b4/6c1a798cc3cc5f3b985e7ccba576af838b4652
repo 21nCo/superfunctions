@@ -1,0 +1,27 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_f1fc0ba9b68cc1::t_6b304a19f4fec0 1020-1031,1139-1148,1196,1201-1203,1212,1230,1233,1247
+packages/cli/src/commands/generate.ts
+  s_f1fc0ba9b68cc1::t_803acec8ebb197 563-564,568,570
+packages/cli/src/utils/generators.ts
+  s_f1fc0ba9b68cc1::t_e2e2950cf937e2 787,791,797-799,809-811,817,834,839,864
+packages/cli/src/utils/introspection.ts
+  s_f1fc0ba9b68cc1::t_a0aa65e46f4ab1 246-251,254-258,260-265,309,401-403,407-408,433-435,447-448,455,459-464,533
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_f1fc0ba9b68cc1::t_4370ee54554d5f 50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b46c1a798cc3cc5f3b985e7ccba576af838b4652",
+  "prompts": {},
+  "sessions": {
+    "s_f1fc0ba9b68cc1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0da0fb8c-2cb8-4437-9cc7-2f148ad4963a",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

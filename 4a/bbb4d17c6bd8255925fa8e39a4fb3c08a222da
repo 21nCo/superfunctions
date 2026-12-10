@@ -1,0 +1,18 @@
+iconfn/typescript/src/check-source.ts
+  h_bdc5b81c173ee9 10,485-487
+iconfn/typescript/src/check.ts
+  h_bdc5b81c173ee9 143
+iconfn/typescript/test/check.test.ts
+  h_bdc5b81c173ee9 556
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4abbb4d17c6bd8255925fa8e39a4fb3c08a222da",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

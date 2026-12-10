@@ -1,0 +1,29 @@
+scripts/docs-site/rails/tab-anchors.ts
+  s_baff4645bebecd::t_9757d92b52e49d 1-68
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_baff4645bebecd::t_f81f7a5fcb27f0 45-48
+scripts/docs-site/rails/page.ts
+  s_baff4645bebecd::t_6febea79fd02b5 5,41
+scripts/docs-site/rails/rails.css
+  s_baff4645bebecd::t_44884798f0f5db 626-632
+scripts/docs-site/rails/tab-keys.ts
+  s_baff4645bebecd::t_b287563b11f3ce 28-31,36,43-45
+scripts/docs-site/tab-keys.test.ts
+  s_baff4645bebecd::t_73cc3b5e06f820 74,77,79-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1f3dd7d9b565f61f197a0c3fdc4d67db426ee9ba",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+uifn/dom/browser/phase11-react-harness.tsx
+  s_b86144c2f225a2::t_c30566e2658bea 98-100,130-131,138-151,165-166,173
+uifn/dom/browser/phase11-react.spec.ts
+  s_b86144c2f225a2::t_c30566e2658bea 37,65-71
+uifn/react/src/internal/compound.tsx
+  s_b86144c2f225a2::t_c30566e2658bea 471-481,490
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "14f390c8b7760ca1a201778d6be4fe4218604d14",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

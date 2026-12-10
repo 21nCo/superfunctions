@@ -1,0 +1,55 @@
+.github/workflows/clifn-openapi.yml
+  s_4d907289e3c17a::t_8d3f9153aa9ef6 47-51
+clifn/core/CHANGELOG.md
+  s_6f23814f8ba19a::t_68c595515cda7f 3-6
+clifn/core/src/auth/browser.ts
+  s_6f23814f8ba19a::t_6ad539071ef4cd 7,35,123
+clifn/core/src/auth/device.ts
+  s_6f23814f8ba19a::t_58c8db50ae3980 3,57-58,61,70-71
+clifn/core/src/auth/index.ts
+  s_6f23814f8ba19a::t_3262908b30896e 1,5,50-51,65-75,108,126,128-136,151-154,179-181
+clifn/core/src/auth/oauth.ts
+  s_6f23814f8ba19a::t_ab083e511764e2 68,88-111,113,115-127,129-132,152,214-217
+clifn/core/src/auth/session-store.ts
+  s_6f23814f8ba19a::t_48b87e2953911a 8,19,23-26,30-33,39-40,42-45,94,96,99,101-102,119,123,135,155
+clifn/core/tests/auth.test.ts
+  s_4d907289e3c17a::t_6892eb47cbdbee 52-57,114-125,178-179,182,184,186-189,192,197-210,218,231,239,248,257,266-291,293,317,340-341,358
+clifn/core/tests/fixtures/auth-provider.ts
+  s_4d907289e3c17a::t_452d976ee2c83e 13-17,28-29,33-35,47-60,74-76,102-103,108-110,134,144,150-152,156,159,175-178
+clifn/docs/content/docs/reference/exports.md
+  s_6f23814f8ba19a::t_c8a84cb52f26e3 50-54
+clifn/docs/static/llms-full.txt
+  s_0b69746b0c6e0a::t_027233dc1dda6d 867-871
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0ad6068bbb8b652abce1b872c04e7e1e3188797f",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_4d907289e3c17a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2519b-4207-7bf0-b705-a9becab725bd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_6f23814f8ba19a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25448-34de-7752-b248-2819e1d9dd2e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

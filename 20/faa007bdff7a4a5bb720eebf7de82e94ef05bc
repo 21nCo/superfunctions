@@ -1,0 +1,29 @@
+catchfn/typescript/src/utils/ring-buffer.ts
+  s_b40d4e022e5b51::t_1e003dd351f63f 46,49,61,65-66,148,151-156
+catchfn/typescript/test/eviction-evidence.test.ts
+  s_38d6c310991c29::t_98dd1b8bd1fa87 80-119,134-136,160,162-167,169-171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20faa007bdff7a4a5bb720eebf7de82e94ef05bc",
+  "prompts": {},
+  "sessions": {
+    "s_38d6c310991c29": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b25-7c53-7f63-8806-37ec121ca3e0",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_b40d4e022e5b51": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b27-c9f2-7470-8603-faf7ae23a14f",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

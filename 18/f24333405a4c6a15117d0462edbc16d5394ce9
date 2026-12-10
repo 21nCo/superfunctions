@@ -1,0 +1,25 @@
+uifn/tokens/README.md
+  s_0b69746b0c6e0a::t_58fa5012a1d66b 13-14
+uifn/tokens/src/__tests__/tokens.test.ts
+  s_0b69746b0c6e0a::t_917c915402d794 157-176
+  s_0b69746b0c6e0a::t_58fa5012a1d66b 131-156
+uifn/tokens/src/oklch.ts
+  s_0b69746b0c6e0a::t_58fa5012a1d66b 249-252,342-343
+  s_0b69746b0c6e0a::t_917c915402d794 366-367
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18f24333405a4c6a15117d0462edbc16d5394ce9",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    }
+  }
+}

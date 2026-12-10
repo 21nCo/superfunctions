@@ -1,0 +1,69 @@
+packages/cli/src/commands/generate.ts
+  h_2d4740d904158b 563
+  s_d93d93037a667a::t_7ae3a204732b39 6,35-36,43-44,151-168,535-537,551,558-560,562,567-568,578-585,597-598,604,663,667-679,694-695
+  s_d93d93037a667a::t_04024b2c12e4b2 691-693
+  h_2d4740d904158b 688-690
+packages/cli/src/utils/schema-diff.ts
+  s_de596c052a29af::t_57257de734a9c8 2,202
+packages/cli/src/__tests__/generate-command.test.ts
+  s_f26288b20f9b9f::t_1dc5139d31db1f 1068
+  s_de596c052a29af::t_5b75cfe71ce66e 4,9,915-919,948,961-969,973-985,987-991,993-1007,1009-1013,1015-1018,1027-1047,1056-1059,1071-1101,1135,1150
+  h_2d4740d904158b 888-890,1061,1070
+  s_de596c052a29af::t_76671670f0cfcb 1008,1069
+packages/cli/src/utils/introspection.ts
+  s_de596c052a29af::t_931c853a81de6d 6,85-128,215-217,220-223,238,373,377-379,386,388-391,397,403-405,410,412-415,417,454-455,460-464,466,473,480,489-490,494-495
+  h_2d4740d904158b 501
+packages/cli/src/utils/generators.ts
+  s_eefe5aa83694e2::t_43b05ce338675e 6,139-142,750,762-804,827-828,859-860,911,922-927,1094-1100
+authfn/docs/content/docs/adapters/database/drizzle.md
+  h_2d4740d904158b 204-207
+authfn/docs/static/llms-full.txt
+  h_2d4740d904158b 332-335
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  h_2d4740d904158b 48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2ce35a1e0c3eac2e93e54af6105e518f7329ed0d",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_d93d93037a667a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25532-e554-7162-9ca1-845768bc6915",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_de596c052a29af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "738fe58b-7f7f-4972-b385-69b75122dbfe",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_eefe5aa83694e2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2555a-6db4-7c53-a643-130d04053080",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_f26288b20f9b9f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2bcbb5e9-b9da-4c02-b0d8-e8cfca67d031",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+logfn/admin/src/__tests__/admin.test.ts
+  h_2d4740d904158b 6-7,16-19,23-26,28,32-50,57
+logfn/admin/src/index.ts
+  h_2d4740d904158b 84-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "be850c5e2e4bac509c7f7e3c9900c9770e40988f",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

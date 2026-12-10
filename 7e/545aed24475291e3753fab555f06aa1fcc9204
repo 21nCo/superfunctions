@@ -1,0 +1,36 @@
+scripts/docs-site/code-focus.test.ts
+  s_c9fe76adaf274c::t_e66fd22c0e8d60 1-25
+scripts/docs-site/llms.mjs
+  s_c9fe76adaf274c::t_20ef3b11243103 145-148
+scripts/docs-site/runtime.ts
+  s_c9fe76adaf274c::t_cdfd9fdeba0a17 339,343
+  s_c9fe76adaf274c::t_24f4fdb3bc5f7d 401,404
+  s_c9fe76adaf274c::t_96d93e4773716c 414-419
+scripts/docs-site/runtime.test.ts
+  s_c9fe76adaf274c::t_fd9df6c987e148 61,63-64
+scripts/docs-site/rails/code-focus.ts
+  s_c9fe76adaf274c::t_db27b3a1b0f573 1-18
+scripts/docs-site/llms.test.mjs
+  s_c9fe76adaf274c::t_af268c575bf8b6 35-54
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_c9fe76adaf274c::t_fe6cc833fefe06 12
+  s_c9fe76adaf274c::t_ad6b85fcfe9f5c 51-52
+scripts/docs-site/vitest.config.ts
+  s_c9fe76adaf274c::t_d0fd4eef4e00c9 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7e545aed24475291e3753fab555f06aa1fcc9204",
+  "prompts": {},
+  "sessions": {
+    "s_c9fe76adaf274c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dc4f8ee0-bfbb-4fc2-a3a2-6e7bfa176b97",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
