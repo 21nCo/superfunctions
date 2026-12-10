@@ -274,7 +274,7 @@ describe('styled presentation contract', () => {
     expect(textOnly).toContain('text-overflow: ellipsis;');
     const base = sourceStyles.match(/:where\(\[data-uifn-component="segment-group"\]\[data-uifn-part="item"\]\) \{([^}]+)\}/)?.[1];
     expect(base).not.toContain('display:');
-    const wrappedLabel = declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not([data-uifn-unstyled="true"]) > :not(svg, img)');
+    const wrappedLabel = declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not([data-uifn-unstyled="true"]) > :not(svg, img, [data-uifn-component])');
     expect(wrappedLabel).toContain('min-inline-size: 0;');
     expect(wrappedLabel).toContain('text-overflow: ellipsis;');
     expect(declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img), :is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(*)')).toContain('justify-content: safe center;');
