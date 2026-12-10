@@ -38,8 +38,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
-  buildMcpFnEffectiveCatalog,
-  enrichMcpFnClientProfileCall,
+  buildMcpFnEffectiveCatalogWithPolicy,
+  compileMcpFnServerOwnedArgumentPolicy,
+  enrichMcpFnClientProfileCallWithPolicy,
   resolveMcpFnClientProfile,
   validateMcpFnClientProfiles,
   type McpFnClientProfileEvidence,
@@ -514,6 +515,12 @@ async function releaseAfterResponse(
   });
 }
 
+// Share the registration's policy with isolated HTTP request/session servers.
+const SERVER_OWNED_ARGUMENTS = Symbol("McpFn server-owned arguments");
+type RegisteredServerOptions<TContext> = McpFnServerOptions<TContext> & {
+  [SERVER_OWNED_ARGUMENTS]?: ReturnType<typeof compileMcpFnServerOwnedArgumentPolicy>;
+};
+
 export class McpFnServer<TContext = undefined> {
   readonly registry: McpFnRegistry<TContext>;
   readonly info: McpFnServerInfo;
@@ -527,7 +534,7 @@ export class McpFnServer<TContext = undefined> {
   private readonly manifestOptions: CreateManifestOptions;
   private readonly pageSize: number;
   private readonly maxResourceSubscriptions: number;
-  private readonly serverOptions: McpFnServerOptions<TContext>;
+  private readonly serverOptions: RegisteredServerOptions<TContext>;
   private readonly requestServers = new Set<McpFnServer<TContext>>();
   private readonly httpSessionClosers = new Map<McpFnServer<TContext>, () => Promise<void>>();
   // Resource URIs this server's client subscribed to through a successful
@@ -548,12 +555,20 @@ export class McpFnServer<TContext = undefined> {
   constructor(options: McpFnServerOptions<TContext>) {
     this.serverOptions = { ...options };
     this.info = options.info;
-    this.registry = options.registry;
+    this.registry = this.serverOptions.registry;
     assertMcpAppContracts(this.registry);
     this.contextFactory = options.context ?? (() => undefined as TContext);
     this.toolVisibility = options.toolVisibility;
-    this.clientProfiles = options.clientProfiles;
-    if (this.clientProfiles) validateMcpFnClientProfiles(this.clientProfiles);
+    this.clientProfiles = this.serverOptions.clientProfiles;
+    if (this.clientProfiles && !this.serverOptions[SERVER_OWNED_ARGUMENTS]) {
+      validateMcpFnClientProfiles(this.clientProfiles);
+      this.serverOptions[SERVER_OWNED_ARGUMENTS] = compileMcpFnServerOwnedArgumentPolicy({
+        canonicalTools: this.registry.listTools(),
+        profiles: this.clientProfiles.profiles,
+        exposures: [], // Request-dependent projections are checked at runtime.
+        schemaResources: this.registry.schemaDefinitions(),
+      });
+    }
     this.pageSize = options.pageSize ?? 100;
     if (!Number.isInteger(this.pageSize) || this.pageSize < 1) {
       throw new Error("McpFn pageSize must be a positive integer");
@@ -702,12 +717,12 @@ export class McpFnServer<TContext = undefined> {
               profile: this.profileReference(resolved),
               tool: request.params.name,
             });
-            const enrichedArguments = await enrichMcpFnClientProfileCall({
+            const enrichedArguments = await enrichMcpFnClientProfileCallWithPolicy({
               resolved,
               tool: listedTool,
               arguments: request.params.arguments,
               clientProfiles: this.clientProfiles,
-            });
+            }, this.serverOptions[SERVER_OWNED_ARGUMENTS]);
             await this.emitProfileEvidence({
               stage: currentStage,
               outcome: "succeeded",
@@ -1184,13 +1199,13 @@ export class McpFnServer<TContext = undefined> {
       profile: this.profileReference(resolved),
     });
     try {
-      const result = await buildMcpFnEffectiveCatalog({
+      const result = await buildMcpFnEffectiveCatalogWithPolicy({
         canonicalTools: tools,
         knownTools,
         schemaResources: this.registry.schemaDefinitions(),
         resolved,
         clientProfiles: this.clientProfiles,
-      });
+      }, this.serverOptions[SERVER_OWNED_ARGUMENTS]);
       await this.emitProfileEvidence({
         stage: "catalog-projection",
         outcome: "succeeded",

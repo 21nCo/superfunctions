@@ -456,9 +456,9 @@ function assertProjectedCatalog(
   projectedTools: McpFnListedTool[],
   profile: McpFnClientProfile<unknown>,
   schemaResources: readonly object[],
+  policy?: ReadonlyMap<string, readonly string[]>,
 ): void {
   const canonical = new Map(canonicalTools.map((tool) => [tool.name, tool]));
-  const known = new Map(knownTools.map((tool) => [tool.name, tool]));
   const seen = new Set<string>();
   for (const tool of projectedTools) {
     assertProfileTool(tool);
@@ -479,15 +479,20 @@ function assertProjectedCatalog(
     seen.add(tool.name);
   }
 
-  for (const toolName of Object.keys(profile.serverOwnedArguments ?? {})) {
-    const canonicalTool = known.get(toolName);
-    if (!canonicalTool) {
-      throw unknownOwnershipTool(profile.id, toolName);
+  // Standalone callers do not necessarily have a server registration.
+  if (!policy) {
+    const known = new Set(knownTools.map((tool) => tool.name));
+    for (const name of Object.keys(profile.serverOwnedArguments ?? {})) {
+      if (!known.has(name)) throw unknownOwnershipTool(profile.id, name);
     }
-    if (!canonical.has(toolName)) continue;
-    const visibleTool = projectedTools.find((tool) => tool.name === toolName);
-    if (!visibleTool) continue;
-    const ownedFields = new Set(ownedArguments(profile, toolName));
+  }
+  const ownershipFor = (name: string) =>
+    policy ? policy.get(name) ?? [] : ownedArguments(profile, name);
+  for (const visibleTool of projectedTools) {
+    const toolName = visibleTool.name;
+    const ownedFields = new Set(ownershipFor(toolName));
+    if (!ownedFields.size) continue;
+    const canonicalTool = canonical.get(toolName)!;
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
     const canonicalShape = rootShape(canonicalTool.inputSchema, ownedFields, schemaResources, previous);
     // Preserve the ownership checks before general projected schema validation.
@@ -500,7 +505,7 @@ function assertProjectedCatalog(
 
   for (const visibleTool of projectedTools) {
     const canonicalTool = canonical.get(visibleTool.name)!;
-    const owned = new Set(ownedArguments(profile, visibleTool.name));
+    const owned = new Set(ownershipFor(visibleTool.name));
     const visibleShape = projectedRootShape(canonicalTool, visibleTool, owned, schemaResources);
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
     const canonicalShape = rootShape(canonicalTool.inputSchema, owned, schemaResources, previous);
@@ -548,7 +553,7 @@ function assertProjectedCatalog(
   }
 }
 
-export async function buildMcpFnEffectiveCatalog<TContext>(input: {
+interface EffectiveCatalogInput<TContext> {
   canonicalTools: McpFnListedTool[];
   /** Complete registry inventory when canonicalTools has already been visibility-filtered. */
   knownTools?: McpFnListedTool[];
@@ -566,7 +571,18 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
     McpFnClientProfilesOptions<TContext>,
     "profiles" | "unmatchedServerOwnedArguments"
   >;
-}): Promise<{ tools: McpFnListedTool[]; changes: McpFnCatalogChange[] }> {
+}
+
+export async function buildMcpFnEffectiveCatalog<TContext>(
+  input: EffectiveCatalogInput<TContext>,
+): Promise<{ tools: McpFnListedTool[]; changes: McpFnCatalogChange[] }> {
+  return buildMcpFnEffectiveCatalogWithPolicy(input);
+}
+
+export async function buildMcpFnEffectiveCatalogWithPolicy<TContext>(
+  input: EffectiveCatalogInput<TContext>,
+  policy?: ReadonlyMap<string, readonly string[]>,
+): Promise<{ tools: McpFnListedTool[]; changes: McpFnCatalogChange[] }> {
   const canonicalTools = structuredClone(input.canonicalTools);
   const knownTools = structuredClone(input.knownTools ?? input.canonicalTools);
   const profile = input.resolved.profile;
@@ -578,7 +594,8 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
     const tools: McpFnListedTool[] = [];
     const changes: McpFnCatalogChange[] = [];
     for (const tool of canonicalTools) {
-      if (unmatchedServerOwned(options.profiles, tool.name).length === 0) tools.push(tool);
+      const owned = policy ? policy.get(tool.name) : unmatchedServerOwned(options.profiles, tool.name);
+      if (!owned?.length) tools.push(tool);
       else changes.push({ kind: "removed", path: `tools.${tool.name}`, tool: tool.name, beforeHash: sha256(tool) });
     }
     return { tools, changes };
@@ -605,6 +622,7 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
     projected,
     profile as McpFnClientProfile<unknown>,
     input.schemaResources ?? toolSchemaResources(knownTools),
+    policy,
   );
   const tools = structuredClone(projected).sort((left, right) => compareCodeUnits(left.name, right.name));
   const projectedByName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -740,7 +758,7 @@ function objectArguments(value: unknown, source: "client" | "enricher" = "client
   return value as Record<string, unknown>;
 }
 
-export async function enrichMcpFnClientProfileCall<TContext>(input: {
+interface ProfileCallInput<TContext> {
   resolved: McpFnResolvedClientProfile<TContext>;
   tool: McpFnListedTool;
   arguments: unknown;
@@ -757,8 +775,20 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
     McpFnClientProfilesOptions<TContext>,
     "profiles" | "unmatchedServerOwnedArguments"
   >;
-}): Promise<unknown> {
+}
+
+export async function enrichMcpFnClientProfileCall<TContext>(
+  input: ProfileCallInput<TContext>,
+): Promise<unknown> {
+  return enrichMcpFnClientProfileCallWithPolicy(input);
+}
+
+export async function enrichMcpFnClientProfileCallWithPolicy<TContext>(
+  input: ProfileCallInput<TContext>,
+  policy?: ReadonlyMap<string, readonly string[]>,
+): Promise<unknown> {
   const profile = input.resolved.profile;
+  const compiled = policy?.get(input.tool.name) ?? [];
   if (!profile) {
     const value = input.arguments ?? {};
     // Defence in depth: the effective catalog already hides these tools from
@@ -769,7 +799,8 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
       options.unmatchedServerOwnedArguments !== "allow" &&
       value && typeof value === "object" && !Array.isArray(value)
     ) {
-      for (const name of unmatchedServerOwned(options.profiles, input.tool.name)) {
+      const owned = policy ? compiled : unmatchedServerOwned(options.profiles, input.tool.name);
+      for (const name of owned) {
         if (Object.hasOwn(value, name)) {
           throw new McpFnClientProfileError(
             "MCPFN_FORGED_SERVER_ARGUMENT",
@@ -784,7 +815,7 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
   }
   const original = objectArguments(input.arguments ?? {});
   assertTrustedProfileIdentity(input.resolved);
-  const owned = new Set(ownedArguments(profile, input.tool.name));
+  const owned = new Set(policy ? compiled : ownedArguments(profile, input.tool.name));
   for (const name of owned) {
     if (Object.hasOwn(original, name)) {
       throw new McpFnClientProfileError(
@@ -794,8 +825,8 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
       );
     }
   }
-  if (!profile.enrichArguments) return original;
-  const enriched = objectArguments(
+  if (!profile.enrichArguments && !owned.size) return original;
+  const enriched = profile.enrichArguments ? objectArguments(
     await profile.enrichArguments({
       context: input.resolved.context,
       extra: input.resolved.extra,
@@ -805,7 +836,7 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
       arguments: structuredClone(original),
     }),
     "enricher",
-  );
+  ) : original;
   for (const [name, value] of Object.entries(original)) {
     if (owned.has(name)) continue;
     if (
