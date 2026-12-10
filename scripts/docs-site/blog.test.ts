@@ -45,6 +45,15 @@ it("projects thin ordered index/post data and actual index-relative links under 
   await expect(loadBlogPost({ slug: "draft", source, getCompiledDocsPost: runtime.getCompiledDocsPost, resolveMarkdownRelativeLinks })).rejects.toMatchObject({ status: 404 });
 });
 
+it("sends an empty docs blog index to the product blog when asked, and lists posts otherwise", async () => {
+  const empty = createDocsSiteRuntime(config, { "../../../guide/index.md": "# Documentation" }, {});
+  const emptySource = await empty.loadDocsSiteSource();
+  expect(() => loadBlogIndex(emptySource, { emptyRedirect: "/blog" })).toThrow(expect.objectContaining({ status: 307, location: "/blog" }));
+  expect(loadBlogIndex(emptySource).posts).toEqual([]);
+  const withPosts = await createDocsSiteRuntime(config, raw, {}).loadDocsSiteSource();
+  expect(loadBlogIndex(withPosts, { emptyRedirect: "/blog" }).posts).toHaveLength(3);
+});
+
 it("redirects exact provider source aliases without compilation and keeps draft/unknown aliases private", async () => {
   const runtime = createDocsSiteRuntime(config, {
     ...raw,
