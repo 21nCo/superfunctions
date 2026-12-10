@@ -274,6 +274,7 @@ describe('styled presentation contract', () => {
     expect(textOnly).toContain('text-overflow: ellipsis;');
     const base = sourceStyles.match(/:where\(\[data-uifn-component="segment-group"\]\[data-uifn-part="item"\]\) \{([^}]+)\}/)?.[1];
     expect(base).not.toContain('display:');
+    expect(declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not([data-uifn-unstyled="true"]) > [data-uifn-component]')).toContain('flex: none;');
     const wrappedLabel = declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not([data-uifn-unstyled="true"]) > :not(svg, img, [data-uifn-component])');
     expect(wrappedLabel).toContain('min-inline-size: 0;');
     expect(wrappedLabel).toContain('text-overflow: ellipsis;');
