@@ -227,12 +227,20 @@ describe('styled presentation contract', () => {
   });
 
   it('keeps fill-drawn selection state visible in forced colors', () => {
-    const forced = sourceStyles.slice(sourceStyles.indexOf('Forced colors replace ordinary fills'), sourceStyles.indexOf('public escape hatch'));
+    const preferences = sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'));
+    const forcedStart = preferences.indexOf('Selection and navigation state drawn with a fill');
+    const forced = preferences.slice(forcedStart, preferences.indexOf('\n  }\n', forcedStart));
+    expect(preferences.indexOf('Selection and navigation state drawn with a fill'))
+      .toBeGreaterThan(preferences.indexOf(':where([data-uifn-component][data-uifn-part]) {\n      border-color: CanvasText;'));
     expect(forced).toContain('[data-uifn-component="radio-group"][data-uifn-part="itemIndicator"]');
     expect(forced).toContain('background: CanvasText;');
     expect(forced).toContain('[data-uifn-component="tabs"][data-uifn-part="trigger"][aria-selected="true"]');
     expect(forced).toContain('background: Highlight;');
     expect(forced).toContain('outline: var(--uifn-border-width-strong, 2px) solid Highlight;');
+    expect(forced).toContain('color: HighlightText;');
+    expect(forced).toContain('outline-color: HighlightText;');
+    expect(forced).toMatch(/\[data-uifn-component="switch"\]\[data-uifn-part="thumb"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n      background: HighlightText;/);
+    for (const [, selectors] of forced.slice(forced.indexOf('*/') + 2).matchAll(/([^{}]+)\{[^{}]+\}/g)) expect(specificSelectorText(selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim())).toBe('');
   });
 
   it('skips pseudo-element decorations on unstyled parts', () => {
