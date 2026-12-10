@@ -1,0 +1,525 @@
+sendfn/docs/content/docs/python.md
+  s_3e39240d168de3::t_310208000f4d77 3,6-10,14-15,18,20-28,30
+  s_3e39240d168de3::t_18002eca55aa67 31
+mdfn/docs/content/docs/reference/core.md
+  s_3e39240d168de3::t_d14869afa5ae30 3,6-8,10-79
+mdfn/docs/content/docs/reference/ai.md
+  s_3e39240d168de3::t_292cfd6bea5557 3,6-35
+sendfn/docs/content/docs/channels.md
+  s_3e39240d168de3::t_46add88bc4d474 3,6-32,35-61,64-66
+  s_3e39240d168de3::t_327c5f8a190ef3 67
+mdfn/docs/content/docs/testing.md
+  s_3e39240d168de3::t_276ea88c153bc2 1-42
+mdfn/docs/content/docs/reference/render.md
+  s_3e39240d168de3::t_33a75e488f3d22 3,6-51
+mdfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_09ccbfdf084142 2-3,6,8-15
+mdfn/docs/content/docs/reference/components-solid.md
+  s_3e39240d168de3::t_efb2d2fe269cc8 3,6-32
+mdfn/docs/content/docs/reference/markdown.md
+  s_3e39240d168de3::t_36a155422428a7 3,6-43
+apifn/docs/content/docs/python.md
+  s_3e39240d168de3::t_6cac576e42973d 3,6,8-15
+filefn/docs/content/docs/ai-resources/llms-txt.md
+  s_3e39240d168de3::t_3d91cb55887e09 3,8,10,12-13,17,19
+mdfn/docs/content/docs/reference/extensions.md
+  s_3e39240d168de3::t_7c07d45364735e 3,6-48
+mdfn/docs/content/docs/reference/filefn.md
+  s_3e39240d168de3::t_550caa29c3c0ec 3,6-40
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_3e39240d168de3::t_bd40c4f7dda6a7 3,6-34
+sendfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_9d8580e67d7c25 3,6-9
+iconfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_b374fab99260da 1-81
+sendfn/docs/content/docs/administration.md
+  s_3e39240d168de3::t_579b87a0fb510c 3,6-7,9-24
+mdfn/docs/content/docs/reference/components.md
+  s_3e39240d168de3::t_249902e58fd23b 3,6-8,10-48
+sendfn/docs/content/docs/providers.md
+  s_3e39240d168de3::t_a9858b2ce1e9a5 3,6-8,10,12-97
+mdfn/docs/content/docs/reference/testing.md
+  s_3e39240d168de3::t_802d9956453946 3,6-8,10,12-41
+mcpfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_caef80f0865eef 2-3,6,15-16,18
+authfn/docs/content/docs/ai-resources/llms-txt.md
+  s_3e39240d168de3::t_5daa3bd2ae621c 8,10-11,15,21,23
+authfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_48f11078310c7c 2,6,8-10
+  s_3e39240d168de3::t_f4922e3edee415 17,41-42,49-54,61
+sendfn/docs/content/docs/idempotency.md
+  s_3e39240d168de3::t_b986be540fb194 3,6-7,9-44
+  s_3e39240d168de3::t_8d1505dad71c0d 45-46
+mdfn/docs/content/docs/reference/source.md
+  s_3e39240d168de3::t_6bbfe4e0a2cf6d 3,6-40
+mdfn/docs/content/docs/reference/contentfn.md
+  s_3e39240d168de3::t_c3f566bbf52da4 3,6-8,10-37
+secfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_4f5167c8f31514 3,6-10,13,16-88,90
+mdfn/docs/content/docs/reference/searchfn.md
+  s_3e39240d168de3::t_b0d2f83e0fcdb4 3,6-32
+mdfn/docs/content/docs/integrations.md
+  s_3e39240d168de3::t_3a43a18a21d3d2 3,6,8-15
+mdfn/docs/content/docs/reference/registry.md
+  s_3e39240d168de3::t_1f9b7d35dd4737 3,6-38
+clifn/docs/content/docs/index.md
+  s_3e39240d168de3::t_26b24925bb441a 2,6,14-20
+  s_a6703520c60f3e::t_04049863f77a3f 21
+mdfn/docs/content/docs/reference/client.md
+  s_3e39240d168de3::t_c02fb6350db83a 3,6-8,10-52
+mdfn/docs/content/docs/reference/components-react.md
+  s_3e39240d168de3::t_c6d0737387dc4b 3,6-54
+sendfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_4e2164379f9904 6-9,11-22
+catchfn/docs/content/docs/patching-and-stop.md
+  s_3e39240d168de3::t_099df9ede9049c 3,6-52
+mdfn/docs/content/docs/reference/adapter-kit.md
+  s_3e39240d168de3::t_ad9257a93e1d9c 3,6-37
+mdfn/docs/content/docs/reference/examples.md
+  s_3e39240d168de3::t_30fd832750f6b3 2-3,6,8-10,12
+botfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_4097f3e6d7608a 6-9,11-13,15-22
+botfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_77eb1ad7d4c2bc 3,6-8,11,14-28,31-33,36,38-44
+apifn/docs/content/docs/index.md
+  s_3e39240d168de3::t_b7bc3c734ad084 8-9,16
+sendfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_6b3cccdc7d49cd 3,6,9,12-16,22-28,30,33-62
+mdfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_1f7aaac95f9b1c 3,6,8-18
+  s_3e39240d168de3::t_c44a168aae7314 2
+mdfn/docs/content/docs/reference/facade.md
+  s_3e39240d168de3::t_596f4c21b4e753 3,6-35
+apifn/docs/content/docs/diff-and-ci.md
+  s_3e39240d168de3::t_24bf37bc5f2785 9,25-37
+apifn/docs/content/docs/reference/cli.md
+  s_3e39240d168de3::t_3c913b4e8f752c 124
+apifn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_c3287b5b6b2ede 6
+apifn/docs/content/docs/reference/overview.md
+  s_3e39240d168de3::t_d1842813b953fd 24,28,232
+apifn/docs/content/docs/reference/sdk.md
+  s_3e39240d168de3::t_3b7571182af959 66
+apifn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_b117baabd342b7 44,60-72,132-133,140,204,207-214,216,344,1463,1649,1653,1857,2084
+apifn/docs/static/llms.txt
+  s_3e39240d168de3::t_1c5cded1caae9c 14
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_3e39240d168de3::t_4401ba93910514 196
+authfn/docs/content/docs/admin/index.md
+  s_3e39240d168de3::t_a0e9730569d99f 8-9,13-14,18,106
+authfn/docs/content/docs/admin/meta.json
+  s_3e39240d168de3::t_a6859eb7065483 3
+authfn/docs/content/docs/admin/operator-console.md
+  s_3e39240d168de3::t_56598fa3e8a28d 2,6,8,12,25,27
+authfn/docs/content/docs/api/index.md
+  s_3e39240d168de3::t_af8bb558f6876c 8
+authfn/docs/content/docs/core-concepts/architecture.md
+  s_3e39240d168de3::t_e21212b8aec6dd 40
+authfn/docs/content/docs/core-concepts/openapi.md
+  s_3e39240d168de3::t_a9bfe4d896391e 84
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_3e39240d168de3::t_890701d66a26ef 137
+authfn/docs/content/docs/examples/index.md
+  s_3e39240d168de3::t_7b2654584850f5 23,27,30-31
+authfn/docs/content/docs/plugins/native-handoff.md
+  s_3e39240d168de3::t_bb29f4145f6ca4 132
+authfn/docs/content/docs/plugins/social-oauth/apple.md
+  s_3e39240d168de3::t_6ce1ca0020da6c 107
+authfn/docs/content/docs/quickstart/swift.md
+  s_3e39240d168de3::t_3cd206ef518cf1 8,15,18-19,23-25,36,51,64-73,76,83,86-87,89,97,112
+authfn/docs/content/docs/recipes/admin-tool.md
+  s_3e39240d168de3::t_8b21022fe80667 9
+authfn/docs/content/docs/recipes/index.md
+  s_3e39240d168de3::t_f16b41d258d52d 27
+authfn/docs/content/docs/recipes/native-mobile-handoff.md
+  s_3e39240d168de3::t_d6f472970ef4c2 64,67,70
+authfn/docs/content/docs/recipes/placement-bound-auth-context.md
+  s_3e39240d168de3::t_8632de844fba6d 12,20,52,178,180,184,187
+authfn/docs/content/docs/sdk/index.md
+  s_3e39240d168de3::t_839a7554589626 16
+authfn/docs/content/docs/sdk/swift.md
+  s_3e39240d168de3::t_596ae648d4d09f 2,6,8,10,16,19-20,35-36,38,42,48,50-52,54,56-58,61-63,68-69,71-72,75,77-78,80-82,86,95,100-101,126-131,133,138-142,145,148,151-154,160
+authfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_454e0adfc97ceb 324,1049-1050,1054-1055,1059,1147,1227-1228,1233,1235,1239,1252,1254,1421,1423-1424,1428,1434,1436,1448,1650,2854,3245,3995,3999,4002-4003,5076,5081-5083,5085,5092,5116-5117,5124-5129,5136,6359,6700,8035,8042,8045-8046,8050-8052,8063,8078,8091-8100,8103,8110,8113-8114,8116,8124,8139,8356,9127,9378,9381,9384,9539,9547,9579,9705,9707,9711,9714,11414,11806,11811,11813,11815,11821,11824-11825,11840-11841,11843,11847,11853,11855-11857,11859,11861-11863,11866-11868,11873-11874,11876-11877,11880,11882-11883,11885-11887,11891,11900,11905-11906,11931-11936,11938,11943-11947,11950,11953,11956-11959,11965
+authfn/docs/static/llms.txt
+  s_3e39240d168de3::t_7d71e081c52355 22,62,115
+botfn/docs/content/docs/admin.md
+  s_3e39240d168de3::t_46729ae2426398 3,6
+botfn/docs/content/docs/discord-bot.md
+  s_3e39240d168de3::t_3f07b9406f2b9c 12,14
+botfn/docs/content/docs/persistence.md
+  s_3e39240d168de3::t_934f6a11d5d95e 6,8
+botfn/docs/content/docs/reference/packages.md
+  s_3e39240d168de3::t_b9bd61587cef85 9,16,18-19,25-26,29
+botfn/docs/content/docs/slack-bot.md
+  s_3e39240d168de3::t_b445d2193cf194 6,10
+botfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_c2111ebf032b87 13,16,38,40,51,54-56,59,62-76,79-81,84,86-92,102-109,111-114,116-118,162,164,255,262,264-265,271-272,275,285,289
+botfn/docs/static/llms.txt
+  s_3e39240d168de3::t_9e90ed4956d5fa 7,9
+catchfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_8ba33694a6a3af 8-13,28
+catchfn/docs/content/docs/meta.json
+  s_3e39240d168de3::t_c412b4971c94d8 10
+catchfn/docs/content/docs/packages.md
+  s_3e39240d168de3::t_18a8ef464f158a 3
+catchfn/docs/content/docs/patching-details.md
+  s_3e39240d168de3::t_cc4af27ff970c6 1-230
+catchfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_50bfe03ff45ece 56-61,76,102,113-170,172-174,176
+catchfn/docs/static/llms.txt
+  s_3e39240d168de3::t_0ce90b5ffd3473 10-12
+clifn/docs/content/docs/app-directories.md
+  s_3e39240d168de3::t_8eca948dc6d6c4 20
+clifn/docs/content/docs/built-with-clifn.md
+  s_3e39240d168de3::t_b4965d1b6acc41 2-3,13,15
+clifn/docs/content/docs/cli-builder.md
+  s_3e39240d168de3::t_14be5d7f3b1380 32,36
+clifn/docs/content/docs/completion.md
+  s_3e39240d168de3::t_64bfd1944fc8fd 6
+clifn/docs/content/docs/configuration.md
+  s_3e39240d168de3::t_396280102041ec 51,55
+clifn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_451cf555c2c85f 34-36,38,44
+clifn/docs/content/docs/interaction-and-stdio.md
+  s_3e39240d168de3::t_eb6311210aa667 29,31
+clifn/docs/content/docs/json-output.md
+  s_3e39240d168de3::t_4f3c42c3433b38 41
+clifn/docs/content/docs/meta.json
+  s_3e39240d168de3::t_95842f6df79cfd 2
+clifn/docs/content/docs/openapi.md
+  s_3e39240d168de3::t_9918af7d051e0c 69,87
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_3e39240d168de3::t_664007dfbc9165 16,37
+clifn/docs/content/docs/reference/core-readme.md
+  s_3e39240d168de3::t_d4fc5d00f0777c 3,6,53,73,88,123,147,151,155,161
+clifn/docs/content/docs/reference/exports.md
+  s_3e39240d168de3::t_c996d5e37a1913 24
+clifn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_13537bb250f2d8 3,6-7,9
+clifn/docs/content/docs/reference/meta.json
+  s_3e39240d168de3::t_c4ba4269f42038 6
+clifn/docs/content/docs/terminal.md
+  s_3e39240d168de3::t_70ab1acf5b86de 32
+clifn/docs/content/docs/update-checks.md
+  s_3e39240d168de3::t_bbc76e8cc52ab7 39
+clifn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_15c4a40b1bdc6c 6
+clifn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_95ba8567443aee 97,99,109,111,161,359,370,375,383-384,389,632,635,790,833,836-837,839
+clifn/docs/static/llms.txt
+  s_3e39240d168de3::t_c1ca77d1811455 9,15,20,22
+devfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_1e8ce774a0f195 3,6,8,10-16
+devfn/docs/content/docs/packages.md
+  s_3e39240d168de3::t_23128e2e0047aa 15,17
+devfn/docs/content/docs/reference/cli.md
+  s_3e39240d168de3::t_7338cdaf9e9a72 3
+devfn/docs/content/docs/reference/compose.md
+  s_3e39240d168de3::t_69a549a9a710c8 3
+devfn/docs/content/docs/reference/core.md
+  s_3e39240d168de3::t_8306c76ab7cd2c 3
+devfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_ce79dc73dc02fb 3,6-14
+devfn/docs/content/docs/reference/meta.json
+  s_3e39240d168de3::t_f5f7c514f765d9 1
+devfn/docs/content/docs/reference/ports.md
+  s_3e39240d168de3::t_627c6b2d436918 3
+devfn/docs/content/docs/reference/processes.md
+  s_3e39240d168de3::t_328028b314a279 3,6
+devfn/docs/content/docs/reference/proxy.md
+  s_3e39240d168de3::t_816e0eee8118c9 3
+devfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_a3f32ae13d78c0 58,61,63,65-71,120,122,159,198,341,373,376-384,412,433,436,466
+devfn/docs/static/llms.txt
+  s_3e39240d168de3::t_edc9181d2f683c 9,15-16,18-19,21-23
+extfn/docs/content/docs/cli.md
+  s_3e39240d168de3::t_316936412b0dba 9-12
+extfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_c9ffa07d7f856a 3,6-11,29-32
+extfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_844f799e52b48f 10-16
+extfn/docs/content/docs/integrations.md
+  s_3e39240d168de3::t_bcb4d0cd4bd8bb 3,6,8
+extfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_be1c1237848001 10
+extfn/docs/content/docs/reference/cli.md
+  s_3e39240d168de3::t_131e1bd44e021f 47-48,71-72,100-102,131-133,139-146
+extfn/docs/content/docs/reference/consumer-host-abstraction.md
+  s_3e39240d168de3::t_2c3569a6b27704 6,143,145
+extfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_96ede71082f056 3,9,11
+extfn/docs/content/docs/reference/scan.md
+  s_3e39240d168de3::t_112622fd84d946 19-20,80,86,92,111-113
+extfn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_5de5257f5507c2 6
+extfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_7d892256e69ee4 19-22,81,84-89,107-110,127-133,140,143,145,159,210-211,234-235,263-265,294-296,302-309,320,457,459,479,485,487,665-666,726,732,738,757-759
+extfn/docs/static/llms.txt
+  s_3e39240d168de3::t_d004f51ab79317 10,12,16
+filefn/docs/content/docs/adapters/db.md
+  s_3e39240d168de3::t_858ab184ce37fd 15
+filefn/docs/content/docs/admin/index.md
+  s_3e39240d168de3::t_42aa02e1656341 3,8
+filefn/docs/content/docs/ai-resources/index.md
+  s_3e39240d168de3::t_2d9c3232512ee3 13
+filefn/docs/content/docs/api/index.md
+  s_3e39240d168de3::t_a95ff898b5bb4d 8
+filefn/docs/content/docs/core-concepts/dedup.md
+  s_3e39240d168de3::t_68ebb928d761fe 14
+filefn/docs/content/docs/core-concepts/observability.md
+  s_3e39240d168de3::t_2c1060497b8323 42
+filefn/docs/content/docs/core-concepts/policies.md
+  s_3e39240d168de3::t_96d6e7269941a4 32
+filefn/docs/content/docs/core-concepts/rate-limiting.md
+  s_3e39240d168de3::t_964453c7f4410e 43
+filefn/docs/content/docs/examples/index.md
+  s_3e39240d168de3::t_0b28401f791339 15
+filefn/docs/content/docs/examples/production.md
+  s_3e39240d168de3::t_fb98a3cf38cc34 52
+filefn/docs/content/docs/features/dedup.md
+  s_3e39240d168de3::t_a25b32c75941c4 14
+filefn/docs/content/docs/features/grants.md
+  s_3e39240d168de3::t_9c09b296f449ab 20
+filefn/docs/content/docs/features/policies.md
+  s_3e39240d168de3::t_ee2ac0e4e4ca81 35
+filefn/docs/content/docs/features/processing.md
+  s_3e39240d168de3::t_60d25113b2751d 17,109
+filefn/docs/content/docs/features/quota.md
+  s_3e39240d168de3::t_969add7a0dd695 21
+filefn/docs/content/docs/features/rate-limiting.md
+  s_3e39240d168de3::t_66c2b424effa61 111
+filefn/docs/content/docs/frameworks/sveltekit.md
+  s_3e39240d168de3::t_04f2b63fd1f5eb 15
+filefn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_e39df23463e549 49
+filefn/docs/content/docs/index.md
+  s_3e39240d168de3::t_f5f23cfdf62cce 2,6,8-10,17,45,51-58,62,65,78
+filefn/docs/content/docs/quickstart/bun.md
+  s_3e39240d168de3::t_2983b5c686df77 24
+filefn/docs/content/docs/quickstart/fastapi.md
+  s_3e39240d168de3::t_ad57abd7b38969 18-19
+filefn/docs/content/docs/quickstart/flask.md
+  s_3e39240d168de3::t_fefa02b4dc82f9 16-17
+filefn/docs/content/docs/quickstart/hono.md
+  s_3e39240d168de3::t_8ec2749882e46a 30
+filefn/docs/content/docs/quickstart/nextjs.md
+  s_3e39240d168de3::t_85723f09d00e10 27
+filefn/docs/content/docs/quickstart/sveltekit.md
+  s_3e39240d168de3::t_a1760cb5c6b7d7 26,71
+filefn/docs/content/docs/quickstart/swift.md
+  s_3e39240d168de3::t_39a95e318a2fd0 8,12-13,15,18
+filefn/docs/content/docs/recipes/custom-processor.md
+  s_3e39240d168de3::t_8932c3aa5b2c3b 76
+filefn/docs/content/docs/recipes/document-uploads.md
+  s_3e39240d168de3::t_7235c9651b729a 53
+filefn/docs/content/docs/recipes/image-uploads.md
+  s_3e39240d168de3::t_bca9610bde47a7 56
+filefn/docs/content/docs/recipes/video-uploads.md
+  s_3e39240d168de3::t_330efe1abe6241 50
+filefn/docs/content/docs/recipes/virus-scanning.md
+  s_3e39240d168de3::t_66c1ca20eada90 75
+filefn/docs/content/docs/recipes/workers-authfn-r2-queues.md
+  s_3e39240d168de3::t_cba69e403d0019 407
+filefn/docs/content/docs/sdk/python.md
+  s_3e39240d168de3::t_c4f7029b2efd93 12-13
+filefn/docs/content/docs/sdk/swift.md
+  s_3e39240d168de3::t_e4987e605c40f1 8-9,11,14-16
+filefn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_40623722945407 6
+filefn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_c5faabff34291d 8,16-18,20,27,55,61-68,72,75,88,155,875,880,924,1022,1027,1029,1031-1032,1036,1038,1097,1435,2033,2286,2436,3162,3319,3444,3631,3969,4044,4136,4211,4393,5315,5490,5713,5898-5899,6022-6023,6111,6232,6324,6369,6418,6422-6423,6425,6428,6839,6945,7138,7657,7782,8234,9365-9366,9871-9872,9874,9877-9879
+filefn/docs/static/llms.txt
+  s_3e39240d168de3::t_ae127682ed69e1 7,22,27
+iconfn/docs/content/docs/check-icon-usage-in-source-files.md
+  s_3e39240d168de3::t_8640c41c1fcd4d 3
+iconfn/docs/content/docs/cli.md
+  s_3e39240d168de3::t_045b0e1ed11eda 3
+iconfn/docs/content/docs/component-size-and-stroke.md
+  s_3e39240d168de3::t_a4f5584b99f6f5 3
+iconfn/docs/content/docs/configuration-and-generation.md
+  s_3e39240d168de3::t_4eb5926de377f5 3
+iconfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_78bd5a20b40b5f 6,8,14
+iconfn/docs/content/docs/license-policy.md
+  s_3e39240d168de3::t_7d1cc58972e7f2 3
+iconfn/docs/content/docs/local-svg-sets.md
+  s_3e39240d168de3::t_4226c6d74b2f69 3
+iconfn/docs/content/docs/meta.json
+  s_3e39240d168de3::t_999cadfb13b150 5-6,17
+iconfn/docs/content/docs/pick-icons-from-installed-sets.md
+  s_3e39240d168de3::t_d2b1c93093330c 3
+iconfn/docs/content/docs/pin-and-compare-installed-sets.md
+  s_3e39240d168de3::t_9b3075ab88a570 3
+iconfn/docs/content/docs/runnable-examples.md
+  s_3e39240d168de3::t_358ca9cd1b0878 3,19-20
+iconfn/docs/content/docs/svelte-target.md
+  s_3e39240d168de3::t_dd9918da4425e1 3
+iconfn/docs/content/docs/svg-sprites.md
+  s_3e39240d168de3::t_91662a431f1872 3
+iconfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_dbcfa5f89e6979 13,71,110,137,192-193,195,198,200,206,208-215,217,219,222-270,273,275-289,291,298,327,383,418,462,478-479,486,504
+iconfn/docs/static/llms.txt
+  s_3e39240d168de3::t_fd9074086d59fc 7-10,12,14-20
+mcpfn/docs/content/docs/deployment.md
+  s_3e39240d168de3::t_c9c9e494264ff3 24
+mcpfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_a4b33c937c67e6 2-3,8-9,30
+mcpfn/docs/content/docs/reference/architecture.md
+  s_3e39240d168de3::t_a05de217a0bdb8 3,162-449
+mcpfn/docs/content/docs/reference/auth.md
+  s_3e39240d168de3::t_bf19c70824e5f4 3,67,69-73,75,77
+mcpfn/docs/content/docs/reference/cli.md
+  s_3e39240d168de3::t_e30dbe8c28b420 3
+mcpfn/docs/content/docs/reference/client.md
+  s_3e39240d168de3::t_c1ef3035286ae7 3
+mcpfn/docs/content/docs/reference/core.md
+  s_3e39240d168de3::t_1af87d142f4977 3
+mcpfn/docs/content/docs/reference/datafn.md
+  s_3e39240d168de3::t_72f6397a27a3ee 3
+mcpfn/docs/content/docs/reference/inspector.md
+  s_3e39240d168de3::t_edb345fd8d907b 3
+mcpfn/docs/content/docs/reference/testing-and-ci.md
+  s_3e39240d168de3::t_6cec17d80dc13e 3,12-13,148
+mcpfn/docs/content/docs/reference/testing.md
+  s_3e39240d168de3::t_10d565de8b16b8 3
+mcpfn/docs/content/docs/testing.md
+  s_3e39240d168de3::t_7f89faa9403f74 42
+mcpfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_5b64015dc37ae1 118,203,205,210-211,232,255,414,416,702-803,921,992,1048,1335,1406,1408,1411,1420-1421,1423,1430,1480,1489-1490,1625,1632,2016
+mcpfn/docs/static/llms.txt
+  s_3e39240d168de3::t_35c3f8ea0d16fc 11,13-22
+mdfn/docs/content/docs/collaboration.md
+  s_3e39240d168de3::t_c91343acf32090 6
+mdfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_402308ca78b030 3
+mdfn/docs/content/docs/meta.json
+  s_3e39240d168de3::t_e5dcf5b502bb8b 2,14
+mdfn/docs/content/docs/reference/overview.md
+  s_3e39240d168de3::t_916c7d7ca93e5a 2-3,6,8,36,38,40,42
+mdfn/docs/content/docs/reference/server.md
+  s_3e39240d168de3::t_754430f8922c4a 9
+mdfn/docs/content/docs/review-and-sidecar.md
+  s_3e39240d168de3::t_be96610ec12c52 8-27
+mdfn/docs/content/docs/source-preservation.md
+  s_3e39240d168de3::t_e052311d380f16 8
+mdfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_8123236d66c8dc 6
+mdfn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_21616433d7edfa 6
+mdfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_330864016fe99e 6
+mdfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_d70abf12008973 1,16,58,94,96,99,101-111,118,121,123-130,137-138,140-142,144-171,178-190,192-204,206-210,217-248,250,252,254-266,304-319,321-353,355,362-387,389,391,398-425,427,429,436-454,456-469,471,473-481,488-505,507-518,520,522,529-573,575,577,579-605,642-644,647,649-651,653-664,667-679,681-686,689-690,692-697,699,701,703,705,712-740,742,744,751,754-758,760-788,793,795,798,800-807,814-821,823-839,841-854,859,861,864,866,894,896,898,900,954,957-989,996,999-1044,1051-1052,1054-1069,1071-1080,1093,1154,1157-1191,1230,1233-1237,1239-1241,1243-1268,1294-1313,1426,1432-1433,1435,1438,1440-1451,1454-1474
+mdfn/docs/static/llms.txt
+  s_3e39240d168de3::t_456054c915f3c0 1,10-15,17-22,24-30,32-34,37,39,44
+memoryfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_16d3e7e9815057 6-10
+memoryfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_176ec597834962 8-12,22
+memoryfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_d7baf8182ac0cc 3,15,17,19
+memoryfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_4363977563681a 3,7-8
+memoryfn/docs/content/docs/reference/package-overview.md
+  s_3e39240d168de3::t_3ca717859c678b 3,6,18
+memoryfn/docs/content/docs/reference/storage-lifecycle.md
+  s_3e39240d168de3::t_b1aedd464cf34e 2-3,6,45
+memoryfn/docs/content/docs/storage.md
+  s_3e39240d168de3::t_3e39697c94587d 33
+memoryfn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_3afed9e02b2906 6
+memoryfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_bab5ca4276a871 117-121,192-196,206,266,278,280,282,322,326-327,334,337,349,356,358,361,400,515
+memoryfn/docs/static/llms.txt
+  s_3e39240d168de3::t_5b62286fcc48e7 13,15-17
+reviewfn/docs/README.md
+  s_3e39240d168de3::t_0f09f665101deb 3
+reviewfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_74b2941d3aaebd 10-12
+reviewfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_598f35e891997d 3,6
+reviewfn/docs/content/docs/packages.md
+  s_3e39240d168de3::t_130295d47a3f76 14-16,18
+reviewfn/docs/content/docs/reference/configuration.md
+  s_3e39240d168de3::t_7fb2d57c3723af 27
+reviewfn/docs/content/docs/reference/evaluation.md
+  s_3e39240d168de3::t_106159319035a1 16,18
+reviewfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_9729826927f233 3,6
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_3e39240d168de3::t_c26dda8d2b0bca 99,103
+reviewfn/docs/package.json
+  s_3e39240d168de3::t_1ce9e48322d599 12-13
+reviewfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_1cc26ff6730c2e 43-45,52,55,79-81,83,135,168,170,206,209,322,326
+reviewfn/docs/static/llms.txt
+  s_3e39240d168de3::t_8261a2182ffadf 9,15
+secfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_15362f5dfbc020 6,8-10
+secfn/docs/content/docs/migrations.md
+  s_3e39240d168de3::t_dbb17bf037aa9c 10,12
+secfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_e08427cef55934 10
+secfn/docs/content/docs/reference/index.md
+  s_3e39240d168de3::t_9c4fbd31ebc491 3,8-10
+secfn/docs/content/docs/reference/packages.md
+  s_3e39240d168de3::t_928a122937e3a0 11,13
+secfn/docs/content/docs/reference/server.md
+  s_3e39240d168de3::t_4dfbae424003a9 8-9
+secfn/docs/package.json
+  s_3e39240d168de3::t_a7489174c2278a 11,13
+secfn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_dc0e6b0374b3c2 6
+secfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_d1b36330928b10 27,30-34,37,40-65,67-114,124,126-128,142,144,158,214,219-221,236,238,298-299
+secfn/docs/static/llms.txt
+  s_3e39240d168de3::t_5f606eb40fbbab 8,13
+sendfn/docs/README.md
+  s_3e39240d168de3::t_09bca4aac106c7 3,21
+sendfn/docs/content/docs/http-api.md
+  s_3e39240d168de3::t_fa8c5dbd99124f 12
+sendfn/docs/content/docs/persistence-and-events.md
+  s_3e39240d168de3::t_2a4e872997af26 10-26
+sendfn/docs/content/docs/reference/python.md
+  s_3e39240d168de3::t_6325fef09302b6 2-3,6-8,28,157-162
+sendfn/docs/content/docs/reference/typescript.md
+  s_3e39240d168de3::t_70a6f07c8389f3 2-3,6-8,22,241
+sendfn/docs/content/docs/webhooks.md
+  s_3e39240d168de3::t_e1d5cdb96c5528 10
+sendfn/docs/package.json
+  s_3e39240d168de3::t_ce80848c885ace 11,14
+sendfn/docs/src/lib/rails-site.ts
+  s_3e39240d168de3::t_7140f0c80bd712 6
+sendfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_0c97dee8f3fc95 13,16-17,19-34,41,44-48,51-58,61-105,112,115,118,121-125,131-134,136-139,142-171,187,194-208,210-211,213,215-237,247-254,256-263,277-293,300-307,309-322,324-326,328,330-394,401-402,404-406,408,412-413,416,418-421,423-429,436,439-442,447,449,452-454,474,603-608,663,665,668-670,684,903,923
+sendfn/docs/static/llms.txt
+  s_3e39240d168de3::t_67272b970f54fe 7-9,11,14-18
+sendfn/docs/turbo.json
+  s_3e39240d168de3::t_6782418e9800ec 16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "947e8b34b64a0077c814eefe28088de1cd765cd7",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a6703520c60f3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5d6117c-3ad7-42d1-ba8e-161d3260d584",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
