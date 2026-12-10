@@ -241,6 +241,57 @@ final class RequestHandlerTests: XCTestCase {
         XCTAssertTrue(send(#"{"id":"2","type":"wait","identifier":"greet-button","condition":"absent"}"#).ok)
     }
 
+    func testWaitClearsTheSessionWhenTheAppQuit() {
+        launch()
+        backend.quitAfterLookups = 0
+        assertError(send(#"{"id":"1","type":"wait","identifier":"greet-button","timeoutMs":1000}"#), .appTerminated)
+        assertError(send(#"{"id":"2","type":"read","identifier":"greet-button"}"#), .noSession)
+    }
+
+    func testWaitKeepsPollingThroughTransientFailuresWhileTheAppLives() {
+        launch()
+        let flaky = FlakyBackend(inner: backend, failures: 2)
+        handler = RequestHandler(backend: flaky, scheduler: scheduler)
+        _ = handler.handle(line: #"{"id":"0","type":"launch","bundleId":"dev.probefn.fixture"}"#)
+        XCTAssertTrue(handler.handle(line: #"{"id":"1","type":"wait","identifier":"greet-button","timeoutMs":1000}"#).ok)
+        XCTAssertEqual(scheduler.sleeps.count, 2)
+        // Still failing at the deadline: the last failure is reported.
+        let always = FlakyBackend(inner: backend, failures: 1000)
+        handler = RequestHandler(backend: always, scheduler: scheduler)
+        _ = handler.handle(line: #"{"id":"0","type":"launch","bundleId":"dev.probefn.fixture"}"#)
+        assertError(handler.handle(line: #"{"id":"2","type":"wait","identifier":"greet-button","timeoutMs":200}"#), .actionFailed)
+    }
+
+    func testWaitValueEqualsMatchesNumbersAndBooleans() {
+        launch()
+        backend.elements["slider"] = ElementNode(role: "AXSlider", identifier: "slider", value: .double(1))
+        backend.elements["box"] = ElementNode(role: "AXCheckBox", identifier: "box", value: .bool(true))
+        XCTAssertTrue(send(#"{"id":"1","type":"wait","identifier":"slider","condition":"valueEquals","expected":"1"}"#).ok)
+        XCTAssertTrue(send(#"{"id":"2","type":"wait","identifier":"box","condition":"valueEquals","expected":"true"}"#).ok)
+    }
+
+    func testWrongFieldTypesAreInvalidRequestAndKeepTheId() {
+        let numericId = send(#"{"id":7,"type":"ping"}"#)
+        XCTAssertTrue(numericId.ok)
+        XCTAssertNil(numericId.id)
+        for line in [
+            #"{"id":"1","type":"wait","identifier":"x","timeoutMs":"500"}"#,
+            #"{"id":"1","type":"press","key":"a","modifiers":"cmd"}"#,
+            #"{"id":"1","type":"launch","bundleId":"x","arguments":"--demo"}"#,
+            #"{"id":"1","type":""}"#,
+        ] {
+            let response = send(line)
+            assertError(response, .invalidRequest)
+            XCTAssertEqual(response.id, "1")
+        }
+    }
+
+    func testEmptyOptionalIdentifierIsRejected() {
+        launch()
+        assertError(send(#"{"id":"1","type":"tree","identifier":""}"#), .invalidRequest)
+        assertError(send(#"{"id":"2","type":"type","identifier":"","text":"x"}"#), .invalidRequest)
+    }
+
     func testBackendErrorsKeepTheirCode() {
         launch()
         let failing = FailingBackend(error: HelperError(.permissionDenied, "no AX"))
@@ -300,4 +351,27 @@ final class FailingBackend: AccessibilityBackend {
     func type(app: AppInfo, identifier: String?, text: String) throws { throw error }
     func press(app: AppInfo, keyCode: UInt16, modifiers: Set<Modifier>) throws { throw error }
     func screenshot(app: AppInfo) throws -> Screenshot { throw error }
+}
+
+/// Fails `element` lookups with a transient error a set number of times, then delegates.
+final class FlakyBackend: AccessibilityBackend {
+    let inner: FakeBackend
+    var failures: Int
+    init(inner: FakeBackend, failures: Int) { self.inner = inner; self.failures = failures }
+    func launch(bundleId: String, arguments: [String]) throws -> AppInfo { try inner.launch(bundleId: bundleId, arguments: arguments) }
+    func attach(bundleId: String) throws -> AppInfo { try inner.attach(bundleId: bundleId) }
+    func isRunning(_ app: AppInfo) -> Bool { inner.isRunning(app) }
+    func terminate(_ app: AppInfo) throws { try inner.terminate(app) }
+    func tree(app: AppInfo, rootIdentifier: String?, maxDepth: Int) throws -> ElementNode? { try inner.tree(app: app, rootIdentifier: rootIdentifier, maxDepth: maxDepth) }
+    func element(app: AppInfo, identifier: String) throws -> ElementNode? {
+        if failures > 0 {
+            failures -= 1
+            throw HelperError(.actionFailed, "cannot complete")
+        }
+        return try inner.element(app: app, identifier: identifier)
+    }
+    func click(app: AppInfo, identifier: String) throws { try inner.click(app: app, identifier: identifier) }
+    func type(app: AppInfo, identifier: String?, text: String) throws { try inner.type(app: app, identifier: identifier, text: text) }
+    func press(app: AppInfo, keyCode: UInt16, modifiers: Set<Modifier>) throws { try inner.press(app: app, keyCode: keyCode, modifiers: modifiers) }
+    func screenshot(app: AppInfo) throws -> Screenshot { try inner.screenshot(app: app) }
 }

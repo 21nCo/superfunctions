@@ -50,6 +50,9 @@ final class AXBackend: AccessibilityBackend {
     }
 
     func isRunning(_ app: AppInfo) -> Bool {
+        // NSRunningApplication state only refreshes on a run-loop turn, which this
+        // process never takes, so ask the kernel as well.
+        guard Self.processExists(app.pid) else { return false }
         guard let running = NSRunningApplication(processIdentifier: app.pid) else { return false }
         return !running.isTerminated
     }
@@ -61,6 +64,9 @@ final class AXBackend: AccessibilityBackend {
         if !running.terminate() {
             throw HelperError(.actionFailed, "application \(app.bundleId) refused to quit")
         }
+        // Wait for the process to go, so a following launch cannot pick up the dying instance.
+        let deadline = Date().addingTimeInterval(5)
+        while isRunning(app) && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     }
 
     // MARK: tree and lookup
@@ -233,7 +239,12 @@ final class AXBackend: AccessibilityBackend {
     }
 
     private static func runningApplication(_ bundleId: String) -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first { !$0.isTerminated }
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+            .first { !$0.isTerminated && processExists($0.processIdentifier) }
+    }
+
+    private static func processExists(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
     }
 
     private func attribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef? {
@@ -241,7 +252,9 @@ final class AXBackend: AccessibilityBackend {
         let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
         switch status {
         case .success: return value
-        case .noValue, .attributeUnsupported, .notImplemented: return nil
+        // An element that vanished or is busy mid-walk reads as having no value; the
+        // caller decides whether the application is gone.
+        case .noValue, .attributeUnsupported, .notImplemented, .invalidUIElement, .cannotComplete: return nil
         default: throw try mapped(status, app: nil, doing: "read \(name)")
         }
     }
@@ -261,8 +274,10 @@ final class AXBackend: AccessibilityBackend {
     private func valueAttribute(_ element: AXUIElement) throws -> JSONValue? {
         switch try attribute(element, kAXValueAttribute) {
         case let text as String: return .string(text)
-        case let flag as Bool: return .bool(flag)
-        case let number as NSNumber: return .double(number.doubleValue)
+        case let ref? where CFGetTypeID(ref) == CFBooleanGetTypeID():
+            return .bool(CFBooleanGetValue((ref as! CFBoolean)))
+        case let number as NSNumber:
+            return number.doubleValue.isFinite ? .double(number.doubleValue) : nil
         default: return nil
         }
     }
@@ -292,8 +307,6 @@ final class AXBackend: AccessibilityBackend {
         switch status {
         case .apiDisabled:
             return HelperError(.permissionDenied, "Accessibility permission is not granted to this helper")
-        case .invalidUIElement:
-            return HelperError(.appTerminated, "the element is gone while trying to \(action)")
         default:
             return HelperError(.actionFailed, "cannot \(action): AXError \(status.rawValue)")
         }

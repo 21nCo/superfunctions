@@ -14,9 +14,10 @@ public enum LineServer {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         while !handler.shouldExit, let line = readLine() {
-            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            let oversized = line.utf8.count > maxLineBytes
+            if !oversized && line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
             let response: Response
-            if line.utf8.count > maxLineBytes {
+            if oversized {
                 response = .failure(id: nil, HelperError(.lineTooLong, "request line exceeds \(maxLineBytes) bytes"))
             } else {
                 response = handler.handle(line: line)
@@ -24,6 +25,12 @@ public enum LineServer {
             // Responses never contain a raw newline: JSONEncoder escapes them.
             if let data = try? encoder.encode(response), let text = String(data: data, encoding: .utf8) {
                 writeLine(text)
+            } else {
+                // The result could not be encoded (a non-finite number, say): still answer the line.
+                let fallback = Response.failure(id: response.id, HelperError(.backendFailure, "response could not be encoded"))
+                if let data = try? encoder.encode(fallback), let text = String(data: data, encoding: .utf8) {
+                    writeLine(text)
+                }
             }
         }
     }

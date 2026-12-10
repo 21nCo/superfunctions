@@ -29,7 +29,7 @@ public struct HelperError: Error, Equatable {
 
 /// One request line. Every field except `type` is optional here; each request type
 /// validates the fields it needs and answers `invalid_request` for a missing or bad one.
-public struct Request: Decodable {
+public struct Request {
     public var id: String?
     public var type: String
     public var bundleId: String?
@@ -43,6 +43,46 @@ public struct Request: Decodable {
     public var timeoutMs: Int?
     public var maxDepth: Int?
     public var path: String?
+    /// Fields present with the wrong JSON type. The request still decodes, so its id is
+    /// echoed, and the handler answers `invalid_request` naming them.
+    public var badFields: [String] = []
+}
+
+extension Request: Decodable {
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        type = try container.decode(String.self, forKey: Key("type"))
+        var bad: [String] = []
+        func field<T: Decodable>(_ name: String, _ kind: T.Type) -> T? {
+            guard container.contains(Key(name)) else { return nil }
+            if (try? container.decodeNil(forKey: Key(name))) == true { return nil }
+            if let value = try? container.decode(kind, forKey: Key(name)) { return value }
+            bad.append(name)
+            return nil
+        }
+        // A non-string id is not an error: the response just carries a null id.
+        id = (try? container.decodeIfPresent(String.self, forKey: Key("id"))) ?? nil
+        bundleId = field("bundleId", String.self)
+        arguments = field("arguments", [String].self)
+        identifier = field("identifier", String.self)
+        text = field("text", String.self)
+        key = field("key", String.self)
+        modifiers = field("modifiers", [String].self)
+        condition = field("condition", String.self)
+        expected = field("expected", String.self)
+        timeoutMs = field("timeoutMs", Int.self)
+        maxDepth = field("maxDepth", Int.self)
+        path = field("path", String.self)
+        badFields = bad
+    }
 }
 
 public struct Response: Encodable {

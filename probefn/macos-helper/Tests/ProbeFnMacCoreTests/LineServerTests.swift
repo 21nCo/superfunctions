@@ -37,6 +37,24 @@ final class LineServerTests: XCTestCase {
         XCTAssertTrue(output[0].contains("line_too_long"))
     }
 
+    func testOversizedWhitespaceLineStillGetsAnError() {
+        let output = run([String(repeating: " ", count: LineServer.maxLineBytes + 1)])
+        XCTAssertEqual(output.count, 1)
+        XCTAssertTrue(output[0].contains("line_too_long"))
+    }
+
+    func testAResponseThatCannotEncodeStillAnswersTheLine() {
+        let backend = FakeBackend()
+        backend.elements["nan"] = ElementNode(role: "AXSlider", identifier: "nan", value: .double(.nan))
+        let handler = RequestHandler(backend: backend, scheduler: FakeScheduler())
+        var lines = [#"{"id":"0","type":"launch","bundleId":"dev.probefn.fixture"}"#, #"{"id":"1","type":"read","identifier":"nan"}"#][...]
+        var output: [String] = []
+        LineServer.run(handler: handler, readLine: { lines.popFirst() }, writeLine: { output.append($0) })
+        XCTAssertEqual(output.count, 2)
+        XCTAssertTrue(output[1].contains("backend_failure"))
+        XCTAssertTrue(output[1].contains(#""id":"1""#))
+    }
+
     func testShutdownStopsReadingAfterItsResponse() {
         let output = run([#"{"id":"1","type":"shutdown"}"#, #"{"id":"2","type":"ping"}"#])
         XCTAssertEqual(output, [#"{"id":"1","ok":true,"result":{}}"#])

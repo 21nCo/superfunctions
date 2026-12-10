@@ -45,6 +45,13 @@ public final class RequestHandler {
     }
 
     private func dispatch(_ request: Request) throws -> JSONValue {
+        if !request.badFields.isEmpty {
+            throw HelperError(.invalidRequest, "field(s) with the wrong type: \(request.badFields.joined(separator: ", "))")
+        }
+        if request.type.isEmpty { throw HelperError(.invalidRequest, "empty 'type'") }
+        if let identifier = request.identifier, identifier.isEmpty {
+            throw HelperError(.invalidRequest, "missing or empty field 'identifier'")
+        }
         switch request.type {
         case "ping":
             return .object(["protocol": .int(1)])
@@ -147,27 +154,46 @@ public final class RequestHandler {
         let deadline = scheduler.nowMs() + timeout
 
         while true {
-            let element: ElementNode?
+            var element: ElementNode?
+            var transient: HelperError?
             do {
                 element = try backend.element(app: current, identifier: identifier)
-            } catch let error as HelperError where error.code == .appTerminated {
-                // An app that quit has no element; that only satisfies "absent".
-                if condition == "absent" { return .object([:]) }
-                throw error
+            } catch let error as HelperError {
+                if error.code == .permissionDenied || error.code == .backendFailure { throw error }
+                element = nil
+                transient = error
             }
-            if !backend.isRunning(current) && condition != "absent" {
+            if !backend.isRunning(current) {
+                // An app that quit has no element; that only satisfies "absent".
+                app = nil
+                if condition == "absent" { return .object([:]) }
                 throw HelperError(.appTerminated, "application \(current.bundleId) is no longer running")
             }
-            switch condition {
-            case "exists": if element != nil { return .object([:]) }
-            case "absent": if element == nil { return .object([:]) }
-            case "enabled": if element?.enabled == true { return .object([:]) }
-            default: if element?.value?.stringValue == expected { return .object([:]) }
+            if transient == nil {
+                switch condition {
+                case "exists": if element != nil { return .object([:]) }
+                case "absent": if element == nil { return .object([:]) }
+                case "enabled": if element?.enabled == true { return .object([:]) }
+                default: if element?.value.flatMap(Self.text) == expected { return .object([:]) }
+                }
             }
             if scheduler.nowMs() >= deadline {
+                if let transient { throw transient }
                 throw HelperError(.timeout, "condition '\(condition)' on '\(identifier)' not met within \(timeout) ms")
             }
             scheduler.sleepMs(min(Self.pollIntervalMs, max(1, deadline - scheduler.nowMs())))
+        }
+    }
+
+    /// The text form `valueEquals` compares against: strings as they are, numbers and booleans as JSON.
+    static func text(_ value: JSONValue) -> String? {
+        switch value {
+        case .string(let text): return text
+        case .bool(let flag): return flag ? "true" : "false"
+        case .int(let number): return String(number)
+        case .double(let number):
+            return number == number.rounded() && abs(number) < 1e15 ? String(Int(number)) : String(number)
+        default: return nil
         }
     }
 

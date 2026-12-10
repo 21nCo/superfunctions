@@ -34,7 +34,7 @@ Protocol version: **1** (`ping` reports it).
 | `maxDepth` | integer 0–64 | `tree` (default 8) |
 | `path` | string | `screenshot`: write the PNG here instead of returning it |
 
-Unknown fields are ignored. A missing or empty required field is `invalid_request`.
+Unknown fields are ignored. A missing or empty required field, an empty `type` or `identifier`, or a field with the wrong JSON type is `invalid_request`; the response still carries the request's string `id`. A non-string `id` is treated as absent.
 
 ## Response
 
@@ -117,11 +117,11 @@ Errors: `no_session`, `element_not_found`, `app_terminated`.
 
 ### `wait`
 
-Polls every 100 ms until the condition holds or `timeoutMs` passes. `timeoutMs` 0 checks once. If the application quits while waiting, `absent` succeeds and the other conditions fail with `app_terminated`.
+Polls every 100 ms until the condition holds or `timeoutMs` passes. `valueEquals` compares `expected` with the value's text form (strings as they are, numbers and booleans as JSON, such as `1` or `true`). A lookup that fails while the application is running is retried until the deadline, then reported. `timeoutMs` 0 checks once. If the application quits while waiting, `absent` succeeds and the other conditions fail with `app_terminated`.
 
 Request: `{"id":"1","type":"wait","identifier":"greeting-label","condition":"valueEquals","expected":"Hello, Ada!","timeoutMs":2000}`
 Response: `{"id":"1","ok":true,"result":{}}`
-Errors: `no_session`, `timeout`, `app_terminated`, `invalid_request`.
+Errors: `no_session`, `timeout`, `app_terminated`, `invalid_request`, `action_failed` (the last lookup failure, at the deadline).
 
 ### `screenshot`
 
@@ -133,7 +133,7 @@ Errors: `no_session`, `permission_denied` (Screen Recording), `element_not_found
 
 ### `quit`
 
-Asks the application to quit and clears the session.
+Asks the application to quit, waits up to 5 s for it to exit, and clears the session.
 
 Request: `{"id":"1","type":"quit"}`
 Response: `{"id":"1","ok":true,"result":{}}`
@@ -157,7 +157,7 @@ Response: `{"id":"1","ok":true,"result":{}}`
 | `no_session` | no `launch` or `attach` yet, or the application was cleared by `quit` or after it terminated |
 | `app_not_found` | no installed application has that bundle id |
 | `app_not_running` | `attach` found no running application |
-| `app_terminated` | the application quit before or during the request; the session is cleared |
+| `app_terminated` | the application quit before or during the request (the helper checked that the process is gone); the session is cleared |
 | `element_not_found` | no element has that `AXIdentifier` |
 | `action_failed` | the system refused the action |
 | `timeout` | a `wait` condition, launch or screenshot ran out of time |
