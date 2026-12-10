@@ -8,8 +8,6 @@ Probefn is the Superfunctions browser evidence function for coding agents and hu
 - detect and explain visual regressions
 - persist reusable local auth profiles
 
-The implementation spec for this repository lives under `.conduct/specs/2026-04-15-new-384qfawh-spec/`.
-
 ## Validation dependency compatibility
 
 Probe packages require Zod 4.6.6 or newer. Configuration defaults are parsed
@@ -93,8 +91,7 @@ invalidates its cursor. Earlier segment contents are not reparsed per page;
 directory discovery still validates the complete numeric rollover sequence.
 
 The legacy array collector and final report document retain output-sized memory;
-this change bounds the three MCP event tools only. See
-[validation and remaining gates](.conduct/mcp-event-pagination-readiness.md).
+this change bounds the three MCP event tools only.
 
 ### Artifact-only report export
 
@@ -181,7 +178,7 @@ minimum 64 KiB) for its shared SQLite accounting database. The persisted minimum
 cannot be raised by a later writer, and SQLite refuses page growth beyond it.
 This is separate from the per-run artifact byte cap; it excludes active rollback
 journal overhead and browser scratch, so it is not an aggregate physical disk
-quota. See `.conduct/accounting-database-budget.md` for migration and limits.
+quota.
 
 Config files can set `storageCaps.maxArtifactBytes`, `maxEventsPerSink`, and
 `maxAccountingDatabaseBytes`. Artifact and event limits persist per run across
@@ -193,8 +190,7 @@ For a stricter checkpoint allowance, use MCP/core `artifactCapBytes` or CLI
 `checkpoint create --session ID --name NAME --artifact-cap-bytes 1 --json`.
 This adds a per-checkpoint limit without changing the run policy. A failed cap
 returns `E_STORAGE_CAP_EXCEEDED` and does not commit a partial checkpoint manifest.
-See `.conduct/configured-cap-readiness.md` for the original requirement and the
-separate operational limits on physical disk usage.
+Physical disk usage has separate operational limits.
 
 `run flow` and `probefn_run_flow` keep one live browser page throughout their steps.
 Transient form values and DOM state survive between actions and checkpoints. Each
@@ -221,7 +217,6 @@ Ownership uses canonical run/session identities and held native SQLite locks.
 (default 256, range 2–65536). Exhaustion fails deterministically; an explicit higher
 capacity permits growth. Never unlink live ownership databases. Offline maintenance
 requires all writers stopped; preserve the registry and registered slot identities.
-See [ownership limits](.conduct/session-ownership-readiness.md).
 
 Run-scoped `ArtifactStore` mutations now acquire the same native ownership as
 CLI/MCP, including writes/imports/deletes, policies, manifests, session-state and
@@ -241,7 +236,4 @@ ownership. Use `ArtifactStore` for managed run/session destinations. Runtime eve
 sinks use its persisted hook, and auth-session imports/writes use its managed paths.
 Non-run auth profiles and baseline registry files remain separately scoped; this
 is not whole-filesystem isolation against arbitrary external writes or replacement
-of the authority directory. See [managed-writer evidence](.conduct/managed-writer-ownership.md).
-
-See [resident session evidence](.conduct/resident-session-readiness.md) and the
-preceding [flow and trace evidence](.conduct/live-flow-trace-readiness.md).
+of the authority directory.
