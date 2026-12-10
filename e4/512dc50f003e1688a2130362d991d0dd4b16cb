@@ -1,0 +1,21 @@
+scripts/docs-site/content.test.ts
+  s_ab2756fe94ffb6::t_28ad2d20747b6d 17
+scripts/docs-site/origin.test.mjs
+  s_ab2756fe94ffb6::t_6b8eca7ac3fe4a 56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e4512dc50f003e1688a2130362d991d0dd4b16cb",
+  "prompts": {},
+  "sessions": {
+    "s_ab2756fe94ffb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c16108b8-41c7-4628-b429-2a475a049f1d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
