@@ -209,8 +209,7 @@ if it was renamed or dropped, and restore any missing recorded rows.
 The CLI also refuses a retry when the pending AuthFn migration would only update its tracker version.
 For a fresh upgrade, this refusal applies if AuthFn or any other library in the same batch would only
 update its tracker version. In either version-only case, the CLI refuses even with an intact tracker.
-Keep the current schema and tracker versions until tracker verification is supported
-([AUTH-83](https://linear.app/21n/issue/AUTH-83)).
+Keep the current schema and tracker versions until a later release can verify the tracker.
 
 The tracker version column must store the current and target versions exactly as nonnegative safe
 integers. For mixed upgrades, use a namespace column whose equality distinguishes the selected namespaces.
@@ -231,7 +230,7 @@ The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` th
 unrelated validated checks. Declare the AuthFn config inline or with unshadowed local constants
 used only in the config. Use a nonempty namespace if specified and omit custom `__proto__` entries.
 Use a nonempty, NUL-free ID that fits the marker. Keep the current schema if the CLI names an
-unresolved plugin, including one declared with `authFnPlugins(...)`, until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
+unresolved plugin, including one declared with `authFnPlugins(...)`, until a later release can resolve it.
 
 Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
 triggers, row security or policies. Resolve duplicate physical models, column additions, marker
