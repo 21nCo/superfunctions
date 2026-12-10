@@ -43,8 +43,8 @@ console.log(response.content); // "Hello Ada"
 ## Call a real model
 
 Swap the mock for a provider. Keep the API key on the server, read it from the environment, and
-set a timeout: `timeout` is the time allowed for each attempt, in milliseconds. Failed attempts
-are retried, so see [Operations and limits](/docs/operations-and-limits) for a deadline across
+set a timeout: `timeout` is the time allowed for each attempt, in milliseconds. Rate-limit and timeout
+errors are retried, so see [Operations and limits](/docs/operations-and-limits) for a deadline across
 retries.
 
 ```ts
@@ -367,8 +367,9 @@ other untrusted input before acting on it.
 
 A provider's `timeout` is the time allowed for one attempt, in milliseconds, including a
 streamed body. The default is 60 seconds; raise it for long generations, or set `0` to turn it
-off. `client.complete()` and `client.chat()` retry failed attempts (three attempts by default,
-with a wait between them), so a call can take several times the timeout. For a deadline across
+off. `client.complete()` and `client.chat()` retry rate-limit and timeout errors (up to three
+attempts by default, with a wait between them; other errors fail at once), so a call can take
+several times the timeout. For a deadline across
 retries, pass a `cancelToken` and cancel it when the deadline passes. A per-call `cancelToken`
 replaces only the retry's configured `signal`; the number of attempts and the backoff still
 apply.
@@ -379,7 +380,8 @@ The built-in `api_call` tool accepts public IPv4 addresses by default. A hostnam
 address must be listed in `allowedHosts`, because a portable `fetch` can't check and pin the
 address a hostname resolves to in both Node and Workers. Listing a host trusts every address it
 resolves to, so never build the list from model or request input. `allowPrivateNetwork: true`
-opens private addresses too. Redirects, non-HTTP URLs and URLs with embedded credentials are
+turns off this host check entirely: any hostname, IPv6 or private address is allowed, and
+`allowedHosts` no longer restricts anything. Redirects, non-HTTP URLs and URLs with embedded credentials are
 rejected. If tools need to reach arbitrary hostnames, send them through an egress proxy that
 checks destinations.
 

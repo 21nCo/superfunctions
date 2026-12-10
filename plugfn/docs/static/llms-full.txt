@@ -381,7 +381,7 @@ Webhook receipts and delivery attempts are administrative surfaces. Operate with
 
 PlugFn coordinates provider actions, workflows, sync jobs, checkpoints, events, and metrics. The TypeScript router includes workflow discovery, sync-job create/list/get/cancel, checkpoint upsert, event list, and metrics routes. Keep workflow execution server-side and authorize it against the derived principal.
 
-Workflows resume from the database and are idempotent. Delay steps don't run yet: they fail with an error until PlugFn has a durable scheduler, because an in-process timer would be lost on restart. See the [provider throttle runbook](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md).
+Workflows record their executions in the database. Put a stable `idempotencyKey` in the trigger payload so a retried trigger finds the existing execution instead of starting a new one; without one, each trigger is a new execution. Provider actions are not guaranteed to run exactly once, so make them safe to repeat. Delay steps don't run yet: they fail with an error until PlugFn has a durable scheduler, because an in-process timer would be lost on restart. See the [provider throttle runbook](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md).
 
 ## Execute an action on the server
 

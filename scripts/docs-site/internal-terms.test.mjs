@@ -38,6 +38,7 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("npm -w @watchfn/core pack"), ["workspace-flag"]);
   assert.deepEqual(ids("npm run build --workspaces"), ["workspace-flag"]);
   assert.deepEqual(ids("npm run gate:plugfn-provider-github"), ["release-gate"]);
+  assert.deepEqual(ids("npm --prefix langfn/typescript test"), ["repo-prefix"]);
   assert.deepEqual(ids("Ported from 21nCo/super-functions.next at abc."), ["next-repo"]);
   assert.deepEqual(ids("See https://github.com/21nCo/super-functions/tree/dev"), ["old-repo"]);
   assert.deepEqual(ids("Open https://mailfn.21n.co/docs"), ["old-domain"]);
@@ -55,6 +56,7 @@ test("leaves ordinary product wording alone", () => {
     "The value runs to the next `&`.",
     "The next build starts automatically.",
     "Run wrangler dev -w to watch files.",
+    "npm --prefix ./my-app install",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
   ]) {

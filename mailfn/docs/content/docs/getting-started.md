@@ -72,10 +72,11 @@ enable it, and add a catch-all rule (or a rule for the `MAILFN_DOMAIN` addresses
 **Send to a Worker** with this Worker selected. Email Routing is configured on the zone, not in
 `wrangler.jsonc`.
 
-Check the service is up:
+`wrangler deploy` prints the Worker's URL. Save it and check the service is up:
 
 ```sh
-curl https://mailfn.<your-subdomain>.workers.dev/health
+export MAILFN_URL="https://mailfn.your-subdomain.workers.dev"
+curl "$MAILFN_URL/health"
 ```
 
 ## 2. Create a project
@@ -83,14 +84,15 @@ curl https://mailfn.<your-subdomain>.workers.dev/health
 A project owns inboxes and credentials. Create one with the admin token:
 
 ```sh
-curl -X POST https://mailfn.<your-subdomain>.workers.dev/v1/admin/projects \
+curl -X POST "$MAILFN_URL/v1/admin/projects" \
   -H "Authorization: Bearer $MAILFN_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"slug": "my-app", "displayName": "My app"}'
 ```
 
 The response's `data.credential.token` is the project token, and `data.project.id` the project
-ID. The token is shown once: store it in your secret manager. Set the project ID on the Worker as
+ID. The token is shown once: store it in your secret manager, and give it to your app as
+`MAILFN_TOKEN` (with `MAILFN_URL`) for the client below. Set the project ID on the Worker as
 `MAILFN_PROJECT_ID` (a plain variable in `wrangler.jsonc`) and deploy again.
 
 ## 3. Wait for a verification email
