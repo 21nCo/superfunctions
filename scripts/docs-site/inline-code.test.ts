@@ -78,6 +78,9 @@ describe("page lede", () => {
     expect(repeatsDescription(coded("Run <code>echo ready:</code> now. Then wait."), "Run `echo ready:` now.")).toBe(true);
     expect(repeatsDescription(coded("Use _count."), "Use `_count`.")).toBe(false);
     expect(openingParagraph([{ type: "paragraph", text: "x", html: "Bad &#x110000; and &#65;" }])).toBe("Bad &#x110000; and A");
+    // DocsFn compiles a blockquote as one paragraph block.
+    const quote = { type: "paragraph", text: "Install the packagebefore deploying.", html: "<blockquote>\n<p>Install the package</p>\n<p>before deploying.</p>\n</blockquote>\n" };
+    expect(openingParagraph([quote])).toBeUndefined();
   });
 
   it("is kept when the page says something else first", () => {

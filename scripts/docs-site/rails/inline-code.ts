@@ -96,14 +96,17 @@ function markedText(label: string): string {
 
 /**
  * The first block of compiled page content as compared text (visible text, code spans marked),
- * when it is a paragraph. A paragraph with an image has none: its text includes alt text the
- * reader doesn't see as text.
+ * when it is a single plain paragraph. A paragraph with an image has none (its text includes alt
+ * text the reader doesn't see as text), and neither does a block with paragraphs or other blocks
+ * inside it.
  */
 export function openingParagraph(blocks: ReadonlyArray<{ type: string; text?: string; html?: string; level?: number }> | undefined): string | undefined {
   const first = blocks?.find((block) => !(block.type === "heading" && block.level === 1));
   if (first?.type !== "paragraph" || typeof first.text !== "string") return undefined;
   if (typeof first.html !== "string") return squash(first.text);
   if (/<img\b/i.test(first.html)) return undefined;
+  // A block holding several paragraphs (DocsFn compiles a blockquote as one) is not an opening paragraph.
+  if (/<(?:p|blockquote|br|div|ul|ol|li|h[1-6]|table|pre|hr)\b/i.test(first.html)) return undefined;
   const marked = first.html
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_match, inner: string) => CODE_OPEN + inner.replace(/<[^>]*>/g, "") + CODE_CLOSE)
     .replace(/<[^>]*>/g, "");
