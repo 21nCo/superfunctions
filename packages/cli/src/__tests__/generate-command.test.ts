@@ -1558,8 +1558,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])('anchors a qualified pending sibling with sibling schema first = %s', (siblingFirst) =>
       withPostgresFixture(async ({ client, schema, schemaName, sibling, versions }) => {
         authFnCliTables = [];
-        plugFnCliTables = [siblingWithIndex(siblingIndex)];
-        const mapping = { oauth_provider_tokens: pgSchema(schemaName).table(tokenTable, {}) };
+        plugFnCliTables = [siblingWithIndex(siblingIndex), { ...siblingSchema, modelName: newPlugTable }];
+        const app = pgSchema(schemaName);
+        const mapping = { oauth_provider_tokens: app.table(tokenTable, {}) };
         postgresAdapter!.drizzle!.schema = { ...mapping, [plugTable]: pgTable(plugTable, {}) };
         await client.query(`CREATE TABLE ${schema}.${tokenTable} (id text PRIMARY KEY);
           UPDATE ${schema}.${trackerName} SET version = 4 WHERE namespace = '${authNamespace}';
@@ -1569,7 +1570,14 @@ describe('generate-migration AuthFn v4 preflight', () => {
             versions: { read: versions, expected: [4, 1] },
           });
         }
-        postgresAdapter!.drizzle!.schema = { ...mapping, [plugTable]: pgSchema(schemaName).table(plugTable, {}) };
+        const pending = { ...mapping, [plugTable]: app.table(plugTable, {}) };
+        if (siblingFirst) {
+          postgresAdapter!.drizzle!.schema = { ...pending, [newPlugTable]: pgTable(newPlugTable, {}) };
+          await expectPostgresRefusal(new RegExp(`table for plugfn\\.${newPlugTable}.*requires a schema-qualified model mapping`), {
+            dryRun: true, versions: { read: versions, expected: [4, 1] },
+          });
+        }
+        postgresAdapter!.drizzle!.schema = { ...pending, [newPlugTable]: app.table(newPlugTable, {}) };
         await client.query(`SAVEPOINT index_collision; CREATE SEQUENCE ${schema}.${siblingIndex}`);
         await expectPostgresRefusal(/test_sibling_lookup.*occupied by sequence/, { versions: { read: versions, expected: [4, 1] } });
         await client.query('ROLLBACK TO index_collision');
@@ -1577,6 +1585,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(files).toHaveLength(1);
         const sql = fs.readFileSync(path.join(migrationsDir, files[0]), 'utf8');
         expect(sql).toContain(`CREATE TABLE ${schema}."${plugTable}"`);
+        expect(sql).toContain(`CREATE TABLE ${schema}."${newPlugTable}"`);
         await client.query(sql);
         expect(await versions()).toEqual([4, 2]);
         const relation = await client.query('SELECT to_regclass($1) AS app, to_regclass($2) AS sibling', [`${schema}.${plugTable}`, `${sibling}.${plugTable}`]);

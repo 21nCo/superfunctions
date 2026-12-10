@@ -555,18 +555,18 @@ export async function resolvePostgresMigrationTarget(
   `, [[...new Set(names)], recordedSchema ?? null, verifyCandidates && !recordedSchema]);
   const firstTable = rows.find(({ name, kind }) => anchors.includes(name) && (kind === 'table' || kind === 'partitioned table'));
   const creationSchema: string | undefined = rows[0]?.creation_schema;
-  let schema: string | undefined = recordedSchema ?? firstTable?.schema;
-  if (!schema && creationSchema) {
+  let qualifiedSchema: string | undefined;
+  if (!recordedSchema && !firstTable && creationSchema) {
     for (const target of pendingTables) {
       const resolved = await postgresModelMapping(adapter, target, creationSchema); // NOSONAR S9382: Use the first verified pending mapping in planning order.
       const mapping = resolved?.mapping;
       if (mapping?.table === target.name && mapping.schema && rows[0].creation_schemas.includes(mapping.schema)) {
-        schema = mapping.schema;
+        qualifiedSchema = mapping.schema;
         break;
       }
     }
   }
-  schema ??= creationSchema;
+  const schema: string | undefined = recordedSchema ?? firstTable?.schema ?? qualifiedSchema ?? creationSchema;
   if (recordedSchema && !rows[0]?.recorded_schema_exists) {
     throw new Error(`Cannot resume PostgreSQL migration batch: recorded application schema ${recordedSchema} is missing.`);
   }
@@ -592,7 +592,9 @@ export async function resolvePostgresMigrationTarget(
   const freshBatch = requireBatchAnchor && !recordedSchema
     ? { creationCandidates: rows[0].creation_schemas as string[], hasPlannedTable: Boolean(firstTable) }
     : undefined;
-  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables, freshBatch };
+  const requireQualifiedPendingModels = qualifiedSchema !== undefined && qualifiedSchema !== creationSchema;
+  return { schema, identifierLimit: Number(rows[0].identifier_limit), visibleSchemas, existingTables, ambiguousTables,
+    freshBatch, requireQualifiedPendingModels };
 }
 
 export async function introspectPostgresMigrationTables(
@@ -604,6 +606,9 @@ export async function introspectPostgresMigrationTables(
     const token = target.token ? { required: false, declared: target.declared, visibleSchema: resolution.visibleSchemas.get(target.name),
       missing: !resolution.existingTables.has(target.name) } : undefined;
     const mapped = await assertPostgresModelTarget(adapter, target, schema, token, resolution.ambiguousTables.get(target.name)); // NOSONAR S9382: Report the first invalid mapping in planning order.
+    if (resolution.requireQualifiedPendingModels && !mapped && !resolution.existingTables.has(target.name) && targets.includes(target)) {
+      throw new Error(`Cannot verify PostgreSQL table for ${target.namespace}.${target.model}: creating ${schema}.${target.name} outside the current schema requires a schema-qualified model mapping.`);
+    }
     mappedSchema ||= mapped;
   }
   const freshBatch = resolution.freshBatch;
