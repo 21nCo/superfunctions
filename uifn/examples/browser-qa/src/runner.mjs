@@ -528,9 +528,9 @@ function isOverlayRoute(route) {
   return (fixtureProfile ?? route.profile ?? route.contract?.qaProfile) === "overlay";
 }
 
-async function activateOverlayTrigger(page, slug, trigger) {
+async function activateOverlayTrigger(page, slug, trigger, { contextPosition } = {}) {
   if (slug === "context-menu") {
-    await trigger.click({ button: "right" });
+    await trigger.click(contextPosition ? { button: "right", position: contextPosition } : { button: "right" });
   } else if (slug === "hover-card" || slug === "tooltip") {
     await page.mouse.move(1, 1);
     await trigger.hover({ force: true });
@@ -1287,13 +1287,26 @@ async function assertScenarioBehavior(page, route, selector) {
   });
 }
 
+// On the phone viewport, open the context menu near the trigger's start edge:
+// a 14rem plain menu opened from the middle of a 390px screen runs off it (UIF-80).
+async function phoneContextMenuPosition(page, slug, trigger) {
+  if (slug !== "context-menu" || page.viewportSize()?.width !== viewports.mobile.width) return undefined;
+  const box = await trigger.boundingBox();
+  if (!box) return undefined;
+  const rtl = await trigger.evaluate((node) => getComputedStyle(node).direction === "rtl");
+  const inset = Math.min(16, box.width / 2);
+  return { x: rtl ? box.width - inset : inset, y: box.height / 2 };
+}
+
 async function openOverlayForVisual(page, route, selector) {
   const part = route.slug === "toast" ? "root" : "content";
   const surfaceSelector = `${selector}[data-uifn-part="${part}"]:not([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"])`;
   const surface = page.locator(`${surfaceSelector}:visible`).first();
   if (part === "content" && !(await surface.count())) {
     const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
-    await activateOverlayTrigger(page, route.slug, trigger);
+    await activateOverlayTrigger(page, route.slug, trigger, {
+      contextPosition: await phoneContextMenuPosition(page, route.slug, trigger),
+    });
   }
   await surface.waitFor();
   await surface.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
