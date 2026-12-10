@@ -59,3 +59,24 @@ Register dialog shortcuts with `scope: 'dialog'` and call `popDialog()` on close
 Use `Mod`, `Ctrl`, `Alt` (or `Option`), `Shift`, and `Meta` as modifiers. `Mod` uses Meta on Apple platforms and Control elsewhere. Printable keys match the character in `KeyboardEvent.key`, including the keyboard layout's Option and Shift mappings. Named keys include Enter, Escape, Tab, Space, Backspace, Delete, the arrows, Home, End, PageUp, PageDown, and F1–F12.
 
 Join up to three steps with `then`. Each step has 1,000 ms by default. A shortcut needs `allowInInput: true` to run in a text field. A bare printable key cannot start a shortcut there.
+
+## Commands
+
+```ts
+import { createCommands } from '@uifn/shell';
+
+const commands = createCommands({ groupOrder: ['workspace', 'help'] });
+const unregister = commands.register({
+  id: 'open-help',
+  label: 'Open help',
+  group: 'help',
+  keywords: ['documentation'],
+  run: openHelp,
+});
+await commands.search('> help', undefined);
+await commands.run('open-help', undefined);
+```
+
+Results rank by exact label, label prefix, word prefix, keyword, and substring. Ties use recent successful use, the configured group order, then the locale's label order. An optional `when(context)` predicate controls availability.
+
+Use `registerSource()` to add app results after the commands and subscribe to see batches as they arrive. A query beginning with `>` searches commands alone. New queries cancel outstanding sources and discard stale results. Supply `onError` to handle a failing command or source. Call `unregister()` to remove a command, or `destroy()` when disposing of the registry.

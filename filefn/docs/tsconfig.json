@@ -4,6 +4,7 @@
     "paths": {
       "$lib": ["./src/lib"], "$lib/*": ["./src/lib/*"],
       "@docsfn/core": ["./node_modules/@docsfn/core", "../../node_modules/@docsfn/core"],
+      "@docsfn/core/*": ["./node_modules/@docsfn/core/dist/*", "../../node_modules/@docsfn/core/dist/*"],
       "@docsfn/svelte/*": [
         "./node_modules/@docsfn/svelte/src/*",
         "../../node_modules/@docsfn/svelte/src/*"

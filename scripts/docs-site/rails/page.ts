@@ -1,7 +1,6 @@
 import { loadDocsPage } from "../page";
 import { railsHomeCards, type RailsHomeCard } from "./site";
 import { wrapTables } from "./scroll-tables";
-import { highlightCode } from "./highlight";
 import { addTabAnchors } from "./tab-anchors";
 
 type LoadDocsPageInput = Parameters<typeof loadDocsPage>[0];
@@ -37,8 +36,8 @@ export async function loadRailsDocsPage(input: LoadDocsPageInput) {
     showTitle: page !== undefined && !/^\s*#\s/.test(page.body),
   };
   // Wide tables on every page scroll inside their own focusable region, so a phone-width
-  // page never scrolls sideways; code blocks are highlighted on the server.
-  const compiled = data.compiled ? addTabAnchors(await highlightCode(wrapTables(data.compiled))) : data.compiled;
+  // page never scrolls sideways. @docsfn/core highlights code blocks when it compiles them.
+  const compiled = data.compiled ? addTabAnchors(wrapTables(data.compiled)) : data.compiled;
   return { ...data, compiled, rails };
 }
 

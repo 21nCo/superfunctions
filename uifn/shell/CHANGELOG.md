@@ -4,3 +4,4 @@
 
 - Add a shell layout controller with a resizable sidebar, an optional right panel, a configurable top bar, and storage-backed layout preferences.
 - Add scoped keyboard shortcuts, timed chords, conflict reporting, and platform labels.
+- Add ranked commands with recent use, optional search sources, and error reporting.
