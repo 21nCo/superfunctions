@@ -49,7 +49,9 @@ let created = try await client.signUpWithPassword(email: "ada@example.com", pass
 
 try await client.sendOtp(email: "ada@example.com")                      // purpose defaults to "sign-in"
 let viaOtp = try await client.verifyOtp(email: "ada@example.com", code: "123456")
-let verified = try await client.verifyEmail(email: "ada@example.com", code: "123456")
+
+try await client.sendOtp(email: "ada@example.com", purpose: "verify-email") // a separate code
+let verified = try await client.verifyEmail(email: "ada@example.com", code: "654321")
 
 let region = try await client.lookupRegion(identifier: "ada@example.com")
 let runtime = try await client.runtime()

@@ -133,8 +133,9 @@ wrappers, and the last one to stop restores the original functions and removes i
 library wrapped the same function after `start()`, CatchFn leaves that library's wrapper in place.
 Its own wrapper stays in the call chain, passes calls through and records nothing.
 
-`start()` never throws. If a collector can't install its wrappers, it rolls back and records
-nothing.
+`start()` can throw if the page has made `fetch` or an `XMLHttpRequest` method read-only, and
+a wrapper installed before the failure may stay in place. Start collectors early, before other
+code locks those functions down.
 
 ## What is recorded
 
