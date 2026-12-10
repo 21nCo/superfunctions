@@ -219,8 +219,10 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
 
 // Without a Positioner, Content doubles as the positioner. With a separate Positioner,
 // a positioned Content still makes the nested flyout's containing block the scrollport.
-async function exerciseContextMenuFlyout(separatePositioner = false): Promise<void> {
-  const root = fixture(separatePositioner ? 'ContextMenu with a nested flyout' : 'ContextMenu without a Positioner');
+// A transformed Content also contains fixed flyouts, so the binding must not scroll it.
+async function exerciseContextMenuFlyout(layout: 'content' | 'nested' | 'transformed' = 'content'): Promise<void> {
+  const separatePositioner = layout !== 'content';
+  const root = fixture(`ContextMenu flyout: ${layout}`);
   const platform = createUIFnDomPlatform({ root: document });
   const controller = createContextMenuController({ defaultOpen: true, items: [{ id: 'more' }, { id: 'child', parentId: 'more' }] });
   const trigger = button('Context target');
@@ -229,7 +231,7 @@ async function exerciseContextMenuFlyout(separatePositioner = false): Promise<vo
   const submenu = document.createElement('div');
   const child = button('Nested action');
   const positioner = separatePositioner ? document.createElement('div') : undefined;
-  content.style.cssText = `overflow-y:auto;inline-size:160px;max-block-size:96px;${separatePositioner ? 'position:relative;' : ''}`;
+  content.style.cssText = `inline-size:160px;max-block-size:96px;${separatePositioner ? 'position:relative;' : ''}${layout === 'transformed' ? 'transform:translateZ(0);' : ''}`;
   more.style.cssText = 'block-size:40px;inline-size:100%;';
   submenu.style.inlineSize = '140px';
   submenu.append(child);
@@ -247,7 +249,10 @@ async function exerciseContextMenuFlyout(separatePositioner = false): Promise<vo
     submenus: [{ id: 'more', trigger: more, content: submenu }],
   });
   try {
-    invariant(content.hasAttribute('data-uifn-context-menu-scroll'), 'Bound ContextMenu did not opt into viewport scrolling');
+    const scrolls = content.hasAttribute('data-uifn-context-menu-scroll');
+    invariant(scrolls === (layout !== 'transformed'), `ContextMenu viewport scrolling was ${scrolls ? 'enabled' : 'disabled'} for ${layout} content`);
+    // Mirror the styled sheet, which makes Content a scrollport only behind the marker.
+    if (scrolls) content.style.overflowY = 'auto';
     invariant(await waitUntil(() => (positioner ?? content).dataset.uifnPositioned === 'true'), 'ContextMenu root was not positioned');
     controller.actions.openSubmenu('more');
     function flyoutGeometry() {
@@ -389,7 +394,6 @@ window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({
   run: runNavigationVectors,
   async runShortContextMenu() {
     await exerciseContextMenu([], [], true);
-    await exerciseContextMenuFlyout();
-    await exerciseContextMenuFlyout(true);
+    for (const layout of ['content', 'nested', 'transformed'] as const) await exerciseContextMenuFlyout(layout);
   },
 });

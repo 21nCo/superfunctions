@@ -222,9 +222,26 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   }
 
   const scrollAttribute = 'data-uifn-context-menu-scroll';
+  // A fixed flyout leaves the scrollport only if no element from it up to the root
+  // content is its containing block (transform, filter, contain and the like).
+  const fixedContainingBlock = (node: Element) => {
+    const style = scope.window.getComputedStyle(node) as CSSStyleDeclaration & Record<string, string | undefined>;
+    return ['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdropFilter']
+      .some((property) => (style[property] ?? 'none') !== 'none')
+      || /paint|layout|strict|content/.test(style.contain ?? '')
+      || /transform|translate|scale|rotate|perspective|filter/.test(style.willChange ?? '')
+      || (style.containerType ?? 'normal') !== 'normal';
+  };
+  const flyoutEscapes = (submenu: UIFnSubmenuDomElements) => {
+    const floating = resolve(submenu.positioner) ?? resolve(submenu.content);
+    for (let node = floating?.parentElement; node && rootContent.contains(node); node = node.parentElement) {
+      if (fixedContainingBlock(node)) return false;
+    }
+    return true;
+  };
   // Framework compositions can have flyouts that the binding cannot position.
   const managesContextViewport = contextMenu && rootPositioner !== null && options.submenus !== undefined
-    && submenuPositioners.size === submenus.length;
+    && submenuPositioners.size === submenus.length && submenus.every(flyoutEscapes);
   const previousScrollAttribute = managesContextViewport ? rootContent.getAttribute(scrollAttribute) : null;
   if (managesContextViewport) rootContent.setAttribute(scrollAttribute, '');
 
