@@ -58,6 +58,9 @@
   $effect(() => watchCodeFocus(document.body));
 </script>
 
+<!-- Short Markdown labels (titles, descriptions, ledes) show their code spans as code. -->
+{#snippet inline(text: string)}{#each inlineCode(text) as part, p (p)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}{/snippet}
+
 <svelte:window onhashchange={() => selectTabFromHash(location.hash)} />
 
 <svelte:head>
@@ -80,7 +83,7 @@
       <div class="sf-body rails-hero sf-dots">
         <div class="rails-hero-inner">
           <h1>{rails.title}</h1>
-          {#if rails.description}<p class="rails-lede">{rails.description}</p>{/if}
+          {#if rails.description}<p class="rails-lede">{@render inline(rails.description)}</p>{/if}
           <div class="rails-hero-install"><InstallBar command={site.install} /></div>
         </div>
       </div>
@@ -92,8 +95,8 @@
         <div class="rails-grid">
           {#each rails.cards as card (card.href)}
             <a class="rails-card" href={card.href}>
-              <span class="rails-card-t">{#each inlineCode(card.title) as part, p (p)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}</span>
-              {#if card.description}<span class="rails-card-d">{card.description}</span>{/if}
+              <span class="rails-card-t">{@render inline(card.title)}</span>
+              {#if card.description}<span class="rails-card-d">{@render inline(card.description)}</span>{/if}
               {#if card.count > 1}<span class="rails-card-c">{card.count} pages</span>{/if}
             </a>
           {/each}
@@ -129,7 +132,7 @@
             {#if rails.showTitle}
               <header class="rails-page-head">
                 <h1>{rails.title}</h1>
-                {#if rails.showLede && rails.description}<p class="rails-page-lede">{rails.description}</p>{/if}
+                {#if rails.showLede && rails.description}<p class="rails-page-lede">{@render inline(rails.description)}</p>{/if}
               </header>
             {/if}
             <DocsContent compiled={data.compiled} {components} />
