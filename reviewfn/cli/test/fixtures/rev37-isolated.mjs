@@ -10,7 +10,7 @@ export const stdoutEnd = "\nreviewfn:stdout-end\n";
 export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n" };
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
 
-export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
+export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, beforeArchiveCleanup, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };
   const root = path.resolve("fixture-worktree");
   const owned = path.resolve("fixture-tmp", "reviewfn-execution");
@@ -33,6 +33,7 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
     chmod: async (...args) => { fileWrites.push(args); },
     rm: async location => {
       cleaned.push(location);
+      beforeArchiveCleanup?.();
       if (archiveCleanupError) throw archiveCleanupError;
     },
     runProcess: async (tool, args, cwd, timeout, budget, signal) => {

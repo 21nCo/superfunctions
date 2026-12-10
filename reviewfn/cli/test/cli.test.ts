@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -76,6 +76,14 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
     { name: "later PATH candidate", args: [], candidate: "search", interpreter: "/reviewfn-missing-interpreter", fallback: true, code: 0 },
     { name: "archive setup failure", args: ["true"], code: 125, tarStatus: 1 },
     ...["/bin/sh", "/bin/dash"].filter(shell => existsSync(shell)).flatMap(shell => [
+      ...[
+        { location: "by path", candidate: "absolute", fallback: false },
+        { location: "via PATH", candidate: "search", fallback: false },
+        { location: "before a runnable PATH match", candidate: "search", fallback: true },
+      ].map(({ location, candidate, fallback }) => ({
+        name: `dangling symlink ${location} under ${shell}`, shell, args: [], candidate, dangling: true, fallback,
+        code: fallback ? 0 : 127, record: fallback ? undefined : "reviewfn:exec:0:ENOEXEC\n",
+      })),
       { name: `literal arguments under ${shell}`, shell, args: ["printf", "%s", "two words $(echo literal)"], code: 0, stdout: "two words $(echo literal)" },
       { name: `missing command under ${shell}`, shell, args: ["reviewfn-fixture-missing-tool"], code: 127, record: "reviewfn:exec:0:ENOENT\n" },
       { name: `child killed by a signal under ${shell}`, shell, args: [process.execPath, "-e", "require('node:fs').writeSync(1, 'before signal'); process.kill(process.pid, 'SIGKILL')"], code: 124, record: "reviewfn:signal:SIGKILL\n", stdout: "before signal" },
@@ -85,7 +93,7 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
         code, diagnostic,
       })),
     ]),
-  ])("reports $name", async ({ args, code, candidate, mode: fileMode = 0o755, interpreter = "/bin/sh", fallback, diagnostic = "", record = `reviewfn:exit:${code}\n`, shell = "/bin/sh", stdout = "", tarStatus = 0 }) => {
+  ])("reports $name", async ({ args, code, candidate, mode: fileMode = 0o755, interpreter = "/bin/sh", dangling, fallback, diagnostic = "", record = `reviewfn:exit:${code}\n`, shell = "/bin/sh", stdout = "", tarStatus = 0 }) => {
     const { request, host, store, calls, image } = isolatedFixture();
     await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
     const create = calls.find(({ args }) => args[0] === "create");
@@ -98,7 +106,8 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
       roots.push(bin);
       const filename = "reviewfn-fixture-tool";
       const executable = path.join(bin, filename);
-      await writeFile(executable, `#!${interpreter}\nexit 0\n`, { mode: fileMode });
+      if (dangling) await symlink("missing-target", executable);
+      else await writeFile(executable, `#!${interpreter}\nexit 0\n`, { mode: fileMode });
       if (fallback) {
         const later = path.join(bin, "later");
         await mkdir(later);

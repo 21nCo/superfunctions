@@ -125,19 +125,16 @@ const failureCases = [
   ["runner overflow", { execution: { outputLimited: true } }, { status: "output-limited" }],
   ["stdout overflow before the launch record arrives", { stdoutEnded: false, execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
   ["stderr-only overflow with no launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "not-run", reason: "setup" }],
-  ["command overflow within wrapper allowance", { execution: { stdout: "é".repeat(25) } }, { status: "output-limited" }],
-  ["command overflow followed by timeout", { stdoutEnded: false, execution: { ...overBudgetCapture, timedOut: true } }, { status: "output-limited" }],
-  ["command overflow with no terminal record", { stdoutEnded: false, execution: { ...overBudgetCapture, exitCode: 137 } }, { status: "output-limited" }],
-  ["command overflow with incomplete capture", { stdoutEnded: false, execution: { ...overBudgetCapture, stdout: `${"x".repeat(59)}\uFFFD`, stdoutBytes: 60, incompleteCapture: true } }, { status: "output-limited" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
-  ["cancellation after command overflow", { execution: { ...overBudgetCapture, canceled: true } }, { status: "canceled" }],
+  ["cancellation after command overflow", { maxOutputBytes: 59, execution: { ...overBudgetCapture, canceled: true } }, { status: "canceled" }],
 ];
-async function assertNoProof(fixture, artifactStore, terminal, { lastStep = "rm", cleanup, retainedCount = 0 } = {}) {
+async function assertNoProof(fixture, artifactStore, terminal, { lastStep = "rm", cleanup, retainedCount = 0, expectedGate } = {}) {
   const { request, host, store, cleaned, owned, calls } = fixture;
   const receipt = await new LocalIsolatedExecutionAdapter(artifactStore, host).runGate(request);
   assert.deepEqual(receipt.terminal, terminal);
   assert.deepEqual(receipt.cleanup, cleanup);
-  assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: terminal.status });
+  const expected = expectedGate ? { ...request, gate: expectedGate } : request;
+  assert.deepEqual(await verifyLiveGateReceipt(expected, receipt, store), { status: "failed", reason: terminal.status });
   assert.equal("stdout" in receipt || "stderr" in receipt, false);
   assert.equal(fixture.retained.size, retainedCount);
   assert.deepEqual(cleaned, [owned]);
@@ -147,10 +144,26 @@ async function assertNoProof(fixture, artifactStore, terminal, { lastStep = "rm"
 
 for (const [name, options, terminal, lastStep = "rm"] of failureCases) {
   test(`${name} cannot furnish execution proof`, async () => {
-    const fixture = isolatedFixture({ maxOutputBytes: 59, ...options });
+    const fixture = isolatedFixture({ maxOutputBytes: 128, ...options });
     await assertNoProof(fixture, fixture.store, terminal, { lastStep });
     if (lastStep === "rev-parse") assert.equal(fixture.calls.length, 1);
     if (terminal.reason === "setup" && options.setup) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
+  });
+}
+
+for (const [name, execution, stdoutEnded = false, terminal = { status: "output-limited" }] of [
+  ["within the allowance after a normal exit", { stdout: "é".repeat(25) }, true],
+  ["before timeout", { ...overBudgetCapture, timedOut: true }],
+  ["without a terminal record", { ...overBudgetCapture, exitCode: 137 }],
+  ["with incomplete UTF-8", { ...overBudgetCapture, stdout: `${"x".repeat(59)}\uFFFD`, stdoutBytes: 60, incompleteCapture: true }],
+  ["without launch evidence before timeout", { ...overBudgetCapture, stderr: "", timedOut: true }],
+  ["without launch evidence in incomplete capture", { ...overBudgetCapture, stderr: "", incompleteCapture: true }],
+  ["with marker-shaped output before timeout", { stdout: "x".repeat(59) + stdoutEnd, stderr: "reviewfn:exec:1\nreviewfn:exit:0\n", timedOut: true }],
+  ["from stderr alone before launch", { stdout: "", stderr: "x".repeat(70), timedOut: true }, false, { status: "not-run", reason: "setup" }],
+]) {
+  test(`classifies output beyond the budget ${name}`, async () => {
+    const fixture = isolatedFixture({ maxOutputBytes: 59, execution, stdoutEnded });
+    await assertNoProof(fixture, fixture.store, terminal);
   });
 }
 
@@ -209,6 +222,32 @@ for (const [name, options, terminal, removal = { timedOut: true, exitCode: null 
   });
 }
 
+for (const [step, cleanup, confirmed] of [
+  ["attach", undefined, false],
+  ["inspect", undefined, false],
+  ["container removal", { container: "unconfirmed" }, true],
+  ["archive removal", { archive: "failed" }, true],
+]) {
+  test(`cancellation during ${step} preserves only a confirmed gate exit`, async t => {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const fixture = isolatedFixture({
+      execution: { exitCode: 7 },
+      beforeExecution: step === "attach" ? abort : undefined,
+      beforeArchiveCleanup: cleanup?.archive ? abort : undefined,
+      archiveCleanupError: cleanup?.archive ? new Error("fixture archive cleanup error") : undefined,
+      setup: {
+        inspect: step === "inspect" ? abort : undefined,
+        rm: cleanup?.container ? () => { abort(); return { exitCode: 1 }; } : undefined,
+      },
+    });
+    fixture.request.signal = controller.signal;
+    if (cleanup?.container) t.mock.method(console, "warn", () => {});
+    await assertNoProof(fixture, fixture.store, confirmed ? { status: "canceled", exitCode: 7 } : { status: "canceled" }, { cleanup });
+    if (cleanup?.container) assertCleanupAttempts(fixture, 3);
+  });
+}
+
 for (const timedOut of [true, false]) {
   test(`flags archive cleanup failure without proof (timeout=${timedOut})`, async () => {
     const fixture = isolatedFixture({ execution: { timedOut, exitCode: timedOut ? 0 : 7 }, archiveCleanupError: new Error("fixture archive cleanup error") });
@@ -219,7 +258,7 @@ for (const timedOut of [true, false]) {
 
 for (const failure of ["write", "id", "digest", "missing store"]) {
   test(`artifact ${failure} failure cannot furnish execution proof`, async () => {
-    const fixture = isolatedFixture();
+    const fixture = isolatedFixture({ execution: { exitCode: 7 } });
     const { store } = fixture;
     const put = store.put;
     store.put = async (kind, content) => {
@@ -229,24 +268,23 @@ for (const failure of ["write", "id", "digest", "missing store"]) {
     };
     const missingStore = failure === "missing store";
     const retainedCount = missingStore ? 0 : failure === "write" ? 1 : 2;
-    await assertNoProof(fixture, missingStore ? undefined : store, { status: "crashed", reason: "log-retention" }, { retainedCount });
+    await assertNoProof(fixture, missingStore ? undefined : store, { status: "crashed", reason: "log-retention", exitCode: 7 }, { retainedCount });
   });
 }
 
 test("snapshots approved argv and returns no proof when cancellation arrives during retention", async () => {
   const controller = new AbortController();
-  const { request, host, store, retained, calls } = isolatedFixture({
-    beforeExecution: () => { request.gate.argv[1] = "changed after dispatch"; },
+  const fixture = isolatedFixture({
+    execution: { exitCode: 7 },
+    beforeExecution: () => { fixture.request.gate.argv[1] = "changed after dispatch"; },
   });
+  const { request, store, calls } = fixture;
+  request.signal = controller.signal;
   const approved = [...request.gate.argv];
   const put = store.put;
   store.put = async (...args) => { const reference = await put(...args); controller.abort(); return reference; };
-  const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, signal: controller.signal });
-  assert.deepEqual(receipt.terminal, { status: "canceled" });
-  assert.deepEqual(receipt.argv, approved);
+  await assertNoProof(fixture, store, { status: "canceled", exitCode: 7 }, { retainedCount: 1, expectedGate: { ...request.gate, argv: approved } });
   assert.deepEqual(calls.find(({ args }) => args[0] === "create").args.slice(-approved.length), approved);
-  assert.equal(retained.size, 1);
-  assert.equal(receipt.stdout, undefined);
 });
 
 test("rejects malformed argv and already-canceled attempts before preparing an archive", async () => {

@@ -17,7 +17,7 @@ const SIGNAL_EXIT = 124;
 const MAX_TERMINAL_RECORD_BYTES = 56;
 // Only the trusted wrapper can write the first attached stderr record. Setup runs separately.
 const GATE_SUPERVISOR = `
-const { statSync, writeSync } = require("node:fs");
+const { lstatSync, statSync, writeSync } = require("node:fs");
 const { spawn } = require("node:child_process");
 const [command, ...args] = process.argv.slice(1);
 function finish(record, code) {
@@ -30,7 +30,10 @@ function hasCandidate() {
     ? [command]
     : (process.env.PATH ?? "/usr/bin:/bin").split(":").map(directory => directory ? directory + "/" + command : command);
   return candidates.some(candidate => {
-    try { return statSync(candidate, { throwIfNoEntry: false })?.isFile(); }
+    try {
+      const target = statSync(candidate, { throwIfNoEntry: false });
+      return target ? target.isFile() : lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink();
+    }
     catch { return false; }
   });
 }
@@ -67,6 +70,7 @@ interface ProcessResult {
   runtimeMs: number;
   outputLimited: boolean;
   incompleteCapture?: boolean;
+  daemonConfirmed?: boolean;
 }
 
 const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, chmod, rm };
@@ -83,9 +87,10 @@ interface GateExecutionRequest {
 
 type GateExecutionFailure =
   | { status: "not-run"; reason: "invalid-input" | "setup" | "missing-command" | "launch-failed" }
-  | { status: "crashed"; reason: "interrupted-capture" | "signal" | "log-retention" }
-  | { status: "crashed"; reason: "cleanup"; exitCode: number }
-  | { status: "timed-out" | "canceled" | "output-limited" };
+  | { status: "crashed"; reason: "interrupted-capture" | "signal" }
+  | { status: "crashed"; reason: "cleanup" | "log-retention"; exitCode: number }
+  | { status: "canceled"; exitCode?: number }
+  | { status: "timed-out" | "output-limited" };
 
 interface GateCleanup {
   container?: "unconfirmed";
@@ -107,14 +112,20 @@ function interruption(result: ProcessResult, signal?: AbortSignal): GateExecutio
   return undefined;
 }
 
-function classifyGateCapture(result: ProcessResult, budget: number, signal?: AbortSignal): GateCapture {
-  const interrupted = interruption(result, signal);
+function classifyGateCapture(result: ProcessResult, budget: number): GateCapture {
+  const interrupted = interruption(result);
   if (interrupted?.status === "canceled") return interrupted;
   const launched = result.stderr.startsWith(STARTED);
   // Docker sends client diagnostics to stderr. Gate stdout can arrive before the launch record.
-  if (result.outputLimited && (launched || result.stdoutBytes > 0)) return { status: "output-limited" };
+  if ((result.outputLimited && (launched || result.stdoutBytes > 0)) || (!launched && result.stdoutBytes > budget)) {
+    return { status: "output-limited" };
+  }
   if (!launched) return { status: "not-run", reason: "setup" };
 
+  if (interrupted) {
+    // Without a complete capture, a terminal-looking suffix may have been written by the command.
+    return result.outputBytes - STARTED.length > budget ? { status: "output-limited" } : interrupted;
+  }
   const stderr = result.stderr.slice(STARTED.length);
   const match = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
   const record = match && match.index + match[0].length === stderr.length && match[0].length <= MAX_TERMINAL_RECORD_BYTES ? match : undefined;
@@ -122,8 +133,7 @@ function classifyGateCapture(result: ProcessResult, budget: number, signal?: Abo
   // The capture limit reserves protocol bytes even when the supervisor never writes a terminal record.
   const commandBytes = result.outputBytes - STARTED.length - (record?.[0].length ?? 0) - (stdoutEnded ? STDOUT_END.length : 0);
   if (commandBytes > budget) return { status: "output-limited" };
-  if (interrupted) return interrupted;
-  if (!record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
+  if (!result.daemonConfirmed || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
   const exitCode = result.exitCode!;
@@ -219,8 +229,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
       if (!interruption(result, signal) && result.stderr.startsWith(STARTED)) {
         const exitCode = result.exitCode!;
-        if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255 ||
-            !await this.confirmsGateExit(root, name, result, captureBudget, signal)) result.incompleteCapture = true;
+        result.daemonConfirmed = Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 &&
+          await this.confirmsGateExit(root, name, result, captureBudget, signal);
+        if (!result.daemonConfirmed) result.incompleteCapture = true;
       }
       return result;
     } finally {
@@ -272,28 +283,32 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         argv[0].startsWith("-")) {
       return failed({ status: "not-run", reason: "invalid-input" });
     }
-    let retainingLogs = false;
+    let confirmedExitCode: number | undefined;
+    const canceled = () => failed({ status: "canceled", ...(confirmedExitCode === undefined ? {} : { exitCode: confirmedExitCode }) });
     try {
       const capture = await this.withArchive(root, commit, signal, async (archive, image) => {
         const budget = policy.limits.maxOutputBytes;
         const result = await this.runCommand(root, archive, image, argv, "gate", policy.limits.testTimeoutMs, budget, signal, cleanup);
-        return classifyGateCapture(result, budget, signal);
+        const capture = classifyGateCapture(result, budget);
+        if (capture.status === "completed") confirmedExitCode = capture.exitCode;
+        return capture;
       }, cleanup);
-      if (signal?.aborted) return failed({ status: "canceled" });
+      if (signal?.aborted) return canceled();
       if (capture.status !== "completed") return failed(capture);
       if (cleanup.container || cleanup.archive) {
         return failed({ status: "crashed", reason: "cleanup", exitCode: capture.exitCode });
       }
-      retainingLogs = true;
       const stdout = await this.retainGateLog("test-stdout", capture.stdout, policy);
-      if (signal?.aborted) return failed({ status: "canceled" });
+      if (signal?.aborted) return canceled();
       const stderr = await this.retainGateLog("test-stderr", capture.stderr, policy);
-      if (signal?.aborted) return failed({ status: "canceled" });
+      if (signal?.aborted) return canceled();
       return { ...binding, terminal: { status: "completed", exitCode: capture.exitCode }, stdout, stderr };
     } catch (error) {
-      if (signal?.aborted || error instanceof CanceledSetup) return failed({ status: "canceled" });
+      if (signal?.aborted || error instanceof CanceledSetup) return canceled();
       if (error instanceof InvalidCommit) return failed({ status: "not-run", reason: "invalid-input" });
-      return failed(retainingLogs ? { status: "crashed", reason: "log-retention" } : { status: "not-run", reason: "setup" });
+      return failed(confirmedExitCode === undefined
+        ? { status: "not-run", reason: "setup" }
+        : { status: "crashed", reason: "log-retention", exitCode: confirmedExitCode });
     }
   }
 
