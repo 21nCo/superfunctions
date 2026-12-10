@@ -1,0 +1,21 @@
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_0be1aa20b886e2::t_709e5afcbe3946 271,287,295
+flowfn/typescript/src/core/scheduler-miss-retry.test.ts
+  s_0be1aa20b886e2::t_2f0bb390dd28d9 6,12,33,35,59-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bb0510c2f75a7931a009b2a944359511830ccc64",
+  "prompts": {},
+  "sessions": {
+    "s_0be1aa20b886e2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "82a7630e-f04c-48b4-8063-3740d8fcf228",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

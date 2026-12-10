@@ -1,0 +1,18 @@
+flowfn/typescript/src/core/scheduler-completion-protocol.test.ts
+  h_a39f9495f9ec1d 4,55,62,77,82-114,204,208,214
+flowfn/typescript/src/storage/scheduler-contract.ts
+  h_a39f9495f9ec1d 63-81
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  h_a39f9495f9ec1d 20-28,117,120,122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "13d1b19179f0b1420a37e054707293d816f99c0f",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

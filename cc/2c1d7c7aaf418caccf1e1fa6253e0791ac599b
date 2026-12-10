@@ -1,0 +1,25 @@
+flowfn/typescript/docs/durable-scheduling.md
+  s_1c160a24f7ee75::t_9f6f720b369bce 40-41
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_1c160a24f7ee75::t_b9178f1e01f8f6 4,25-36,91,93-94,196,199-200,263-264,269-275,282
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_1c160a24f7ee75::t_349a26be4e0583 37-41,43,45,52,54-56,62,67,73
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_1c160a24f7ee75::t_a134e430d89e08 10,12-19,252,254,264,269-273,284,305,406-409
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cc2c1d7c7aaf418caccf1e1fa6253e0791ac599b",
+  "prompts": {},
+  "sessions": {
+    "s_1c160a24f7ee75": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a248b9-de0a-7882-8b21-1267ce04cbf5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

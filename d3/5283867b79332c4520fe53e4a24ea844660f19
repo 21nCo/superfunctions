@@ -1,0 +1,19 @@
+docsfn/core/CHANGELOG.md
+  s_816d48c9d8d6cb::t_5bf6f7ec22e882 5,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d35283867b79332c4520fe53e4a24ea844660f19",
+  "prompts": {},
+  "sessions": {
+    "s_816d48c9d8d6cb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18ee6e15-8f65-4fef-b469-eeefe3e6dff6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

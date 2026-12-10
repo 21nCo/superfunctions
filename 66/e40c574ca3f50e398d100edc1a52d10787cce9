@@ -1,0 +1,42 @@
+docsfn/react/src/content-tabs.test.tsx
+  s_37fe05d949cb1e::t_5ab22e1608c49a 6,42-55
+  s_37fe05d949cb1e::t_7eb7eddf2ccd71 56
+docsfn/core/src/browser.ts
+  s_37fe05d949cb1e::t_d5837bea396891 116
+docsfn/react/src/DocsContent.tsx
+  s_37fe05d949cb1e::t_d5837bea396891 20,138,140-142,145-150,158,164,168,170,172-173,179,181,186,188,264-265,267,273
+docsfn/svelte/CHANGELOG.md
+  s_37fe05d949cb1e::t_72e332737bc094 1-7
+docsfn/core/src/tab-navigation.ts
+  s_37fe05d949cb1e::t_d5837bea396891 1-2,12-18
+  s_37fe05d949cb1e::t_24734cec438b2b 19-20
+docsfn/svelte/src/ContentTabs.svelte
+  s_37fe05d949cb1e::t_d5837bea396891 3,5,7-9,13-18,26,32,37,39-40,46,52,54-55
+docsfn/svelte/package.json
+  s_37fe05d949cb1e::t_72e332737bc094 142,161,187-188
+docsfn/svelte/README.md
+  s_37fe05d949cb1e::t_72e332737bc094 1-10,12-31
+  s_37fe05d949cb1e::t_168b3f1db39ecb 11
+docsfn/svelte/src/content-tabs.test.ts
+  s_37fe05d949cb1e::t_5ab22e1608c49a 5,66-94
+docsfn/svelte/src/DocsContent.svelte
+  s_37fe05d949cb1e::t_d5837bea396891 3,32,61-62,172-173,180-181,195
+package-lock.json
+  s_37fe05d949cb1e::t_22a89b50dc722a 35150,35157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66e40c574ca3f50e398d100edc1a52d10787cce9",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
