@@ -40,6 +40,10 @@ Commands:
 Options:
   --json      emit the canonical JSON envelope
   --help      show this help
+
+Browsers are not downloaded when probefn is installed. Run
+  npx playwright install chromium
+once before starting a browser session.
 `;
 
 export interface CliIo {

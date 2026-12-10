@@ -180,6 +180,7 @@
     "plugfn-client": "public",
     "plugfn-core": "public",
     "plugfn-providers": "public",
+    "probefn": "public",
     "reviewfn": "public",
     "reviewfn-cli": "public",
     "reviewfn-context-composio": "public",
