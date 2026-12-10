@@ -2,7 +2,7 @@
 
 ## 0.13.1
 
-- `@clifn/core/auth` keeps an OAuth session in the system keychain when its JSON is larger than one Windows credential value (CLI-58). The session is split into checked keychain entries of at most 1,200 UTF-16 code units each. A refresh writes a new set of entries before switching to them. A session that would need more than 16 entries is stored in the private credential file, and the CLI prints a warning on stderr.
+- `@clifn/core/auth` keeps an OAuth session in the system keychain when its JSON is larger than one Windows credential value (CLI-58). A session longer than 1,200 UTF-16 code units is split into shards of at most 1,200 units. Each shard is stored as its own keychain entry. The first entry also holds a header with the shard count and a SHA-256 of the session, and still fits in one Windows credential value. A session that fits in one shard is stored as 0.13.0 stored it. A refresh writes new entries before switching to them. A session that would need more than 16 shards is stored in the private credential file, and the CLI prints a warning on stderr.
 
 ## 0.13.0
 

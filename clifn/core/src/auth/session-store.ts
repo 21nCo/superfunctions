@@ -5,7 +5,7 @@ import {
   CliAuthError, isBearer, isOpaqueCredential, isScopes, monotonicMilliseconds, requireObject, type OAuthClient,
   type OAuthCredentials, type OAuthTokens,
 } from "./oauth.js";
-import { joinNativeValue, nativeKey, nativeKeyCount, nativeShardKey, splitNativeValue } from "./native-value.js";
+import { joinNativeValue, nativeKey, nativeShardKey, nativeShardKeys, splitNativeValue } from "./native-value.js";
 import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
@@ -27,6 +27,8 @@ interface StagedGrant {
   retained?: true;
   /** The non-secret identity of the access token the entry holds; for a retained record, its key. */
   bearer?: RetainedBearer;
+  /** Its native shards are being written: the cleanup retry deletes them unless the value is complete. */
+  writing?: true;
 }
 
 export interface RetainedBearer {
@@ -118,6 +120,7 @@ function readCleanupProfile(key: string): StoredProfile {
       const entry = requireObject(value);
       return typeof entry.id === "string" && isActiveProfile(entry.profile) &&
         (entry.wasActive === undefined || entry.wasActive === true) && (entry.bearer === undefined || isRetainedBearer(entry.bearer)) &&
+        (entry.writing === undefined || entry.writing === true) &&
         (entry.retained === undefined || (entry.retained === true && entry.bearer !== undefined));
     }) || new Set(pending.map(({ id }) => id)).size !== pending.length) throw storeError();
     const liveKeys = [active, ...pending.map(({ profile }) => profile)]
@@ -329,10 +332,21 @@ export function createSessionStore(
 
   /** Delete a value's later shards, then its first entry. A failure keeps the key for a later retry. */
   async function deleteKeychainEntry(key: string): Promise<boolean> {
-    for (let index = nativeKeyCount(key) - 1; index >= 0; index--) {
-      if (!await deleteShard(nativeShardKey(key, index))) return false;
+    for (const shard of nativeShardKeys(key).reverse()) {
+      if (!await deleteShard(shard)) return false;
     }
     return true;
+  }
+
+  /** Settle a staged write that stopped between shards: keep a complete value for revocation, or
+   * delete the partial one so the entry reads as missing. Returns whether it is settled. */
+  async function settleWrite(key: string): Promise<boolean> {
+    try {
+      if (await readNative(key) !== undefined) return true;
+    } catch {
+      return false;
+    }
+    return deleteKeychainEntry(key);
   }
 
   async function retryKeychainCleanup(reportCleanup: ReportCleanup): Promise<void> {
@@ -347,7 +361,15 @@ export function createSessionStore(
     for (const key of state.retiredKeys) {
       if (!await deleteKeychainEntry(key)) retiredKeys.push(key);
     }
-    if (retiredKeys.length < state.retiredKeys.length) {
+    let settled = false;
+    let unsettled = false;
+    for (const entry of state.pending.filter(({ writing }) => writing)) {
+      if (await settleWrite(entry.profile.key)) {
+        delete entry.writing;
+        settled = true;
+      } else unsettled = true;
+    }
+    if (settled || retiredKeys.length < state.retiredKeys.length) {
       try {
         await writeState({ ...state, retiredKeys });
       } catch {
@@ -356,21 +378,24 @@ export function createSessionStore(
         return;
       }
     }
-    if (retiredKeys.length) reportCleanup(cleanupWarning());
+    if (retiredKeys.length || unsettled) reportCleanup(cleanupWarning());
   }
 
   async function readValue<T>(profile: CredentialProfile, parse: (value: string) => T): Promise<T | undefined> {
     if (profile.backend === fileBackend) return parse(Buffer.from(profile.key, "base64url").toString("utf8"));
+    const value = await readNative(profile.key);
+    return value === undefined ? undefined : parse(value);
+  }
+
+  /** A native value, or undefined when it is missing. A missing shard, a wrong count or a changed
+   * value reads as a missing entry, never as part of a value. */
+  function readNative(key: string): Promise<string | undefined> {
     return useKeychain(async (backend) => {
-      const first = await backend.get(service, profile.key);
-      if (first === null) return undefined;
-      const entries: (string | null)[] = [first];
-      for (let index = 1; index < nativeKeyCount(profile.key); index++) {
-        entries.push(await backend.get(service, nativeShardKey(profile.key, index)));
-      }
-      // A missing shard, a wrong count or a changed value reads as a missing entry, never as part of a value.
-      const value = joinNativeValue(entries);
-      return value === undefined ? undefined : parse(value);
+      const [first, ...rest] = nativeShardKeys(key);
+      const entries = [await backend.get(service, first)];
+      if (entries[0] === null) return undefined;
+      for (const shard of rest) entries.push(await backend.get(service, shard));
+      return joinNativeValue(entries);
     });
   }
 
@@ -431,7 +456,9 @@ export function createSessionStore(
   async function stageGrant(grant: CleanupGrant, preserveBackend: boolean, retained?: RetainedBearer): Promise<string> {
     const state = readState();
     const value = JSON.stringify(grant);
-    const useFile = preserveBackend && state.active?.backend === fileBackend;
+    // A file session over the shard limit says nothing about the keychain, so a smaller replacement can go back to it.
+    const useFile = preserveBackend && state.active?.backend === fileBackend &&
+      !!splitNativeValue(Buffer.from(state.active.key, "base64url").toString("utf8"));
     const backend = useFile ? undefined : await resolveKeychain();
     const entries = backend && nativeEntries(value);
     const id = randomUUID();
@@ -439,15 +466,23 @@ export function createSessionStore(
     const flags = { ...retained && { retained: true as const }, ...bearer && { bearer } };
     const key = entries && nativeKey(id, entries.length);
     if (backend && entries && key && await keychainEntryMissing(key)) {
-      const entry: StagedGrant = { id, profile: { backend: keychainBackend, key }, ...flags };
+      // The journal records the grant before its value; a value written in several steps is marked until complete.
+      const entry: StagedGrant = {
+        id, profile: { backend: keychainBackend, key }, ...flags, ...entries.length > 1 && { writing: true as const },
+      };
       state.pending.push(entry);
       await writeState(state);
       try {
         await writeNative(backend, key, entries);
+        if (!entry.writing) return id;
+        delete entry.writing;
+        // If this write fails, the cleanup retry finds the value complete and keeps it.
+        await writeState(state).catch(() => undefined);
         return id;
       } catch {
         retire(state, entry.profile);
         entry.profile = fileProfile(value);
+        delete entry.writing;
       }
     } else {
       state.pending.push({ id, profile: fileProfile(value), ...flags });

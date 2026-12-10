@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCliAuth, loopbackPath, type CliAuth, type CliAuthOptions, type CliLoginOptions } from "../src/auth/index.js";
 import { tokenHash } from "../src/auth/session-store.js";
 import * as credentialModule from "../src/credentials.js";
+import { captureOutput, memoryKeychain } from "./fixtures/auth-harness.js";
 import {
   clientId, initialAccessToken, initialRefreshToken, resource, startAuthProvider, userCode,
 } from "./fixtures/auth-provider.js";
@@ -25,28 +26,8 @@ const rotatedAccessToken = "test-access-token-1";
 const rotatedRefreshToken = "test-refresh-token-1";
 const spacedRefreshToken = [initialRefreshToken, "suffix"].join(" ");
 
-function memoryKeychain() {
-  const entries = new Map<string, string>();
-  const keychain = {
-    get: vi.fn(async (service: string, account: string) => entries.get(`${service}/${account}`) ?? null),
-    set: vi.fn(async (service: string, account: string, value: string) => {
-      entries.set(`${service}/${account}`, value);
-    }),
-    delete: vi.fn(async (service: string, account: string) => {
-      entries.delete(`${service}/${account}`);
-    }),
-  };
-  return { entries, keychain };
-}
-
 async function submitCallback(callback: URL) {
   return (await fetch(callback)).status;
-}
-
-function captureOutput() {
-  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  return { stderr, expectNoStdout: () => expect(stdout).not.toHaveBeenCalled() };
 }
 
 describe("CLI OAuth authentication", () => {

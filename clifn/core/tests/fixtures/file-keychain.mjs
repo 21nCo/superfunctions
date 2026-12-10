@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url";
 
 export const windowsBlobBytes = 2560;
 
+/** Refuse a value larger than one Windows generic credential, as Credential Manager does. */
+export function assertFitsWindowsCredential(value) {
+  if (Buffer.byteLength(value, "utf16le") > windowsBlobBytes) throw new Error("test-credential-too-large");
+}
+
 export function fileKeychain(dir) {
   mkdirSync(dir, { recursive: true });
   const path = (service, account) => join(dir, Buffer.from(`${service}\n${account}`).toString("base64url"));
@@ -19,7 +24,7 @@ export function fileKeychain(dir) {
       }
     },
     async set(service, account, value) {
-      if (Buffer.byteLength(value, "utf16le") > windowsBlobBytes) throw new Error("test-credential-too-large");
+      assertFitsWindowsCredential(value);
       const target = path(service, account);
       writeFileSync(`${target}.tmp-${process.pid}`, value);
       renameSync(`${target}.tmp-${process.pid}`, target);

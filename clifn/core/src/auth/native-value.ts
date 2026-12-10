@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 /**
  * The format of one value stored as native keychain entries. Windows limits a generic credential's
  * blob to 2,560 bytes (1,280 UTF-16 code units), so a value is split into shards that each fit with
- * the header. The first entry holds the header and the first shard; shard n > 0 has the key `<key>#<n>`.
- * The key of a value with more than one shard ends with `~<count>`, so it can be deleted without a read.
+ * the header. A value that fits in one shard is stored as it is, as CLI-18 stored it. Otherwise the
+ * first entry holds the header and the first shard, and shard n > 0 has the key `<key>#<n>`. The key
+ * of a value with more than one shard ends with `~<count>`, so it can be deleted without a read.
  * This module imports only `node:` built-ins and uses erasable syntax, so Node runs it directly.
  */
 export const nativeShardLength = 1200;
@@ -32,6 +33,11 @@ export function nativeShardKey(key: string, index: number): string {
   return index === 0 ? key : `${key}#${index}`;
 }
 
+/** The keychain keys of every entry of the value under a key, first to last. */
+export function nativeShardKeys(key: string): string[] {
+  return Array.from({ length: nativeKeyCount(key) }, (_, index) => nativeShardKey(key, index));
+}
+
 /** The entries that store a value, first to last, or undefined when it needs more than the shard limit. */
 export function splitNativeValue(value: string): string[] | undefined {
   const shards: string[] = [];
@@ -45,6 +51,7 @@ export function splitNativeValue(value: string): string[] | undefined {
     start = end;
   } while (start < value.length && shards.length < maxNativeShards);
   if (start < value.length) return undefined;
+  if (shards.length === 1) return shards;
   shards[0] = `${headerPrefix}1:${shards.length}:${digest(value)}:${shards[0]}`;
   return shards;
 }

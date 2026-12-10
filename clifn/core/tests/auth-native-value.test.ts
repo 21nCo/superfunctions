@@ -8,9 +8,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCliAuth, type CliAuthKeychain, type CliAuthOptions } from "../src/auth/index.js";
-import { joinNativeValue, maxNativeShards, nativeKeyCount, nativeShardKey, nativeShardLength } from "../src/auth/native-value.js";
+import { joinNativeValue, nativeShardKeys } from "../src/auth/native-value.js";
 import { createSessionStore, KeychainAccessError } from "../src/auth/session-store.js";
 import { createCredentialStore, type CredentialProfile } from "../src/credentials.js";
+import { captureOutput, memoryKeychain } from "./fixtures/auth-harness.js";
 import { clientId, resource, startAuthProvider } from "./fixtures/auth-provider.js";
 import { fileKeychain, windowsBlobBytes } from "./fixtures/file-keychain.mjs";
 
@@ -22,23 +23,10 @@ const largeAccessToken = largeToken("large-access-token", 1500);
 const largeRefreshToken = largeToken("large-refresh-token", 1500);
 const rotatedAccessToken = largeToken("rotated-access-token", 2600);
 const tokenText = pattern.repeat(3);
+// The issue's limits, kept apart from the implementation's constants.
+const shardLength = 1200;
+const shardLimit = 16;
 const tooLargeWarning = "The OAuth session is too large for the system keychain; it is stored in the private credential file.\n";
-
-/** An in-memory native backend that refuses a value larger than one Windows credential. */
-function memoryKeychain() {
-  const entries = new Map<string, string>();
-  const id = (service: string, account: string) => `${service}\n${account}`;
-  const keychain: CliAuthKeychain = {
-    get: async (service, account) => entries.get(id(service, account)) ?? null,
-    async set(service, account, value) {
-      if (Buffer.byteLength(value, "utf16le") > windowsBlobBytes) throw new Error("test-credential-too-large");
-      entries.set(id(service, account), value);
-    },
-    delete: async (service, account) => { entries.delete(id(service, account)); },
-  };
-  const accounts = () => [...entries.keys()].map((key) => key.split("\n")[1]);
-  return { entries, keychain, accounts, id };
-}
 
 /** The system keychain through the same module CLI-18 uses, recording each account it writes. */
 async function systemKeychain() {
@@ -57,6 +45,12 @@ async function systemKeychain() {
 }
 
 const backends = process.env.CLIFN_REQUIRE_SYSTEM_KEYCHAIN === "1" ? ["memory", "system"] as const : ["memory"] as const;
+
+interface Journal {
+  active?: CredentialProfile;
+  pending: { profile: CredentialProfile; writing?: true }[];
+  retiredKeys: string[];
+}
 
 describe("OAuth sessions larger than one native credential value", () => {
   let provider: Awaited<ReturnType<typeof startAuthProvider>>;
@@ -84,6 +78,7 @@ describe("OAuth sessions larger than one native credential value", () => {
 
   const credentials = (appName = clientId) => createCredentialStore({ appName, homedir, env: {} });
   const store = (keychain: CliAuthKeychain, appName = clientId) => createSessionStore(appName, options.paths, keychain);
+  const limitedKeychain = () => memoryKeychain({ windowsLimit: true });
 
   async function login(overrides: Partial<CliAuthOptions>) {
     const auth = createCliAuth({ ...options, ...overrides });
@@ -92,19 +87,20 @@ describe("OAuth sessions larger than one native credential value", () => {
   }
 
   /** The OAuth journal: the active profile, staged grants and keys awaiting cleanup. */
-  function journal(appName = clientId): { active?: CredentialProfile; pending: { profile: CredentialProfile }[]; retiredKeys: string[] } {
+  function journal(appName = clientId): Journal {
     const profile = credentials(appName).getProfile("clifn-oauth");
     if (profile.backend !== "clifn-oauth-keychain-cleanup-v1") return { active: profile, pending: [], retiredKeys: [] };
     return JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8"));
   }
 
-  /** Every shard of the journal's native values, with nothing awaiting cleanup. */
-  function liveShards() {
+  /** Every keychain entry belongs to a value the journal holds, with no cleanup or write outstanding. */
+  function expectNoOrphans(accounts: string[]) {
     const { active, pending, retiredKeys } = journal();
     expect(retiredKeys).toEqual([]);
-    return [active, ...pending.map(({ profile }) => profile)].filter((profile) => profile?.backend === "clifn-oauth-keychain-v1")
-      .flatMap((profile) => Array.from({ length: nativeKeyCount(profile!.key) }, (_, index) => nativeShardKey(profile!.key, index)))
-      .sort();
+    expect(pending.filter(({ writing }) => writing)).toEqual([]);
+    const live = [active, ...pending.map(({ profile }) => profile)]
+      .flatMap((profile) => profile?.backend === "clifn-oauth-keychain-v1" ? nativeShardKeys(profile.key) : []);
+    expect(live).toEqual(expect.arrayContaining(accounts));
   }
 
   /** The active session is sharded in the keychain, the file holds no token text, and it loads as stored. */
@@ -114,12 +110,11 @@ describe("OAuth sessions larger than one native credential value", () => {
     expect(backend).toBe("clifn-oauth-keychain-v1");
     expect(readFileSync(file.path, "utf8")).not.toContain(tokenText);
     const service = `clifn:${appName}`;
-    const entries = await Promise.all(Array.from({ length: nativeKeyCount(key) }, (_, index) =>
-      keychain.get(service, nativeShardKey(key, index))));
+    const entries = await Promise.all(nativeShardKeys(key).map((shard) => keychain.get(service, shard)));
     for (const entry of entries) expect(Buffer.byteLength(entry ?? "", "utf16le")).toBeLessThanOrEqual(windowsBlobBytes);
     const value = joinNativeValue(entries)!;
     expect(Buffer.byteLength(value, "utf8")).toBeGreaterThan(windowsBlobBytes);
-    expect(entries.length).toBe(Math.ceil(value.length / nativeShardLength));
+    expect(entries.length).toBe(Math.ceil(value.length / shardLength));
     const loaded = await store(keychain, appName).load();
     expect(loaded?.session).toEqual(JSON.parse(value));
     expect(loaded?.session).toMatchObject({ accessToken });
@@ -128,7 +123,7 @@ describe("OAuth sessions larger than one native credential value", () => {
 
   it.each(backends)("keeps the session in the %s keychain through login, refresh and logout", async (kind) => {
     const appName = kind === "system" ? `test-clifn-${randomUUID()}` : clientId;
-    const memory = memoryKeychain();
+    const memory = limitedKeychain();
     const { keychain, written } = kind === "system" ? await systemKeychain() : { ...memory, written: undefined };
     const service = `clifn:${appName}`;
     const auth = await login({ appName, keychain });
@@ -140,9 +135,7 @@ describe("OAuth sessions larger than one native credential value", () => {
       await expect(auth.getAccessToken({ rejectedToken: largeAccessToken })).resolves.toBe(rotatedAccessToken);
       const refreshed = await expectShardedSession(keychain, rotatedAccessToken, appName);
       expect(refreshed).not.toBe(signedIn);
-      for (let index = 0; index < nativeKeyCount(signedIn); index++) {
-        await expect(keychain.get(service, nativeShardKey(signedIn, index))).resolves.toBeNull();
-      }
+      for (const shard of nativeShardKeys(signedIn)) await expect(keychain.get(service, shard)).resolves.toBeNull();
     } finally {
       await auth.logout();
     }
@@ -152,10 +145,16 @@ describe("OAuth sessions larger than one native credential value", () => {
     } else expect(memory.entries.size).toBe(0);
   });
 
-  it.each([1, 2])("keeps the previous session readable when a write stops after %i of 3 shards", async (completed) => {
-    const { keychain, accounts } = memoryKeychain();
+  it.each([
+    ["update", "stops", 1],
+    ["update", "stops", 2],
+    ["update", "fails", 2],
+    ["stage", "stops", 1],
+    ["stage", "stops", 3],
+  ] as const)("recovers when a native %s write %s after %i shards", async (operation, outcome, completed) => {
+    const { keychain, accounts } = limitedKeychain();
     await login({ keychain });
-    const signedIn = await expectShardedSession(keychain, largeAccessToken);
+    await expectShardedSession(keychain, largeAccessToken);
     let writes = 0;
     let stopped!: () => void;
     const stop = new Promise<void>((resolve) => { stopped = resolve; });
@@ -164,19 +163,26 @@ describe("OAuth sessions larger than one native credential value", () => {
       set(service, account, value) {
         if (++writes <= completed) return keychain.set(service, account, value);
         stopped();
-        return new Promise<void>(() => undefined);
+        // A write that never settles models a process that ends between shards.
+        return outcome === "stops" ? new Promise<void>(() => undefined) : Promise.reject(new Error("test-keychain-write-failure"));
       },
     });
     const { profile, session } = (await interrupted.load())!;
-    void interrupted.update(profile, { ...session, accessToken: rotatedAccessToken });
+    const write = operation === "update"
+      ? interrupted.update(profile, { ...session, accessToken: rotatedAccessToken })
+      : interrupted.stage({ issuer: session.issuer, clientId, accessToken: rotatedAccessToken, refreshToken: largeRefreshToken });
     await stop;
+    if (outcome === "fails") await write;
     expect(accounts()).toHaveLength(3 + completed);
+    // A failed write keeps the new session in the private file; a stopped one leaves the previous session.
+    const served = outcome === "fails" ? rotatedAccessToken : largeAccessToken;
+    await expect(store(keychain).load()).resolves.toMatchObject({ session: { accessToken: served } });
 
-    await expect(store(keychain).load()).resolves.toMatchObject({ session: { accessToken: largeAccessToken } });
-    // The next locked operation's cleanup retry deletes the unswitched key's shards.
-    await expect(createCliAuth({ ...options, keychain }).getAccessToken()).resolves.toBe(largeAccessToken);
-    expect(accounts().sort()).toEqual(liveShards());
-    expect(liveShards()).toEqual([0, 1, 2].map((index) => nativeShardKey(signedIn, index)).sort());
+    // The next locked operation's cleanup retry deletes the incomplete write's shards.
+    await expect(createCliAuth({ ...options, keychain }).getAccessToken()).resolves.toBe(served);
+    expectNoOrphans(accounts());
+    expect(accounts()).toHaveLength(outcome === "fails" ? 0 : 3);
+    if (operation === "stage") expect(journal().pending).toHaveLength(1);
   });
 
   it.each([
@@ -184,17 +190,16 @@ describe("OAuth sessions larger than one native credential value", () => {
     ["a wrong shard count", (value: string, index: number) => index === 0 ? value.replace("clifn-native:1:3:", "clifn-native:1:2:") : value],
     ["a hash mismatch", (value: string, index: number) => index === 2 ? `${value.slice(0, -1)}0` : value],
   ])("reads a session with %s as an unreadable keychain entry", async (_, corrupt) => {
-    const { entries, keychain, id } = memoryKeychain();
+    const { entries, keychain, id } = limitedKeychain();
     await login({ keychain });
     const key = await expectShardedSession(keychain, largeAccessToken);
-    for (let index = 0; index < 3; index++) {
-      const account = id(`clifn:${clientId}`, nativeShardKey(key, index));
+    for (const [index, shard] of nativeShardKeys(key).entries()) {
+      const account = id(`clifn:${clientId}`, shard);
       const value = corrupt(entries.get(account)!, index);
       if (value === undefined) entries.delete(account);
       else entries.set(account, value);
     }
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { stdout, stderr } = captureOutput();
 
     const error = await store(keychain).load().catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(KeychainAccessError);
@@ -205,41 +210,40 @@ describe("OAuth sessions larger than one native credential value", () => {
     for (const text of [String(served), String((served as Error).stack), ...output]) expect(text).not.toContain(tokenText);
   });
 
-  it(`stores a session over ${maxNativeShards} shards in the private file with one stderr warning`, async () => {
-    const hugeAccessToken = largeToken("huge-access-token", maxNativeShards * nativeShardLength);
+  it(`stores a session over ${shardLimit} shards in the private file with one stderr warning`, async () => {
+    const hugeAccessToken = largeToken("huge-access-token", shardLimit * shardLength);
     provider.state.firstAccessToken = hugeAccessToken;
-    const { keychain, entries } = memoryKeychain();
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { keychain, entries } = limitedKeychain();
+    const { stderr, expectNoStdout } = captureOutput();
     const auth = await login({ keychain });
     await expect(auth.getAccessToken()).resolves.toBe(hugeAccessToken);
-    provider.state.refreshResponseOverrides = { access_token: largeToken("huge-rotated-token", hugeAccessToken.length) };
-    await expect(auth.getAccessToken({ rejectedToken: hugeAccessToken })).resolves.toMatch(/^test-huge-rotated-token-/u);
-
     const file = credentials();
     expect(journal().active?.backend).toBe("clifn-oauth-file-base64-v1");
     if (process.platform !== "win32") expect(statSync(file.path).mode & 0o777).toBe(0o600);
     expect(entries.size).toBe(0);
+
+    // A replacement that fits goes back to the keychain; the oversized refresh marker does not pin it to the file.
+    await expect(auth.getAccessToken({ rejectedToken: hugeAccessToken })).resolves.toBe("test-access-token-1");
+    expect(journal().active?.backend).toBe("clifn-oauth-keychain-v1");
     const messages = stderr.mock.calls.map(([chunk]) => String(chunk));
     expect(messages.filter((message) => message === tooLargeWarning)).toHaveLength(1);
     for (const message of messages) expect(message).not.toContain(tokenText);
-    expect(stdout).not.toHaveBeenCalled();
+    expectNoStdout();
     await auth.logout();
     expect(file.listProfiles()).toEqual([]);
+    expect(entries.size).toBe(0);
   });
 
-  it("reads a single header-less entry written by CLI-18", async () => {
+  it("keeps a session that fits one entry in the CLI-18 format", async () => {
     provider.state.firstAccessToken = "test-access-token-0";
     provider.state.firstRefreshToken = "test-refresh-token-0";
-    const { entries, keychain, id } = memoryKeychain();
+    const { entries, keychain, id } = limitedKeychain();
     const auth = await login({ keychain });
-    const { key } = credentials().getProfile("clifn-oauth");
-    const account = id(`clifn:${clientId}`, key);
-    const legacy = joinNativeValue([entries.get(account)])!;
-    expect(legacy.startsWith("{")).toBe(true);
-    entries.set(account, legacy);
-
-    await expect(store(keychain).load()).resolves.toMatchObject({ session: JSON.parse(legacy) });
+    const { key } = journal().active!;
+    const stored = entries.get(id(`clifn:${clientId}`, key))!;
+    // An @clifn/core 0.13.0 process sharing the profile parses the entry as JSON.
+    expect(nativeShardKeys(key)).toEqual([key]);
+    await expect(store(keychain).load()).resolves.toMatchObject({ session: JSON.parse(stored) });
     await expect(createCliAuth({ ...options, keychain }).getAccessToken()).resolves.toBe("test-access-token-0");
     await auth.logout();
     expect(entries.size).toBe(0);
@@ -266,7 +270,8 @@ describe("OAuth sessions larger than one native credential value", () => {
     expect(exits).toEqual([[0, null], [0, null]]);
     expect(provider.state.refreshRequests).toBe(1);
     expect(output).not.toContain(tokenText);
-    await expectShardedSession(keychain, rotatedAccessToken);
-    expect(keychain.accounts().sort()).toEqual(liveShards());
+    const key = await expectShardedSession(keychain, rotatedAccessToken);
+    expectNoOrphans(keychain.accounts());
+    expect(keychain.accounts()).toEqual(expect.arrayContaining(nativeShardKeys(key)));
   }, 15_000);
 });
