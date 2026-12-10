@@ -1,0 +1,41 @@
+datafn/docs/public/llms-full.txt
+  s_a6703520c60f3e::t_c30b2e91125265 46,136-137,1263-1264,1266,1367,1370,1372,1537,7952,7955-7956,8303,8305-8306,8309,8315,8321,9206-9210,9346,9348,9350-9351,9353-9360,12779,12810,15345,16537-16538,16540,16548,19130,19137,19142,19251,19324,20036,20039,20046-20051,20061,20069,20077,20085,20093,20101,20666,20669-20670,20775,20778-20779,21148,21181,21184-21185,21428-21434,21440,21446,21864,22421,22650,24108-24110,24189,24197
+datafn/docs/public/llms.txt
+  s_a6703520c60f3e::t_0e98b77d5d2954 146
+scripts/docs-site/internal-terms.test.mjs
+  s_3e39240d168de3::t_a624fbb17521e9 57
+searchfn/docs/public/llms-full.txt
+  s_3f98371c77b08e::t_dcb4f3cad59014 27,55,105,116,118,120,137,153,165,265,311,954-955,1000,1005,1021,1032,1141-1143,1934-1935,1937,1951,2976,3269,3336,7152-7153,7157,7161,7867,7888,8136,8213,8704,9132,9456,9585-9586,9856-9862,9868,9884-9889,9895-9900,9910,9912,9917
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c3e5148935d7331eba4b1574c308642307421ec",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3f98371c77b08e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77d0a048-dc1c-4db6-8e27-9b536b168ec5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a6703520c60f3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5d6117c-3ad7-42d1-ba8e-161d3260d584",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

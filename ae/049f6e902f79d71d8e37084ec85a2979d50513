@@ -1,0 +1,21 @@
+scripts/docs-site/inline-code.test.ts
+  s_3e39240d168de3::t_b74cc8fa07b8c9 67-68
+scripts/docs-site/tab-hash.test.ts
+  s_3e39240d168de3::t_94fd20a4a06ce7 101-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae049f6e902f79d71d8e37084ec85a2979d50513",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

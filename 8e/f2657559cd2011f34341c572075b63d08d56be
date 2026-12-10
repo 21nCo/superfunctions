@@ -1,0 +1,37 @@
+scripts/docs-site/BlogIndex.svelte
+  s_3e39240d168de3::t_4861e2fad92012 1-107
+scripts/docs-site/inline-code.test.ts
+  s_3e39240d168de3::t_b2fb0863374be4 21-27,61-62
+scripts/docs-site/rails/tab-anchors.ts
+  s_3e39240d168de3::t_b2fb0863374be4 9-11,63
+authfn/docs/src/routes/docs/blog/[...slug]/+page.svelte
+  s_3e39240d168de3::t_60b545ba7d7914 2,4,7
+scripts/docs-site/tab-hash.test.ts
+  s_3e39240d168de3::t_b2fb0863374be4 99-104
+scripts/docs-site/BlogPost.svelte
+  s_3e39240d168de3::t_4861e2fad92012 1-91
+filefn/docs/src/routes/docs/blog/+page.svelte
+  s_3e39240d168de3::t_60b545ba7d7914 2,4,7
+authfn/docs/src/routes/docs/blog/+page.svelte
+  s_3e39240d168de3::t_60b545ba7d7914 2,4,7
+filefn/docs/src/routes/docs/blog/[...slug]/+page.svelte
+  s_3e39240d168de3::t_60b545ba7d7914 2,4,7
+scripts/docs-site/rails/inline-code.ts
+  s_3e39240d168de3::t_3db2e8f872c3c3 12-13,20-24,66-70,72-73,76-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8ef2657559cd2011f34341c572075b63d08d56be",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

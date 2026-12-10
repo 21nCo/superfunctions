@@ -1,0 +1,19 @@
+.github/workflows/ci.yml
+  s_d2cb52a41b4c46::t_83ed2852a0bb4c 207
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4f97172e3da0729b0392dc6eb83883c1bdbae542",
+  "prompts": {},
+  "sessions": {
+    "s_d2cb52a41b4c46": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ea35aa21-1921-4636-96b5-2ccc12637d80",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

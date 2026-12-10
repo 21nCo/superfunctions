@@ -1,0 +1,21 @@
+probefn/apps/cli/src/index.ts
+  s_6c5785144373f6::t_1ecfbfa3cff2c3 36
+probefn/docs/getting-started.md
+  s_6c5785144373f6::t_8b721d6bcce694 29-30,57-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5db10eb20bc76024d52aa9c01ed5e920bd24ddb2",
+  "prompts": {},
+  "sessions": {
+    "s_6c5785144373f6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "871a4cff-c991-4b77-adf7-df0e10facaae",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

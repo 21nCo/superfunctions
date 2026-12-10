@@ -1,0 +1,82 @@
+uifn/components/src/styles.css
+  s_3f98371c77b08e::t_78661b671cfa64 2951-2968
+  s_3f98371c77b08e::t_f60e8b8afe7342 2950,3011,3013-3014,3024-3025,3044,3050-3052,3057,3205-3208,3215-3220,3267,3280,3408,3446,3448,3453-3454,3496,3610,3620,3827-3863,3868
+  s_3f98371c77b08e::t_1b756c80b523f8 2973-2975
+  s_3f98371c77b08e::t_c61704d06653f8 2992-2994,3002-3004
+  s_3f98371c77b08e::t_076df51bc6bdfb 3864-3867,3869
+uifn/components/styles.css
+  s_3f98371c77b08e::t_c61704d06653f8 2992-2994,3002-3004
+  s_3f98371c77b08e::t_78661b671cfa64 2951-2968
+  s_3f98371c77b08e::t_f60e8b8afe7342 2950,3011,3013-3014,3024-3025,3044,3050-3052,3057,3205-3208,3215-3220,3267,3280,3408,3446,3448,3453-3454,3496,3610,3620,3827-3863,3868
+  s_3f98371c77b08e::t_1b756c80b523f8 2973-2975
+  s_3f98371c77b08e::t_39218a279ab769 3864-3867,3869
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_3f98371c77b08e::t_abc170b4639931 178-185,188,192-213
+  s_3f98371c77b08e::t_712d048dbcbeb0 63
+uifn/components/src/generated/catalog.ts
+  s_3f98371c77b08e::t_d52390c35fa1e3 1829-1840,1849-1860,1929-1940,2195-2206,2215-2226,2295-2298,2303-2306,3266-3277,3286-3297,3386-3389,3394-3397,7537-7548,7557-7568,7641-7644,7649-7652,10957-10968,10977-10988,11061-11064,11069-11072,11800-11811,11820-11831,11900-11903,11908-11911,12290-12301,12310-12321,12410-12413,12418-12421,13824-13835,13844-13855,13920-13931,14181-14192,14201-14212,14277-14284,14289-14292,15542-15553,15562-15573,15638-15649,17541-17552,17561-17572,17661-17664
+uifn/docs/generated/docs-coverage.json
+  s_3f98371c77b08e::t_d05abecf000b2a 5914-5915,6698-6699,9878-9879,21934-21935,31918-31919,34266-34267,35242-35243,39702-39703,40450-40451,44382-44383,50306-50307
+uifn/docs/generated/primitives/checkbox-group.md
+  s_3f98371c77b08e::t_505102f0844fa6 142-144,147-149,167,169
+uifn/docs/generated/primitives/checkbox.md
+  s_3f98371c77b08e::t_155cdd06723c0c 141-143,146-148,166-168
+uifn/docs/generated/primitives/combobox.md
+  s_3f98371c77b08e::t_e3c9c05bc80863 159-161,164-166,189,191
+uifn/docs/generated/primitives/command.md
+  s_3f98371c77b08e::t_70b2cd78765f32 167-169,172-174,197
+uifn/docs/generated/primitives/listbox.md
+  s_3f98371c77b08e::t_d770351b12bc3b 151-153,156-158,177,179
+uifn/docs/generated/primitives/radio-group.md
+  s_3f98371c77b08e::t_6e438bd7256ed2 146-148,151-153,172,174
+uifn/docs/generated/primitives/segment-group.md
+  s_3f98371c77b08e::t_720b371080b116 143-145,148-150,168,170
+uifn/docs/generated/primitives/select.md
+  s_3f98371c77b08e::t_2402b5aed62d33 161-163,166-168,191,193
+uifn/docs/generated/primitives/switch.md
+  s_3f98371c77b08e::t_6d81b6598b24f9 138-140,143-145,162-164
+uifn/docs/generated/primitives/tabs.md
+  s_3f98371c77b08e::t_dee04ec50b0ed4 140-142,145-147,164-165,167
+uifn/docs/generated/primitives/toggle-group.md
+  s_3f98371c77b08e::t_278e012fba0505 136-138,141-143,160-162
+uifn/docs/generated/site/primitives/checkbox-group.html
+  s_3f98371c77b08e::t_a37559c570afff 80-82,85-87,105,107
+uifn/docs/generated/site/primitives/checkbox.html
+  s_3f98371c77b08e::t_5efb7060797af5 79-81,84-86,104-106
+uifn/docs/generated/site/primitives/combobox.html
+  s_3f98371c77b08e::t_7e38d5479177d1 97-99,102-104,127,129
+uifn/docs/generated/site/primitives/command.html
+  s_3f98371c77b08e::t_8983756e479258 105-107,110-112,135
+uifn/docs/generated/site/primitives/listbox.html
+  s_3f98371c77b08e::t_3ac0e31325c609 89-91,94-96,115,117
+uifn/docs/generated/site/primitives/radio-group.html
+  s_3f98371c77b08e::t_9061344bd6fd70 84-86,89-91,110,112
+uifn/docs/generated/site/primitives/segment-group.html
+  s_3f98371c77b08e::t_445341e6282b9e 81-83,86-88,106,108
+uifn/docs/generated/site/primitives/select.html
+  s_3f98371c77b08e::t_6d9ff7d992f2ff 99-101,104-106,129,131
+uifn/docs/generated/site/primitives/switch.html
+  s_3f98371c77b08e::t_95f1bbb92f2efe 76-78,81-83,100-102
+uifn/docs/generated/site/primitives/tabs.html
+  s_3f98371c77b08e::t_f135be8b6eb619 78-80,83-85,102-103,105
+uifn/docs/generated/site/primitives/toggle-group.html
+  s_3f98371c77b08e::t_52cc3938dad860 74-76,79-81,98-100
+uifn/registry/generated/delivery-manifest.json
+  s_3f98371c77b08e::t_2ba2a2b0ee1854 3393-3394,3398-3399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "252ddfa772c657b2942361d8e48b98b266351ad3",
+  "prompts": {},
+  "sessions": {
+    "s_3f98371c77b08e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77d0a048-dc1c-4db6-8e27-9b536b168ec5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

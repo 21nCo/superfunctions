@@ -1,0 +1,21 @@
+mcpfn/core/src/client-profiles.ts
+  s_2e98263ceec674::t_6c0f87a4a0584e 242-243,245-246,277,279
+mcpfn/core/tests/client-profiles.test.ts
+  s_2e98263ceec674::t_f626bd4b192225 360-383,387,398-400,454
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1134ac42b3e5bafdc6aa06f806d5c22810ac7443",
+  "prompts": {},
+  "sessions": {
+    "s_2e98263ceec674": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5ad68f4-e6e4-4428-894e-12a5484c91e7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

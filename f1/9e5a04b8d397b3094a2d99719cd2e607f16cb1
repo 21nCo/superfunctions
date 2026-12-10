@@ -1,0 +1,19 @@
+uifn/registry/src/preset/compiler.ts
+  s_3f98371c77b08e::t_e826d8e81d1d73 284,293,301-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f19e5a04b8d397b3094a2d99719cd2e607f16cb1",
+  "prompts": {},
+  "sessions": {
+    "s_3f98371c77b08e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77d0a048-dc1c-4db6-8e27-9b536b168ec5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

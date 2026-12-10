@@ -1,0 +1,38 @@
+probefn/apps/cli/src/index.ts
+  s_a646ea6aa90f77::t_d1b25208a10a58 13,39,47,87-88
+  s_a646ea6aa90f77::t_1dfd804adc52c6 89-90
+probefn/bare/README.md
+  s_a646ea6aa90f77::t_d1b25208a10a58 31
+probefn/apps/cli/src/commands/browsers.ts
+  s_a646ea6aa90f77::t_d1b25208a10a58 1-2,4-30,32-39
+  s_a646ea6aa90f77::t_20f724ce1cca98 3,31
+probefn/bare/CHANGELOG.md
+  s_a646ea6aa90f77::t_d1b25208a10a58 7
+probefn/bare/test/bundle.test.mjs
+  s_a646ea6aa90f77::t_bcd9b80c6d0983 24
+  s_a646ea6aa90f77::t_05a05faa27b93e 27-30
+  s_a646ea6aa90f77::t_f804832057ce72 25-26
+probefn/bare/turbo.json
+  s_a646ea6aa90f77::t_05a05faa27b93e 1-27
+probefn/README.md
+  s_a646ea6aa90f77::t_d1b25208a10a58 145
+probefn/bare/scripts/verify-install.mjs
+  s_a646ea6aa90f77::t_05a05faa27b93e 49,52-55
+  s_a646ea6aa90f77::t_bcd9b80c6d0983 28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "210e5d56fb380aba7ec8d17c2d1d4e58e67dd196",
+  "prompts": {},
+  "sessions": {
+    "s_a646ea6aa90f77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "de196de5-285b-413b-a70e-189c8f18826c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

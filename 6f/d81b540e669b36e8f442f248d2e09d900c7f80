@@ -1,0 +1,19 @@
+reviewfn/cli/test/cli.test.ts
+  s_60da02020246cf::t_61a593d2fd533d 55,57-59,67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6fd81b540e669b36e8f442f248d2e09d900c7f80",
+  "prompts": {},
+  "sessions": {
+    "s_60da02020246cf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1c5c06b2-aadd-4648-a01a-406fa278cf8f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

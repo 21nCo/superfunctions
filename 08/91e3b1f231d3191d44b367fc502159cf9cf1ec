@@ -1,0 +1,21 @@
+reviewfn/cli/test/cli.test.ts
+  s_c4b6e6510e8437::t_55caf8be647374 3,79-86,96,109-110
+reviewfn/cli/test/fixtures/rev37-isolated.mjs
+  s_c4b6e6510e8437::t_0ffd725da4fe4e 13,36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0891e3b1f231d3191d44b367fc502159cf9cf1ec",
+  "prompts": {},
+  "sessions": {
+    "s_c4b6e6510e8437": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "44ef71f5-9c34-45cf-be68-3578f44376e3",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
