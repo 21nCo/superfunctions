@@ -14,5 +14,5 @@ describe("site content", () => {
     for (const id of getPost ? Object.keys(source.manifest.posts) : []) {
       await expect(getPost!(id), id).resolves.toBeDefined();
     }
-  });
+  }, 120_000); // about 4 s for AuthFn's 109 pages locally; CI runs several sites at once
 });
