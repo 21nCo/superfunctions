@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCliAuth, loopbackPath, type CliAuth, type CliAuthOptions, type CliLoginOptions } from "../src/auth/index.js";
+import { tokenHash } from "../src/auth/session-store.js";
 import * as credentialModule from "../src/credentials.js";
 import {
   clientId, initialAccessToken, initialRefreshToken, resource, startAuthProvider, userCode,
@@ -1460,7 +1461,7 @@ describe("CLI OAuth authentication", () => {
   describe("retained bearers decided from the journal state", () => {
     const cleanupBackend = "clifn-oauth-keychain-cleanup-v1";
 
-    type Pending = { id: string; retained?: true; bearer?: { expiryTick?: number } }[];
+    type Pending = { id: string; retained?: true; bearer?: { hash: string; expiryTick?: number } }[];
 
     function pendingOf(profile?: credentialModule.CredentialProfile): Pending {
       if (profile?.backend !== cleanupBackend) return [];
@@ -1599,7 +1600,7 @@ describe("CLI OAuth authentication", () => {
       await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
     });
 
-    it.each(["supersession", "failed login"] as const)("journals a reissued bearer again when its retained native copy is gone (%s)", async (reissue) => {
+    it.each(["supersession", "failed login"] as const)("rewrites a reissued bearer's one record when its native copy is gone (%s)", async (reissue) => {
       const { auth, entries, retainedKey, rotated, restore } = await refreshedWithUnreadableRetained({ sharedGrant: reissue === "failed login" });
       restore();
       entries.delete(`clifn:${clientId}/${retainedKey}`);
@@ -1614,10 +1615,9 @@ describe("CLI OAuth authentication", () => {
         await expect(auth.login(login)).rejects.toMatchObject({ code: "invalid_response" });
       }
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
-      // The vanished record is reported; the bearer itself is revoked from its new record.
-      await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
-      for (const token of [initialAccessToken, rotated, current]) expect(await provider.tokenStatus(token)).toBe(401);
+      // The upsert rewrote the vanished copy, so logout revokes the bearer from its one record.
       await auth.logout();
+      for (const token of [initialAccessToken, rotated, current]) expect(await provider.tokenStatus(token)).toBe(401);
       expect(credentials().listProfiles()).toEqual([]);
     });
 
@@ -1751,16 +1751,20 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("records a crashed same-grant reissue's later deadline before a later login drops it", async () => {
-      const { auth } = await crashedReissue();
+      const { at, auth } = await crashedReissue();
       await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
       expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
+      // A refresh after the old 60 s deadline prunes any record that missed the renewed one.
+      const current = await auth.getAccessToken();
+      at(90);
+      await auth.getAccessToken({ rejectedToken: current });
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
       await auth.logout();
       expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
       expect(credentials().listProfiles()).toEqual([]);
     });
 
-    it("revokes a crashed same-grant reissue with the grant's retained bearers when the grant ends", async () => {
+    it("leaves a crashed same-grant reissue for logout when the grant ends with an unreadable record", async () => {
       const { auth, rotated } = await crashedReissue();
       // The original retained record can no longer be read.
       const profile = credentials().getProfile("clifn-oauth");
@@ -1770,17 +1774,24 @@ describe("CLI OAuth authentication", () => {
       credentials().setProfile("clifn-oauth", { ...profile, key: Buffer.from(JSON.stringify(state), "utf8").toString("base64url") });
       provider.state.refreshError = "expired";
       await expect(auth.getAccessToken({ rejectedToken: rotated })).rejects.toMatchObject({ code: "login_required" });
+      // Grant end revokes only the session and the keyed records; the crashed copy is cleanup.
+      expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
+      // Logout revokes the copy and still reports the unreadable record.
+      await expect(auth.logout()).rejects.toMatchObject({ code: "revocation_unavailable" });
       expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
     });
 
-    it.each([false, true])("revokes a crashed same-grant reissue of the installed bearer when the grant ends (rotating: %s)", async (rotating) => {
+    it.each([false, true])("leaves a crashed same-grant reissue of the installed bearer for logout when the grant ends (rotating: %s)", async (rotating) => {
       const { auth } = await crashedReissue({ rotate: false });
       provider.state.rotateRefreshToken = rotating;
       // The installed copy's deadline has passed, so this refresh retains no record of the reissued bearer.
       const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
       provider.state.refreshError = "expired";
       await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+      expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
+      await auth.logout();
       expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+      expect(credentials().listProfiles()).toEqual([]);
     });
 
     it.each(["later", "unknown"] as const)("keeps one record when failed same-grant logins keep reissuing a retained bearer with a %s deadline", async (deadline) => {
@@ -1833,29 +1844,36 @@ describe("CLI OAuth authentication", () => {
       await expectLoggedOutAndRevoked(createCliAuth(options), initialAccessToken, rotated);
     });
 
-    it("sweeps only the ending grant's retained bearers when its refresh token is rejected", async () => {
+    it.each([false, true])("sweeps only the ending grant's retained bearers when its refresh token is rejected (retries reissued the retained bearer: %s)", async (reissue) => {
       provider.state.independentRevocation = true;
       const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
       const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
-      // Earlier failed logins leave unrelated grants journaled for cleanup.
+      // Earlier failed logins leave unrelated grants journaled for cleanup. A reissued retained
+      // bearer is recorded, so its retries keep only their refresh tokens.
       provider.state.failRevocation = true;
+      if (reissue) provider.state.loginResponseOverrides = { access_token: initialAccessToken };
       const failing = createCliAuth({ ...options, onRevocationWarning: vi.fn(), resolveAccount: failAccountLookup });
       for (let attempt = 0; attempt < 3; attempt++) {
         await expect(failing.login(login)).rejects.toMatchObject({ code: "account_lookup_failed" });
       }
-      const journaled = [1, 2, 3].map((number) => `test-login-access-token-${number}`);
+      provider.state.loginResponseOverrides = {};
+      const journaled = [1, 2, 3].map((number) => reissue ? `test-login-refresh-token-${number}` : `test-login-access-token-${number}`);
+      const live = async (token: string) => reissue ? provider.hasActiveRefreshToken(token) : await provider.tokenStatus(token) === 204;
       provider.state.failRevocation = false;
       provider.state.revocationAttempts.length = 0;
       provider.state.refreshError = "expired";
       await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
       expect(provider.state.revocationAttempts).toContain(initialAccessToken);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
       for (const token of journaled) {
         expect(provider.state.revocationAttempts).not.toContain(token);
-        expect(await provider.tokenStatus(token)).toBe(204);
+        expect(await live(token)).toBe(true);
       }
       provider.state.refreshError = undefined;
       await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
-      for (const token of [initialAccessToken, current, ...journaled]) expect(await provider.tokenStatus(token)).toBe(401);
+      for (const token of journaled) expect(await live(token)).toBe(false);
+      await auth.logout();
+      expect(credentials().listProfiles()).toEqual([]);
     });
 
     it("keeps a reissued bearer for logout until its renewed deadline when its old record survives", async () => {
@@ -1877,6 +1895,107 @@ describe("CLI OAuth authentication", () => {
       expect(provider.state.revocationAttempts).toEqual([]);
       await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated, current, latest);
       expect(credentials().listProfiles()).toEqual([]);
+    });
+
+    /** reissueInFailedLogin with reinstall (A0 installed until 80 s, reissued until 100 s at 40 s), then at 50 s
+     * a failed same-grant login reissues A0 again (110 s) and its process stops right after staging. */
+    async function crashedReissueOfInstalled() {
+      const { at, auth, rotated } = await reissueInFailedLogin(failingLogin, { reinstall: true });
+      at(50);
+      provider.state.reuseLoginRefreshToken = true;
+      provider.state.loginResponseOverrides = { access_token: initialAccessToken };
+      const crash = crashAfterStaging();
+      await expect(crash.failing({ onRevocationWarning: vi.fn(), resolveAccount: failAccountLookup }).login(login))
+        .rejects.toMatchObject({ code: "account_lookup_failed" });
+      crash.restore();
+      provider.state.loginResponseOverrides = {};
+      return { at, auth, rotated };
+    }
+
+    const recordsOf = (token: string) =>
+      pendingOf(credentials().getProfile("clifn-oauth")).filter(({ bearer }) => bearer?.hash === tokenHash(token));
+
+    it("keeps one record with the latest deadline for a bearer retained by refresh, failed login and a crashed reissue's sweep", async () => {
+      const { at, auth, rotated } = await crashedReissueOfInstalled();
+      const [crashed] = recordsOf(initialAccessToken).filter(({ retained }) => !retained);
+      at(60);
+      await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+      expect(recordsOf(initialAccessToken)).toEqual([expect.objectContaining({ retained: true, bearer: crashed.bearer })]);
+      await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
+    });
+
+    it("keeps a reissued bearer protected after a same-grant login whose install write fails", async () => {
+      // A0 is installed until 80 s, retained until 60 s, and a crashed reissue holds it until 100 s.
+      const { at, auth } = await crashedReissue({ reinstall: true });
+      let failed = false;
+      const installFailing = failStateWrites((saved, next) => {
+        const installs = !failed && next.length < saved.length &&
+          saved.some(({ id, retained }) => !retained && !next.some((entry) => entry.id === id));
+        failed ||= installs;
+        return installs;
+      });
+      await expect(installFailing.login(login)).rejects.toThrow();
+      expect(failed).toBe(true);
+      expect(recordsOf(initialAccessToken).filter(({ retained }) => retained)).toHaveLength(1);
+      // The installed copy (80 s) has expired; the crashed reissue (100 s) is still live.
+      at(90);
+      provider.state.revocationAttempts.length = 0;
+      await expect(createCliAuth(options).login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+      expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
+      await auth.logout();
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+      expect(credentials().listProfiles()).toEqual([]);
+    });
+
+    it("records a protected bearer an unstaged failed login reissued after one failed write, so grant end revokes it", async () => {
+      const at = steppedClock();
+      provider.state.independentRevocation = true;
+      provider.state.rotateRefreshToken = false;
+      const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+      at(10);
+      const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      // 30 s: an unstaged failed login reissues A0 until 90 s; both staging writes and the first record write fail.
+      at(30);
+      provider.state.reuseLoginRefreshToken = true;
+      provider.state.loginResponseOverrides = { access_token: initialAccessToken };
+      let failures = 3;
+      await expect(failStateWrites(() => failures-- > 0).login(login)).rejects.toThrow();
+      provider.state.loginResponseOverrides = {};
+      expect(recordsOf(initialAccessToken)).toEqual([expect.objectContaining({ retained: true })]);
+      // 65 s: a refresh prunes records past their deadline; the renewed record (90 s) stays.
+      at(65);
+      const current = await auth.getAccessToken({ rejectedToken: rotated });
+      provider.state.refreshError = "expired";
+      await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    });
+
+    it("leaves another issuer's cleanup entry with an equal refresh value untouched by this grant's rotation and end", async () => {
+      provider.state.independentRevocation = true;
+      const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+      const next = await startAuthProvider();
+      next.state.firstAccessToken = "test-other-issuer-bearer";
+      try {
+        next.state.failRevocation = true;
+        const failing = createCliAuth({ ...options, onRevocationWarning: vi.fn(), resolveAccount: failAccountLookup });
+        await expect(failing.login({ ...login, issuer: next.issuer })).rejects.toMatchObject({ code: "account_lookup_failed" });
+        const journal = () => pendingOf(credentials().getProfile("clifn-oauth"));
+        const entry = journal();
+        next.state.failRevocation = false;
+        next.state.revocationAttempts.length = 0;
+        const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+        expect(journal().filter(({ retained }) => !retained)).toEqual(entry);
+        provider.state.refreshError = "expired";
+        await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+        expect(next.state.revocationAttempts).toEqual([]);
+        provider.state.refreshError = undefined;
+        await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
+        expect(await next.tokenStatus(next.state.firstAccessToken)).toBe(401);
+        expect(next.hasActiveRefreshToken(initialRefreshToken)).toBe(false);
+      } finally {
+        await next.close();
+      }
     });
   });
 
