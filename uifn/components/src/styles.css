@@ -3443,7 +3443,7 @@
   ) {
     position: relative;
     display: flex;
-    /* Triggers that cannot fit even at their padding wrap onto another row, so every trigger stays in view. */
+    /* Triggers that don't fit on one row wrap onto another row, so every trigger stays inside the track; a single trigger wider than the track truncates. */
     flex-wrap: wrap;
     align-items: stretch;
     inline-size: fit-content;
