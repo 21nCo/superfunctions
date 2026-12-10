@@ -1,0 +1,90 @@
+scripts/docs-site/runtime.test.ts
+  s_c9fe76adaf274c::t_f71c4540132396 61-76
+clifn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+scripts/docs-site/runtime.ts
+  s_c9fe76adaf274c::t_3eff0bf988a70e 403,406-407
+  s_c9fe76adaf274c::t_a9435df55b7498 339,343-345
+  s_c9fe76adaf274c::t_d7baa4a347ee4c 416-418
+watchfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+secfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+langfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+devfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+uifn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+authfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 7
+reviewfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+filefn/docs/package.json
+  s_c9fe76adaf274c::t_c26139b4b6ea85 28
+catchfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+memoryfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+logfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+apifn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+sendfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+filefn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 7
+extfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+mcpfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+iconfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+plugfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+mailfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+botfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+mdfn/docs/tsconfig.json
+  s_c9fe76adaf274c::t_b7afd6d5be0857 41,44
+  s_c9fe76adaf274c::t_67c86a25a509dd 42-43
+authfn/docs/package.json
+  s_c9fe76adaf274c::t_c26139b4b6ea85 43
+package-lock.json
+  s_c9fe76adaf274c::t_fcb8bf0387c9e4 2328,2718,16125,16573
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "468bd361980f692a9f3bca3f924d3064e02bde7c",
+  "prompts": {},
+  "sessions": {
+    "s_c9fe76adaf274c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dc4f8ee0-bfbb-4fc2-a3a2-6e7bfa176b97",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

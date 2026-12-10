@@ -1,0 +1,43 @@
+devfn/test-support/leak-guard.d.mts
+  s_e7b1b95c50c162::t_c18495608925cc 40
+devfn/test-support/leak-guard.mjs
+  s_5c73dc0e604bf9::t_8aa7017db2b9f1 583,587-588,602,608-614,616-618,620,622-624,631-632,635,712-726,821-845,890-894,905,909-919,952-956,960,964,981-985,1216,1239,1396-1399,1402-1403,1409,1411-1430,1434,1603-1608,1614-1615,1633,1643-1649,1651-1652,1657,1659,1671,1673-1675,1736,1744-1745,1772
+devfn/test-support/README.md
+  s_95f083acc6fffb::t_f8e2a9625c3405 53-54,111-112,117-120
+devfn/test-support/leak-guard-ownership.test.mjs
+  s_95f083acc6fffb::t_0636e17b0aff28 218-225,233
+devfn/testing/test/leak-guard.test.ts
+  s_95f083acc6fffb::t_2a7a8af94070fb 1684,1686,1689,1703-1710,1721-1730,1732,1809-1893,1925,1927-1928,1936
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07143b8a6fc731b21ac0418e9e9ea2c0a143db90",
+  "prompts": {},
+  "sessions": {
+    "s_5c73dc0e604bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "add293ff-bb29-4ee2-b0a8-7e9a01e29bd2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_95f083acc6fffb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6c-c04b-7620-b793-dbed3304d7fa",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e7b1b95c50c162": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25620-c066-7ea1-97e1-f2732ca1ab45",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

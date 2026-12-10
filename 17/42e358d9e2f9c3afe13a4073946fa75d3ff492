@@ -1,0 +1,43 @@
+hostfn/cloudflare/src/index.ts
+  s_0890321016fd24::t_6a75c2fabc4c7c 145,160,163-164
+hostfn/cli/src/commands/routes.ts
+  s_0890321016fd24::t_6a75c2fabc4c7c 2,37-42,47-51,53-65
+  s_0890321016fd24::t_101c4163e0c02d 52
+hostfn/cloudflare/package.json
+  s_0890321016fd24::t_6a75c2fabc4c7c 18
+hostfn/cloudflare/test/routes.test.ts
+  s_0890321016fd24::t_101c4163e0c02d 62,72-76
+  s_0890321016fd24::t_9e9b927cd58fc5 10-12
+  s_9a09038290a571::t_8286e8b1327f23 77-78
+hostfn/cli/src/index.ts
+  s_0890321016fd24::t_6a75c2fabc4c7c 250
+hostfn/cli/src/__tests__/routes.test.ts
+  s_0890321016fd24::t_101c4163e0c02d 10,29,43,48-49,52,54-59,65,84-104
+  s_9a09038290a571::t_cd5665b662c867 105-106
+hostfn/cloudflare/tsconfig.test.json
+  s_0890321016fd24::t_6a75c2fabc4c7c 1-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1742e358d9e2f9c3afe13a4073946fa75d3ff492",
+  "prompts": {},
+  "sessions": {
+    "s_0890321016fd24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25bcb-f851-7170-ac88-e8f62ffca755",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_9a09038290a571": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd111a07-4943-4ec6-b139-69d8e6793dea",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

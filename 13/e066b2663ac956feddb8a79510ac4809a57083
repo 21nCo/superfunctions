@@ -1,0 +1,21 @@
+apifn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_b3e6b2d9cdac0b 1548
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_41cda3ae45bd2b 83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "13e066b2663ac956feddb8a79510ac4809a57083",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

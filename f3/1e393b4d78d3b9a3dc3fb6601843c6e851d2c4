@@ -1,0 +1,37 @@
+apifn/docs/content/docs/collections-and-tests.md
+  s_baff4645bebecd::t_4e0921a2e11c30 12,15-16
+apifn/docs/content/docs/reference/cli.md
+  s_baff4645bebecd::t_2f5f4bece06c61 163,297
+apifn/docs/content/docs/reference/collections.md
+  s_baff4645bebecd::t_353075c77e3d05 141
+apifn/docs/content/docs/reference/contracts.md
+  s_baff4645bebecd::t_290b04b42eb726 129-130
+apifn/docs/content/docs/reference/core.md
+  s_baff4645bebecd::t_231fb7cbdb60ac 183,221
+apifn/docs/content/docs/reference/docsfn.md
+  s_baff4645bebecd::t_b7267d8988073b 109
+apifn/docs/content/docs/reference/mock.md
+  s_baff4645bebecd::t_1f523c4a05bb72 18
+apifn/docs/content/docs/reference/overview.md
+  s_baff4645bebecd::t_b0062186a140dd 133-134,181
+apifn/docs/content/docs/reference/react.md
+  s_baff4645bebecd::t_f0d5aa3cbb2e6c 45
+apifn/docs/content/docs/reference/snippets.md
+  s_baff4645bebecd::t_c502055bdef901 93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f31e393b4d78d3b9a3dc3fb6601843c6e851d2c4",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
