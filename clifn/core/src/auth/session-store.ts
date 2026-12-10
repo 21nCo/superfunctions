@@ -55,6 +55,13 @@ export function bearerIdentity({ issuer, clientId, accessToken, accessExpiryTick
   return { issuer, clientId, hash: tokenHash(accessToken), length: accessToken.length, expiryTick: accessExpiryTick };
 }
 
+/** The identity of a bearer the value holds, keeping the current one while the value still holds it. */
+function payloadIdentity(value: CleanupGrant, current?: RetainedBearer): RetainedBearer | undefined {
+  const { accessToken } = value;
+  const held = [...accessToken ? [{ ...value, accessToken }] : [], ...value.cleanupBearers ?? []].map(bearerIdentity);
+  return held.find((bearer) => sameIdentity(bearer, current)) ?? held[0];
+}
+
 function sameIdentity(a?: RetainedBearer, b?: RetainedBearer): boolean {
   return !!a && !!b && a.issuer === b.issuer && a.clientId === b.clientId && a.hash === b.hash;
 }
@@ -365,8 +372,8 @@ export function createSessionStore(
     }
     // A cleanup entry's identity always describes its current payload; a record keeps its key.
     if (!entry.retained) {
-      if (value.accessToken) entry.bearer = bearerIdentity({ ...value, accessToken: value.accessToken });
-      else delete entry.bearer;
+      entry.bearer = payloadIdentity(value, entry.bearer);
+      if (!entry.bearer) delete entry.bearer;
     }
     await writeEntry(state, entry, value);
   }
@@ -377,7 +384,7 @@ export function createSessionStore(
     const useFile = preserveBackend && state.active?.backend === fileBackend;
     const backend = useFile ? undefined : await resolveKeychain();
     const id = randomUUID();
-    const bearer = retained ?? (grant.accessToken ? bearerIdentity({ ...grant, accessToken: grant.accessToken }) : undefined);
+    const bearer = retained ?? payloadIdentity(grant);
     const flags = { ...retained && { retained: true as const }, ...bearer && { bearer } };
     if (backend && await keychainEntryMissing(id)) {
       const entry: StagedGrant = { id, profile: { backend: keychainBackend, key: id }, ...flags };
@@ -425,18 +432,20 @@ export function createSessionStore(
      * state write keeps the later deadline (unknown: until logout) and the value is rewritten with
      * the same bearer. An expired bearer needs no record. */
     async retain(bearer: CleanupBearer, { preserveBackend = false } = {}) {
-      const key = bearerIdentity(bearer);
-      if (key.expiryTick !== undefined && key.expiryTick <= monotonicMilliseconds()) return;
       const state = readState();
+      // A journaled copy of the bearer, such as an interrupted reissue, may outlive this deadline.
+      const key = state.pending.reduce((saved, { bearer: copy }) => sameIdentity(copy, saved)
+        ? { ...saved, expiryTick: laterTick(saved.expiryTick, copy?.expiryTick) } : saved, bearerIdentity(bearer));
+      if (key.expiryTick !== undefined && key.expiryTick <= monotonicMilliseconds()) return;
       const record = state.pending.find((entry) => entry.retained && sameIdentity(entry.bearer, key));
       const { issuer, clientId, accessToken } = bearer;
-      if (!record?.bearer) {
-        await stageGrant({ issuer, clientId, cleanupBearers: [bearer] }, preserveBackend, key);
+      const value = { issuer, clientId, cleanupBearers: [{ issuer, clientId, accessToken, accessExpiryTick: key.expiryTick }] };
+      if (!record) {
+        await stageGrant(value, preserveBackend, key);
         return;
       }
-      const accessExpiryTick = laterTick(record.bearer.expiryTick, key.expiryTick);
-      record.bearer = { ...record.bearer, expiryTick: accessExpiryTick };
-      await writeEntry(state, record, { issuer, clientId, cleanupBearers: [{ issuer, clientId, accessToken, accessExpiryTick }] });
+      record.bearer = key;
+      await writeEntry(state, record, value);
     },
     /** One write installs the grant and updates retained records: each takes the later deadline of
      * any journaled copy of its bearer, expired ones are pruned, and release turns the replaced
