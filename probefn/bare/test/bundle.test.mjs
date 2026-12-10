@@ -33,7 +33,8 @@ test('probefn browsers install refuses an unknown browser before downloading any
 test('probefn browsers install passes --dry-run through to the installer and rejects other options', () => {
   const dryRun = spawnSync(process.execPath, [bin, 'browsers', 'install', '--dry-run', 'chromium'], { encoding: 'utf8' });
   assert.equal(dryRun.status, 0, dryRun.stderr);
-  assert.match(dryRun.stdout, /chromium/i);
+  // Only a dry run prints where it would install, so this fails if the flag is dropped and a real install runs.
+  assert.match(dryRun.stdout, /Install location:/);
   const other = spawnSync(process.execPath, [bin, 'browsers', 'install', '--force'], { encoding: 'utf8' });
   assert.notEqual(other.status, 0);
   assert.match(other.stderr, /Unknown option --force/);
