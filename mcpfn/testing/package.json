@@ -32,7 +32,7 @@
   "dependencies": {
     "@mcpfn/auth": "0.2.0",
     "@mcpfn/client": "0.1.4",
-    "@mcpfn/core": "0.3.0",
+    "@mcpfn/core": "0.3.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@superfunctions/oauth-core": "0.1.1",
     "ajv": "^8.17.1"
