@@ -118,7 +118,7 @@ function gateCaptureOutput(result: ProcessResult) {
   const match = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
   const record = match && match.index + match[0].length === stderr.length && match[0].length <= MAX_TERMINAL_RECORD_BYTES ? match : undefined;
   const stdoutEnded = result.stdout.endsWith(STDOUT_END);
-  // Before launch, stderr can contain Docker client diagnostics. Stdout can arrive before the launch record.
+  // Without the full launch record, stderr can contain Docker client diagnostics or a clipped record.
   const stderrBytes = launched ? result.outputBytes - result.stdoutBytes - STARTED.length : 0;
   // Plausible protocol suffixes reduce the byte count even when confirmation fails.
   const commandBytes = result.stdoutBytes + stderrBytes - (stdoutEnded ? STDOUT_END.length : 0) - (record?.[0].length ?? 0);
@@ -129,10 +129,13 @@ function classifyGateCapture(result: ProcessResult, budget: number): GateCapture
   const interrupted = interruption(result);
   if (interrupted?.status === "canceled") return interrupted;
   const { launched, stderr, record, stdoutEnded, commandBytes } = gateCaptureOutput(result);
-  if ((result.outputLimited && (launched || result.stdoutBytes > 0)) || commandBytes > budget) {
+  // Docker attaches the streams separately, so stdout may arrive before the full launch record.
+  const launchEvidence = launched || result.stdoutBytes > 0 ||
+    (result.stderr.length > 0 && STARTED.startsWith(result.stderr));
+  if ((result.outputLimited && launchEvidence) || commandBytes > budget) {
     return { status: "output-limited" };
   }
-  if (!launched) return { status: "not-run", reason: "setup" };
+  if (!launchEvidence) return { status: "not-run", reason: "setup" };
   if (interrupted) return interrupted;
   if (!result.daemonConfirmed || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 

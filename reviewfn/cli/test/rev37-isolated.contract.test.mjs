@@ -91,7 +91,7 @@ const failureCases = [
   ["unexpected commit response", { setup: { "rev-parse": args => ({ stdout: `${args.at(-1).slice(0, 40)} extra\n` }) } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["interrupted commit resolution", { setup: { "rev-parse": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "rev-parse"],
   ["container creation", { setup: { create: { exitCode: 125 } } }, { status: "not-run", reason: "setup" }],
-  ["container attach failure", { execution: { exitCode: 125, stderr: "docker setup failed\nreviewfn:exec:1\n" } }, { status: "not-run", reason: "setup" }],
+  ["container attach failure", { stdoutEnded: false, execution: { exitCode: 125, stdout: "", stderr: "docker setup failed\nreviewfn:exec:1\n" } }, { status: "not-run", reason: "setup" }],
   ["image setup", { setup: { image: { exitCode: 1 } } }, { status: "not-run", reason: "setup" }, "image"],
   ["inventory overflow", { setup: { "ls-tree": { outputLimited: true } } }, { status: "not-run", reason: "setup" }, "ls-tree"],
   ["archive setup timeout", { setup: { "--git-dir": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "--git-dir"],
@@ -165,8 +165,13 @@ for (const [name, execution, stdoutEnded = false, terminal = { status: "output-l
   ["within budget in incomplete capture with terminal records", { ...exactBudgetCapture, stdout: "x".repeat(49), incompleteCapture: true }, true, { status: "crashed", reason: "interrupted-capture" }],
   ["at budget at timeout with terminal records", { ...exactBudgetCapture, timedOut: true }, true, { status: "timed-out" }],
   ["at budget before timeout with marker-shaped output", { ...exactBudgetCapture, stdout: exactBudgetCapture.stdout + stdoutEnd, timedOut: true }, false, { status: "timed-out" }],
-  ["at budget before launch evidence and with stdout end record", { ...exactBudgetCapture, stderr: "", incompleteCapture: true }, true, { status: "not-run", reason: "setup" }],
+  ["at budget with stdout end record but without the launch record", { ...exactBudgetCapture, stderr: "", incompleteCapture: true }, true, { status: "crashed", reason: "interrupted-capture" }],
+  ["at timeout with stdout but without the launch record", { stdout: "x", stderr: "", timedOut: true }, false, { status: "timed-out" }],
+  ["at exit with stdout end record but without the launch record", { stdout: "x", stderr: "" }, true, { status: "crashed", reason: "interrupted-capture" }],
+  ["at timeout with a partial launch record", { stdout: "", stderr: "reviewfn:ex", timedOut: true }, false, { status: "timed-out" }],
+  ["with runner overflow and a partial launch record", { stdout: "", stderr: "reviewfn:ex", outputLimited: true }],
   ["from stderr alone before launch", { stdout: "", stderr: "x".repeat(70), timedOut: true }, false, { status: "not-run", reason: "setup" }],
+  ["from incomplete Docker diagnostics before launch", { stdout: "", stderr: "docker setup failed", incompleteCapture: true }, false, { status: "not-run", reason: "setup" }],
 ]) {
   test(`classifies capture near the output budget ${name}`, async () => {
     const fixture = isolatedFixture({ maxOutputBytes: 59, execution, stdoutEnded });
