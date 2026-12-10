@@ -86,13 +86,23 @@ for (const [name, stdout, expected = stdout] of [
 
 const overBudgetCapture = { stdout: "x".repeat(60), stderr: "reviewfn:exec:1\n" };
 const exactBudgetCapture = { stdout: "x".repeat(59), stderr: "reviewfn:exec:1\nreviewfn:exit:0\n" };
+const noLaunch = { stdoutEnded: false, execution: { exitCode: 7, stdout: "", stderr: "" } };
 const failureCases = [
   ["tree ID", { setup: { "rev-parse": { exitCode: 128 } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["tag ID peeling to a commit", { setup: { "rev-parse": { stdout: `${"c".repeat(40)}\n` } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["unexpected commit response", { setup: { "rev-parse": args => ({ stdout: `${args.at(-1).slice(0, 40)} extra\n` }) } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["interrupted commit resolution", { setup: { "rev-parse": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "rev-parse"],
   ["container creation", { setup: { create: { exitCode: 125 } } }, { status: "not-run", reason: "setup" }],
-  ["container attach failure", { stdoutEnded: false, execution: { exitCode: 125, stdout: "", stderr: "docker setup failed\n" } }, { status: "not-run", reason: "setup" }],
+  ["container attach failure with daemon confirmation", { ...noLaunch, execution: { ...noLaunch.execution, exitCode: 125, stderr: "docker setup failed\n" }, setup: { logs: { stderr: "" } } }, { status: "not-run", reason: "setup" }],
+  ["nonzero attach exit with matching daemon state and empty logs", noLaunch, { status: "not-run", reason: "setup" }],
+  ["nonzero attach exit while the container is still created", { ...noLaunch, containerState: { Status: "created", ExitCode: 0 }, setup: { logs: new Error("container never started") } }, { status: "not-run", reason: "setup" }],
+  ["empty attach with a launch record in the daemon logs", { ...noLaunch, setup: { logs: { stderr: "reviewfn:exec:1\n" } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["empty attach with stdout in the daemon logs", { ...noLaunch, setup: { logs: { stdout: "captured gate output\n" } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["empty attach with unavailable daemon state", { ...noLaunch, setup: { inspect: new Error("fixture inspect unavailable") } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["empty attach with a conflicting daemon exit", { ...noLaunch, containerState: { ExitCode: 1 } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["empty attach with truncated daemon logs", { ...noLaunch, setup: { logs: { outputLimited: true } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["partial launch record after Docker diagnostics with a launch record in daemon logs", { ...noLaunch, execution: { ...noLaunch.execution, stderr: "diagnostic\nreviewfn:exec" }, setup: { logs: { stderr: "reviewfn:exec:1\n" } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["partial launch record after Docker diagnostics with empty daemon logs", { ...noLaunch, execution: { ...noLaunch.execution, stderr: "diagnostic\nreviewfn:ex" }, setup: { logs: { stderr: "" } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["container attach failure after a launch record", { stdoutEnded: false, execution: { exitCode: 125, stdout: "", stderr: "docker attach failed\nreviewfn:exec:1\n" } }, { status: "crashed", reason: "interrupted-capture" }],
   ["attach exit zero without any records", { stdoutEnded: false, execution: { stdout: "", stderr: "" } }, { status: "crashed", reason: "interrupted-capture" }],
   ["launch record after diagnostics with a terminal record", { execution: { stderr: "docker diagnostic\nreviewfn:exec:1\nreviewfn:exit:0\n" } }, { status: "crashed", reason: "interrupted-capture" }],
@@ -132,6 +142,9 @@ const failureCases = [
   ["runner overflow", { execution: { outputLimited: true } }, { status: "output-limited" }],
   ["stdout overflow before the launch record arrives", { stdoutEnded: false, execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
   ["stderr-only overflow with no launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["stderr-only overflow with a launch record after Docker diagnostics", { ...noLaunch, execution: { ...noLaunch.execution, stderr: "diagnostic\nreviewfn:exec:1\n", outputLimited: true } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["cancellation while inspecting an empty attach", { ...noLaunch, abortDuring: "inspect" }, { status: "canceled" }],
+  ["cancellation while reading daemon logs for an empty attach", { ...noLaunch, abortDuring: "logs" }, { status: "canceled" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
   ["cancellation after command overflow", { maxOutputBytes: 59, execution: { ...overBudgetCapture, canceled: true } }, { status: "canceled" }],
 ];
@@ -154,7 +167,7 @@ for (const [name, options, terminal, lastStep = "rm"] of failureCases) {
     const fixture = isolatedFixture({ maxOutputBytes: 128, ...options });
     await assertNoProof(fixture, fixture.store, terminal, { lastStep });
     if (lastStep === "rev-parse") assert.equal(fixture.calls.length, 1);
-    if (terminal.reason === "setup" && options.setup) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
+    if (terminal.reason === "setup" && !options.execution) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
   });
 }
 

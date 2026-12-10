@@ -9,7 +9,8 @@ import { isolatedGitEnvironment, sha256, redactDisplayText, redactText, type Art
 // This image is resolved to a digest before executing any repository command.
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
-const STARTED = "reviewfn:exec:1\n";
+const LAUNCH_RECORD_PREFIX = "reviewfn:exec:";
+const STARTED = `${LAUNCH_RECORD_PREFIX}1\n`;
 // End the final stdout line before Docker's local log driver can add its own LF.
 const STDOUT_END = "\nreviewfn:stdout-end\n";
 const SIGNAL_EXIT = 124;
@@ -58,6 +59,8 @@ shift
 exec node -e "$supervisor" -- "$@"`;
 const TEST_SCRIPT = 'tar --no-same-owner -xf /input/source.tar -C /workspace && exec "$@"';
 
+type GateDaemonEvidence = "exit" | "no-launch" | "canceled";
+
 interface ProcessResult {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
@@ -70,7 +73,7 @@ interface ProcessResult {
   runtimeMs: number;
   outputLimited: boolean;
   incompleteCapture?: boolean;
-  daemonConfirmed?: boolean;
+  daemonEvidence?: GateDaemonEvidence;
 }
 
 const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, chmod, rm };
@@ -125,26 +128,26 @@ function gateCaptureOutput(result: ProcessResult) {
   return { launched, stderr, record, stdoutEnded, commandBytes };
 }
 
+function hasLaunchTrace(stderr: string): boolean {
+  return stderr.includes(LAUNCH_RECORD_PREFIX) ||
+    stderr.split("\n").some(line => line.length > 0 && STARTED.startsWith(line));
+}
+
 function classifyGateCapture(result: ProcessResult, budget: number): GateCapture {
   const interrupted = interruption(result);
+  if (result.daemonEvidence === "canceled") return { status: "canceled" };
   if (interrupted?.status === "canceled") return interrupted;
   const { launched, stderr, record, stdoutEnded, commandBytes } = gateCaptureOutput(result);
-  // Docker attaches the streams separately, so stdout may arrive before the full launch record.
-  // Docker diagnostics can precede the record. It then provides launch evidence only.
-  const launchEvidence = launched || result.stdoutBytes > 0 ||
-    result.stderr.includes(`\n${STARTED}`) ||
-    (result.stderr.length > 0 && STARTED.startsWith(result.stderr));
-  if ((result.outputLimited && launchEvidence) || commandBytes > budget) {
+  // Stdout can arrive first. Stderr only attributes overflow when it starts with the launch record or a prefix of it.
+  const commandOutput = launched || result.stdoutBytes > 0 || (result.stderr.length > 0 && STARTED.startsWith(result.stderr));
+  if ((result.outputLimited && commandOutput) || commandBytes > budget) {
     return { status: "output-limited" };
   }
   // Stderr-only attach overflow can come from Docker diagnostics. It leaves launch unknown.
   if (interrupted?.status === "output-limited") return { status: "crashed", reason: "interrupted-capture" };
   if (interrupted) return interrupted;
-  // A zero exit from the wrapper requires a command exit, even if the attach captured no records.
-  if (!launchEvidence && Number.isInteger(result.exitCode) && result.exitCode !== 0) {
-    return { status: "not-run", reason: "setup" };
-  }
-  if (!result.daemonConfirmed || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
+  if (result.daemonEvidence === "no-launch") return { status: "not-run", reason: "setup" };
+  if (result.daemonEvidence !== "exit" || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
   const exitCode = result.exitCode!;
@@ -238,11 +241,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       requireSetup(created, "Unable to create isolated gate container.", signal);
       const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length;
       const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
-      if (!interruption(result, signal) && result.stderr.startsWith(STARTED)) {
-        const exitCode = result.exitCode!;
-        result.daemonConfirmed = Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 &&
-          await this.confirmsGateExit(root, name, result, captureBudget, signal);
-        if (!result.daemonConfirmed) result.incompleteCapture = true;
+      const exitCode = result.exitCode;
+      if (!interruption(result, signal) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
+        result.daemonEvidence = await this.confirmGateEvidence(root, name, result, captureBudget, signal);
       }
       return result;
     } finally {
@@ -264,17 +265,25 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     return false;
   }
 
-  private async confirmsGateExit(root: string, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<boolean> {
+  private async confirmGateEvidence(root: string, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<GateDaemonEvidence | undefined> {
+    const launched = attached.stderr.startsWith(STARTED);
+    // A zero exit from the wrapper requires a command exit, even if attach captured no records.
+    if (!launched && attached.exitCode === 0) return;
     try {
       const inspected = await this.host.runProcess("docker", ["inspect", "--type=container", "--format", "{{json .State}}", name], root, 10_000, 64_000, signal);
-      if (interruption(inspected, signal) || inspected.exitCode !== 0) return false;
+      requireSetup(inspected, "Unable to inspect isolated gate container.", signal);
       const state = JSON.parse(inspected.stdout);
-      if (state?.Status !== "exited" || state.ExitCode !== attached.exitCode || state.OOMKilled !== false || state.Error !== "") return false;
-      // Attach errors can share the command's exit code, and a truncated Docker stream can end without an error.
+      const attachShowsNoLaunch = attached.stdoutBytes === 0 && !hasLaunchTrace(attached.stderr);
+      if (state?.Status === "created" && attachShowsNoLaunch) return "no-launch";
+      if (state?.Status !== "exited" || state.ExitCode !== attached.exitCode || state.OOMKilled !== false || state.Error !== "") return;
       const logs = await this.host.runProcess("docker", ["logs", name], root, 10_000, budget, signal);
-      return !interruption(logs, signal) && logs.exitCode === 0 && logs.stdout === attached.stdout && logs.stderr === attached.stderr;
-    } catch {
-      return false;
+      requireSetup(logs, "Unable to read isolated gate logs.", signal);
+      if (logs.outputBytes > budget) return;
+      // Attach can truncate output even when its exit code matches the daemon.
+      if (launched && logs.stdout === attached.stdout && logs.stderr === attached.stderr) return "exit";
+      if (attachShowsNoLaunch && logs.stdout === "" && !hasLaunchTrace(logs.stderr)) return "no-launch";
+    } catch (error) {
+      if (error instanceof CanceledSetup) return "canceled";
     }
   }
 

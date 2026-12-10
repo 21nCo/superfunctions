@@ -11,13 +11,15 @@ export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
 export const overlappingCredentialOutput = ["token", "fixture-first-token", "fixture-second"].join(" ");
 
-export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, beforeArchiveCleanup, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
+export function isolatedFixture({ execution, setup, beforeExecution, containerState, abortDuring, archiveCleanupError, beforeArchiveCleanup, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };
   const root = path.resolve("fixture-worktree");
   const owned = path.resolve("fixture-tmp", "reviewfn-execution");
   const archive = path.join(owned, "source.tar");
   const commit = "b".repeat(40);
   const request = { root, commit, gate: { ...added, argv: [...added.argv, "two words", "'quoted'", "$(echo literal)"] }, runId: "fixture-run", attemptId: "fixture-attempt", policy };
+  const controller = abortDuring ? new AbortController() : undefined;
+  if (controller) request.signal = controller.signal;
   const calls = [];
   const fileWrites = [];
   const cleaned = [];
@@ -40,6 +42,7 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
     runProcess: async (tool, args, cwd, timeout, budget, signal) => {
       const step = tool === "git" && args[0] === "-c" ? args[2] : args[0];
       calls.push({ tool, args, step, cwd, timeout, budget, signal });
+      if (step === abortDuring) controller?.abort();
       let result = { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false, outputLimited: false, runtimeMs: 1 };
       if (tool === "git" && args[0] === "rev-parse") result.stdout = `${args.at(-1).replace(/\^\{commit\}$/, "")}\n`;
       if (tool === "git" && step === "ls-tree") result.stdout = `100644 blob ${reviewedBlob} 8\tREADME.md\n`;
