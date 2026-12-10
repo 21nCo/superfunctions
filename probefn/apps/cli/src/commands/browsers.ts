@@ -15,7 +15,7 @@ export async function runBrowsersCommand(args: string[]): Promise<number> {
   if (args[0] !== 'install') {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: 'Usage: probefn browsers install [--with-deps] [chromium|firefox|webkit]',
+      message: 'Usage: probefn browsers install [--with-deps] [--dry-run] [chromium|firefox|webkit]',
       retryable: false,
     });
   }
@@ -23,6 +23,14 @@ export async function runBrowsersCommand(args: string[]): Promise<number> {
   const rest = args.slice(1).filter(arg => arg !== '--json');
   const flags = rest.filter(arg => INSTALLER_FLAGS.includes(arg));
   const browsers = rest.filter(arg => !INSTALLER_FLAGS.includes(arg));
+  const unknownOption = browsers.find(arg => arg.startsWith('-'));
+  if (unknownOption !== undefined) {
+    throw createProbefnError({
+      code: 'E_CONFIG_INVALID',
+      message: `Unknown option ${unknownOption}. Supported options: ${INSTALLER_FLAGS.join(', ')}.`,
+      retryable: false,
+    });
+  }
   const unknown = browsers.find(browser => !SUPPORTED_BROWSERS.includes(browser));
   if (unknown !== undefined) {
     throw createProbefnError({

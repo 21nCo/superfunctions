@@ -36,7 +36,7 @@ Commands:
   report      export session reports
   auth        save auth profiles
   run         run flow files
-  browsers    install the browser ProbeFn drives (probefn browsers install [--with-deps])
+  browsers    install the browser ProbeFn drives (probefn browsers install [--with-deps] [--dry-run])
   mcp         serve the MCP tools (probefn mcp serve --stdio)
 
 Options:

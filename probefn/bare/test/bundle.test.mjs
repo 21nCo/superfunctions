@@ -30,6 +30,15 @@ test('probefn browsers install refuses an unknown browser before downloading any
   assert.match(result.stderr, /Unknown browser netscape/);
 });
 
+test('probefn browsers install passes --dry-run through to the installer and rejects other options', () => {
+  const dryRun = spawnSync(process.execPath, [bin, 'browsers', 'install', '--dry-run', 'chromium'], { encoding: 'utf8' });
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.match(dryRun.stdout, /chromium/i);
+  const other = spawnSync(process.execPath, [bin, 'browsers', 'install', '--force'], { encoding: 'utf8' });
+  assert.notEqual(other.status, 0);
+  assert.match(other.stderr, /Unknown option --force/);
+});
+
 test('probefn mcp serve --stdio lists the probefn tools', async () => {
   const transport = new StdioClientTransport({ command: process.execPath, args: [bin, 'mcp', 'serve', '--stdio'], stderr: 'ignore' });
   const client = new Client({ name: 'probefn-bundle-test', version: '0.0.0' });
