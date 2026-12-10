@@ -1,0 +1,16 @@
+mcpfn/core/src/server.ts
+  h_2d4740d904158b 524-558,590-592,594,598
+mcpfn/core/tests/client-profiles.test.ts
+  h_2d4740d904158b 256-272,289,504,511-512,515-516,524,551-553,555,780
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "81154ac7fbbf092b57114ddff214838555be4afe",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
