@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCliAuth, type CliAuthKeychain, type CliAuthOptions } from "../src/auth/index.js";
 import { joinNativeValue, nativeShardKeys } from "../src/auth/native-value.js";
-import { createSessionStore, KeychainAccessError } from "../src/auth/session-store.js";
+import { createSessionStore, KeychainAccessError, systemKeychain } from "../src/auth/session-store.js";
 import { createCredentialStore, type CredentialProfile } from "../src/credentials.js";
 import { captureOutput, memoryKeychain } from "./fixtures/auth-harness.js";
 import { clientId, resource, startAuthProvider } from "./fixtures/auth-provider.js";
@@ -28,18 +28,17 @@ const shardLength = 1200;
 const shardLimit = 16;
 const tooLargeWarning = "The OAuth session is too large for the system keychain; it is stored in the private credential file.\n";
 
-/** The system keychain through the same module CLI-18 uses, recording each account it writes. */
-async function systemKeychain() {
-  const { AsyncEntry } = await import("@napi-rs/keyring");
-  const entry = (service: string, account: string) => new AsyncEntry(service, account, { linux: { store: "secret-service" } });
+/** The production system keychain adapter, recording each account it writes. */
+async function recordedSystemKeychain() {
+  const native = await systemKeychain();
+  if (!native) throw new Error("The system keychain is required.");
   const written = new Set<string>();
   const keychain: CliAuthKeychain = {
-    get: (service, account) => entry(service, account).getPassword(),
+    ...native,
     async set(service, account, value) {
       written.add(account);
-      await entry(service, account).setPassword(value);
+      await native.set(service, account, value);
     },
-    delete: async (service, account) => { await entry(service, account).deletePassword(); },
   };
   return { keychain, written };
 }
@@ -48,7 +47,7 @@ const backends = process.env.CLIFN_REQUIRE_SYSTEM_KEYCHAIN === "1" ? ["memory", 
 
 interface Journal {
   active?: CredentialProfile;
-  pending: { profile: CredentialProfile; writing?: true }[];
+  pending: { id: string; profile: CredentialProfile; writing?: true }[];
   retiredKeys: string[];
 }
 
@@ -124,7 +123,7 @@ describe("OAuth sessions larger than one native credential value", () => {
   it.each(backends)("keeps the session in the %s keychain through login, refresh and logout", async (kind) => {
     const appName = kind === "system" ? `test-clifn-${randomUUID()}` : clientId;
     const memory = limitedKeychain();
-    const { keychain, written } = kind === "system" ? await systemKeychain() : { ...memory, written: undefined };
+    const { keychain, written } = kind === "system" ? await recordedSystemKeychain() : { ...memory, written: undefined };
     const service = `clifn:${appName}`;
     const auth = await login({ appName, keychain });
     try {
@@ -232,6 +231,45 @@ describe("OAuth sessions larger than one native credential value", () => {
     await auth.logout();
     expect(file.listProfiles()).toEqual([]);
     expect(entries.size).toBe(0);
+  });
+
+  it("returns a value that fits to the keychain after an oversized refresh marker or staged value", async () => {
+    const { keychain } = limitedKeychain();
+    await login({ keychain });
+    captureOutput();
+    const sessions = store(keychain);
+    const { profile, session } = (await sessions.load())!;
+    // Exactly 16 full shards, so the refresh marker no longer fits.
+    const padding = shardLimit * shardLength - JSON.stringify(session).length;
+    const filled = { ...session, accessToken: `${session.accessToken}${"x".repeat(padding)}` };
+    expect(JSON.stringify(filled)).toHaveLength(shardLimit * shardLength);
+    const stored = await sessions.update(profile, filled);
+    expect(stored.backend).toBe("clifn-oauth-keychain-v1");
+    const marker = await sessions.update(stored, { ...filled, refreshPending: true });
+    expect(marker.backend).toBe("clifn-oauth-file-base64-v1");
+    // A retryable refresh response restores the session that fits.
+    const restored = await sessions.update(marker, filled);
+    expect(restored.backend).toBe("clifn-oauth-keychain-v1");
+    await expect(sessions.load()).resolves.toMatchObject({ session: { accessToken: filled.accessToken } });
+
+    const grant = { issuer: session.issuer, clientId, accessToken: `${filled.accessToken}${"x".repeat(shardLength)}`, refreshToken: largeRefreshToken };
+    const id = await sessions.stage(grant);
+    expect(journal().pending.find((entry) => entry.id === id)?.profile.backend).toBe("clifn-oauth-file-base64-v1");
+    await sessions.saveStaged(id, { ...grant, accessToken: undefined });
+    expect(journal().pending.find((entry) => entry.id === id)?.profile.backend).toBe("clifn-oauth-keychain-v1");
+  });
+
+  it("reads a header-less CLI-18 entry longer than one shard", async () => {
+    const { entries, keychain, id } = memoryKeychain();
+    await login({ keychain });
+    const { session } = (await store(keychain).load())!;
+    const legacyKey = "00000000-0000-4000-8000-000000000001";
+    const legacy = JSON.stringify(session);
+    expect(legacy.length).toBeGreaterThan(shardLength);
+    entries.set(id(`clifn:${clientId}`, legacyKey), legacy);
+    credentials().setProfile("clifn-oauth", { backend: "clifn-oauth-keychain-v1", key: legacyKey });
+    await expect(store(keychain).load()).resolves.toMatchObject({ session: JSON.parse(legacy) });
+    await expect(createCliAuth({ ...options, keychain }).getAccessToken()).resolves.toBe(largeAccessToken);
   });
 
   it("keeps a session that fits one entry in the CLI-18 format", async () => {

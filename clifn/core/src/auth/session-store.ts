@@ -105,6 +105,12 @@ function fileProfile(value: string): CredentialProfile {
   return { backend: fileBackend, key: Buffer.from(value, "utf8").toString("base64url") };
 }
 
+/** Whether a value stays in the private file: a file value that fits the shard limit was put there
+ * because the keychain was unavailable, while an oversized one says nothing about the keychain. */
+function keepsFile(profile?: CredentialProfile): boolean {
+  return profile?.backend === fileBackend && !!splitNativeValue(Buffer.from(profile.key, "base64url").toString("utf8"));
+}
+
 function isActiveProfile(value: unknown): value is CredentialProfile & {
   backend: typeof fileBackend | typeof keychainBackend;
 } {
@@ -208,7 +214,8 @@ function storedSession(value: string): Session {
   throw storeError();
 }
 
-async function systemKeychain(): Promise<CliAuthKeychain | undefined> {
+/** The system keychain adapter. Exported for tests only; the package exports map does not include it. */
+export async function systemKeychain(): Promise<CliAuthKeychain | undefined> {
   if (!["darwin", "linux", "win32"].includes(process.platform)) return;
   try {
     const { AsyncEntry } = await import("@napi-rs/keyring");
@@ -430,7 +437,7 @@ export function createSessionStore(
   /** Write an entry's value under a fresh key, then commit the state that switches to it. */
   async function writeEntry(state: StoredProfile, entry: StagedGrant, value: CleanupGrant): Promise<void> {
     const encoded = JSON.stringify(value);
-    const profile = entry.profile.backend === keychainBackend ? await freshProfile(state, encoded) : fileProfile(encoded);
+    const profile = keepsFile(entry.profile) ? fileProfile(encoded) : await freshProfile(state, encoded);
     // The previous value stays readable until the new one commits.
     retire(state, entry.profile);
     entry.profile = profile;
@@ -456,9 +463,7 @@ export function createSessionStore(
   async function stageGrant(grant: CleanupGrant, preserveBackend: boolean, retained?: RetainedBearer): Promise<string> {
     const state = readState();
     const value = JSON.stringify(grant);
-    // A file session over the shard limit says nothing about the keychain, so a smaller replacement can go back to it.
-    const useFile = preserveBackend && state.active?.backend === fileBackend &&
-      !!splitNativeValue(Buffer.from(state.active.key, "base64url").toString("utf8"));
+    const useFile = preserveBackend && keepsFile(state.active);
     const backend = useFile ? undefined : await resolveKeychain();
     const entries = backend && nativeEntries(value);
     const id = randomUUID();
@@ -598,7 +603,7 @@ export function createSessionStore(
     async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
       const state = readState();
-      const next = profile.backend === keychainBackend ? await freshProfile(state, value) : fileProfile(value);
+      const next = keepsFile(profile) ? fileProfile(value) : await freshProfile(state, value);
       retire(state, state.active);
       await writeState({ ...state, active: next });
       return next;

@@ -69,6 +69,9 @@ test("a header-less CLI-18 value reads as itself, and a value that fits one shar
   assert.deepEqual(nativeShardKeys(key), [key]);
   assert.equal(nativeKey(key, 1), key);
   assert.equal(joinNativeValue([legacy]), legacy);
+  // CLI-18 stored a whole session as one value on macOS and Linux, longer than one shard.
+  assert.ok(large.length > shardLength);
+  assert.equal(joinNativeValue([large]), large);
   assert.deepEqual(splitNativeValue("x".repeat(shardLength)), ["x".repeat(shardLength)]);
   assert.equal(joinNativeValue([legacy, legacy]), undefined);
 });
