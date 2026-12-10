@@ -3168,13 +3168,13 @@
   }
 
   /*
-   * Focus stays on the trigger or input, so the keyboard-active row carries its own focus-ring marker.
-   * It shows only while the trigger or input names an active descendant, which is the row Enter acts on.
+   * Focus stays on the trigger or input, so the keyboard-active row (the roving tabindex="0" option, or one an
+   * adapter marks data-highlighted) carries its own focus-ring marker. This works for popups portaled out of the root.
    */
   :where(
-    [data-uifn-component="select"][data-uifn-part="root"]:has([data-uifn-component="select"][data-uifn-part="trigger"][aria-activedescendant]) [data-uifn-component="select"][data-uifn-part="item"],
-    [data-uifn-component="combobox"][data-uifn-part="root"]:has([data-uifn-component="combobox"][data-uifn-part="input"][aria-activedescendant]) [data-uifn-component="combobox"][data-uifn-part="item"],
-    [data-uifn-component="command"][data-uifn-part="root"]:has([data-uifn-component="command"][data-uifn-part="input"][aria-activedescendant]) [data-uifn-component="command"][data-uifn-part="item"]
+    [data-uifn-component="select"][data-uifn-part="item"],
+    [data-uifn-component="combobox"][data-uifn-part="item"],
+    [data-uifn-component="command"][data-uifn-part="item"]
   ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])) {
     box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));
   }

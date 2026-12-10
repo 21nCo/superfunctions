@@ -170,7 +170,7 @@ describe('styled presentation contract', () => {
     expect(selected).toContain('background: var(--uifn-selection-selected-bg);');
     expect(sourceStyles).toContain('--uifn-selection-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));');
     const activeSelected = sourceStyles.match(
-      /\[data-uifn-component="command"\]\[data-uifn-part="input"\]\[aria-activedescendant\]\) \[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(\[tabindex="0"\], \[data-highlighted\][^{]*\{([^}]+)\}/,
+      /\[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(\[tabindex="0"\], \[data-highlighted\][^{]*\{([^}]+)\}/,
     )?.[1];
     expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
   });
