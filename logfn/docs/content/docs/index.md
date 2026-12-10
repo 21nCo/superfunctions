@@ -15,9 +15,8 @@ scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to
 someone else. Python has an early `logfn` 0.0.1 on PyPI that these pages don't
 cover.
 
-Until 0.1.2 is on npm, you can build the package from the
-[source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript)
-and install the packed tarball.
+Once 0.1.2 is released, install it with `npm install @logfn/core`. The
+[source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
 ## Pages
 

@@ -46,9 +46,8 @@ scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to
 someone else. Python has an early `logfn` 0.0.1 on PyPI that these pages don't
 cover.
 
-Until 0.1.2 is on npm, you can build the package from the
-[source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript)
-and install the packed tarball.
+Once 0.1.2 is released, install it with `npm install @logfn/core`. The
+[source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
 ## Pages
 
@@ -131,7 +130,7 @@ and install the packed tarball.
 > Log to the console, then ship redacted, sampled events to a collector.
 
 
-These examples need `@logfn/core` 0.1.2, which is [not on npm yet](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/index.md). Import from `@logfn/core/browser` or `@logfn/core/server` to get the helpers for that runtime.
+These examples need `@logfn/core` 0.1.2, which is [not on npm yet](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/index.md). The root import below works in any runtime; import from `@logfn/core/browser` or `@logfn/core/server` when you want only that runtime's helpers.
 
 ```typescript
 import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@logfn/core";

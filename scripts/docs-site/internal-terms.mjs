@@ -137,6 +137,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.error("usage: internal-terms.mjs <content-dir> [...] | --site <product>");
     process.exit(2);
   }
+  const missing = dirs.filter((dir) => !existsSync(dir));
+  if (missing.length > 0) {
+    console.error(`no such directory: ${missing.join(", ")}`);
+    process.exit(2);
+  }
   try {
     await assertNoInternalTerms(dirs);
   } catch (error) {

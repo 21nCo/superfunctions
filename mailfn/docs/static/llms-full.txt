@@ -256,8 +256,8 @@ const scoped = new MailFnClient({
 });
 
 const result = await scoped.waitForMessages(inbox.id, {
-  senderDomain: "example.com",
-  subject: "Verify",
+  senderDomain: "example.com", // replace with your app's sending domain
+  subject: "Verify", // a word in your verification email's subject
   after: startedAt,
   timeoutMs: 30_000,
 });
@@ -292,7 +292,7 @@ MailFn gives apps, agents and tests real inboxes. It receives mail on a domain y
 each original message and its attachments, parses them, and lets you wait for a message and pull
 a one-time code or verification link out of it. You run the service in your own Cloudflare
 account; your code talks to it with the `mailfn` client, the CLI or the MCP server. Sending mail
-goes through [SendFn](https://sendfn.com).
+is optional; you add it with a send adapter such as [SendFn](https://sendfn.com).
 
 **Status:** 0.1 (`mailfn` 0.1.2, the `@mailfn/*` packages 0.1.1). Self-hosted on Cloudflare
 Workers with D1, R2 and Queues. The API is versioned as `v1`; the packages are pre-1.0 and can
@@ -335,8 +335,8 @@ The client retries reads and explicitly idempotent writes within a bound; unsafe
   recovers webhook deliveries that were never sent.
 - Point webhooks at a DNS name that resolves straight to your origin. Cloudflare-proxied hosts are
   rejected, because a Worker can't open a TCP connection to Cloudflare's own IP ranges.
-- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live (`global`, `eu`, `us`
-  or `in`), and set `MAILFN_ALLOWED_DATA_REGIONS` to the same value: the Worker refuses to start
+- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live (a label such as `global`, `eu`,
+  `us` or `in`), and set `MAILFN_ALLOWED_DATA_REGIONS` to the same value: the Worker refuses to start
   with `MAILFN_REGION_BINDING_MISMATCH` when they differ. Projects default to `global`, so pass
   the same region as `"dataRegion"` when you create a project. One deployment serves one region;
   run a separate Worker, database and bucket per region.
@@ -367,9 +367,10 @@ don't capture `Authorization` headers or message bodies.
 ## Off by default
 
 These settings in `wrangler.jsonc` stay `false` unless you are building a multi-tenant hosted
-service on top of MailFn: `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_PRODUCTION_SECURITY_APPROVED`,
-`MAILFN_BILLING_ENABLED`, `MAILFN_SUPPORT_ENABLED` and `MAILFN_PROTOCOL_SERVICES_ENABLED`. With the
-public platform on, outbound mail stays blocked until `MAILFN_PRODUCTION_SECURITY_APPROVED` is
+service on top of MailFn: `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_BILLING_ENABLED`,
+`MAILFN_SUPPORT_ENABLED` and `MAILFN_PROTOCOL_SERVICES_ENABLED`. Keep
+`MAILFN_PRODUCTION_SECURITY_APPROVED` false until that service has passed a security review. With
+the public platform on, outbound mail stays blocked until `MAILFN_PRODUCTION_SECURITY_APPROVED` is
 also set. MailFn has no IMAP, SMTP or JMAP server.
 
 See the [operations guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md)
@@ -562,7 +563,7 @@ Use `@mailfn/cloudflare` and copy `wrangler.example.jsonc`. Provision one D1 dat
 - optional `MAILFN_CORS_ORIGINS`
 - optional Cloudflare API token, zone ID, and Worker name for custom domains
 - custom domains also require `CLOUDFLARE_ZONE_NAME`; it must exactly match the custom domain being enabled, which must be the apex of the zone identified by `CLOUDFLARE_ZONE_ID`
-- keep `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_PRODUCTION_SECURITY_APPROVED`, billing, and support set to false unless you run MailFn as a hosted multi-tenant service
+- keep `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_BILLING_ENABLED` and `MAILFN_SUPPORT_ENABLED` set to false unless you run MailFn as a hosted multi-tenant service, and keep `MAILFN_PRODUCTION_SECURITY_APPROVED` false until that service has passed a security review
 - keep `MAILFN_PROTOCOL_SERVICES_ENABLED=false`; HTTP/MCP availability never authorizes public IMAP/SMTP/JMAP services
 
 Apply `migrations/0001_mailfn.sql` or allow `createCloudflareMailFn` to run versioned migrations. Bootstrap once with `POST /v1/admin/projects`, store the returned project credential in a secret manager, then set the project ID used by administrative operations.
@@ -590,7 +591,7 @@ Alert on Queue DLQ growth, `queue_failed` or `parse_failed` messages, webhook qu
 - Custom-domain activation: if D1 cannot persist the active rule ID, MailFn deletes the newly created provider rule. Rule creation first reuses a matching owned rule to make retry safe.
 - Outbound failure: a newly created daily quota reservation is released when SendFn rejects before accepting the send; queued/sent provider acceptance keeps one deterministic per-draft usage record.
 
-Before runtime changes, record a D1 Time Travel bookmark (`wrangler d1 time-travel info <database>`; `wrangler d1 export` can't produce a reimportable dump because MailFn's search index is an FTS5 virtual table), confirm a recent copy of the R2 bucket exists (R2 has no object versioning, and D1 holds no raw mail or attachments), and retain the prior Worker version and Email Routing rule ID. Restore validation must compare message IDs, raw object keys, attachment hashes, credential status, and schema version in a disposable environment. Rollback restores the previous Worker route; keep the current D1 data when the schema is still compatible, because the pre-release bookmark predates any mail and credentials written since. Restore D1 to the bookmark (`wrangler d1 time-travel restore <database> --bookmark=<bookmark>`) only for an incompatible schema change, after stopping writes and preserving or replaying every write made after the bookmark. Never roll schema state backward while leaving a newer Worker active.
+Before runtime changes, record a D1 Time Travel bookmark (`wrangler d1 time-travel info <database>`; `wrangler d1 export` can't produce a reimportable dump because MailFn's search index is an FTS5 virtual table), confirm a recent copy of the R2 bucket exists (R2 has no object versioning, and D1 holds no raw mail or attachments), and retain the prior Worker version and Email Routing rule ID. Time Travel restores a database in place, so rehearse the restore on a separate disposable deployment with its own bookmark, and compare message IDs, raw object keys, attachment hashes, credential status and schema version there. The rehearsal tests the procedure, not the production bookmark. Rollback restores the previous Worker route; keep the current D1 data when the schema is still compatible, because the pre-release bookmark predates any mail and credentials written since. Restore D1 to the bookmark (`wrangler d1 time-travel restore <database> --bookmark=<bookmark>`) only for an incompatible schema change, after stopping writes and preserving or replaying every write made after the bookmark. Never roll schema state backward while leaving a newer Worker active.
 
 ---
 
@@ -615,7 +616,7 @@ The adapter prefers SendFn's modern `sendEmail` surface and supports the legacy 
 <!-- page:docs:reference/testing.md path:/docs/reference/testing -->
 # @mailfn/testing
 
-> In-memory MailFn for unit tests and local examples.
+> Inbox fixtures, OTP and link waits, and message assertions for tests that run against a MailFn client.
 
 
 Deterministic test primitives for MailFn.

@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@probefn/analyzers": "0.0.0",
     "@probefn/browser-runner": "0.0.0",
     "@probefn/contracts": "0.0.0",

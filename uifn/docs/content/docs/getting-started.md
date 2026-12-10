@@ -58,6 +58,10 @@ bundle only carries what you use.
 </Button.Root>
 ```
 
+With `@uifn/components-svelte` 0.0.3, `svelte-check` reports missing props such as `size`,
+`density`, `classes` and `styles` on these components. They still render, and a later release makes
+those props optional.
+
 </Tab>
 <Tab value="React">
 
@@ -81,7 +85,7 @@ export function SaveButton() {
 
 Every styled part also accepts `class` (`className` in React), `variant`, `size`, `density` and
 `unstyled`. `variant` is one of `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`,
-`danger-outline`, `success` or `link`; `size` is `sm`, `md`, `lg` or an `icon-*` size.
+`danger-outline`, `success` or `link` (Badge also has `destructive`); `size` is `sm`, `md`, `lg` or an `icon-*` size.
 
 ## Go headless instead
 
@@ -98,7 +102,7 @@ npm install @uifn/react @uifn/core @uifn/dom @uifn/adapter-kit
   import { Accordion } from "@uifn/svelte/accordion";
 </script>
 
-<Accordion.Root type="single" collapsible>
+<Accordion.Root type="single" collapsible items={["shipping"]}>
   <Accordion.Item value="shipping">
     <Accordion.Header value="shipping">
       <Accordion.Trigger value="shipping">Shipping</Accordion.Trigger>

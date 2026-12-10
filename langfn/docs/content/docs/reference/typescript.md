@@ -8,7 +8,7 @@ LangFn ships as one npm package, `langfn` (0.2.4), with subpath exports for each
 ## Install
 
 ```bash
-npm install langfn
+npm install langfn@0.2.4
 ```
 
 Python is not supported yet.

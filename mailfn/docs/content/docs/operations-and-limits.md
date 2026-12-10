@@ -11,8 +11,8 @@ description: What to monitor, how retention and recovery work, and the settings 
   recovers webhook deliveries that were never sent.
 - Point webhooks at a DNS name that resolves straight to your origin. Cloudflare-proxied hosts are
   rejected, because a Worker can't open a TCP connection to Cloudflare's own IP ranges.
-- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live (`global`, `eu`, `us`
-  or `in`), and set `MAILFN_ALLOWED_DATA_REGIONS` to the same value: the Worker refuses to start
+- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live (a label such as `global`, `eu`,
+  `us` or `in`), and set `MAILFN_ALLOWED_DATA_REGIONS` to the same value: the Worker refuses to start
   with `MAILFN_REGION_BINDING_MISMATCH` when they differ. Projects default to `global`, so pass
   the same region as `"dataRegion"` when you create a project. One deployment serves one region;
   run a separate Worker, database and bucket per region.
@@ -43,9 +43,10 @@ don't capture `Authorization` headers or message bodies.
 ## Off by default
 
 These settings in `wrangler.jsonc` stay `false` unless you are building a multi-tenant hosted
-service on top of MailFn: `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_PRODUCTION_SECURITY_APPROVED`,
-`MAILFN_BILLING_ENABLED`, `MAILFN_SUPPORT_ENABLED` and `MAILFN_PROTOCOL_SERVICES_ENABLED`. With the
-public platform on, outbound mail stays blocked until `MAILFN_PRODUCTION_SECURITY_APPROVED` is
+service on top of MailFn: `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_BILLING_ENABLED`,
+`MAILFN_SUPPORT_ENABLED` and `MAILFN_PROTOCOL_SERVICES_ENABLED`. Keep
+`MAILFN_PRODUCTION_SECURITY_APPROVED` false until that service has passed a security review. With
+the public platform on, outbound mail stays blocked until `MAILFN_PRODUCTION_SECURITY_APPROVED` is
 also set. MailFn has no IMAP, SMTP or JMAP server.
 
 See the [operations guide](/docs/reference/operations) and [threat model](/docs/reference/threat-model)

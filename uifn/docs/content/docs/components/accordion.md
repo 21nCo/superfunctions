@@ -33,7 +33,7 @@ import { Accordion } from "@uifn/react/accordion";
 
 ## Example
 
-Several sections open at once, with the open sections kept in your own state:
+Several sections open at once, with the open sections kept in your own state. With `@uifn/components-svelte` 0.0.3, `svelte-check` reports missing styling props on the Svelte parts; see the note in [Getting started](/docs/getting-started).
 
 <Tabs items={["Svelte", "React"]}>
 <Tab value="Svelte">
@@ -49,7 +49,12 @@ Several sections open at once, with the open sections kept in your own state:
   let open = $state<string | string[]>(["billing"]);
 </script>
 
-<Accordion.Root type="multiple" value={open} onValueChange={(next: string | string[]) => (open = next)}>
+<Accordion.Root
+  type="multiple"
+  items={sections.map((section) => section.id)}
+  value={open}
+  onValueChange={(next: string | string[]) => (open = next)}
+>
   {#each sections as section (section.id)}
     <Accordion.Item value={section.id}>
       <Accordion.Header value={section.id}>
@@ -79,7 +84,12 @@ const sections = [
 export function Faq() {
   const [open, setOpen] = useState<string | string[]>(["billing"]);
   return (
-    <Accordion.Root type="multiple" value={open} onValueChange={setOpen}>
+    <Accordion.Root
+      type="multiple"
+      items={sections.map((section) => section.id)}
+      value={open}
+      onValueChange={setOpen}
+    >
       {sections.map((section) => (
         <Accordion.Item key={section.id} value={section.id}>
           <Accordion.Header value={section.id}>
@@ -120,6 +130,7 @@ Every part except `Root` takes the `value` of the item it belongs to.
 | Prop | Type | Default | Description |
 | --- | --- | --- | --- |
 | `type` | `"single" \| "multiple"` | `"single"` | Whether one or several sections can be open. |
+| `items` | `string[]` | `[]` | The section values, in order. Pass it: the first section's header is in the Tab order only when it is listed here, because UIFn doesn't collect sections from the rendered items yet. |
 | `value` | `string \| string[]` | | The open sections, when you control them. Pair it with `onValueChange`; the headless Svelte root also accepts `bind:value`. |
 | `defaultValue` | `string \| string[]` | | The sections open at first, when UIFn keeps the state. |
 | `onValueChange` | `(value) => void` | | Called with the new open sections. |

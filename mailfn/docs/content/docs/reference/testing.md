@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/testing"
-description: In-memory MailFn for unit tests and local examples.
+description: Inbox fixtures, OTP and link waits, and message assertions for tests that run against a MailFn client.
 ---
 
 Deterministic test primitives for MailFn.
