@@ -206,6 +206,8 @@ same tool and provide an enricher. Server creation rejects conflicting
 registrations before running profile hooks. Request-dependent projections
 are checked when the server builds the catalog for discovery or invocation.
 
+Register every tool named in `serverOwnedArguments` before creating the
+server. The server compiles its ownership policy once at creation.
 To migrate conflicting profiles, align their ownership declarations, hide
 each owned field in every projection that returns the tool, and have each
 enricher supply those fields from trusted context. If profiles need different

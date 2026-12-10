@@ -232,14 +232,14 @@ describe("McpFn client profiles", () => {
     );
   });
 
-  function profileServer(
+  function profileServerOptions(
     context: RequestContext,
     profiles: McpFnClientProfile<RequestContext>[],
     registry: McpFnRegistry<RequestContext>,
     evidence?: (event: McpFnClientProfileEvidence) => void,
     unmatchedServerOwnedArguments?: "reject" | "allow",
-  ) {
-    return createMcpFnServer({
+  ): Parameters<typeof createMcpFnServer<RequestContext>>[0] {
+    return {
       info: { name: "profile-server", version: "1.0.0" },
       registry,
       context: () => context,
@@ -250,7 +250,7 @@ describe("McpFn client profiles", () => {
         resolveVerifiedIdentity: ({ context: trusted }) =>
           trusted.subject ? { subject: trusted.subject } : undefined,
       },
-    });
+    };
   }
 
   async function connect(
@@ -261,7 +261,9 @@ describe("McpFn client profiles", () => {
     evidence?: (event: McpFnClientProfileEvidence) => void,
     unmatchedServerOwnedArguments?: "reject" | "allow",
   ) {
-    const server = profileServer(context, [profile], registry, evidence, unmatchedServerOwnedArguments);
+    const server = createMcpFnServer(profileServerOptions(
+      context, [profile], registry, evidence, unmatchedServerOwnedArguments,
+    ));
     const client = new Client(
       { name: clientName, version: "9.9.9" },
       { capabilities: { roots: { listChanged: true } } },
@@ -360,6 +362,15 @@ describe("McpFn client profiles", () => {
     );
   }
 
+  function expectRegistrationHooksNotCalled(
+    { matches, projectCatalog, enrichArguments }: ReturnType<typeof ownershipRegistration>,
+    ...extraHooks: ReturnType<typeof vi.fn>[]
+  ) {
+    for (const hook of [matches, projectCatalog, enrichArguments, ...extraHooks]) {
+      expect(hook).not.toHaveBeenCalled();
+    }
+  }
+
   const ownershipNamesCases = [
     { realm: "the Core realm", names: () => ["tenantId"] },
     { realm: "a foreign realm", names: () => runInNewContext('["tenantId"]') as string[] },
@@ -393,9 +404,7 @@ describe("McpFn client profiles", () => {
       new Map([["lookup", ["tenantId"]]]),
     );
     expect(readName).not.toHaveBeenCalled();
-    for (const hook of [registration.matches, registration.projectCatalog, registration.enrichArguments]) {
-      expect(hook).not.toHaveBeenCalled();
-    }
+    expectRegistrationHooksNotCalled(registration);
   });
 
   it.each<{ exposure: string; prepare?: (registration: ReturnType<typeof ownershipRegistration>) => void }>([
@@ -436,9 +445,7 @@ describe("McpFn client profiles", () => {
       );
       registration.second.serverOwnedArguments = original;
       expect(compileMcpFnServerOwnedArgumentPolicy(registration).get("lookup")).toEqual(["tenantId"]);
-      for (const hook of [registration.matches, registration.projectCatalog, registration.enrichArguments]) {
-        expect(hook).not.toHaveBeenCalled();
-      }
+      expectRegistrationHooksNotCalled(registration);
     },
   );
 
@@ -450,42 +457,65 @@ describe("McpFn client profiles", () => {
     });
   });
 
-  it("rejects a conflicting profile at server construction without running its hooks", () => {
-    const { registry, profiles, second, matches, projectCatalog, enrichArguments } = ownershipRegistration();
-    second.serverOwnedArguments = undefined;
+  it.each([
+    {
+      invalid: "a conflicting profile",
+      prepare: (registration: ReturnType<typeof ownershipRegistration>) => {
+        registration.second.serverOwnedArguments = undefined;
+      },
+      code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
+      details: { profile: "consumer/other", tool: "lookup", property: "tenantId" },
+    },
+    {
+      invalid: "an owned tool that has not been registered",
+      prepare: (registration: ReturnType<typeof ownershipRegistration>) => {
+        registration.registry = new McpFnRegistry<RequestContext>();
+      },
+      code: "MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN",
+      details: { tool: "lookup" },
+    },
+  ])("rejects $invalid at server construction without running profile hooks", ({ prepare, code, details }) => {
+    const registration = ownershipRegistration();
+    prepare(registration);
+    const { registry, profiles } = registration;
     const resolveVerifiedIdentity = vi.fn(() => undefined);
     expect(() => createMcpFnServer({
       info: { name: "ownership-server", version: "1.0.0" },
       registry,
       clientProfiles: { profiles, resolveVerifiedIdentity },
-    })).toThrow(expect.objectContaining({
-      code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
-      details: { profile: "consumer/other", tool: "lookup", property: "tenantId" },
-    }));
-    for (const hook of [resolveVerifiedIdentity, matches, projectCatalog, enrichArguments]) {
-      expect(hook).not.toHaveBeenCalled();
-    }
+    })).toThrow(expect.objectContaining({ code, details }));
+    expectRegistrationHooksNotCalled(registration, resolveVerifiedIdentity);
   });
 
-  it.each(["stateless", "session"] as const)("shares registered ownership across %s HTTP requests", async mode => {
+  it.each(["direct", "stateless HTTP", "session HTTP"] as const)("applies ownership from inherited profile options over %s", async mode => {
     const { registry, handler, profiles, second, enrichArguments } = ownershipRegistration();
     for (const profile of profiles) profile.requiresReportedClient = false;
     const declaration = second.serverOwnedArguments;
     const readOwnership = vi.fn(() => declaration);
     Object.defineProperty(second, "serverOwnedArguments", { get: readOwnership });
     const context = { subject: "authenticated-client", tenantId: "trusted-tenant" };
-    const server = profileServer(context, profiles, registry);
+    const { clientProfiles, ...options } = profileServerOptions(context, profiles, registry);
+    const inheritedOptions = Object.assign(new class {
+      get clientProfiles() { return clientProfiles; }
+    }(), options);
+    const server = createMcpFnServer(inheritedOptions);
     expect(readOwnership).toHaveBeenCalled();
     readOwnership.mockClear();
-    const request = await server.createWebStandardHandler({
-      enableJsonResponse: true,
-      ...(mode === "session" ? { sessionIdGenerator: () => "test-session" } : {}),
-    });
     const client = new Client({ name: "reported-client", version: "1" });
     closeables.push(client, server);
-    await client.connect(new StreamableHTTPClientTransport(new URL("https://example.test/mcp"), {
-      fetch: (input, init) => request(new Request(input, init)),
-    }));
+    if (mode === "direct") {
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+    } else {
+      const request = await server.createWebStandardHandler({
+        enableJsonResponse: true,
+        ...(mode === "session HTTP" ? { sessionIdGenerator: () => "test-session" } : {}),
+      });
+      await client.connect(new StreamableHTTPClientTransport(new URL("https://example.test/mcp"), {
+        fetch: (input, init) => request(new Request(input, init)),
+      }));
+    }
 
     for (const subject of ["authenticated-client", "other-client"]) {
       context.subject = subject;

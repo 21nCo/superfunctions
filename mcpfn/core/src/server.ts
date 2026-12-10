@@ -553,13 +553,14 @@ export class McpFnServer<TContext = undefined> {
   private closeGeneration = 0;
 
   constructor(options: McpFnServerOptions<TContext>) {
-    this.serverOptions = { ...options };
+    const { registry, clientProfiles, ...serverOptions } = options;
+    this.serverOptions = { ...serverOptions, registry, clientProfiles };
     this.info = options.info;
-    this.registry = this.serverOptions.registry;
+    this.registry = registry;
     assertMcpAppContracts(this.registry);
     this.contextFactory = options.context ?? (() => undefined as TContext);
     this.toolVisibility = options.toolVisibility;
-    this.clientProfiles = this.serverOptions.clientProfiles;
+    this.clientProfiles = clientProfiles;
     if (this.clientProfiles && !this.serverOptions[SERVER_OWNED_ARGUMENTS]) {
       validateMcpFnClientProfiles(this.clientProfiles);
       this.serverOptions[SERVER_OWNED_ARGUMENTS] = compileMcpFnServerOwnedArgumentPolicy({
