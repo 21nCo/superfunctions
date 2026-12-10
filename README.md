@@ -361,8 +361,9 @@ SDK sources and sibling core sources are never copied.
 **External prerequisite: PyPI trusted publishing must be configured, not
 assumed.** For each of the 12 project names above, add a GitHub trusted publisher
 (or a pending publisher for a new project) in PyPI with owner `21nCo`,
-repository `super-functions`, workflow filename `publish-python.yml` and
-environment name `pypi`. Create/protect the GitHub `pypi` environment with
+repository `superfunctions`, workflow filename `publish-python.yml` and
+environment name `pypi`. A publisher registered before the repository was renamed
+from `super-functions` must be updated to `superfunctions`, or PyPI rejects the token. Create/protect the GitHub `pypi` environment with
 appropriate reviewers and release-tag restrictions. The publish job alone
 receives `id-token: write`; it uses PyPI OIDC and attestations, not a fallback
 token or `skip-existing`. Missing enrollment/permissions fail publication.

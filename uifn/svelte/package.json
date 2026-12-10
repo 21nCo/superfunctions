@@ -96,7 +96,7 @@
     "node": ">=20 <25"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/superfunctions/issues"
+    "url": "https://github.com/21nCo/super-functions/issues"
   },
   "repository": {
     "type": "git",

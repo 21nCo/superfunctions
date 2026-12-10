@@ -276,7 +276,7 @@ Sample payload shape:
     "merged": true
   },
   "repository": {
-    "name": "super-functions",
+    "name": "superfunctions",
     "owner": { "login": "21nCo" }
   }
 }
@@ -302,7 +302,7 @@ Sample payload shape:
     "body": "/conduct spec"
   },
   "repository": {
-    "name": "super-functions",
+    "name": "superfunctions",
     "owner": { "login": "21nCo" }
   }
 }
