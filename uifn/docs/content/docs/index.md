@@ -20,4 +20,4 @@ versions and read the release notes before upgrading. See [Versions and status](
 - [Getting started](/docs/getting-started): install, add the styles and render a first component.
 - [Accordion](/docs/components/accordion): a full component page, with props for the root and each part.
 - [Theming](/docs/theming): colours, radius, density, dark mode and overriding the defaults.
-- [Packages](/docs/packages): what each package is for and which version is on npm.
+- [Packages](/docs/packages): what each package is for.

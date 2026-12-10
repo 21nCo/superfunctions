@@ -4,12 +4,12 @@ description: "How mature UIFn is, what can change between releases, and how to u
 ---
 
 UIFn is early. The headless and styled packages are at 0.0.x on npm, and they are
-released separately (for example `@uifn/svelte` 0.0.5 and `@uifn/components-svelte` 0.0.3 today).
+released separately, so their version numbers differ. Check npm for the current versions.
 
 What that means for you:
 
 - **Breaking changes can land in any release before 1.0.** Old names are removed rather than
-  kept as aliases. Pin exact versions (`npm install @uifn/svelte@0.0.5`) and upgrade on purpose.
+  kept as aliases. Pin exact versions (`npm install @uifn/svelte@<version>`) and upgrade on purpose.
 - **Keep the packages of one framework in step.** Each styled package depends on an exact
   version of its headless package and of `@uifn/components`, so upgrade them together and let
   npm resolve the shared `@uifn/core`, `@uifn/dom` and `@uifn/adapter-kit` versions.

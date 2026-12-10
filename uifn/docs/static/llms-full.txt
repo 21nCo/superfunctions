@@ -307,7 +307,7 @@ versions and read the release notes before upgrading. See [Versions and status](
 - [Getting started](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/getting-started.md): install, add the styles and render a first component.
 - [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md): a full component page, with props for the root and each part.
 - [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md): colours, radius, density, dark mode and overriding the defaults.
-- [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md): what each package is for and which version is on npm.
+- [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md): what each package is for.
 
 ---
 
@@ -459,12 +459,12 @@ The stylesheet also handles right-to-left layouts (`dir="rtl"`), `prefers-reduce
 
 
 UIFn is early. The headless and styled packages are at 0.0.x on npm, and they are
-released separately (for example `@uifn/svelte` 0.0.5 and `@uifn/components-svelte` 0.0.3 today).
+released separately, so their version numbers differ. Check npm for the current versions.
 
 What that means for you:
 
 - **Breaking changes can land in any release before 1.0.** Old names are removed rather than
-  kept as aliases. Pin exact versions (`npm install @uifn/svelte@0.0.5`) and upgrade on purpose.
+  kept as aliases. Pin exact versions (`npm install @uifn/svelte@<version>`) and upgrade on purpose.
 - **Keep the packages of one framework in step.** Each styled package depends on an exact
   version of its headless package and of `@uifn/components`, so upgrade them together and let
   npm resolve the shared `@uifn/core`, `@uifn/dom` and `@uifn/adapter-kit` versions.
