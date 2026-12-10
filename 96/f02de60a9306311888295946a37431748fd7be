@@ -1,0 +1,45 @@
+docsfn/cli/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 10
+docsfn/core/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 3
+docsfn/examples/sveltekit-docs-site/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 13,15
+docsfn/svelte/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 3,150
+docsfn/admin/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 36
+docsfn/next/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 26
+docsfn/sveltekit/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 25
+docsfn/svelte/CHANGELOG.md
+  s_816d48c9d8d6cb::t_652ad7ac003cd4 3,5,7,10
+  s_816d48c9d8d6cb::t_e4a7c6abf5a57e 6
+docsfn/provider-fs/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 21
+docsfn/react/CHANGELOG.md
+  s_816d48c9d8d6cb::t_652ad7ac003cd4 1-6,8-9
+  s_816d48c9d8d6cb::t_e4a7c6abf5a57e 7
+docsfn/core/CHANGELOG.md
+  s_816d48c9d8d6cb::t_652ad7ac003cd4 1-8
+docsfn/react/package.json
+  s_816d48c9d8d6cb::t_1c593bd3357573 3,20
+package-lock.json
+  s_816d48c9d8d6cb::t_cd538f5cad12aa 33507,33835,33900,34260,34262,34596,34613,34782,34785,35170,35173,35549
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96f02de60a9306311888295946a37431748fd7be",
+  "prompts": {},
+  "sessions": {
+    "s_816d48c9d8d6cb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18ee6e15-8f65-4fef-b469-eeefe3e6dff6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
