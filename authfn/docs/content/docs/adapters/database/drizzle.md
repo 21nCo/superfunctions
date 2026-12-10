@@ -195,6 +195,51 @@ invocation. The guard allows AuthFn targets through v3, namespaces with a
 recorded version of v4 or later, and invocations that select only other
 libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
 
+### AuthFn v4 token-table upgrades on PostgreSQL
+
+Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
+If a mixed upgrade could target multiple schemas, restrict `search_path` to the schema containing
+the application tables. If no planned table exists there yet, supply a qualified model mapping to
+establish the application schema.
+Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
+use a model schema or a resolvable datasource schema. The CLI refuses a retry when it cannot
+verify the tracker relation or the namespace row read by the adapter. Restore the original tracker
+if it was renamed or dropped, and restore any missing recorded rows.
+
+The CLI also refuses a retry when the pending AuthFn migration would only update its tracker version.
+For a fresh upgrade, this refusal applies if AuthFn or any other library in the same batch would only
+update its tracker version. In either version-only case, the CLI refuses even with an intact tracker.
+Keep the current schema and tracker versions until tracker verification is supported
+([AUTH-83](https://linear.app/21n/issue/AUTH-83)).
+
+The tracker version column must store the current and target versions exactly as nonnegative safe
+integers. For mixed upgrades, use a namespace column whose equality distinguishes the selected namespaces.
+Mixed AuthFn upgrades record the identities of the application schema and the tracker until
+all files apply. If either is renamed or replaced during the upgrade, restore it under its
+original name before resuming. The migration
+role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
+keep the history receipt table beside the tracker. It stores the last operation per namespace and batch.
+The CLI and migration runner refuse receipt tables with inheritance children, a partition bound,
+or nondeterministic column collations. Correct the named relationship or column before retrying.
+If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
+in the same direction with its original files. Kysely retries the history write using the receipt.
+Resume with the same configuration and libraries or apply the remaining original files. Correct
+any token mapping or `search_path` disagreement before generating again.
+
+The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` that accepts at least
+255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves
+unrelated validated checks. Declare the AuthFn config inline or with unshadowed local constants
+used only in the config. Use a nonempty namespace if specified and omit custom `__proto__` entries.
+Use a nonempty, NUL-free ID that fits the marker. Keep the current schema if the CLI names an
+unresolved plugin, including one declared with `authFnPlugins(...)`, until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
+
+Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
+triggers, row security or policies. Resolve duplicate physical models, column additions, marker
+indexes and catalog name collisions. Rename identifiers containing CR, LF, U+2028 or U+2029.
+Before replacing attached partition indexes, replica identity indexes, unique indexes with
+`NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
+changes with the owning application. Apply in a transaction without concurrent schema changes.
+
 ### Generating migrations with Drizzle Kit
 
 For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and

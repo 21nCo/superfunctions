@@ -2,9 +2,9 @@
 // became a "Python" tab), so saved links such as #python lost their target. This puts an empty
 // anchor with each tab's label slug just before its tab group, so the browser and SvelteKit
 // scroll to the group (on load, links and history) exactly as they would to a heading, and
-// tab-keys.ts only has to select the tab. A slug a heading on the page already uses is skipped,
+// tab-hash.ts only has to select the tab. A slug a heading on the page already uses is skipped,
 // and only groups outside other tab groups get anchors.
-import { tabSlug } from "./tab-keys";
+import { tabSlug } from "./tab-hash";
 
 interface Block {
   type: string;
