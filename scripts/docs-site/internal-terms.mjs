@@ -100,12 +100,17 @@ function proseLines(lines) {
   const prose = [];
   let fence = "";
   for (const line of lines) {
-    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = "";
+      // CommonMark: a closing fence is the same character, at least as long, and nothing after it.
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = "";
       prose.push(false);
-    } else if (marker) {
-      fence = marker;
+      continue;
+    }
+    // An opening backtick fence's info string can't contain a backtick, so "```x``` y" is inline code.
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = open[1];
       prose.push(false);
     } else {
       prose.push(true);

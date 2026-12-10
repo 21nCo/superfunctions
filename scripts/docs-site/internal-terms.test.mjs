@@ -45,6 +45,8 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("Check the release\r\ngates before you deploy."), ["release-gate"]);
   assert.deepEqual(ids("Check the release \ngates before you deploy."), ["release-gate"]);
   assert.deepEqual(ids("Python stays fail-closed pending the next release."), ["fail-closed"]);
+  // Triple backticks with a backtick later on the line are inline code, not a fence.
+  assert.deepEqual(ids("```x``` is inline code.\n\nCheck the release\ngates before you deploy."), ["release-gate"]);
   assert.deepEqual(ids("Phase 2 currently ships:"), ["phase"]);
   assert.deepEqual(ids("Manage it from the Super Console."), ["super-console"]);
 });
@@ -62,6 +64,8 @@ test("leaves ordinary product wording alone", () => {
     "The service remains fail-closed until the authorization store recovers.",
     "Inbound delivery remains fail-closed\nuntil the operator releases the message from quarantine.",
     "```sh\nnpm install @mailfn/cloudflare\ncurl -w \"%{http_code}\" https://example.com\n```",
+    // A fence marker followed by text does not close the block.
+    "```sh\necho start\n```text\nnpm install @mailfn/cloudflare\ncurl -w \"%{http_code}\" https://example.com\n```",
     "Cut a release\n\ngates are not mentioned here.",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
