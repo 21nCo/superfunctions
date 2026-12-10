@@ -356,9 +356,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
     it.each([
       { label: 'planned addition', definition: '', planned: true },
       { label: 'missing', definition: '' },
+      { label: 'missing in a sqlite-prefixed namespace', definition: '', namespace: 'sqlitex' },
       { label: 'NOT NULL', definition: `, ${marker} TEXT NOT NULL` },
       { label: 'incompatible type', definition: `, ${marker} INTEGER` },
       { label: 'CHECK', definition: `, ${marker} TEXT CHECK (length("${marker}") < 12)` },
+      { label: 'CHECK with a qualified single-quoted identifier', definition: `, ${marker} TEXT CHECK (length(${table}.'${marker}') < 12)` },
       { label: 'non-null default', definition: `, ${marker} TEXT DEFAULT 'test-index'` },
       { label: 'generated marker', definition: `, ${marker} TEXT AS (id) STORED` },
       { label: 'generated dependency', definition: `, ${marker} TEXT, derived INT AS (length(${marker})) CHECK (derived < 12)` },
@@ -366,14 +368,16 @@ describe('generate-migration AuthFn v4 preflight', () => {
       { label: 'partial index', definition: `, ${marker} TEXT`, object: `CREATE UNIQUE INDEX test_marker ON ${table} ((1)) WHERE ${marker} IS NOT NULL` },
       { label: 'foreign key', definition: `, ${marker} TEXT, FOREIGN KEY ('${marker}') REFERENCES ${table}(id)` },
       { label: 'trigger', definition: `, ${marker} TEXT`, object: `CREATE TRIGGER test_marker BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT, 'test'); END` },
-    ])('enforces the v4 marker contract for $label', async ({ definition, object, planned }) => {
+    ])('enforces the v4 marker contract for $label', async ({ definition, object, planned, namespace = authNamespace }) => {
+      const fixtureTable = `${namespace}_oauth_provider_tokens`;
+      const generate = () => runCli({ mixed: false, authCall: `authfn({ namespace: '${namespace}' });` });
       const db = new DatabaseSync(':memory:');
-      const create = (columns: string, name = table) => db.exec(`CREATE TABLE ${name} (
-        id TEXT PRIMARY KEY CHECK (length(id) > 0 AND id <> '${marker}')${columns}
+      const create = (columns: string, name = fixtureTable) => db.exec(`CREATE TABLE ${name} (
+        id TEXT PRIMARY KEY CONSTRAINT "${marker}" CHECK (length(id) > 0 AND id <> '${marker}')${columns}
       ) STRICT`);
       try {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INT, updated_at TEXT);
-          INSERT INTO ${trackerName} VALUES ('${authNamespace}', 3, NULL)`);
+          INSERT INTO ${trackerName} VALUES ('${namespace}', 3, NULL)`);
         const version = () => db.prepare(`SELECT version FROM ${trackerName}`).get()?.version;
         authFnCliTables = [];
         connect.mockResolvedValue({
@@ -386,26 +390,27 @@ describe('generate-migration AuthFn v4 preflight', () => {
           const { id, placementRetiredIndexId } = tokens.fields;
           authFnCliTables = [{ ...tokens, fields: { id, placementRetiredIndexId }, indexes: [] }];
         } else {
-          expect((await runCli({ mixed: false })).stderr).toContain(`Cannot verify AuthFn marker ${table}.${marker}`);
+          expect((await generate()).stderr).toContain(`Cannot verify AuthFn marker ${fixtureTable}.${marker}`);
           expect(fs.existsSync(migrationsDir)).toBe(false);
           expect(version()).toBe(3);
           expect(close).toHaveBeenCalledOnce();
 
-          db.exec(`DROP TABLE ${table}`);
-          create(`, ${marker.toUpperCase()} TEXT DEFAULT (NULL)`, table.toUpperCase());
+          db.exec(`DROP TABLE ${fixtureTable}`);
+          create(`, ${marker.toUpperCase()} TEXT DEFAULT (NULL)`, fixtureTable.toUpperCase());
         }
-        db.exec(`INSERT INTO ${table} (id) VALUES ('test-token-a')`);
+        db.exec(`CREATE INDEX ${marker} ON ${fixtureTable} (id)`);
+        db.exec(`INSERT INTO ${fixtureTable} (id) VALUES ('test-token-a')`);
         process.exitCode = undefined;
-        expect((await runCli({ mixed: false })).stderr).toBe('');
+        expect((await generate()).stderr).toBe('');
         const [migration] = fs.readdirSync(migrationsDir);
         db.exec(fs.readFileSync(path.join(migrationsDir, migration), 'utf8'));
         expect(version()).toBe(AUTHFN_SCHEMA_VERSION);
-        expect(() => db.exec(`INSERT INTO ${table} (id) VALUES ('')`)).toThrow(/CHECK constraint/);
-        db.exec(`INSERT INTO ${table} (id) VALUES ('test-token-b')`);
-        const values = () => db.prepare(`SELECT ${marker} AS marker FROM ${table}`).all().map((row) => row.marker);
+        expect(() => db.exec(`INSERT INTO ${fixtureTable} (id) VALUES ('')`)).toThrow(/CHECK constraint/);
+        db.exec(`INSERT INTO ${fixtureTable} (id) VALUES ('test-token-b')`);
+        const values = () => db.prepare(`SELECT ${marker} AS marker FROM ${fixtureTable}`).all().map((row) => row.marker);
         expect(values()).toEqual([null, null]);
         const indexId = 'é'.repeat(255);
-        db.prepare(`UPDATE ${table} SET ${marker} = ?`).run(indexId);
+        db.prepare(`UPDATE ${fixtureTable} SET ${marker} = ?`).run(indexId);
         expect(values()).toEqual([indexId, indexId]);
         expect(close).toHaveBeenCalledTimes(planned ? 1 : 2);
       } finally {

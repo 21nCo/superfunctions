@@ -1037,8 +1037,15 @@ export function foldSqliteIdentifier(name: string): string {
 }
 
 function sqliteMentionsIdentifier(sql: string, column: string): boolean {
-  const tokens = sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\w$\u0080-\uFFFF]+/g) ?? [];
-  return tokens.some((token) => foldSqliteIdentifier(token.replace(/^["`\[]|["`\]]$/g, '')) === column);
+  const tokens = (sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\w$\u0080-\uFFFF]+|[^\s]/g) ?? [])
+    .filter((token) => !token.startsWith('--') && !token.startsWith('/*'));
+  return tokens.some((token, index) => {
+    const previous = tokens[index - 1];
+    if (previous?.toUpperCase() === 'CONSTRAINT' || previous?.toUpperCase() === 'INDEX') return false;
+    // SQLite permits single quotes for identifiers after a table qualifier.
+    const name = previous === '.' && token.startsWith("'") ? token.slice(1, -1) : token.replace(/^["`\[]|["`\]]$/g, '');
+    return foldSqliteIdentifier(name) === column;
+  });
 }
 
 /** Introspect SQLite database schema. */
@@ -1058,7 +1065,7 @@ export async function introspectSQLite(
     SELECT name as table_name, sql
     FROM sqlite_master 
     WHERE type = 'table' 
-      AND name NOT LIKE 'sqlite_%'
+      AND lower(name) NOT GLOB 'sqlite_*'
       ${tablePrefix ? `AND name LIKE ?` : ''}
     ORDER BY name
   `;
