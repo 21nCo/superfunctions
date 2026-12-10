@@ -3170,11 +3170,13 @@
   /*
    * Focus stays on the trigger or input, so the keyboard-active row (the roving tabindex="0" option, or one an
    * adapter marks data-highlighted) carries its own focus-ring marker. This works for popups portaled out of the root.
+   * Select and combobox options exist only while their popup is open; the inline command list shows it only while
+   * the command has focus.
    */
   :where(
     [data-uifn-component="select"][data-uifn-part="item"],
     [data-uifn-component="combobox"][data-uifn-part="item"],
-    [data-uifn-component="command"][data-uifn-part="item"]
+    [data-uifn-component="command"][data-uifn-part="root"]:focus-within [data-uifn-component="command"][data-uifn-part="item"]
   ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));
   }
@@ -3452,13 +3454,16 @@
     transition: var(--uifn-selection-transition);
   }
 
-  /* A block box so a long label ellipsizes inside the fixed-height track instead of clipping mid-glyph. */
   :where([data-uifn-component="segment-group"][data-uifn-part="item"]) {
-    display: block;
     flex: 1 1 0;
     min-inline-size: 0;
     margin-block-start: var(--uifn-selection-inset);
     overflow: hidden;
+  }
+
+  /* A text-only item is a block box so a long label ellipsizes; items with an icon keep the centred flex row and gap. */
+  :where([data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img))) {
+    display: block;
     line-height: calc(var(--uifn-selection-size) - var(--uifn-selection-inset) * 2);
     text-align: center;
     text-overflow: ellipsis;
@@ -4002,7 +4007,7 @@
     :where(
       [data-uifn-component="select"][data-uifn-part="item"],
       [data-uifn-component="combobox"][data-uifn-part="item"],
-      [data-uifn-component="command"][data-uifn-part="item"]
+      [data-uifn-component="command"][data-uifn-part="root"]:focus-within [data-uifn-component="command"][data-uifn-part="item"]
     ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))):where(:not([data-uifn-unstyled="true"])) {
       outline: var(--uifn-border-width-strong, 2px) solid Highlight;
       outline-offset: calc(var(--uifn-border-width-strong, 2px) * -1);
@@ -4011,7 +4016,7 @@
     :where(
       [data-uifn-component="select"][data-uifn-part="item"],
       [data-uifn-component="combobox"][data-uifn-part="item"],
-      [data-uifn-component="command"][data-uifn-part="item"]
+      [data-uifn-component="command"][data-uifn-part="root"]:focus-within [data-uifn-component="command"][data-uifn-part="item"]
     ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])):where([aria-selected="true"], [data-state="checked"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))):where(:not([data-uifn-unstyled="true"])) {
       outline-color: HighlightText;
     }

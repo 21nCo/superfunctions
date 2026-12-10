@@ -247,6 +247,20 @@ describe('styled presentation contract', () => {
     for (const [, selectors] of forced.slice(forced.indexOf('*/') + 2).matchAll(/([^{}]+)\{[^{}]+\}/g)) expect(specificSelectorText(selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim())).toBe('');
   });
 
+  it('shows the inline command marker only while the command has focus', () => {
+    const markers = sourceStyles.match(/\n[^\n]*\[data-uifn-component="command"\]\[data-uifn-part="item"\]\n\s+\):where\(\[tabindex="0"\]/g) ?? [];
+    expect(markers).toHaveLength(3);
+    for (const marker of markers) expect(marker).toContain('[data-uifn-component="command"][data-uifn-part="root"]:focus-within [data-uifn-component="command"]');
+  });
+
+  it('keeps icon segments on the centred flex row and ellipsizes text-only segments', () => {
+    const textOnly = declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img))');
+    expect(textOnly).toContain('display: block;');
+    expect(textOnly).toContain('text-overflow: ellipsis;');
+    const base = sourceStyles.match(/:where\(\[data-uifn-component="segment-group"\]\[data-uifn-part="item"\]\) \{([^}]+)\}/)?.[1];
+    expect(base).not.toContain('display:');
+  });
+
   it('skips pseudo-element decorations on unstyled parts', () => {
     const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'));
     const pseudo = [...section.matchAll(/([^{}]+)::(?:before|after) \{/g)].map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, ''));
