@@ -3539,12 +3539,12 @@
     justify-content: safe center;
   }
 
-  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]) > :is(svg, img)) {
+  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not([data-uifn-unstyled="true"]) > :is(svg, img)) {
     flex: none;
   }
 
   /* A label wrapped in an element inside a tab or toggle shrinks with the trigger and ellipsizes. */
-  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]) > :not(svg, img)) {
+  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not([data-uifn-unstyled="true"]) > :not(svg, img)) {
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
