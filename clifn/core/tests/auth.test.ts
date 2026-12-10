@@ -1662,15 +1662,18 @@ describe("CLI OAuth authentication", () => {
 
     const failAccountLookup = async (): Promise<string> => { throw new Error("test-account-lookup-failure"); };
 
-    /** Rotate the initial bearer at 10 s (and with reinstall, refresh back to it at 20 s), then at 40 s let a
-     * same-grant login reissue it and fail. Returns at 65 s. */
-    async function reissueInFailedLogin(failing: (overrides: Partial<CliAuthOptions>) => CliAuth, { reinstall = false } = {}) {
+    /** Unless rotate is false, rotate the initial bearer at 10 s (and with reinstall, refresh back to it at 20 s).
+     * Then at 40 s let a same-grant login reissue it and fail. Returns at 65 s. */
+    async function reissueInFailedLogin(
+      failing: (overrides: Partial<CliAuthOptions>) => CliAuth,
+      { reinstall = false, rotate = true } = {},
+    ) {
       const at = steppedClock();
       provider.state.independentRevocation = true;
       provider.state.rotateRefreshToken = false;
       const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
       at(10);
-      const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      const rotated = rotate ? await auth.getAccessToken({ rejectedToken: initialAccessToken }) : initialAccessToken;
       if (reinstall) {
         at(20);
         provider.state.refreshResponseOverrides = { access_token: initialAccessToken };
@@ -1764,6 +1767,32 @@ describe("CLI OAuth authentication", () => {
       provider.state.refreshError = "expired";
       await expect(auth.getAccessToken({ rejectedToken: rotated })).rejects.toMatchObject({ code: "login_required" });
       expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    });
+
+    it("revokes a crashed same-grant reissue of the installed bearer when the grant ends", async () => {
+      const crash = crashAfterStaging();
+      const { auth } = await reissueInFailedLogin(crash.failing, { rotate: false });
+      crash.restore();
+      // The installed copy's deadline has passed, so this refresh retains no record of the reissued bearer.
+      const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      provider.state.refreshError = "expired";
+      await expect(auth.getAccessToken({ rejectedToken: current })).rejects.toMatchObject({ code: "login_required" });
+      expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
+    });
+
+    it("keeps one unknown-deadline record when failed same-grant logins keep reissuing a retained bearer", async () => {
+      provider.state.independentRevocation = true;
+      provider.state.rotateRefreshToken = false;
+      const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+      const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
+      provider.state.reuseLoginRefreshToken = true;
+      provider.state.loginResponseOverrides = { access_token: initialAccessToken, expires_in: "not-a-number" };
+      const next = createCliAuth({ ...options, onRevocationWarning: vi.fn() });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expect(next.login(login)).rejects.toMatchObject({ code: "invalid_response" });
+      }
+      expect(retainedBearers().filter((token) => token === initialAccessToken)).toHaveLength(2);
+      await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
     });
 
     it.each(["login", "refresh"] as const)("never revokes a retained bearer a %s reissues when the journal fails right after staging", async (operation) => {

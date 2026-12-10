@@ -263,7 +263,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     const write = async () => ({
       id: await store.stage(grant, {
         preserveBackend: previousRefreshToken !== undefined,
-        bearer: grant.accessToken ? identity({ ...grant, accessToken: grant.accessToken }) : undefined,
+        bearer: grant.accessToken ? {
+          ...identity({ ...grant, accessToken: grant.accessToken }),
+          grant: grant.refreshToken ? tokenHash(grant.refreshToken) : undefined,
+        } : undefined,
       }),
       grant,
     });
@@ -304,10 +307,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
   /** Commit a revocable record that lasts until the bearer's deadline (unknown: until logout),
    * unless a readable record already covers it. Returns the new record's ID. */
   async function recordBearer(bearer: CleanupBearer, preserveBackend = false) {
-    const saved = await revocableRecord(bearer);
-    const deadline = bearer.accessExpiryTick;
-    if (saved && (saved.expiryTick === undefined || (deadline !== undefined && saved.expiryTick >= deadline))) return;
-    return stageRetained(bearer, preserveBackend);
+    if (!await coveringRecord(bearer)) return stageRetained(bearer, preserveBackend);
   }
 
   /** Record protected bearers before a cleanup drops their copy. False leaves the copy in place. */
@@ -320,11 +320,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
     }
   }
 
-  /** A retained record of the bearer whose native copy logout can still revoke. */
-  async function revocableRecord(bearer: CleanupBearer) {
+  /** A retained record of the bearer that lasts until its deadline and whose native copy logout can still revoke. */
+  async function coveringRecord(bearer: CleanupBearer) {
     const hash = tokenHash(bearer.accessToken);
+    const deadline = bearer.accessExpiryTick;
     for (const saved of store.retainedBearers()) {
       if (saved.issuer !== bearer.issuer || saved.clientId !== bearer.clientId || saved.hash !== hash) continue;
+      if (saved.expiryTick !== undefined && (deadline === undefined || saved.expiryTick < deadline)) continue;
       const copy = await store.readStaged(saved.id).catch(() => undefined);
       if (copy?.cleanupBearers?.some((entry) => sameBearer(entry, bearer))) return saved;
     }
@@ -597,9 +599,11 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           let released: string[] = [];
           try {
             const records = store.retainedBearers();
-            // Other journaled copies of the ending grant's retained bearers end with it.
-            released = store.retainedBearers({ all: true }).filter((entry) => records.some((saved) => saved.hash === entry.hash &&
-              saved.issuer === entry.issuer && saved.clientId === entry.clientId)).map(({ id }) => id);
+            const ending = session.refreshToken && tokenHash(session.refreshToken);
+            // Staged exchanges of the ending grant and other copies of its retained bearers end with it.
+            released = store.retainedBearers({ all: true }).filter((entry) => (ending && entry.grant === ending &&
+              entry.issuer === session.issuer && entry.clientId === session.clientId) || records.some((saved) =>
+              saved.hash === entry.hash && saved.issuer === entry.issuer && saved.clientId === entry.clientId)).map(({ id }) => id);
             await store.releaseRetained();
           } catch {
             storeFailed = true;

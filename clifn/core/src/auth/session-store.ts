@@ -34,6 +34,8 @@ export interface RetainedBearer {
   hash: string;
   length: number;
   expiryTick?: number;
+  /** For a staged exchange, the identity of its refresh token, so a grant that ends can find it. */
+  grant?: string;
 }
 
 const hashPattern = /^[A-Za-z0-9_-]{43}$/u;
@@ -45,9 +47,10 @@ export function tokenHash(token: string): string {
 }
 
 function isRetainedBearer(value: unknown): value is RetainedBearer {
-  const { issuer, clientId, hash, length, expiryTick } = requireObject(value);
+  const { issuer, clientId, hash, length, expiryTick, grant } = requireObject(value);
   return typeof issuer === "string" && typeof clientId === "string" && typeof hash === "string" && hashPattern.test(hash) &&
-    Number.isSafeInteger(length) && Number(length) > 0 && (expiryTick === undefined || Number.isSafeInteger(expiryTick));
+    Number.isSafeInteger(length) && Number(length) > 0 && (expiryTick === undefined || Number.isSafeInteger(expiryTick)) &&
+    (grant === undefined || (typeof grant === "string" && hashPattern.test(grant)));
 }
 
 export interface CliAuthKeychain {
