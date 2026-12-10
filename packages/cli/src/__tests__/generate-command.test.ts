@@ -554,6 +554,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       connectPostgres(postgresMarkerFixture());
       authVersion = current;
       authFnTargetVersion = target;
+      plugFnCliTables = [siblingSchema];
       const result = await runCli({ mixed: true, args: ['--dry-run'], extraAuthConfig: [`plugins: ${plugins}`, ...extraAuthConfig], setup });
       expect(result.stderr).toBe('');
       expect(result.stdout).toContain('-- Migration for plugfn');
@@ -1430,7 +1431,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       withPostgresFixture(async ({ client, schema, schemaName, sibling, version, versions, readVersion }) => {
         const drizzle = postgresAdapter!.drizzle!;
         drizzle.schema = { oauth_provider_tokens: authFirst ? pgSchema(schemaName).table(tokenTable, {}) : pgTable(tokenTable, {}) };
-        plugFnCliTables = [];
+        plugFnCliTables = [siblingSchema];
         await client.query(`
           CREATE TABLE ${tokenTable} (id text PRIMARY KEY, grant_id text, legacy_id text);
           CREATE TABLE ${sibling}.${tokenTable} (LIKE ${tokenTable});
@@ -1472,7 +1473,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
           await client.query('ROLLBACK TO test_shadow');
           postgresAdapter = originalAdapter;
           drizzle.schema = { oauth_provider_tokens: pgSchema(schemaName).table(tokenTable, {}) };
-          expect((await runCli({ mixed: true, args: ['--dry-run'] })).stderr).toBe('');
+          await client.query(`SAVEPOINT sibling_ddl; CREATE TABLE ${schema}.${plugTable} (id text PRIMARY KEY)`);
+          const recovery = await runCli({ mixed: true, args: ['--dry-run'] });
+          expect(recovery.stderr).toBe('');
+          expect(recovery.stdout).toContain(`UPDATE ${schema}."${trackerName}" SET "version" = 2`);
+          expect(recovery.stdout).not.toContain(`CREATE TABLE ${schema}."${plugTable}"`);
           await client.query('ROLLBACK TO test_tracker');
           const rename = `ALTER TABLE ${tracker} RENAME TO test_displaced_tracker`;
           const copy = `UPDATE ${sibling}.${trackerName} SET version = 4 WHERE namespace = '${authNamespace}'`;
@@ -1521,12 +1526,18 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }), 60_000);
 
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each(
-      (['drizzle', 'prisma', 'kysely'] as const).flatMap((adapter) =>
-        ['standalone', 'auth-first', 'sibling-first'].map((order) => ({ adapter, order }))),
-    )('refuses an unproven tracker for a $order version-only AuthFn upgrade with $adapter', ({ adapter, order }) =>
+      (['drizzle', 'prisma', 'kysely'] as const).flatMap((adapter) => [
+        ...['standalone', 'auth-first', 'sibling-first'].map((order) => ({ adapter, order, versionOnly: 'authfn' })),
+        ...['auth-first', 'sibling-first'].map((order) => ({ adapter, order, versionOnly: 'plugfn' })),
+      ]),
+    )('refuses an unproven tracker with version-only $versionOnly ($order, $adapter)', ({ adapter, order, versionOnly }) =>
       withPostgresFixture(async ({ client, schema, schemaName, sibling }) => {
-        authFnCliTables = [];
-        plugFnCliTables = [{ ...siblingSchema, fields: { ...siblingSchema.fields, note: { type: 'string' } } }];
+        if (versionOnly === 'authfn') authFnCliTables = [];
+        plugFnCliTables = versionOnly === 'authfn'
+          ? [{ ...siblingSchema, fields: { ...siblingSchema.fields, note: { type: 'string' } } }] : [siblingSchema];
+        if (adapter === 'drizzle') {
+          postgresAdapter!.drizzle!.schema = { oauth_provider_tokens: pgSchema(schemaName).table(tokenTable, {}) };
+        }
         if (adapter === 'kysely') useAdapter('kysely', `${schemaName}.${trackerName}`);
         if (adapter === 'prisma') useSingleSchemaPrisma({ inlineDatasources: prismaDatasource(schemaName) });
         const tracker = `${schema}.${trackerName}`;
@@ -1549,7 +1560,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
         `, [schema, sibling])).rows[0];
         const before = await snapshot();
         expect(before.selected).toEqual(before.original);
-        await expectPostgresRefusal(/Cannot verify PostgreSQL tracker AuthFn Fixture .*\._superfunctions_schema_versions.*version-only AuthFn upgrade of tenant_auth.*AUTH-83/, {
+        const operation = versionOnly === 'authfn' ? 'AuthFn upgrade of tenant_auth' : 'migration of plugfn in the AuthFn upgrade batch';
+        await expectPostgresRefusal(new RegExp(`Cannot verify PostgreSQL tracker AuthFn Fixture .*\\.${trackerName}.*version-only ${operation}.*AUTH-83`), {
           args: order === 'standalone' ? ['authfn'] : [], authFirst: order === 'auth-first', dryRun: order === 'auth-first',
         });
         expect(await snapshot()).toEqual(before);

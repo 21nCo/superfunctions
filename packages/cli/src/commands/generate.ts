@@ -671,16 +671,7 @@ export async function generateMigrations(
 
       const tableDiffs = plan.changes;
       plan.postgresTracker = tracker;
-      if (postgresSchema) {
-        const planClaims = postgresPlanClaims(lib, tableDiffs);
-        if (tracker && needsPostgresAuthFnMarker(connection.dialect, lib, currentVersion) && !planClaims.length) {
-          assertPostgresSingleLineIdentifiers(postgresSchema, [{ plan, tables: lib.tables }]);
-          // A version-only member cannot establish tracker provenance. Refuse before rendering any sibling file.
-          throw new Error(`Cannot verify PostgreSQL tracker ${tracker.schema}.${tracker.table} for the version-only AuthFn upgrade of ${lib.namespace}: ` +
-            'tracker provenance is unavailable. Keep the current schema and tracker versions until tracker verification is supported (AUTH-83).');
-        }
-        claims.push(...planClaims);
-      }
+      if (postgresSchema) claims.push(...postgresPlanClaims(lib, tableDiffs));
 
       if (tableDiffs.length === 0) {
         console.log(`   ℹ️  No physical schema changes detected; generating version-only migration`);
@@ -733,6 +724,18 @@ export async function generateMigrations(
         .flatMap(({ kind, name, table }) => kind === 'index' ? [name, table] : [name]))];
       const objects = await introspectPostgresSchemaObjects(getRawConnection(connection), schema, names);
       assertPostgresPlanClaims(schema, identifierLimit, claims, objects, markerTables);
+    }
+
+    if (tracker && markers.size > 0) {
+      // Any version-only member could be the first file applied from a fresh upgrade batch.
+      const versionOnly = pendingMigrations.find(({ library, plan }) =>
+        (markers.has(library) || !isBatchRetry) && !claims.some(({ namespace }) => namespace === plan.namespace));
+      if (versionOnly) {
+        const { library, plan: { namespace } } = versionOnly;
+        const operation = markers.has(library) ? `AuthFn upgrade of ${namespace}` : `migration of ${namespace} in the AuthFn upgrade batch`;
+        throw new Error(`Cannot verify PostgreSQL tracker ${tracker.schema}.${tracker.table} for the version-only ${operation}: ` +
+          'tracker provenance is unavailable. Keep the current schema and tracker versions until tracker verification is supported (AUTH-83).');
+      }
     }
 
     if (isBatchRetry && !dryRun && fs.existsSync(migrationsDir)) {
