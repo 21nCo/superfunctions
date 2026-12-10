@@ -170,7 +170,7 @@ describe('styled presentation contract', () => {
     expect(selected).toContain('background: var(--uifn-selection-selected-bg);');
     expect(sourceStyles).toContain('--uifn-selection-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));');
     const activeSelected = sourceStyles.match(
-      /\[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(\[tabindex="0"\], \[data-highlighted\][^{]*\{([^}]+)\}/,
+      /\[data-uifn-component="command"\]\[data-uifn-part="input"\]\[aria-activedescendant\]\) \[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(\[tabindex="0"\], \[data-highlighted\][^{]*\{([^}]+)\}/,
     )?.[1];
     expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
   });
@@ -215,9 +215,14 @@ describe('styled presentation contract', () => {
     const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'))
       .replace(/\/\*[\s\S]*?\*\//g, '');
     const unscoped = [...section.matchAll(/(?<![\])"\w])\[data-uifn-part="[\w-]+"\]/g)]
-      .filter(match => section[match.index - 1] !== ')' && !section.slice(match.index - 2, match.index).endsWith('> '))
+      .filter(match => section[match.index - 1] !== ')')
       .map(match => section.slice(Math.max(0, match.index - 80), match.index + 40));
     expect(unscoped).toEqual([]);
+  });
+
+  it('the unscoped part check also rejects an unqualified direct child', () => {
+    const sample = ':where([data-uifn-component="select"][data-uifn-part="control"] > [data-uifn-part="trigger"])';
+    expect([...sample.matchAll(/(?<![\])"\w])\[data-uifn-part="[\w-]+"\]/g)].filter(match => sample[match.index - 1] !== ')')).toHaveLength(1);
   });
 
   it('skips pseudo-element decorations on unstyled parts', () => {
