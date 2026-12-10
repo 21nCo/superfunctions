@@ -33,7 +33,7 @@ Commands:
   audit       run design audits
   baseline    manage visual baselines
   report      export session reports
-  auth        save auth profiles (session start --auth-profile loads one)
+  auth        save auth profiles
   run         run flow files
   mcp         serve the MCP tools (probefn mcp serve --stdio)
 

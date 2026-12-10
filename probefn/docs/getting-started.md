@@ -26,6 +26,8 @@ Use the repo-root vector suite to verify the local framework contract:
 npm run test:vectors --workspace=@probefn/workspace
 ```
 
+The vector suite resets the `sess_healthy` run it uses, so run it before capturing evidence in that session, not after.
+
 To focus on a specific local fixture:
 
 ```bash
@@ -52,8 +54,9 @@ The healthy fixture returns deterministic fixture identifiers:
 
 ## Core Session Lifecycle
 
+Continue with the `sess_healthy` session started above.
+
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- session start --config test/fixtures/vite-healthy/probefn.config.ts --mode mixed --browser chromium --json
 npm run --silent probefn --workspace=@probefn/workspace -- checkpoint create --session sess_healthy --name landing --json
 npm run --silent probefn --workspace=@probefn/workspace -- audit design --session sess_healthy --checkpoint chk_landing --json
 npm run --silent probefn --workspace=@probefn/workspace -- report export --session sess_healthy --format json
