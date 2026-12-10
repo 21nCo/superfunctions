@@ -33,7 +33,7 @@ describe("LLM consumer content roots", () => {
     }
   });
 
-  it("refuses a collection configured with a list of directories", async () => {
+  it.each([".", "missing"])("refuses a collection configured with a list of directories (content root %s)", async (root) => {
     const cwd = mkdtempSync(join(tmpdir(), "docs-llms-list-"));
     try {
       for (const directory of ["content/docs", "guide", "more"]) mkdirSync(join(cwd, directory), { recursive: true });
@@ -41,7 +41,7 @@ describe("LLM consumer content roots", () => {
       const config = {
         schemaVersion: 1,
         site: { title: "Fixture", basePath: "/docs" },
-        content: { root: ".", docsDir: ["guide", "more"] },
+        content: { root, docsDir: ["guide", "more"] },
         navigation: { sidebars: { docs: { root: true, include: ["docs/**"] } } },
         search: { enabled: false, scopes: [] },
       };

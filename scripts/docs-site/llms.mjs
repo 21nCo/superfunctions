@@ -135,6 +135,18 @@ export function createSnapshotPathMapper(prefixes, pathApi = nodePath, aliases =
 }
 
 /**
+ * @docsfn/core also accepts a list of directories per collection; the docs sites read one each.
+ * Checked before anything else, so a missing content root still reports the list.
+ * @param {Record<string, unknown>} content
+ */
+function assertSingleDirectories(content) {
+  for (const [collection, key] of COLLECTION_DIRECTORIES) {
+    const value = content[key];
+    if (Array.isArray(value)) throw new Error(`Docs sites read one ${collection} directory; got a list: ${value.join(", ")}`);
+  }
+}
+
+/**
  * Resolve each collection directory the way the provider does from the configuration it receives:
  * a configured value against the content root, otherwise the first existing default candidate.
  * @param {string} root
@@ -142,10 +154,6 @@ export function createSnapshotPathMapper(prefixes, pathApi = nodePath, aliases =
  */
 function resolveCollections(root, content) {
   return COLLECTION_DIRECTORIES.flatMap(([collection, key, defaults]) => {
-    // @docsfn/core also accepts a list of directories; the docs sites read one per collection.
-    if (Array.isArray(content[key])) {
-      throw new Error(`Docs sites read one ${collection} directory; got a list: ${content[key].join(", ")}`);
-    }
     const configured = typeof content[key] === "string" && content[key] ? /** @type {string} */ (content[key]) : undefined;
     const sourceDirectory = configured !== undefined
       ? resolve(root, configured)
@@ -187,6 +195,7 @@ function assertStagingOutsideCollections(collections, stagingParent) {
  * @param {Record<string, unknown>} content
  */
 function createCheckedContentSnapshot(root, content) {
+  assertSingleDirectories(content);
   const collections = isDirectory(root) ? resolveCollections(root, content) : [];
   // One canonical absolute staging parent for both the containment check and the allocation: a
   // relative TMPDIR, or one that reaches outside through a symbolic link and "..", cannot make the
