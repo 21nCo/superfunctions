@@ -239,6 +239,10 @@ describe('styled presentation contract', () => {
     expect(forced).toContain('outline: var(--uifn-border-width-strong, 2px) solid Highlight;');
     expect(forced).toContain('color: HighlightText;');
     expect(forced).toContain('outline-color: HighlightText;');
+    expect(forced).toContain('[data-uifn-component="listbox"][data-uifn-part="item"]:focus-visible:is([aria-selected="true"], [data-state="checked"])');
+    for (const ancestor of forced.matchAll(/\) (\[data-uifn-component="[a-z-]+"\]\[data-uifn-part(?:="thumb")?\])/g)) {
+      expect(forced.slice(Math.max(0, ancestor.index! - 45), ancestor.index! + 1)).toContain(':where(:not([data-uifn-unstyled="true"]))');
+    }
     expect(forced).toMatch(/\[data-uifn-component="switch"\]\[data-uifn-part="thumb"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n      background: HighlightText;/);
     for (const [, selectors] of forced.slice(forced.indexOf('*/') + 2).matchAll(/([^{}]+)\{[^{}]+\}/g)) expect(specificSelectorText(selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim())).toBe('');
   });
