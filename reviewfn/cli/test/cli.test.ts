@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sha256, DEFAULT_POLICY, FileArtifactStore } from "@superfunctions/reviewfn-core";
 import { initializeConfiguration, loadConfig } from "../src/config.js";
 import { LocalIsolatedExecutionAdapter, runProcess } from "../src/execution.js";
-import { isolatedFixture, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
+import { isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 const exec = promisify(execFile);
 const roots: string[] = [];
 async function fixture() {
@@ -31,15 +31,24 @@ it("initializes defaults without overwriting", async () => {
 it("retains gate evidence through the CLI execution adapter and file artifact store", async () => {
   const { root, head, store } = await fixture();
   const { request, host } = isolatedFixture({
-    execution: { stdout: ["token", "fixture-output"].join(" ") },
+    execution: {
+      stdout: overlappingCredentialOutput,
+      stderr: `reviewfn:exec:1\n${overlappingCredentialOutput}\nreviewfn:exit:0\n`,
+    },
   });
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, root, commit: head });
   expect(receipt.terminal).toEqual({ status: "completed", exitCode: 0 });
   expect(receipt.commit).toBe(head);
   if (!("stdout" in receipt)) throw new Error("Gate log reference is missing.");
-  const bytes = (await store.get(receipt.stdout.id))!;
-  expect(Buffer.from(bytes).toString()).toBe("token [REDACTED]");
-  expect(sha256(bytes)).toBe(receipt.stdout.digest);
+  const redacted = "token [REDACTED] [REDACTED]";
+  for (const [kind, reference, expected] of [
+    ["test-stdout", receipt.stdout, redacted],
+    ["test-stderr", receipt.stderr, `${redacted}\n`],
+  ] as const) {
+    expect(await store.get(reference.id)).toEqual(Buffer.from(expected));
+    const digest = sha256(expected);
+    expect(reference).toEqual({ id: `${kind}-${digest}`, digest });
+  }
 });
 it("archives non-UTF-8 paths when the repository disables Git path quoting", async () => {
   const { root, head, store } = await fixture();

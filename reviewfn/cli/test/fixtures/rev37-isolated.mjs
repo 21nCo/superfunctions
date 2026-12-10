@@ -9,6 +9,7 @@ const launch = "reviewfn:exec:1\n";
 export const stdoutEnd = "\nreviewfn:stdout-end\n";
 export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n" };
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
+export const overlappingCredentialOutput = ["token", "fixture-first-token", "fixture-second"].join(" ");
 
 export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, beforeArchiveCleanup, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };

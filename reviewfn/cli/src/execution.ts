@@ -4,7 +4,7 @@ import { mkdtemp, rm, mkdir, writeFile, stat, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { isolatedGitEnvironment, sha256, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
+import { isolatedGitEnvironment, sha256, redactDisplayText, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
 
 // This image is resolved to a digest before executing any repository command.
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
@@ -130,7 +130,9 @@ function classifyGateCapture(result: ProcessResult, budget: number): GateCapture
   if (interrupted?.status === "canceled") return interrupted;
   const { launched, stderr, record, stdoutEnded, commandBytes } = gateCaptureOutput(result);
   // Docker attaches the streams separately, so stdout may arrive before the full launch record.
+  // Docker diagnostics can precede the record. It then provides launch evidence only.
   const launchEvidence = launched || result.stdoutBytes > 0 ||
+    result.stderr.includes(`\n${STARTED}`) ||
     (result.stderr.length > 0 && STARTED.startsWith(result.stderr));
   if ((result.outputLimited && launchEvidence) || commandBytes > budget) {
     return { status: "output-limited" };
@@ -138,7 +140,10 @@ function classifyGateCapture(result: ProcessResult, budget: number): GateCapture
   // Stderr-only attach overflow can come from Docker diagnostics. It leaves launch unknown.
   if (interrupted?.status === "output-limited") return { status: "crashed", reason: "interrupted-capture" };
   if (interrupted) return interrupted;
-  if (!launchEvidence) return { status: "not-run", reason: "setup" };
+  // A zero exit from the wrapper requires a command exit, even if the attach captured no records.
+  if (!launchEvidence && Number.isInteger(result.exitCode) && result.exitCode !== 0) {
+    return { status: "not-run", reason: "setup" };
+  }
   if (!result.daemonConfirmed || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
@@ -319,7 +324,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   }
 
   private async retainGateLog(kind: "test-stdout" | "test-stderr", raw: string, policy: ReviewPolicy) {
-    const text = redactText(raw, []);
+    const text = redactDisplayText(raw);
     const digest = sha256(text);
     const stored = await this.artifacts?.put(kind, text, policy.retention.testLogDays);
     if (!stored || stored.digest !== digest || stored.id !== `${kind}-${digest}`) throw new Error("Unable to retain gate log.");

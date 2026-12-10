@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { verifyLiveGateReceipt } from "../../core/src/panel/gate-proof.ts";
-import { createWarning, gateOutput, isolatedFixture, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
+import { createWarning, gateOutput, isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 
 register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
 const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../src/execution.ts");
@@ -69,17 +69,18 @@ for (const [exitCode, childRecord] of [[124, "reviewfn:signal:SIGKILL\n"], [127,
   });
 }
 
-for (const [name, stdout] of [
+for (const [name, stdout, expected = stdout] of [
   ["unterminated", "abc"],
   ["newline-terminated", "abc\n"],
   ["empty", ""],
   ["containing a child diagnostic identical to the end record", stdoutEnd],
   ["at the byte budget", "é".repeat(29) + "x"],
+  ["with overlapping credentials", overlappingCredentialOutput, "token [REDACTED] [REDACTED]"],
 ]) {
-  test(`retains exact stdout (${name}) after daemon log confirmation`, async () => {
+  test(`retains stdout (${name}) after daemon log confirmation`, async () => {
     const fixture = isolatedFixture({ maxOutputBytes: 59, execution: { stdout, stderr: "reviewfn:exec:1\nreviewfn:exit:0\n" } });
     await assertCompleted(fixture, 0);
-    assert.deepEqual([...fixture.retained.values()], [Buffer.from(stdout), Buffer.from("")]);
+    assert.deepEqual([...fixture.retained.values()], [Buffer.from(expected), Buffer.from("")]);
   });
 }
 
@@ -91,7 +92,10 @@ const failureCases = [
   ["unexpected commit response", { setup: { "rev-parse": args => ({ stdout: `${args.at(-1).slice(0, 40)} extra\n` }) } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["interrupted commit resolution", { setup: { "rev-parse": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "rev-parse"],
   ["container creation", { setup: { create: { exitCode: 125 } } }, { status: "not-run", reason: "setup" }],
-  ["container attach failure", { stdoutEnded: false, execution: { exitCode: 125, stdout: "", stderr: "docker setup failed\nreviewfn:exec:1\n" } }, { status: "not-run", reason: "setup" }],
+  ["container attach failure", { stdoutEnded: false, execution: { exitCode: 125, stdout: "", stderr: "docker setup failed\n" } }, { status: "not-run", reason: "setup" }],
+  ["container attach failure after a launch record", { stdoutEnded: false, execution: { exitCode: 125, stdout: "", stderr: "docker attach failed\nreviewfn:exec:1\n" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["attach exit zero without any records", { stdoutEnded: false, execution: { stdout: "", stderr: "" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["launch record after diagnostics with a terminal record", { execution: { stderr: "docker diagnostic\nreviewfn:exec:1\nreviewfn:exit:0\n" } }, { status: "crashed", reason: "interrupted-capture" }],
   ["image setup", { setup: { image: { exitCode: 1 } } }, { status: "not-run", reason: "setup" }, "image"],
   ["inventory overflow", { setup: { "ls-tree": { outputLimited: true } } }, { status: "not-run", reason: "setup" }, "ls-tree"],
   ["archive setup timeout", { setup: { "--git-dir": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "--git-dir"],
