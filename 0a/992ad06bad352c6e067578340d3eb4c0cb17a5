@@ -1,0 +1,18 @@
+reviewfn/cli/src/execution.ts
+  h_2d4740d904158b 12-13,62-63,76,131-135,138,141-143,149-150,244-246,268-271,274,276-278,280-286
+reviewfn/cli/test/fixtures/rev37-isolated.mjs
+  h_2d4740d904158b 14,21-22,45
+reviewfn/cli/test/rev37-isolated.contract.test.mjs
+  h_2d4740d904158b 89,96-105,145-147,170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a992ad06bad352c6e067578340d3eb4c0cb17a5",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
