@@ -31,7 +31,7 @@ export default function DocumentEditor({ userId }: { userId: string }) {
     <MdfnEditorShell
       controller={controller}
       mode={mode}
-      onModeChange={setMode}
+      onModeChange={(next) => setMode(next ?? "visual")}
       ariaLabel="Document editor"
       actor={{ id: userId }}
       onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`}

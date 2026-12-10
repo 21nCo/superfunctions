@@ -19,9 +19,8 @@ const doc = await client.createDocument({ title: "Notes", markdown: "# Notes\n" 
 try {
   await client.updateDocument(doc.id, { expectedVersion: doc.version, markdown: "# Notes\n\nMore.\n" });
 } catch (error) {
-  if (error instanceof MdfnClientError && error.status === 409) {
-    // someone else saved first: reload and merge
-  }
+  if (!(error instanceof MdfnClientError && error.status === 409)) throw error;
+  // someone else saved first: reload and merge
 }
 ```
 
@@ -37,7 +36,7 @@ A non-2xx response throws `MdfnClientError` with `status`, `code` (the server's 
 
 ## Methods
 
-Every write that changes a document takes `expectedVersion`, so a stale save fails instead of overwriting. Most writes also accept `idempotencyKey`, sent as the `Idempotency-Key` header.
+Every write except `createDocument` and `deleteDocument` takes `expectedVersion` (updates, restores, the sidecar, comments, suggestions and review state), so a stale save fails instead of overwriting. `deleteDocument(id)` takes no version: it deletes whatever the current version is, so check permissions and confirm with the user before calling it. Most writes also accept `idempotencyKey`, sent as the `Idempotency-Key` header.
 
 | Area | Methods |
 | --- | --- |
