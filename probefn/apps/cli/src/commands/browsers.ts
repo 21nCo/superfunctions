@@ -3,6 +3,8 @@ import { resolvePlaywrightCli } from '@probefn/browser-runner';
 import { createProbefnError } from '@probefn/contracts';
 
 const SUPPORTED_BROWSERS = ['chromium', 'firefox', 'webkit'];
+// Installer options passed through to Playwright: --with-deps installs the system libraries a CI runner or container needs.
+const INSTALLER_FLAGS = ['--with-deps', '--dry-run'];
 
 /**
  * `probefn browsers install [browser...]`: runs the installer of the Playwright that the browser runner resolves, so the
@@ -13,12 +15,14 @@ export async function runBrowsersCommand(args: string[]): Promise<number> {
   if (args[0] !== 'install') {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: 'Usage: probefn browsers install [chromium|firefox|webkit]',
+      message: 'Usage: probefn browsers install [--with-deps] [chromium|firefox|webkit]',
       retryable: false,
     });
   }
   // The installer prints text; the global --json option is accepted and has no other effect here.
-  const browsers = args.slice(1).filter(arg => arg !== '--json');
+  const rest = args.slice(1).filter(arg => arg !== '--json');
+  const flags = rest.filter(arg => INSTALLER_FLAGS.includes(arg));
+  const browsers = rest.filter(arg => !INSTALLER_FLAGS.includes(arg));
   const unknown = browsers.find(browser => !SUPPORTED_BROWSERS.includes(browser));
   if (unknown !== undefined) {
     throw createProbefnError({
@@ -29,7 +33,7 @@ export async function runBrowsersCommand(args: string[]): Promise<number> {
   }
   const playwrightCli = resolvePlaywrightCli();
   return new Promise<number>((resolve, reject) => {
-    const child = spawn(process.execPath, [playwrightCli, 'install', ...(browsers.length > 0 ? browsers : ['chromium'])], {
+    const child = spawn(process.execPath, [playwrightCli, 'install', ...flags, ...(browsers.length > 0 ? browsers : ['chromium'])], {
       stdio: 'inherit',
     });
     child.on('error', reject);
