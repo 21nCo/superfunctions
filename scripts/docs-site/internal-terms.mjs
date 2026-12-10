@@ -77,60 +77,17 @@ async function* markdownFiles(dir) {
  * @returns {{ line: number, id: string, match: string, hint: string }[]}
  */
 export function findInternalTerms(text) {
+  // Each line is read on its own. A phrase that a soft line break splits across two lines is not
+  // caught; joining lines safely needs a Markdown block parser.
   const findings = [];
   const lines = text.split(/\r?\n/);
-  const prose = proseLines(lines);
   for (let index = 0; index < lines.length; index++) {
-    // A Markdown soft line break renders as a space, so a phrase in prose may run onto the next
-    // line. A prose line is read with the next prose line joined on, and a match counts on the line
-    // where it starts. Fenced code is read line by line: each line there is its own command.
-    const line = lines[index].trimEnd();
-    const next = prose[index] && prose[index + 1] ? lines[index + 1].trim() : "";
-    const joined = next ? `${line} ${next}` : line;
     for (const rule of INTERNAL_TERMS) {
-      const match = firstMatchFrom(rule.pattern, joined, line.length);
-      if (match !== undefined) findings.push({ line: index + 1, id: rule.id, match, hint: rule.hint });
+      const match = rule.pattern.exec(lines[index]);
+      if (match) findings.push({ line: index + 1, id: rule.id, match: match[0], hint: rule.hint });
     }
   }
   return findings;
-}
-
-/**
- * For each line, whether it is prose: outside fenced code blocks, not a fence line itself, and not
- * indented four or more spaces (an indented code block, or a list item's nested block). Fences may
- * be indented, since a fence inside a list item sits under the item's text.
- */
-function proseLines(lines) {
-  const prose = [];
-  let fence = "";
-  for (const line of lines) {
-    if (fence) {
-      // CommonMark: a closing fence is the same character, at least as long, and nothing after it.
-      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-      if (close && close[0] === fence[0] && close.length >= fence.length) fence = "";
-      prose.push(false);
-      continue;
-    }
-    // An opening backtick fence's info string can't contain a backtick, so "```x``` y" is inline code.
-    const open = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-      fence = open[1];
-      prose.push(false);
-    } else {
-      prose.push(!/^(?: {4}|\t)/.test(line));
-    }
-  }
-  return prose;
-}
-
-/** The first match of `pattern` in `text` that starts before `limit`, or undefined. */
-function firstMatchFrom(pattern, text, limit) {
-  const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
-  for (const match of text.matchAll(global)) {
-    if (match.index >= limit) return undefined;
-    return match[0];
-  }
-  return undefined;
 }
 
 /**

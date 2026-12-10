@@ -29,9 +29,13 @@ don't capture `Authorization` headers or message bodies.
 
 - **Queue outage:** messages that arrived stay in `queue_failed` with their raw MIME. Call
   `POST /v1/admin/reconcile` once the queue is back.
-- **Before a change:** export D1 with `wrangler d1 export`, and keep the previous Worker version
-  and Email Routing rule so you can roll back.
-- **Raw messages and attachments** live in R2, not D1, so the D1 export doesn't include them. R2
+- **Before a change:** record a D1 Time Travel bookmark with
+  `wrangler d1 time-travel info <database>`, and keep the previous Worker version and Email Routing
+  rule so you can roll back. To roll D1 back, run
+  `wrangler d1 time-travel restore <database> --bookmark=<bookmark>`. Don't rely on
+  `wrangler d1 export`: MailFn's search index is an FTS5 virtual table, and D1 can't export a
+  database with virtual tables into a dump it can import again.
+- **Raw messages and attachments** live in R2, not D1, so a D1 restore doesn't bring them back. R2
   has no object versioning: if you need to recover them, copy the bucket to a second bucket on a
   schedule and test restoring from it.
 
