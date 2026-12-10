@@ -69,6 +69,11 @@ describe("page lede", () => {
     expect(repeatsDescription("Use _count.", "Use `_count`.")).toBe(true);
   });
 
+  it("is kept when the description ends inside code that the paragraph continues", () => {
+    expect(repeatsDescription("Run echo ready: failed to report a failure.", "Run `echo ready:`")).toBe(false);
+    expect(repeatsDescription("Run echo ready: now. Then wait.", "Run `echo ready:` now.")).toBe(true);
+  });
+
   it("is kept when the page says something else first", () => {
     expect(repeatsDescription(undefined, "Install and run.")).toBe(false);
     expect(repeatsDescription("Anything.", undefined)).toBe(false);

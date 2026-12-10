@@ -93,5 +93,8 @@ export function repeatsDescription(opening: string | undefined, description: str
   const lede = visibleText(description);
   if (lede.length === 0) return false;
   if (opening === lede) return true;
+  // A full first sentence ends in punctuation outside code: "Run `echo ready:`" is not one.
+  const last = inlineCode(description).filter((part) => part.text.trim() !== "").at(-1);
+  if (!last || last.code) return false;
   return /[.!?:]$/.test(lede) && opening.startsWith(`${lede} `);
 }
