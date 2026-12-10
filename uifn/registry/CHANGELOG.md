@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Use the current styled component packages in generated presets.
+
 ## 0.0.24
 
 - Use the current overlay packages in generated presets.
