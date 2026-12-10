@@ -357,7 +357,7 @@ don't capture `Authorization` headers or message bodies.
   `wrangler d1 time-travel info <database>`, and keep the previous Worker version and Email Routing
   rule so you can roll back. Rolling back the Worker usually keeps the current D1 data; restoring
   D1 to the bookmark erases mail and credentials written since, so follow the
-  [rollback steps](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) before you restore. Don't rely on
+  [rollback steps](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) before you restore. Don't rely on
   `wrangler d1 export`: MailFn's search index is an FTS5 virtual table, and D1 can't export a
   database with virtual tables into a dump it can import again.
 - **Raw messages and attachments** live in R2, not D1, so a D1 restore doesn't bring them back. R2
@@ -675,7 +675,7 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 
 ## Before a public launch
 
-Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. See [Operations and limits](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. See [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
 
 ---
 

@@ -138,7 +138,7 @@ Every part except `Root` takes the `value` of the item it belongs to.
 | `orientation` | `"vertical" \| "horizontal"` | `"vertical"` | Which arrow keys the navigation uses once it is wired; see Keyboard. |
 
 The styled parts also take `class` (`className` in React), `variant`, `size`, `density` and
-`unstyled`; see [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md).
+`unstyled`; see [Theming](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md).
 
 ## Keyboard
 
@@ -279,8 +279,8 @@ markup isn't in the initial HTML.
 
 ## Next steps
 
-- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md) shows a complete component with its props.
-- [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md) covers colours, dark mode and density.
+- [Accordion](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/components/accordion.md) shows a complete component with its props.
+- [Theming](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md) covers colours, dark mode and density.
 
 ---
 
@@ -300,14 +300,14 @@ about 60 more) for React, Svelte and Solid. Each framework has two packages:
   `@uifn/components/styles.css`.
 
 **Status:** early (0.0.x). The component API can still change between releases; pin exact
-versions and read the release notes before upgrading. See [Versions and status](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md).
+versions and read the release notes before upgrading. See [Versions and status](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/versioning.md).
 
 ## Start here
 
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/getting-started.md): install, add the styles and render a first component.
-- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md): a full component page, with props for the root and each part.
-- [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md): colours, radius, density, dark mode and overriding the defaults.
-- [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md): what each package is for.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/getting-started.md): install, add the styles and render a first component.
+- [Accordion](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/components/accordion.md): a full component page, with props for the root and each part.
+- [Theming](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md): colours, radius, density, dark mode and overriding the defaults.
+- [Packages](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/packages.md): what each package is for.
 
 ---
 
@@ -344,7 +344,7 @@ Each component also has its own subpath, such as `@uifn/svelte/accordion` or
 
 | Package | What it is |
 | --- | --- |
-| `@uifn/patterns` | Composed patterns built on the primitives. Install with `@experimental`; see [Versions and status](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md). |
+| `@uifn/patterns` | Composed patterns built on the primitives. Install with `@experimental`; see [Versions and status](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/versioning.md). |
 
 ---
 

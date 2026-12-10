@@ -3,7 +3,7 @@
 > Self-hosted provider connections, OAuth, webhooks, workflows, and sync jobs.
 
 This file concatenates the full text of every documentation page so it can be loaded into
-an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/static/llms.txt.
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/static/llms.txt.
 
 # Documentation
 
@@ -15,7 +15,7 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 `@plugfn/client` calls PlugFn's server routes for provider discovery, connection initiation and inspection, disconnect, sync jobs, and checkpoints. It does not contain provider credentials, OAuth token exchange, webhook signature verification, or direct provider API clients.
 
-The server must authenticate every request and enforce ownership. A browser helper does not grant provider access by itself. The exact allowed operations are in the [client boundary](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md); direct provider actions and workflow execution stay server-side.
+The server must authenticate every request and enforce ownership. A browser helper does not grant provider access by itself. The exact allowed operations are in the [client boundary](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md); direct provider actions and workflow execution stay server-side.
 
 ---
 
@@ -171,7 +171,7 @@ If a custom provider emits class instances in its webhook event, set `webhookCon
 
 `PLUGFN_ENCRYPTION_KEY` is a 32-byte key encoded as 64 hexadecimal characters. Generate and store it once in the deployment's secret manager; changing it without migrating encrypted connection state makes stored credentials unreadable. Set `APP_URL` to the application's public URL. Register the exact callback URI, such as `https://app.example.com/api/plugfn/callback/github`, with the provider and supply that URI when starting the connection.
 
-The host resolver returns an authenticated `userId` and, where applicable, `tenantId`. Returning null denies protected routes. Browser-supplied owner fields do not replace that identity. Continue with [Connections and OAuth](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/connections-and-oauth.md) and [Actions, workflows, and sync](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/workflows-and-sync.md).
+The host resolver returns an authenticated `userId` and, where applicable, `tenantId`. Returning null denies protected routes. Browser-supplied owner fields do not replace that identity. Continue with [Connections and OAuth](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/connections-and-oauth.md) and [Actions, workflows, and sync](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/workflows-and-sync.md).
 
 ---
 
@@ -190,14 +190,14 @@ the routes you mount.
 **Status:** `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4 on npm. Pre-1.0, so the API can change
 between minor releases. In TypeScript, GitHub, Linear, ClickUp, Gmail and Notion are supported;
 Outlook, Yahoo, iCloud and IMAP read inbound mail only; the rest are beta or experimental. The
-Python package is experimental. See [Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md).
+Python package is experimental. See [Provider status](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/provider-readiness.md).
 
 ## Start here
 
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/getting-started.md): install, configure the runtime and mount its routes.
-- [Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md): which providers are supported, in beta or experimental.
-- [Connections and OAuth](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/connections-and-oauth.md): connect a user's account and store the tokens.
-- [Security boundaries](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/security-boundaries.md): read before exposing routes.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/getting-started.md): install, configure the runtime and mount its routes.
+- [Provider status](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/provider-readiness.md): which providers are supported, in beta or experimental.
+- [Connections and OAuth](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/connections-and-oauth.md): connect a user's account and store the tokens.
+- [Security boundaries](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/security-boundaries.md): read before exposing routes.
 
 ---
 
@@ -209,13 +209,13 @@ Python package is experimental. See [Provider status](https://github.com/21nCo/s
 
 Before going live:
 
-- Use a provider marked `supported` on [Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md) for anything
+- Use a provider marked `supported` on [Provider status](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/provider-readiness.md) for anything
   users depend on. Treat `beta` and `experimental` providers as such.
 - Pin exact versions of `plugfn`, `@plugfn/providers` and `@plugfn/client`, and upgrade them
   together.
 - Store connection tokens in a durable database and keep the encryption key out of source control.
 - Mount the webhook routes with the raw request body so signatures can be checked (see
-  [Webhooks](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/webhooks.md)).
+  [Webhooks](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/webhooks.md)).
 
 Runbooks for common incidents:
 
@@ -267,7 +267,7 @@ They have no status yet; treat them as experimental.
 
 The Python `plugfn` package is experimental. PyPI has 0.0.1, which is behind the TypeScript
 package and ships GitHub and Slack providers. Linear, ClickUp and Gmail are in the repository
-source but not in a PyPI release yet. See [Python runtime](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/python.md).
+source but not in a PyPI release yet. See [Python runtime](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/python.md).
 
 ---
 
@@ -283,7 +283,7 @@ The Python `plugfn` package is an experimental baseline. The 0.0.1 release on Py
 pip install plugfn
 ```
 
-The [Python source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/python/README.md) shows its setup shape. Check the [Python section of Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md#python) for the providers it has, and don't assume parity with TypeScript.
+The [Python source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/python/README.md) shows its setup shape. Check the [Python section of Provider status](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/provider-readiness.md#python) for the providers it has, and don't assume parity with TypeScript.
 
 ---
 
@@ -343,7 +343,7 @@ Browser attempts to perform server-only operations should be treated as contract
 > The browser client's boundary and the full specification.
 
 
-- [Client SDK boundary](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md): what `@plugfn/client` does in the browser and what stays on the server.
+- [Client SDK boundary](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md): what `@plugfn/client` does in the browser and what stays on the server.
 - [Specification](https://github.com/21nCo/superfunctions/blob/dev/plugfn/SPEC.md), the [runtime guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/core/README.md) and the [provider guides](https://github.com/21nCo/superfunctions/tree/dev/plugfn/docs/providers) on GitHub.
 
 ---
@@ -358,7 +358,7 @@ Provider secrets, refresh tokens, OAuth exchange, webhook signature checks, dire
 
 Authentication identifies the caller; authorization still has to enforce user, tenant, and organization ownership at each route and admin action. For inbound email connectors, PlugFn owns account connections and ingestion, while programmable inboxes belong to MailFn and outbound delivery to SendFn.
 
-See the [client contract](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md) and [provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md).
+See the [client contract](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md) and [provider status](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/provider-readiness.md).
 
 ---
 
@@ -386,7 +386,7 @@ Workflows record their executions in the database. Put a stable `idempotencyKey`
 
 ## Execute an action on the server
 
-Use the `plug` instance from [setup](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/getting-started.md). Derive the actor from the host's verified session and select a connection owned by that actor:
+Use the `plug` instance from [setup](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/getting-started.md). Derive the actor from the host's verified session and select a connection owned by that actor:
 
 ```ts
 import type { PlugFn, PlugFnActor } from "plugfn";
@@ -457,6 +457,6 @@ export async function createWorkflow(
 }
 ```
 
-Load `binding` from the App's installation registry after authorizing the actor to use that connection. The [setup factory](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/getting-started.md) configures the signing authority and registers `recordPush`, which returns the trigger event name. Keep implementations in trusted server code and references in the stored definition. The host authorizes workflow authoring before using storage. Delay steps currently fail closed without durable scheduling.
+Load `binding` from the App's installation registry after authorizing the actor to use that connection. The [setup factory](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/content/docs/getting-started.md) configures the signing authority and registers `recordPush`, which returns the trigger event name. Keep implementations in trusted server code and references in the stored definition. The host authorizes workflow authoring before using storage. Delay steps currently fail closed without durable scheduling.
 
 ---
