@@ -31,7 +31,7 @@ export const INTERNAL_TERMS = [
   { id: "dev-branch", pattern: /\bon the dev branch\b|\bthe dev branch\b/i, hint: "document the published version, not a branch" },
   { id: "release-lane", pattern: /\brelease lanes?\b|\bstable lane\b/i, hint: "maintainer process; describe stability for users" },
   { id: "clean-room", pattern: /\bclean-room\b/i, hint: "internal framing; remove it" },
-  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:for now\b|until then\b|(?:until|pending)\b[^.\n]*\b(?:release|publish|ship)\w*)/i, hint: "internal release wording; say what is supported" },
+  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:for now\b|until then\b|(?:until|pending) (?:(?:the|a|its) )?(?:next )?(?:release|publication)\b|until [^.\n]* is (?:released|published|shipped)\b)/i, hint: "internal release wording; say what is supported" },
   { id: "super-console", pattern: /\bSuper ?Console\b/i, hint: "internal product; remove it or say what the package does" },
   { id: "internal-product", pattern: /\b(?:Nucleus|Nucleum|Memotron|Pointron|ContentFn)\b/, hint: "internal product name; use a neutral example" },
   { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:repository|repo)\b/i, hint: "private repository; remove the reference" },
@@ -78,12 +78,14 @@ async function* markdownFiles(dir) {
  */
 export function findInternalTerms(text) {
   const findings = [];
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
+  const prose = proseLines(lines);
   for (let index = 0; index < lines.length; index++) {
-    // A Markdown soft line break renders as a space, so a phrase may run onto the next line. Each
-    // line is read with the next one joined on, and a match counts on the line where it starts.
-    const line = lines[index];
-    const next = lines[index + 1]?.trim();
+    // A Markdown soft line break renders as a space, so a phrase in prose may run onto the next
+    // line. A prose line is read with the next prose line joined on, and a match counts on the line
+    // where it starts. Fenced code is read line by line: each line there is its own command.
+    const line = lines[index].trimEnd();
+    const next = prose[index] && prose[index + 1] ? lines[index + 1].trim() : "";
     const joined = next ? `${line} ${next}` : line;
     for (const rule of INTERNAL_TERMS) {
       const match = firstMatchFrom(rule.pattern, joined, line.length);
@@ -91,6 +93,25 @@ export function findInternalTerms(text) {
     }
   }
   return findings;
+}
+
+/** For each line, whether it is prose: outside fenced code blocks and not a fence line itself. */
+function proseLines(lines) {
+  const prose = [];
+  let fence = "";
+  for (const line of lines) {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = "";
+      prose.push(false);
+    } else if (marker) {
+      fence = marker;
+      prose.push(false);
+    } else {
+      prose.push(true);
+    }
+  }
+  return prose;
 }
 
 /** The first match of `pattern` in `text` that starts before `limit`, or undefined. */

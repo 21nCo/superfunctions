@@ -42,6 +42,9 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("Python remains fail-closed until then."), ["fail-closed"]);
   assert.deepEqual(ids("Python stays fail-closed until the provider is released."), ["fail-closed"]);
   assert.deepEqual(ids("Check the release\ngates before you deploy."), ["release-gate"]);
+  assert.deepEqual(ids("Check the release\r\ngates before you deploy."), ["release-gate"]);
+  assert.deepEqual(ids("Check the release \ngates before you deploy."), ["release-gate"]);
+  assert.deepEqual(ids("Python stays fail-closed pending the next release."), ["fail-closed"]);
   assert.deepEqual(ids("Phase 2 currently ships:"), ["phase"]);
   assert.deepEqual(ids("Manage it from the Super Console."), ["super-console"]);
 });
@@ -57,6 +60,8 @@ test("leaves ordinary product wording alone", () => {
     "npm --prefix ./my-app install",
     "The service remains fail-closed when the authorization store is unavailable.",
     "The service remains fail-closed until the authorization store recovers.",
+    "Inbound delivery remains fail-closed\nuntil the operator releases the message from quarantine.",
+    "```sh\nnpm install @mailfn/cloudflare\ncurl -w \"%{http_code}\" https://example.com\n```",
     "Cut a release\n\ngates are not mentioned here.",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
