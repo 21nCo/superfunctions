@@ -592,11 +592,12 @@ body {
   line-height: 1.6;
 }
 
-/* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab). */
-.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre) {
+/* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab; a code
+   block is a bare pre or, from @docsfn/svelte 0.0.6, a .docsfn-code-block). */
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre, .docsfn-code-block) {
   margin-inline: 1rem;
 }
-.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre):first-child {
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre, .docsfn-code-block):first-child {
   margin-top: 1rem;
 }
 
