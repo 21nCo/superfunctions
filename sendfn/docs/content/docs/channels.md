@@ -29,8 +29,9 @@ pass `templateId` and `templateData` instead of `subject` and `html`.
 Unless you turn it off with `options.suppressionEnabled: false`, each `client.email` call checks
 every `to`, `cc` and `bcc` address against the suppression list before sending. If any one is
 suppressed, that call fails with `SENDFN_SUPPRESSED` (the error's `details.recipient` names the
-address) and that email isn't sent. A retry whose idempotency key already has a stored
-transaction returns that transaction without checking again. `client.bulkEmail` sends each
+address) and that email isn't sent. A retry that returns an existing transaction right away skips
+the check; see [idempotency](/docs/idempotency) for retries of a transaction that is still
+pending. `client.bulkEmail` sends each
 message on its own, several at a time, so one suppressed message rejects the batch while others
 may already have been sent.
 
