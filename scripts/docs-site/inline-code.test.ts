@@ -25,6 +25,13 @@ describe("card titles with inline code", () => {
     ]);
   });
 
+  it("keeps a code span after an escaped backslash", () => {
+    expect(inlineCode("a \\\\`foo`")).toEqual([
+      { text: "a \\", code: false },
+      { text: "foo", code: true },
+    ]);
+  });
+
   it("matches backtick runs of the same length", () => {
     expect(inlineCode("Quote `` a`b `` here")).toEqual([
       { text: "Quote ", code: false },
@@ -57,7 +64,7 @@ describe("page lede", () => {
 
   it("keeps identifier spelling and needs a sentence boundary", () => {
     expect(bodyRepeatsDescription("Run with FOOBAR.", "Run with FOO_BAR.")).toBe(false);
-    expect(bodyRepeatsDescription("Run with _FOO_BAR_.", "Run with FOO_BAR.")).toBe(true);
+    expect(bodyRepeatsDescription("Set ENV_`VAR`.", "Set ENVVAR.")).toBe(false);
     expect(bodyRepeatsDescription("Use `_count`.", "Use count.")).toBe(false);
     expect(bodyRepeatsDescription("Use `_count`.", "Use `_count`.")).toBe(true);
     expect(bodyRepeatsDescription("Installation takes two steps.", "Install")).toBe(false);

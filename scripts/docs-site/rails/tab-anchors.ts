@@ -6,9 +6,6 @@
 // and only groups outside other tab groups get anchors.
 import { tabSlug } from "./tab-hash";
 
-/** Ids the page itself uses, such as the skip link's target, which no tab anchor may take. */
-const RESERVED_IDS = ["main-content"];
-
 interface Block {
   type: string;
   slug?: string;
@@ -60,7 +57,7 @@ function walk(blocks: Block[], taken: Set<string>): { blocks: Block[]; changed: 
 
 /** Adds an anchor per content tab label (when no heading uses that slug) before each tab group. */
 export function addTabAnchors<T extends { blocks: Block[] }>(compiled: T): T {
-  const taken = new Set<string>(RESERVED_IDS);
+  const taken = new Set<string>();
   collectSlugs(compiled.blocks, taken);
   const result = walk(compiled.blocks, taken);
   return result.changed ? { ...compiled, blocks: result.blocks } : compiled;

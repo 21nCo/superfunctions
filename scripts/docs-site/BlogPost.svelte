@@ -18,7 +18,7 @@
   {/if}
 </svelte:head>
 
-<main id="main-content" tabindex="-1">
+<main id="main_content" tabindex="-1">
 <article class="blog-post docsfn-layout">
   <header class="blog-post-header">
     <h1>{data.post.title}</h1>

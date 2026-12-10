@@ -15,13 +15,4 @@ describe("site content", () => {
       await expect(getPost!(id), id).resolves.toBeDefined();
     }
   }, 120_000); // about 4 s for AuthFn's 109 pages locally; CI runs several sites at once
-
-  it("leaves the skip link's target id to the page wrapper", async () => {
-    // The page wrapper is id="main-content"; a heading with the same slug would take the skip link.
-    const source = await site.loadDocsSiteSource();
-    for (const page of Object.values(source.manifest.pages)) {
-      const slugs = (page as { headings?: Array<{ slug: string }> }).headings?.map((heading) => heading.slug) ?? [];
-      expect(slugs, page.id).not.toContain("main-content");
-    }
-  });
 });

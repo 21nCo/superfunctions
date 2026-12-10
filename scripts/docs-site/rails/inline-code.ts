@@ -4,21 +4,24 @@ export interface InlinePart {
   code: boolean;
 }
 
+/** ASCII punctuation, which a backslash escapes in Markdown. */
+const ASCII_PUNCTUATION = /^[!-\/:-@[-`{-~]$/;
+
 /**
  * Splits a plain label such as "Patching and `stop()`" into text and code runs, so a card
  * title shows `stop()` as code instead of raw backticks. A code span opens with a run of
  * backticks and closes at the next run of the same length, as in CommonMark, so ``a`b``
  * is one span; one space is trimmed from each end when both are present. An opening run
- * with no matching close stays as text. Outside code, a backslash-escaped backtick is a
- * literal backtick and never opens a span.
+ * with no matching close stays as text. Outside code, a backslash before ASCII punctuation
+ * makes that character literal, so an escaped backtick never opens a span.
  */
 export function inlineCode(label: string): InlinePart[] {
   const parts: InlinePart[] = [];
   let text = "";
   let index = 0;
   while (index < label.length) {
-    if (label[index] === "\\" && label[index + 1] === "`") {
-      text += "`";
+    if (label[index] === "\\" && ASCII_PUNCTUATION.test(label[index + 1] ?? "")) {
+      text += label[index + 1];
       index += 2;
       continue;
     }
@@ -63,14 +66,15 @@ function findClosingRun(label: string, from: number, length: number): number {
   return -1;
 }
 
-/** Drops emphasis marks from prose; underscores count only at a word edge, so FOO_BAR keeps them. */
+/** Drops asterisk emphasis from prose. Underscores stay: they are too often part of a name. */
 function stripEmphasis(text: string): string {
-  return text.replace(/\*+/g, "").replace(/(^|[^\p{L}\p{N}_])_+|_+(?=$|[^\p{L}\p{N}_])/gu, "$1");
+  return text.replace(/\*+/g, "");
 }
 
 /**
  * Markdown prose as plain text, for comparing a description with a paragraph: code spans keep
- * their literal text without the backticks, emphasis marks go, and whitespace collapses.
+ * their literal text without the backticks, asterisk emphasis goes, and whitespace collapses.
+ * Anything else must match exactly, so a lede is only ever hidden when the body repeats it.
  */
 function plain(text: string): string {
   return inlineCode(text)
