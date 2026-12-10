@@ -36,7 +36,7 @@ A non-2xx response throws `MdfnClientError` with `status`, `code` (the server's 
 
 ## Methods
 
-Every write except `createDocument` and `deleteDocument` takes `expectedVersion` (updates, restores, the sidecar, comments, suggestions and review state), so a stale save fails instead of overwriting. `deleteDocument(id)` takes no version: it deletes whatever the current version is, so check permissions and confirm with the user before calling it. Most writes also accept `idempotencyKey`, sent as the `Idempotency-Key` header.
+Document and editorial writes take `expectedVersion` (`updateDocument`, `restoreVersion`, `updateSidecar`, the comment and suggestion methods and `transitionReview`), so a stale save fails instead of overwriting. Collaboration writes (`appendCollaborationUpdate`, `compactCollaborationUpdates`) and `createDocument` don't. `deleteDocument(id)` takes no version: it deletes whatever the current version is, so check permissions and confirm with the user before calling it. Most writes also accept `idempotencyKey`, sent as the `Idempotency-Key` header.
 
 | Area | Methods |
 | --- | --- |

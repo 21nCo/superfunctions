@@ -9,7 +9,7 @@ Install the packages, with Vite 5, 6 or 7:
 npm install @extfn/core @extfn/vite @extfn/cli vite@^7
 ```
 
-Vite 7 needs Node 20.19 or newer (or 22.12+). On an older Node, install `vite@^6` instead; `@extfn/vite` supports Vite 5, 6 and 7.
+Vite 7 needs Node `^20.19.0 || >=22.12.0`. On another Node version, install `vite@^6` instead (it supports Node 18, 20 and 22); `@extfn/vite` supports Vite 5, 6 and 7.
 
 Create `extfn.config.ts` and default-export `defineExtension(...)`. Configure one or more targets and a background service worker. Add page surfaces and content scripts as needed:
 
