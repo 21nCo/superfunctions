@@ -204,16 +204,34 @@ async function selectGrantCandidates(
     row,
     storagePartition: hasOwnProperty.call(row, column) ? row[column] : namespace,
   }));
-  // SQL inequality excludes NULL. The wrapper strips the discriminator from
-  // its results, so only raw reads contribute to these supplemental scans.
+  // Inequality can include NULL on non-SQL adapters. Only raw reads with an
+  // explicit discriminator contribute to the disjoint supplemental scans.
   const missing = await findActiveGrants([resourceNamespace, { ...partition, value: null }]);
-  const other = await findActiveGrants([resourceNamespace, { ...partition, operator: "ne" }]);
-  for (const row of [...missing, ...other]) {
-    if (hasOwnProperty.call(row, column) && isMalformedPartition(row[column])) {
-      candidates.push({ row, storagePartition: row[column] });
+  for (const row of missing) {
+    if (hasOwnProperty.call(row, column) && row[column] === null) {
+      candidates.push({ row, storagePartition: null });
     }
   }
-  return candidates;
+  const other = await findActiveGrants([resourceNamespace, { ...partition, operator: "ne" }]);
+  for (const row of other) {
+    const storagePartition = row[column];
+    if (hasOwnProperty.call(row, column) && storagePartition !== null && isMalformedPartition(storagePartition)) {
+      candidates.push({ row, storagePartition });
+    }
+  }
+  // Keep native values as the two parts of the key so null, strings and
+  // malformed scalars with the same spelling stay distinct.
+  const seen = new Map<unknown, Set<unknown>>();
+  return candidates.filter(({ row, storagePartition }) => {
+    let partitions = seen.get(row.id);
+    if (!partitions) {
+      partitions = new Set();
+      seen.set(row.id, partitions);
+    }
+    if (partitions.has(storagePartition)) return false;
+    partitions.add(storagePartition);
+    return true;
+  });
 }
 
 /** Classify canonical SPV2 rows in place. Each write compares the source row and

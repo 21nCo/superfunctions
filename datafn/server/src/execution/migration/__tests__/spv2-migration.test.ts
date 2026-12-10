@@ -13,6 +13,7 @@ import {
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
 } from "../grant-identity.js";
+import { proveGrantRecipient } from "../../../../__tests__/helpers/grant-classification-rehearsal.js";
 
 const NAMESPACE = "user:alice";
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
@@ -119,6 +120,30 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
   afterEach(async () => {
     await harness?.server?.close?.();
     setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
+  });
+
+  it("classifies each stored partition once when memory inequality includes null", async () => {
+    const db = memoryAdapter();
+    const target = { model: GLOBAL_PERMISSIONS_TABLE, namespace: NAMESPACE };
+    const partitions = [NAMESPACE, null, ""];
+    const grants = partitions.map((partition, index) => ({
+      id: `grant-${index}`, __ns: partition, resourceType: "notes", resourceNs: NAMESPACE,
+      resourceId: "note-1", principalId: "user:sam", grantKind: "record", level: "viewer",
+      grantedBy: "user:owner", sourceRef: null, grantedAt: 1, revokedAt: null, grantIdentity: null,
+    }));
+    await db.createMany({ ...target, data: grants });
+    const classify = () => classifyLegacyGrantIdentities(db, {
+      namespace: NAMESPACE, regionField: false, verifyRecipients: proveGrantRecipient(),
+    });
+    const expected = grants.map(({ id, __ns }) => ({
+      id, storagePartition: __ns, status: __ns === NAMESPACE ? "qualified" : "quarantined",
+    }));
+
+    for (const outcome of ["written", "unchanged"]) {
+      expect(await classify()).toEqual(expected.map((entry) => ({ ...entry, outcome })));
+    }
+    const persisted = await db.findMany<(typeof grants)[number]>(target);
+    expect(persisted.map((row) => ({ ...row, grantIdentity: null }))).toEqual(grants);
   });
 
   it.each([
