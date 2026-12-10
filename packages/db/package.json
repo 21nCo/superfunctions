@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/db",
-  "version": "0.3.4",
+  "version": "0.4.2",
   "description": "Shared database adapter system for building useful backend libraries",
   "type": "module",
   "main": "./dist/index.js",
@@ -34,6 +34,10 @@
       "types": "./dist/adapters/redis/index.d.ts",
       "default": "./dist/adapters/redis/index.js"
     },
+    "./adapters/sql-kv": {
+      "types": "./dist/adapters/sql-kv/index.d.ts",
+      "default": "./dist/adapters/sql-kv/index.js"
+    },
     "./adapters/dynamodb": {
       "types": "./dist/adapters/dynamodb/index.d.ts",
       "default": "./dist/adapters/dynamodb/index.js"
@@ -59,7 +63,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run",
+    "test": "node scripts/run-sqlite-inspection-tests.mjs && vitest run",
     "test:watch": "vitest --watch",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
@@ -95,6 +99,7 @@
     "better-sqlite3": "^12.5.0",
     "drizzle-orm": "^0.35.0",
     "kysely": "^0.28.0",
+    "miniflare": "4.20251113.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"
   },

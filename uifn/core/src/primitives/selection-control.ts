@@ -13,9 +13,22 @@ import {
   type UIFnEnvironment,
 } from '../environment';
 import { createStateChannel } from '../internal/runtime/state-channel';
-import { mergePartProps, type UIFnPartEvent, type UIFnPartProps } from '../parts';
+import {
+  mergePartProps,
+  resolveUIFnNativeOptionKeys,
+  holdUIFnNativeSelectSync,
+  syncUIFnNativeSelectOptions,
+  type UIFnNativeOptionLike,
+  type UIFnPartEvent,
+  type UIFnPartProps,
+} from '../parts';
 
 export type UIFnSelectionKey = string;
+/** The parts of a native <select> element the selection controller reads and corrects. */
+interface NativeSelectLike {
+  readonly options?: ArrayLike<UIFnNativeOptionLike>;
+}
+
 export type UIFnSelectionValue = UIFnSelectionKey | readonly UIFnSelectionKey[] | null;
 export type UIFnSelectionMode = 'single' | 'multiple';
 
@@ -1004,6 +1017,55 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         },
       };
     }
+    if (part === 'native') {
+      // A native <select> (Select.Native): the platform picker takes part in
+      // the form itself, so options carry serialized values and a change maps
+      // them back to item keys.
+      return {
+        ...common,
+        data: { ...common.data, state: undefined },
+        disabled: state.disabled,
+        attributes: {
+          name: state.name,
+          form: state.form,
+          required: state.required,
+          // The root's mode decides: a select the controller treats as single
+          // must not let the element take several choices.
+          multiple: mode === 'multiple',
+        },
+        aria: { labelledby: ids.ids.label, describedby, invalid: state.invalid, readonly: state.readOnly ? true : undefined },
+        on: {
+          change: (event) => {
+            const target = event?.currentTarget as NativeSelectLike | null | undefined;
+            const current = store.getState();
+            const writable = !current.readOnly && !current.disabled;
+            // A controlled change becomes a request the app may take later:
+            // hold the element's option sync while it is published (a
+            // framework may sync right then), so handlers further up, such
+            // as a form that submits on change, read the user's choice.
+            const release = holdUIFnNativeSelectSync(writable && current.controlled ? target : undefined);
+            try {
+              if (writable) {
+                const chosen: UIFnNativeOptionLike[] = target?.options
+                  ? Array.from(target.options).filter((option) => option.selected)
+                  : event?.value !== undefined ? [{ value: event.value, selected: true }] : [];
+                const keys = resolveUIFnNativeOptionKeys(chosen, current as unknown as Readonly<Record<string, unknown>>);
+                actions.setValue(mode === 'multiple' ? keys : keys[0] ?? null);
+              }
+            } finally {
+              // Then put the element on the committed selection (also when
+              // an app callback threw): after the event while a controlled
+              // request waits on the app, otherwise (an uncontrolled commit,
+              // read-only, disabled, a refused change) at once.
+              release(
+                () => syncUIFnNativeSelectOptions(target, store.getState() as unknown as Readonly<Record<string, unknown>>),
+                store.getState().pendingSequence !== current.pendingSequence,
+              );
+            }
+          },
+        },
+      };
+    }
     if (part === 'error') return { ...common, role: state.invalid ? 'alert' : undefined, hidden: !state.invalid, aria: { live: 'assertive' } };
     if (part === 'itemDelete') return { ...common, role: 'button', disabled: state.disabled || state.readOnly, attributes: { type: 'button' }, aria: { label: 'Remove' }, on: { click: () => key && actions.toggle(key, 'pointer') } };
     if (part === 'positioner') return { ...common, hidden: !state.open };
@@ -1018,7 +1080,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ? 'on'
         : null;
       const key = argument.key ?? booleanPartKey;
-      return mergePartProps(generatedFor(part, key), argument.userProps, { component: config.primitive, part, required: { id: true } });
+      return mergePartProps(generatedFor(part, key), argument.userProps, {
+        component: config.primitive,
+        part,
+        required: { id: true },
+        invariants: part === 'native' ? { attributes: ['multiple'] } : undefined,
+      });
     },
   }]));
 

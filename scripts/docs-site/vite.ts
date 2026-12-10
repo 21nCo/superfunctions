@@ -47,13 +47,13 @@ export function docsSiteCorePlugin(configUrl: string) {
           optimizeDeps: { include: ["gray-matter"] },
           // Shared source's bare imports have no standalone parent install.
           // Keep ESM adapters in Vite so its consumer resolver stays in charge.
-          noExternal: ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/sveltekit", "@sveltejs/kit"],
+          noExternal: ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/svelte", "@docsfn/sveltekit", "@sveltejs/kit"],
         } };
       }
     },
     async resolveId(source, importer) {
       if (!importer?.replaceAll("\\", "/").includes("/scripts/docs-site/")) return;
-      const owner = ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/sveltekit", "@sveltejs/kit", "gray-matter", "vitest", "vite"]
+      const owner = ["@docsfn/core", "@docsfn/provider-fs", "@docsfn/svelte", "@docsfn/sveltekit", "@sveltejs/kit", "gray-matter", "vitest", "vite"]
         .find((name) => source === name || source.startsWith(`${name}/`));
       if (!owner) return;
       if (!dependencies[owner]) throw new Error(`Docs consumer must declare ${owner}.`);

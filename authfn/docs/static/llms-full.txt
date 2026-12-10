@@ -284,12 +284,15 @@ migrations:
 
 ```js
 // superfunctions.config.mjs
+import { schemaVersionsTable } from './src/db/schema.js';
+
 export default {
   adapter: {
     type: 'drizzle',
     drizzle: {
       dialect: 'mysql',
       connectionString: process.env.DATABASE_URL,
+      schemaVersionsTable,
     },
   },
   libraries: ['./src/auth.ts'],
@@ -307,8 +310,68 @@ preserves compatible v1 `TEXT` columns and advances AuthFn's recorded schema
 version. Do not run a second Drizzle Kit schema diff for this v1-to-v2 MySQL
 step.
 
-For new MySQL installations, PostgreSQL, and local SQLite, generate and apply
-the migration with Drizzle Kit:
+### AuthFn v4 token-table upgrades on MySQL
+
+`superfunctions generate-migration` refuses to advance a MySQL AuthFn namespace
+from a recorded version below v4 to v4 or later. For Drizzle, pass your MySQL
+Drizzle definition of `_superfunctions_schema_versions` as
+`adapter.drizzle.schemaVersionsTable`, as shown above. The CLI reads version 0
+if your Drizzle config omits the table definition or the table has no row for
+the namespace. The command stops before previewing or writing any migrations,
+including with `--dry-run` or when other libraries are selected in the same
+invocation. The guard allows AuthFn targets through v3, namespaces with a
+recorded version of v4 or later, and invocations that select only other
+libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
+
+### AuthFn v4 token-table upgrades on PostgreSQL
+
+Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
+If a mixed upgrade could target multiple schemas, restrict `search_path` to the schema containing
+the application tables. If no planned table exists there yet, supply a qualified model mapping to
+establish the application schema.
+Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
+use a model schema or a resolvable datasource schema. The CLI refuses a retry when it cannot
+verify the tracker relation or the namespace row read by the adapter. Restore the original tracker
+if it was renamed or dropped, and restore any missing recorded rows.
+
+The CLI also refuses a retry when the pending AuthFn migration would only update its tracker version.
+For a fresh upgrade, this refusal applies if AuthFn or any other library in the same batch would only
+update its tracker version. In either version-only case, the CLI refuses even with an intact tracker.
+Keep the current schema and tracker versions until tracker verification is supported
+([AUTH-83](https://linear.app/21n/issue/AUTH-83)).
+
+The tracker version column must store the current and target versions exactly as nonnegative safe
+integers. For mixed upgrades, use a namespace column whose equality distinguishes the selected namespaces.
+Mixed AuthFn upgrades record the identities of the application schema and the tracker until
+all files apply. If either is renamed or replaced during the upgrade, restore it under its
+original name before resuming. The migration
+role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
+keep the history receipt table beside the tracker. It stores the last operation per namespace and batch.
+The CLI and migration runner refuse receipt tables with inheritance children, a partition bound,
+or nondeterministic column collations. Correct the named relationship or column before retrying.
+If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
+in the same direction with its original files. Kysely retries the history write using the receipt.
+Resume with the same configuration and libraries or apply the remaining original files. Correct
+any token mapping or `search_path` disagreement before generating again.
+
+The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` that accepts at least
+255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves
+unrelated validated checks. Declare the AuthFn config inline or with unshadowed local constants
+used only in the config. Use a nonempty namespace if specified and omit custom `__proto__` entries.
+Use a nonempty, NUL-free ID that fits the marker. Keep the current schema if the CLI names an
+unresolved plugin, including one declared with `authFnPlugins(...)`, until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
+
+Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
+triggers, row security or policies. Resolve duplicate physical models, column additions, marker
+indexes and catalog name collisions. Rename identifiers containing CR, LF, U+2028 or U+2029.
+Before replacing attached partition indexes, replica identity indexes, unique indexes with
+`NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
+changes with the owning application. Apply in a transaction without concurrent schema changes.
+
+### Generating migrations with Drizzle Kit
+
+For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and
+local SQLite, generate and apply the migration with Drizzle Kit:
 
 ```bash
 npx drizzle-kit generate
@@ -479,7 +542,7 @@ That's it.
 
 ## Related
 
-- [Quickstart](../quickstart) — every quickstart starts with `memoryAdapter`.
+- [Quickstart](/docs/quickstart) — every quickstart starts with `memoryAdapter`.
 - [Adapters → Drizzle](./drizzle), [Postgres](./postgres), [SQLite](./sqlite) — production-grade adapters.
 
 ---
@@ -1011,12 +1074,12 @@ OAuth is wired through the social-OAuth plugin. authfn ships first-class support
 
 | Provider | Setup |
 | --- | --- |
-| Google | [Plugins → Social OAuth → Google](../plugins/social-oauth/google) |
-| Apple | [Plugins → Social OAuth → Apple](../plugins/social-oauth/apple) |
-| GitHub | [Plugins → Social OAuth → GitHub](../plugins/social-oauth/github) |
-| Anything else | [Plugins → Social OAuth → Custom providers](../plugins/social-oauth/custom-providers) |
+| Google | [Plugins → Social OAuth → Google](/docs/plugins/social-oauth/google) |
+| Apple | [Plugins → Social OAuth → Apple](/docs/plugins/social-oauth/apple) |
+| GitHub | [Plugins → Social OAuth → GitHub](/docs/plugins/social-oauth/github) |
+| Anything else | [Plugins → Social OAuth → Custom providers](/docs/plugins/social-oauth/custom-providers) |
 
-Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
+Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
 
 ---
 
@@ -1456,9 +1519,9 @@ Generated sizes vary with the corpus and API schema. Prefer the short index for 
 
 # API Reference
 
-authfn generates an OpenAPI spec from the plugins you've enabled. This section will mirror that spec.
+authfn generates an OpenAPI document from the plugins you enable. The interactive reference at [/docs/api/authfn](/docs/api/authfn) renders [`content/api/authfn.json`](https://github.com/21nCo/superfunctions/blob/dev/authfn/docs/content/api/authfn.json), which `scripts/generate-openapi.mjs` regenerates on every docs build.
 
-> Stub page — wire in the generated OpenAPI document under `content/api/` and let docsfn render it as an interactive reference.
+That document covers 29 paths and 32 operations, with the password, email OTP, social OAuth, API key, two-factor, multi-region and native handoff plugins enabled. `@authfn/oauth-provider` is not included; its package README documents it. Your deployment's document depends on the plugins you actually mount.
 
 ---
 
@@ -2268,7 +2331,7 @@ import {
 throw new AuthFnConflictError('email already registered', { field: 'email' });
 ```
 
-The full class list is exported under [SDKs → Core → Error classes](../sdk/core/error-classes).
+The full class list is exported under [SDKs → Core → Public types and errors](/docs/sdk/core#public-types-and-errors).
 
 ## Related
 
@@ -6657,7 +6720,7 @@ Sign in with Apple has a few quirks compared to other OAuth providers:
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6741,7 +6804,7 @@ The kernel verifies the `identityToken` itself; it does not exchange the `author
 
 `nativeClientIds` should include the bundle ids that your app may sign in from. Multiple bundle ids are supported (development vs production).
 
-The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](../sdk/swift).
+The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
 
 ## First-time-only name
 
@@ -6833,7 +6896,7 @@ The kernel's job is to issue sessions and broadcast events. Anything else is fai
 ## Related
 
 - [Plugins → Authoring](../authoring) — full plugin authoring guide.
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
 
 ---
 
@@ -6854,7 +6917,7 @@ The GitHub provider uses standard OAuth 2.0. The default profile resolver fetche
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6943,7 +7006,7 @@ The Google provider uses standard OAuth 2.0 + OIDC. authfn fetches the user prof
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth/); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6998,7 +7061,7 @@ google: {
 
 ## One-tap (Google Identity Services)
 
-If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](../recipes/google-one-tap).
+If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](/docs/recipes/google-one-tap).
 
 ## Scopes
 
@@ -7030,11 +7093,7 @@ import { authfn, authFnPlugins } from 'authfn';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 
 const authApp = authfn({
-  plugins: authFnPlugins(
-    authFnSocialOAuthPlugin({
-      defaultHandoffMode: 'session-token',
-    }),
-  ),
+  plugins: authFnPlugins(authFnSocialOAuthPlugin()),
 });
 
 authApp.createServer({
@@ -7070,7 +7129,7 @@ authApp.createServer({
 interface SocialOAuthPluginConfig {
   defaultHandoffMode?: 'none' | 'session-token';
   bindBrowserState?: boolean;
-  allowWebSessionTokenHandoff?: boolean;
+  allowWebSessionTokenHandoff?: false;
   requireHandoffChallenge?: boolean;
   handoffCodeTtlSeconds?: number;
 }
@@ -7098,11 +7157,11 @@ interface AuthFnSocialProviderConfig {
 
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
-| `defaultHandoffMode` | factory | `'none'` | `'session-token'` lets the callback embed a one-time handoff for native apps. |
-| `bindBrowserState` | factory | `false` | Every sign-in whose callback can set session cookies (redirect or JSON, either handoff mode) sets a short-lived HttpOnly binding cookie at start, one per pending state (`__Host-` on https); the callback refuses a state whose cookie is missing or different (`AUTHFN_OAUTH_STATE_INVALID`). Only code-and-verifier handoffs, whose callback sets no cookies, are unbound, so native flows must send `handoffChallenge` when this is on. |
-| `allowWebSessionTokenHandoff` | factory | `true` | Set `false` so only native (non-http) `returnTo` targets can use `handoffMode: 'session-token'`; a web target then fails with `AUTHFN_VALIDATION_ERROR`. |
+| `defaultHandoffMode` | factory | `'none'` | `'session-token'` requests a handoff on web redirects and requires `handoffChallenge`. Native return targets infer `'session-token'`. |
+| `bindBrowserState` | factory | `true` | For cookie-bound sign-ins, the browser must store the short-lived HttpOnly binding cookie set by `/social/start` (`__Host-` on HTTPS). The callback refuses a missing or different cookie with `AUTHFN_OAUTH_STATE_INVALID`. See [Handoff mode](#handoff-mode) for fetch credentials and the verifier-bound fallback. Native shells that cannot carry the binding cookie can set this to `false`. |
+| `allowWebSessionTokenHandoff` | factory | omitted | Deprecated. `false` is accepted for compatibility. `true` throws a configuration error. |
 | `requireHandoffChallenge` | factory | `false` | Native session-token handoffs must send `handoffChallenge`; see [Handoff code exchange](#handoff-code-exchange). |
-| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 3600. |
+| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 300. |
 | `providers` | `pluginRuntime.socialOAuth` | required | Map of provider id → config. |
 | `fetcher` | `pluginRuntime.socialOAuth` | global `fetch` | Inject a custom fetcher (proxy, instrumentation). |
 | `tokenHttpClient` | `pluginRuntime.socialOAuth` | default | Override the token endpoint client. |
@@ -7122,7 +7181,7 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo, callbackMode? }`. |
+| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo?, callbackMode?, handoffMode?, handoffChallenge? }`. |
 | `GET` | `/auth/social/callback/:provider` | `callbackSocialOAuth` | Provider's `redirect_uri` lands here. |
 | `POST` | `/auth/social/callback/:provider` | `callbackSocialOAuthForm` | For Apple's `form_post` response_mode. |
 | `POST` | `/auth/social/handoff/exchange` | `exchangeSocialHandoff` | Exchange a one-time handoff code and its verifier for a bearer session. Body: `{ code, verifier }`. |
@@ -7132,21 +7191,31 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 ## Handoff mode
 
-When the callback fires *and* the response is destined for a native app (because `defaultHandoffMode: 'session-token'` is set, or `handoffMode: 'session-token'` was supplied at start), the kernel:
+- A web redirect with `handoffMode: 'none'` sets session cookies at the callback. The browser completing the callback must carry the binding cookie from `/social/start` by default.
+- A web redirect with `handoffMode: 'session-token'` requires `handoffChallenge`. This applies to absolute `http(s)` URLs and relative paths, including when the server infers the handoff mode from `defaultHandoffMode`.
+- A native return target can still receive a session token without a challenge. Set `requireHandoffChallenge: true` to require a code handoff for native redirects too.
+- With `callbackMode: 'json'`, `handoffMode: 'session-token'` returns the session handoff in the response body.
 
-1. Issues a session as usual.
-2. Creates a one-time handoff code (via the [native handoff plugin](../native-handoff), which must be enabled).
-3. Redirects (or returns JSON) with the code instead of a session cookie.
+For a cookie-bound sign-in, make the `/social/start` request in the browser that will complete the callback. The browser must store the binding cookie from the response's `Set-Cookie` header. Use the same hostname for `/social/start` and the configured provider callback URL. The cookie is host-only, so the browser withholds it from other hostnames on the same site.
 
-The native app then exchanges the code for a session through `POST /auth/handoff/native/exchange`. This avoids cookie storage in browsers that the native wrapper can't share.
+A same-origin fetch can use the default `credentials: 'same-origin'`. A cross-origin fetch needs `credentials: 'include'` and a server that allows credentialed CORS from the app's origin. With `credentials: 'omit'`, the browser ignores `Set-Cookie` and the callback fails with `AUTHFN_OAUTH_STATE_INVALID`. [Fetch Standard](https://fetch.spec.whatwg.org/#concept-request-credentials-mode)
 
-See [Plugins → Native handoff](../native-handoff) for the full flow.
+Cross-site fetches need an HTTPS AuthFn endpoint so the binding cookie can use `Secure` and `SameSite=None`. A `SameSite=Lax` binding cookie also cannot accompany Apple's cross-site form POST callback. Even with HTTPS and `credentials: 'include'`, third-party cookie blocking can prevent the browser from storing the binding cookie. Safari blocks third-party cookies by default. [WebKit tracking prevention](https://webkit.org/tracking-prevention/#full-third-party-cookie-blocking)
+
+Web apps that cannot carry the binding cookie should use the [verifier-bound code handoff](#handoff-code-exchange) with `handoffChallenge`. When using `createBrowserHandoff`, add the app's bare origin (for example, `https://app.example.com`) to the provider's `allowlistedReturnTo`. The helper adds a fragment to the return URL. See [Browser social handoff](../../sdk/client#browser-social-handoff) for the client setup.
 
 ## Handoff code exchange
 
-A session token in a redirect URL can be read by any app that registers the same URL scheme. To avoid that, the client keeps a random verifier (43-128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` together with `handoffMode: 'session-token'` and a native `returnTo`. The callback then issues no session. It redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...`, and the client exchanges the code with `POST /social/handoff/exchange` (`client.exchangeSocialHandoff({ code, verifier })`). The code is single use, expires after `handoffCodeTtlSeconds`, is stored hashed, and is refused without the matching verifier. The code travels in the `token` fragment parameter so native shells that already forward `token` keep working. Set `requireHandoffChallenge: true` once every client sends a challenge.
+The client keeps a random verifier (43–128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` with `handoffMode: 'session-token'` and a web or native `returnTo`. The callback redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...` without issuing a session or setting cookies. The client calls `POST /social/handoff/exchange` directly with `{ code, verifier }` and receives the session in the response body. `client.exchangeSocialHandoff({ code, verifier })` makes that request. The code is stored hashed, can be redeemed once with its matching verifier, and expires after `handoffCodeTtlSeconds`.
 
 Browser apps can let `createBrowserHandoff` from `@authfn/client` keep the verifier, bind the return to the flow that started it, and retire it after one use; see [SDK → Client → Browser social handoff](../../sdk/client#browser-social-handoff).
+
+## Migrating to 0.3
+
+- Remove `allowWebSessionTokenHandoff` from the plugin options. A web redirect cannot carry a session token.
+- For web handoff, send `handoffChallenge` and redeem the code. `createBrowserHandoff` in `@authfn/client` 0.5.0 or later handles both steps.
+- `bindBrowserState` is now on by default. Use `handoffMode: 'none'` for a web session cookie only if the callback browser can store the binding cookie from `/social/start` and send it back. Check the [fetch and cross-site cookie requirements](#handoff-mode). If your web deployment cannot carry the binding cookie, use the verifier-bound code handoff. Native shells that cannot carry the binding cookie can set `bindBrowserState: false`.
+- If you override `handoffCodeTtlSeconds`, use a value of at most 300 seconds.
 
 ## Schema
 
@@ -7184,7 +7253,7 @@ profileResolver: async ({ providerId, tokenSet, fetcher }) => {
 
 ## Account linking
 
-By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](../core-concepts/account-linking).
+By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](/docs/core-concepts/account-linking).
 
 ## Allowlists
 
@@ -7195,7 +7264,7 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 - `https://app.example.com` (or `http:`) matches any target with the same origin.
 - A custom scheme such as `myapp://oauthsignin` matches targets with the same scheme, host and port (`myapp://oauthsignin/done` matches; `otherapp://oauthsignin` and `myapp://other` don't). Custom-scheme URLs have no web origin, so they are never compared by origin.
 - An entry without a host, such as `myapp:callback`, matches only itself.
-- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It counts as a web target: session tokens are never put in its fragment when `allowWebSessionTokenHandoff` is `false`.
+- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It follows the same handoff rules as an absolute web URL.
 
 `javascript:`, `vbscript:`, `data:`, `file:`, `blob:`, `about:` and `filesystem:` targets are refused even if listed.
 
@@ -7223,11 +7292,11 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 
 ## Related
 
-- [Concepts → Account linking](../core-concepts/account-linking)
+- [Concepts → Account linking](/docs/core-concepts/account-linking)
 - [Plugins → Native handoff](../native-handoff)
 - [Plugins → Two-factor](../two-factor)
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Examples → social-oauth](../examples/social-oauth)
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider)
+- [Examples → social-oauth](/docs/examples/social-oauth)
 
 ---
 
@@ -9580,7 +9649,12 @@ Issuance runs against the authoritative **regional** AuthFn database. Set `regio
 
 Derive subject, home region, and placement epoch **only after** AuthFn session validation succeeds. Strip every incoming `x-authfn-routing-*` header. Ignore client-supplied subject, region, epoch, issuer, and audience values.
 
-## TypeScript
+## Issue and verify a context
+
+The TypeScript and Python issuers produce the same context, with two differences. API-key `scopes` differ (see the Python tab and the claims table). And the Python issuer does not yet refuse a session whose user is disabled, whether it arrives as a cookie or a bearer token: the TypeScript issuer rejects both, but the Python one issues a context until the session expires or is revoked. With the Python issuer, check the authenticated user's disabled status yourself before issuing, for either kind of session. Revoking their sessions is not enough on its own: Python sign-in does not check the flag either, so the user can sign in again and get a new session. The Python issuer takes every argument shown explicitly; only the TypeScript issuer can take some of them from gateway configuration (see below).
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
 
 ```ts
 import {
@@ -9628,34 +9702,8 @@ const remote = createAuthFnPlacementContextVerifier({
 const verified = remote.verifySigned(assertion);
 ```
 
-The context is frozen and contains:
-
-| Claim | Meaning |
-| --- | --- |
-| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
-| `homeRegion` | Authoritative placement region. |
-| `placementEpoch` | Placement fence. Downstream grants should copy this. |
-| `issuer` | Canonical AuthFn public authority. |
-| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
-| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
-| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
-| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
-| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
-| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
-| `requestId` | Correlation id. |
-| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
-| `userId` | Omitted unless `includeUserId: true`. |
-
-Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
-
-### API-key actor shape
-
-For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
-
-Gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
-
-## Python
+</Tab>
+<Tab value="Python">
 
 ```python
 from authfn import create_placement_context_issuer, create_placement_context_verifier
@@ -9682,6 +9730,37 @@ verified = remote.verify_signed(issued["assertion"])
 ```
 
 The Python issuer does not apply the host scope registry yet: its `scopes` claim lists every stored string scope of the API key, or is omitted when the key has no stored scope list. Only the TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+) signs registry-filtered scopes. Re-check scopes against your registry before trusting a Python-signed claim.
+
+</Tab>
+</Tabs>
+
+The context is frozen and contains:
+
+| Claim | Meaning |
+| --- | --- |
+| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
+| `homeRegion` | Authoritative placement region. |
+| `placementEpoch` | Placement fence. Downstream grants should copy this. |
+| `issuer` | Canonical AuthFn public authority. |
+| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
+| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
+| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
+| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
+| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
+| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
+| `requestId` | Correlation id. |
+| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
+| `userId` | Omitted unless `includeUserId: true`. |
+
+Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
+
+### API-key actor shape
+
+For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
+
+In TypeScript, gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
+
 
 ## Opaque subject lifecycle
 
@@ -10058,7 +10137,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
 ### Migration
 
-1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `superfunctions generate-schema --force`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). CLI builds containing the AuthFn v4 migration guard refuse to advance an existing OAuth-provider database when the planned migration would leave the column missing or incompatible. The marker must be writable, default to NULL, and accept placement index IDs of up to 255 characters. Correct the column and any constraints on its values before retrying. Apply it separately before generating a version update with an earlier CLI release. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
+1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `superfunctions generate-schema --force`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). On PostgreSQL and SQLite, the AuthFn v4 migration guard refuses to advance an existing OAuth-provider database if the plan would leave the column missing or incompatible. The CLI refuses AuthFn v4 upgrades on MySQL ([AUTH-67](https://linear.app/21n/issue/AUTH-67)). The marker must be writable, default to NULL, and accept placement index IDs of up to 255 characters. Correct the column and any constraints on its values before retrying. Apply it separately before generating a version update with an earlier CLI release. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
 2. On a cell with the OAuth provider and `credentialPlacement`, set `credentialPlacement.indexId` to a stable identity of the placement index, and change it whenever the index changes. Startup fails with `AuthFnConfigError` without it.
 
 ## Release cadence
@@ -11089,7 +11168,7 @@ if (result.status === 'completed') credentialStore.setToken(result.handoff.token
 if (result.status === 'two-factor-required') askForSecondFactor(result.challengeId, result.primaryMethod);
 ```
 
-- `begin` creates a random verifier and a handoff id, stores them for `ttlMs` (default 10 minutes, at most 60), and returns the `/social/start` input. `returnTo` must be an `http(s)` URL on an allowed origin, without a fragment or the callback's own query parameters (`auth_error*`, `authfnCode`, `challengeId`, `primaryMethod`). The id travels in the `returnTo` fragment (`#authfn_handoff=<id>`), so the provider's `allowlistedReturnTo` must list the app's bare origin (`https://app.example.com`), not one exact URL. The server must accept a session-token handoff to a web target (`allowWebSessionTokenHandoff`). `begin` needs Web Crypto (`crypto.getRandomValues` and `crypto.subtle`), which browsers provide only in secure contexts (`https`, or `http` on `localhost`); elsewhere it throws before storing anything.
+- `begin` creates a random verifier and a handoff id, stores them for `ttlMs` (default 10 minutes, at most 60), and returns the `/social/start` input. `returnTo` must be an `http(s)` URL on an allowed origin, without a fragment or the callback's own query parameters (`auth_error*`, `authfnCode`, `challengeId`, `primaryMethod`). The id travels in the `returnTo` fragment (`#authfn_handoff=<id>`), so the provider's `allowlistedReturnTo` must list the app's bare origin (`https://app.example.com`), not one exact URL. Use `@authfn/social-oauth` 0.3.0 or later on the server for bound web code handoffs. `begin` needs Web Crypto (`crypto.getRandomValues` and `crypto.subtle`), which browsers provide only in secure contexts (`https`, or `http` on `localhost`); elsewhere it throws before storing anything.
 - `complete` accepts only an `http(s)` return without credentials (no `user:password@`) on an allowed origin, on the origin and path the handoff began on, carrying `handoff=code` for that handoff id. In a browser it also requires the page's own origin (`location.origin`) to be the callback's origin, and refuses before reading the store otherwise. A return on another origin than the handoff's changes nothing in the store, even when the handoff has expired, the store cannot claim atomically, or the first read failed and a second read finds it, so the return on the right origin still works. It then claims the stored record, replacing it with a tombstone that no longer holds the verifier, and checks the expiry again before it calls `exchange`. Any return that names a live handoff uses it up, whatever the outcome; start again after a failure.
 - Several windows over one store are concurrent participants, and one begun handoff completes at most once, even when a retried `/social/start` minted a second code. The claim must therefore be atomic across windows: the server consumes each code once, not each handoff. `createIndexedDbHandoffStore` keeps records in an IndexedDB database of the origin and claims in one readwrite transaction, which the browser runs one at a time across every tab, popup and renderer process of the origin. Without IndexedDB the store reports `atomic: false`, `begin` throws, and `complete` returns `store-not-atomic` without exchanging; use another sign-in path there.
 - Web Storage is not a safe store: a popup gets its own copy of the opener's `sessionStorage`, and `localStorage` reaches other processes asynchronously, so neither can claim atomically, even under `navigator.locks`. A custom store implements `get`, `set`, `delete`, `keys` and a `compareAndSet` that is atomic across all participants, and declares `atomic: true`; a store with any other `atomic` value, or none, is refused like `atomic: false`. `createMemoryHandoffStore` is atomic only within one page and does not survive a reload. Both bundled stores declare `originScoped: true`: they hold records for the page's origin only, so with several allowed origins `begin` throws when `returnTo` is on another origin than the page's (`location.origin`), whose return could never find the record. A custom store shared across origins leaves `originScoped` unset.

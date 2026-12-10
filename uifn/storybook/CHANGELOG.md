@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.21
+
+- Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.17
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.15
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.14
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.12
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.11
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/theme` to 0.0.6 and `@uifn/registry` to 0.0.9, and regenerate the story metadata for the new Registry catalog.
+
+## 0.0.9
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.7
+
+- Update the exact workspace dependencies to @uifn/registry 0.0.6, @uifn/theme 0.0.3.
+
+## 0.0.6
+
+- Update runtime dependencies to `@uifn/theme` 0.0.2 and `@uifn/registry` 0.0.5.
+
 ## 0.0.5 - 2026-12-01
 
 - The compatibility panel imports `buildRegistry` from the `@uifn/registry` package it depends on instead of bundling registry source, so the release build no longer needs registry's own dependencies. 0.0.4 was never published: its release build failed on that bundle. No other changes.

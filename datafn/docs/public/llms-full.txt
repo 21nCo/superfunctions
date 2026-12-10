@@ -2901,7 +2901,6 @@ For very large stores, use `--checkpoint <path>` to persist progress; if the mig
 
 - [`datafn schema-diff`](/docs/cli/schema-diff)
 - [Schema migration runtime](/docs/documentation/sync/schema-migration)
-- [Migrations section](/docs/documentation/migrations/overview)
 
 
 
@@ -12663,7 +12662,7 @@ Description: Canonical bootstrap, short-lived regional grants, HTTP and WebSocke
 
 With direct regional routing, the application authenticates the user at one canonical bootstrap endpoint. That endpoint resolves DataFn namespace placement and returns a signed ticket plus approved HTTP and WebSocket URLs. Subsequent queries, mutations and sync traffic go directly to the owning cell. Clients never construct a URL from a region ID.
 
-This feature is opt-in and provider neutral. Fixed `remote` clients, single-region servers, and [canonical gateway forwarding](./multi-region-gateway) continue to work. Direct tickets are a separate credential format from the single-request internal routing assertions; their keys and audiences should also be separate.
+This feature is opt-in and provider neutral. Fixed `remote` clients, single-region servers, and [canonical gateway forwarding](/docs/documentation/multi-region-gateway) continue to work. Direct tickets are a separate credential format from the single-request internal routing assertions; their keys and audiences should also be separate.
 
 ## Bootstrap at the canonical application
 
@@ -12912,7 +12911,7 @@ DataFn supports an opt-in canonical-gateway model for applications that keep eac
 
 This capability does not provide active-active writes or automatic failover to an empty region. Existing single-region configurations and permission-directory grant indexing are unchanged unless a placement runtime is configured.
 
-For high-frequency sync, [direct regional sync tickets](./direct-regional-sync) provide an opt-in canonical bootstrap followed by direct regional HTTP/WebSocket traffic, with short-lived grants and the same placement fences.
+For high-frequency sync, [direct regional sync tickets](/docs/documentation/direct-regional-sync) provide an opt-in canonical bootstrap followed by direct regional HTTP/WebSocket traffic, with short-lived grants and the same placement fences.
 
 ## Separate ownership from permission projections
 
@@ -19856,7 +19855,7 @@ client.sync.connection.subscribe((conn) => {
 
 **Cause**: A reverse proxy is closing idle connections, the client reconnects, the proxy closes again. Common with default nginx config and serverless WS gateways.
 
-**Fix**: Enable WebSocket pings on the client (default: every 25s), and set the proxy's idle timeout to be **larger** than the client ping interval. Server-side, ensure `idleTimeoutMs` in `wsOptions` ≥ 30s. See [Sync over WebSocket](/docs/documentation/sync/websocket-channel).
+**Fix**: Enable WebSocket pings on the client (default: every 25s), and set the proxy's idle timeout to be **larger** than the client ping interval. Server-side, ensure `idleTimeoutMs` in `wsOptions` ≥ 30s. See [WebSockets](/docs/documentation/server/websockets).
 
 ## 5. Namespace leakage in a multi-tenant app
 
@@ -26538,7 +26537,7 @@ interface SearchProvider {
   readonly name: string;
   search(params: SearchParams): Promise<string[]>;
   searchAll?(params: SearchAllParams): Promise<Array<{ resource: string; id: string; score: number }>>;
-  updateIndices(params: UpdateIndicesParams): Promise<void>;
+  updateIndices(params: SearchIndexUpdate): Promise<void>;
   clearIndices?(resource: string): Promise<void>;
   initialize?(config: InitializeConfig): Promise<void>;
   dispose?(): Promise<void>;
@@ -26592,6 +26591,8 @@ updateIndices(params: {
   resource: string;
   records: Record<string, unknown>[];
   operation: "upsert" | "delete";
+  regionId?: string;
+  revisions?: Record<string, number>;
 }): Promise<void>;
 ```
 
@@ -26602,6 +26603,16 @@ Called by DataFn after mutations to keep the search index current.
 | `resource` | `string` | Resource being updated. |
 | `records` | `Record<string, unknown>[]` | Records to index or remove. Each record includes an `id` field. |
 | `operation` | `"upsert" \| "delete"` | Whether to add/update or remove records from the index. |
+| `regionId` | `string` | Optional server-assigned region for the entire update. |
+| `revisions` | `Record<string, number>` | Optional committed server revisions by record ID. |
+
+With server revisions enabled, use the revision in `revisions[id]` to order writes to the same record. Apply a write only when its revision is greater than the latest revision you have stored. Keep the latest revision after a delete so a delayed upsert cannot recreate the document. Upsert records also carry the numeric `revision` when the resource has no application field with that name. Use the map to distinguish server metadata from a record's own data.
+
+Search refreshes for legacy records with no stored revision use revision `0`.
+
+With server revisions disabled, DataFn omits the `revisions` map and adds no server `revision` field to records. An application field named `revision` still carries its stored value.
+
+Use `createMemorySearchProvider()` from `@datafn/server/testing` to exercise revision ordering in tests. It uses `revisions[id]` to reject older or duplicate writes and retains delete revisions for the life of the provider instance.
 
 ## Optional Members
 

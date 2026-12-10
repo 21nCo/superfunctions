@@ -15,6 +15,7 @@ export interface DesignToken {
     uifn?: {
       decorativeOnly?: boolean;
       contrastAgainst?: string;
+      additionalContrastAgainst?: readonly string[];
       minimumContrast?: number;
       fallbackValue?: string | number;
       reducedMotionValue?: string | number;
@@ -33,6 +34,11 @@ export interface DesignTokenTheme {
   mode?: 'light' | 'dark' | 'high-contrast-light' | 'high-contrast-dark';
   tokens: TokenTree;
 }
+
+/** Theme input that can carry group metadata alongside token leaves. */
+export type DesignTokenThemeInput = Omit<DesignTokenTheme, 'tokens'> & {
+  tokens: Record<string, unknown>;
+};
 
 export interface TokenValidationResult {
   ok: true;
@@ -69,16 +75,23 @@ export class UIFnTokenError extends Error {
   }
 }
 
+const REQUIRED_TEXT_COLORS = ['primary', 'secondary', 'muted', 'disabled'] as const;
+const REQUIRED_TONE_COLORS = ['solid', 'subtle', 'contrast'] as const;
+const TONE_COLORS = [...REQUIRED_TONE_COLORS, 'emphasis', 'border'] as const;
+
 export const PUBLIC_TOKEN_GROUPS = {
   color: {
     surface: ['canvas', 'raised', 'sunken', 'overlay', 'depth-0', 'depth-1', 'depth-2', 'depth-3', 'depth-4'],
-    text: ['primary', 'secondary', 'muted', 'disabled'],
+    text: [...REQUIRED_TEXT_COLORS, 'subtle'],
     border: ['subtle', 'default', 'strong'],
-    accent: ['solid', 'subtle', 'contrast'],
-    danger: ['solid', 'subtle', 'contrast'],
-    warning: ['solid', 'subtle', 'contrast'],
-    success: ['solid', 'subtle', 'contrast'],
-    custom: ['solid', 'subtle', 'contrast'],
+    accent: [...TONE_COLORS, 'hover', 'hover-contrast', 'text'],
+    danger: [...TONE_COLORS],
+    warning: [...TONE_COLORS],
+    success: [...TONE_COLORS],
+    info: [...TONE_COLORS],
+    overlay: ['scrim'],
+    focus: ['ring'],
+    custom: [...TONE_COLORS],
   },
   radius: {
     value: ['sm', 'md', 'lg', 'xl', 'full'],
@@ -94,6 +107,7 @@ export const PUBLIC_TOKEN_GROUPS = {
   },
   control: {
     size: ['sm', 'md', 'lg'],
+    coarseSize: ['sm', 'md', 'lg'],
     gap: ['sm', 'md', 'lg'],
   },
   border: {
@@ -119,12 +133,11 @@ export const CRYPTIC_PUBLIC_TOKEN_NAMES = new Set(['bgs1', 'fgs1', 'aps1', 'ccs1
 
 export const REQUIRED_PUBLIC_TOKEN_PATHS = [
   ...PUBLIC_TOKEN_GROUPS.color.surface.map((name) => ['color', 'surface', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.text.map((name) => ['color', 'text', name]),
+  ...REQUIRED_TEXT_COLORS.map((name) => ['color', 'text', name]),
   ...PUBLIC_TOKEN_GROUPS.color.border.map((name) => ['color', 'border', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.accent.map((name) => ['color', 'accent', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.danger.map((name) => ['color', 'danger', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.warning.map((name) => ['color', 'warning', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.success.map((name) => ['color', 'success', name]),
+  ...['accent', 'danger', 'warning', 'success'].flatMap((tone) =>
+    REQUIRED_TONE_COLORS.map((name) => ['color', tone, name])
+  ),
   ...PUBLIC_TOKEN_GROUPS.radius.value.map((name) => ['radius', name]),
   ...PUBLIC_TOKEN_GROUPS.density.value.map((name) => ['density', name]),
   ...PUBLIC_TOKEN_GROUPS.motion.duration.map((name) => ['motion', 'duration', name]),
@@ -141,27 +154,51 @@ export const PUBLIC_TOKEN_TYPES = new Set<TokenType>([
   'cubicBezier',
 ]);
 
+function isTokenObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isPublicTokenLeafPath(path: string[]): boolean {
+  const [group, section, leaf] = path;
+  if (!Object.hasOwn(PUBLIC_TOKEN_GROUPS, group)) return false;
+  const branches: Readonly<Record<string, readonly string[]>> = PUBLIC_TOKEN_GROUPS[group as keyof typeof PUBLIC_TOKEN_GROUPS];
+  if (branches.value) return path.length === 2 && branches.value.includes(section);
+  return path.length === 3 && Object.hasOwn(branches, section) && branches[section].includes(leaf);
+}
+
 export function isDesignToken(value: unknown): value is DesignToken {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      '$type' in value &&
-      '$value' in value
-  );
+  return isTokenObject(value) && '$type' in value && '$value' in value;
 }
 
 export function flattenTokens(
-  tokens: TokenTree,
+  tokens: Record<string, unknown>,
   prefix: string[] = []
 ): Array<{ path: string[]; token: DesignToken }> {
-  return Object.entries(tokens).flatMap(([key, value]) => {
-    const nextPath = [...prefix, key];
-    if (isDesignToken(value)) {
-      return [{ path: nextPath, token: value }];
+  const flattened: Array<{ path: string[]; token: DesignToken }> = [];
+  function visitGroup(group: unknown, path: string[]): void {
+    if (!isTokenObject(group)) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Expected a token or token group.', {
+        path: path.join('.'),
+      });
     }
 
-    return flattenTokens(value as TokenTree, nextPath);
-  });
+    for (const [key, value] of Object.entries(group)) {
+      if (key.startsWith('$')) continue;
+      const nextPath = [...path, key];
+      if (isDesignToken(value)) {
+        flattened.push({ path: nextPath, token: value });
+      } else if (isTokenObject(value) && ('$value' in value || isPublicTokenLeafPath(nextPath))) {
+        throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
+          path: nextPath.join('.'),
+        });
+      } else {
+        visitGroup(value, nextPath);
+      }
+    }
+  }
+
+  visitGroup(tokens, prefix);
+  return flattened;
 }
 
 export function publicTokenName(path: string[]): string {

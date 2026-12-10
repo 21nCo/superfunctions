@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateTokenTheme } from '@uifn/tokens';
+import { parseDtcgTokens, validateTokenTheme } from '@uifn/tokens';
 import { createBrandTheme } from '../brand';
 import { createThemeProvider, FIRST_PARTY_THEMES, listFirstPartyThemes } from '../provider';
 import { UIFnThemeError, mountTheme, themeToCSS, type ThemeStyleSheet } from '../mount';
@@ -18,6 +18,9 @@ describe('runtime theme mounting', () => {
         danger: expect.any(Object),
         warning: expect.any(Object),
         success: expect.any(Object),
+        info: { solid: { $type: 'color' }, subtle: { $type: 'color' }, contrast: { $type: 'color' } },
+        overlay: { scrim: { $type: 'color' } },
+        focus: { ring: { $type: 'color', $value: 'initial' } },
       });
       expect(theme.tokens).toMatchObject({
         typography: expect.any(Object),
@@ -28,6 +31,38 @@ describe('runtime theme mounting', () => {
         icon: expect.any(Object),
       });
     });
+  });
+
+  it('keeps the component focus accent and defaults brand info to the accent', () => {
+    const options = { name: 'example', mode: 'dark', accent: '#2563eb' } as const;
+    const defaults = mountTheme(createBrandTheme(options)).vars;
+    expect(defaults['--uifn-color-focus-ring']).toBe('initial');
+    expect(defaults['--uifn-color-info-solid']).toBe(defaults['--uifn-color-accent-solid']);
+    expect(defaults['--uifn-color-overlay-scrim']).toBe('color-mix(in srgb, #0f172a 56%, transparent)');
+
+    const scrim = 'color-mix(in srgb, rgb(0 0 0) 40%, transparent)';
+    const custom = mountTheme(createBrandTheme({
+      ...options, info: '#0284c7', focusRing: '#fde047', scrim,
+    })).vars;
+    expect(custom['--uifn-color-info-solid']).not.toBe(defaults['--uifn-color-info-solid']);
+    expect(custom['--uifn-color-focus-ring']).toBe('#fde047');
+    expect(custom['--uifn-color-overlay-scrim']).toBe(scrim);
+  });
+
+  it.each([
+    ['focusRing', 'red;', 'color.focus.ring'],
+    ['focusRing', 'oklch(50% 0.2 250', 'color.focus.ring'],
+    ['focusRing', 'rgb(0 0 0))(', 'color.focus.ring'],
+    ['scrim', 'rgb(0 0 0 / 40%', 'color.overlay.scrim'],
+    ['scrim', '"red', 'color.overlay.scrim'],
+    ['scrim', 'red !important', 'color.overlay.scrim'],
+  ])('rejects malformed declarations for %s (%s)', (key, value, path) => {
+    const options = { name: 'example', mode: 'light', accent: '#2563eb' } as const;
+
+    expect(() => createBrandTheme({ ...options, [key]: value })).toThrowError(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: { path },
+    }));
   });
 
   it('TV-STYLE-003 creates contrast-checked brand themes from OKLCH and hex inputs', () => {
@@ -70,6 +105,25 @@ describe('runtime theme mounting', () => {
     expect(css).toContain('--uifn-border-width-default:1px;');
     expect(css).toContain('--uifn-elevation-shadow-overlay:');
     expect(css).toContain('--uifn-icon-size-md:1rem;');
+  });
+
+  it('mounts imported numeric aliases as their resolved CSS values', () => {
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
+    const { density } = parseDtcgTokens({
+      density: {
+        $type: 'number',
+        compact: { $value: '{density.comfortable}', $extensions: { uifn: { fallbackValue: 0.875 } } },
+        comfortable: { $value: 1 },
+        spacious: { $value: 1.125 },
+      },
+    });
+    theme.tokens.density = density;
+
+    const mounted = mountTheme(theme);
+    expect(mounted.vars['--uifn-density-compact']).toBe('1');
+    expect(mounted.css).toContain('--uifn-density-compact:1;');
+    expect(themeToCSS(theme)).toBe(mounted.css);
+    expect(density).toMatchObject({ compact: { $value: '{density.comfortable}' } });
   });
 
   it('TV-STYLE-002 supports runtime root mounting and cleanup', () => {

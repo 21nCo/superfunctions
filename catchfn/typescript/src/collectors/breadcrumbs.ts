@@ -12,7 +12,7 @@ import {
   type BreadcrumbType,
 } from "../events.js";
 import { redactUrl } from "../utils/redaction.js";
-import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
+import { RingBuffer, assertCapacity, type CollectResult, type CollectWindow } from "../utils/ring-buffer.js";
 import { MAX_ENTRY_BYTES, serializeEntry, truncateToBytes, type SerializedValue } from "../utils/serialization.js";
 
 export interface BreadcrumbInput {
@@ -32,7 +32,7 @@ export class BreadcrumbCollector {
 
   constructor(maxSize = 50) {
     assertCapacity(maxSize);
-    this.events = new RingBuffer(maxSize);
+    this.events = new RingBuffer(maxSize, { trackEvictions: true });
   }
 
   /**
@@ -94,6 +94,10 @@ export class BreadcrumbCollector {
   /** Captured events, oldest first, optionally limited to a time window. */
   collect(window?: CollectWindow): BreadcrumbEvidenceEvent[] {
     return this.events.query(window);
+  }
+
+  collectWithStats(window?: CollectWindow): CollectResult<BreadcrumbEvidenceEvent> {
+    return this.events.queryWithStats(window);
   }
 
   clear(): void {

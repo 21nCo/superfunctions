@@ -1,0 +1,98 @@
+{
+  "name": "@iconfn/core",
+  "version": "0.1.0",
+  "description": "Build-time icon tooling over installed Iconify sets",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./schema/cli-output.schema.json": "./schema/cli-output.schema.json",
+    "./schema/iconfn.config.schema.json": "./schema/iconfn.config.schema.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/index.cjs",
+    "dist/index.d.ts",
+    "dist/index.d.cts",
+    "schema"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run --maxWorkers=2 && node scripts/packed-consumer.mjs --sdk-only",
+    "typecheck": "tsc --noEmit",
+    "verify:packed": "node scripts/packed-consumer.mjs"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "keywords": [],
+  "author": "21n",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "iconfn/typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false,
+  "superfunctions": {
+    "initFunction": "iconFn",
+    "schemaVersion": 1,
+    "namespace": "iconfn"
+  },
+  "dependencies": {
+    "@iconify/types": "2.0.0",
+    "@iconify/utils": "3.1.7",
+    "ajv": "8.20.0",
+    "saxes": "6.0.0"
+  },
+  "peerDependencies": {
+    "@iconify/tools": "^5.0.14",
+    "svelte": ">=5.20.0"
+  },
+  "peerDependenciesMeta": {
+    "@iconify/tools": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@babel/parser": "7.29.8",
+    "@iconfn/react-19-test": "0.0.0",
+    "@iconify-json/lucide": "1.2.154",
+    "@iconify-json/mdi": "1.2.3",
+    "@iconify-json/ph": "1.2.2",
+    "@iconify/tools": "5.0.14",
+    "@types/node": "^20.0.0",
+    "@types/react": "18.3.31",
+    "esbuild": "0.25.12",
+    "jsdom": "26.1.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "svelte": "5.46.4",
+    "svelte-check": "4.7.5",
+    "tinyglobby": "0.2.17",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

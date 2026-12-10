@@ -14,6 +14,7 @@
     allQaContracts,
     activateCatalogUi,
     activateWorkbenchRoute,
+    applyCatalogTheme,
     catalogComponentDetailsHtml,
     catalogDemoCodeHtml,
     catalogDemoFixtureDescription,
@@ -38,6 +39,7 @@
     patternModelHtml,
     patternProps,
     parseWorkbenchPath,
+    resolveCatalogTheme,
     getScenarioBySlug,
     scenarioModelHtml,
     stripCatalogBasePath,
@@ -73,22 +75,71 @@
     () => catalogSidebarHtml(basePath, "svelte", initialPath()),
   );
   let path = $state(initialPath());
+  let search = $state(window.location.search);
+  let theme = $state(resolveCatalogTheme(window.location.search));
   let buttonToastOpen = $state(false);
   let shellElement: HTMLElement;
   const route = $derived(parseWorkbenchPath(path));
-  const theme = $derived(new URLSearchParams(window.location.search).get("theme") || "light");
+  const query = $derived(new URLSearchParams(search));
+  const shape = $derived(["square", "soft", "round"].find((preset) => preset === query.get("shape")));
   const currentHook = $derived(path.startsWith("/hooks/") ? getCatalogHookBySlug(path.slice("/hooks/".length)) : undefined);
   const pageTitle = $derived(catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
   const pageDescription = $derived(catalogPageDescription(path, route, "svelte"));
   const pageKind = $derived(catalogPageKind(path, route));
 
   function navigate(next: string) {
-    window.history.pushState(null, "", withCatalogBasePath(basePath, next));
+    const url = new URL(withCatalogBasePath(basePath, next), window.location.origin);
+    if (shape) url.searchParams.set("shape", shape);
+    if (query.has("theme")) url.searchParams.set("theme", theme);
+    window.history.pushState(null, "", url);
     path = next;
+    search = url.search;
   }
 
-  window.addEventListener("popstate", () => {
-    path = stripCatalogBasePath(window.location.pathname, basePath);
+  function syncCatalogTheme(activeTheme: string) {
+    theme = activeTheme;
+    const url = new URL(window.location.href);
+    if (!shape && !url.searchParams.has("theme")) return;
+    if (url.searchParams.get("theme") === activeTheme) return;
+    url.searchParams.set("theme", activeTheme);
+    window.history.replaceState(window.history.state, "", url);
+    search = url.search;
+  }
+
+  $effect(() => {
+    const syncLocation = () => {
+      path = stripCatalogBasePath(window.location.pathname, basePath);
+      search = window.location.search;
+      theme = resolveCatalogTheme(search);
+      if (shellElement) applyCatalogTheme(shellElement, theme);
+    };
+    window.addEventListener("popstate", syncLocation);
+    return () => window.removeEventListener("popstate", syncLocation);
+  });
+
+  $effect(() => {
+    if (!shape) return;
+    // Overlays portal to body, outside the themed workbench shell.
+    const body = document.body;
+    const previousShape = body.getAttribute("data-uifn-shape");
+    const previousVars = Object.entries(catalogThemeStyle(theme)).map(([property, value]) => {
+      const previous = {
+        property,
+        value: body.style.getPropertyValue(property),
+        priority: body.style.getPropertyPriority(property),
+      };
+      body.style.setProperty(property, value);
+      return previous;
+    });
+    body.setAttribute("data-uifn-shape", shape);
+    return () => {
+      if (previousShape === null) body.removeAttribute("data-uifn-shape");
+      else body.setAttribute("data-uifn-shape", previousShape);
+      for (const { property, value, priority } of previousVars) {
+        if (value) body.style.setProperty(property, value, priority);
+        else body.style.removeProperty(property);
+      }
+    };
   });
 
   $effect(() => {
@@ -101,6 +152,7 @@
       basePath,
       currentPath: path,
       navigate,
+      onThemeChange: syncCatalogTheme,
     });
     if (path.startsWith("/hooks")) return undefined;
     return activateWorkbenchRoute(shellElement, route, { framework: "svelte" });
@@ -117,6 +169,9 @@
   function componentFixtureRoutes(current: WorkbenchRoute) {
     const component = current.slug ? getComponentBySlug(current.slug) : undefined;
     if (!component && current.slug !== "combobox") return [];
+    if (shape && current.slug === "button" && current.fixtureId === "themes") {
+      return [current, { ...current, fixtureId: "variant-secondary" }, { ...current, fixtureId: "icon-md" }];
+    }
     if (current.path.endsWith("/states")) {
       const states = catalogDemoFixtureIds((component?.slug ?? "combobox") as ComponentSlug, component ? component.states.slice(0, 8) : ["default", "open", "disabled", "invalid"]);
       return states.map((state) => ({ ...current, fixtureId: state }));
@@ -186,7 +241,7 @@
   }
 </script>
 
-<div bind:this={shellElement} class="workbench-shell" style={catalogThemeStyle(theme)} data-uifn-workbench="svelte" data-uifn-loaded="true" data-uifn-theme={theme}>
+<div bind:this={shellElement} class="workbench-shell" style={catalogThemeStyle(theme)} data-uifn-workbench="svelte" data-uifn-loaded="true" data-uifn-theme={theme} data-uifn-shape={shape}>
   <div class="catalog-sidebar-host">{@html sidebarHtml}</div>
 
   <main class="workbench-main" aria-labelledby="route-title" data-catalog-page={pageKind}>
@@ -247,6 +302,7 @@
                   <div
                     class="qa-edge-box"
                     data-case={fixtureRoute.fixtureId ?? "default"}
+                    style:min-height={shape && route.slug === "button" && route.fixtureId === "themes" ? "0" : undefined}
                     data-catalog-preview-size={["card", "table", "command"].includes(route.slug) ? "large" : undefined}
                   >
                     {#if route.slug === "button"}

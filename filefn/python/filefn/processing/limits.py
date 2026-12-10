@@ -133,6 +133,33 @@ def refusals_isolated() -> Iterator[None]:
         _REFUSALS.reset(installed)
 
 
+# A refusal's counts are rendered only up to this many bits (39 digits); real
+# byte, pixel and page counts are far smaller.
+_MAX_RENDERED_COUNT_BITS = 128
+
+
+def _render_count(count: Any) -> Optional[str]:
+    """`count` in decimal, or None unless it is an int of at most 128 bits.
+
+    Only int's own methods run, never ones an int subclass overrides.
+    """
+    if not issubclass(type(count), int):
+        return None
+    if int.bit_length(count) > _MAX_RENDERED_COUNT_BITS:
+        return None
+    return int.__repr__(count)
+
+
+def _refusal_detail(maximum: Any, actual: Any) -> str:
+    maximum_text = _render_count(maximum)
+    if maximum_text is None:
+        return "over the limit"
+    if actual is None:
+        return "over " + maximum_text
+    actual_text = _render_count(actual)
+    return "over the limit" if actual_text is None else actual_text + " > " + maximum_text
+
+
 class ProcessingLimitError(Exception):
     """A processing input over a configured limit (bytes, pixels or pages).
 
@@ -147,15 +174,13 @@ class ProcessingLimitError(Exception):
         self.limit = limit
         self.maximum = maximum
         self.actual = actual
-        # Recorded with its code in its text before its numbers are rendered,
-        # so the refusal stands, and reads as one, whatever they render as.
-        super().__init__(f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit (over the limit)")
+        # Rendered from the ints themselves, so making its final text runs no
+        # code a count's type may override and takes no time whatever the
+        # counts are; it is recorded with that text (FILE-105): a job may read
+        # it from another thread (asyncio.to_thread) as soon as it is recorded.
+        detail = _refusal_detail(maximum, actual)
+        super().__init__(f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})")
         record_refusal(self)
-        try:
-            detail = f"{actual} > {maximum}" if actual is not None else f"over {maximum}"
-        except Exception:  # such as an int longer than sys.get_int_max_str_digits()
-            return
-        self.args = (f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})",)
 
 
 def ensure_pixels_within(size: Tuple[int, int], maximum: int = MAX_INPUT_PIXELS) -> None:

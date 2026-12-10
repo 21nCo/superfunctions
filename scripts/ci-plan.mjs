@@ -56,6 +56,7 @@ const STANDALONE_SCRIPTS = [
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
+  "scripts/architecture/*",
 ];
 
 const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
@@ -428,7 +429,7 @@ function readDependencyNames(manifest) {
 // Code files whose relative paths can reach into another package: a test importing a sibling package's source, a
 // vitest or tsconfig file pointing at shared fixtures, a probe loading another package's build.
 const SOURCE_REFERENCE_FILES = [
-  "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.json", "*.svelte", "*.vue", "*.astro",
+  "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.json", "*.svelte", "*.astro",
   "*.css", "*.scss", "*.sass", "*.less", "*.pcss",
 ];
 // A "../" path in quotes (spaces allowed), or in an unquoted CSS url(...). A template literal's path ends at its first

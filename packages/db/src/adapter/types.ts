@@ -55,6 +55,38 @@ export interface Adapter {
    * API cannot express. Present on SQL adapters (Drizzle, Kysely) only.
    */
   readonly rawSql?: RawSqlExecutor;
+
+  /**
+   * Resolve CRUD identifiers and read foreign-key metadata on the same SQLite connection.
+   * Kysely inspection requires plugins to rewrite table and column names independently
+   * of other query clauses. Clause-dependent rewrites fall outside the guarantee.
+   */
+  inspectSqliteModel?(params: InspectSqliteModelParams): Promise<SqliteModelInspection>;
+}
+
+export interface InspectSqliteModelParams {
+  model: string;
+  fields: readonly string[];
+}
+
+export type SqliteForeignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT';
+
+export interface SqliteForeignKey {
+  sourceTable: string;
+  sourceColumns: readonly string[];
+  targetTable: string;
+  /** In source-column order. Null entries represent an omitted target column list. */
+  targetColumns: readonly (string | null)[];
+  onDelete: SqliteForeignKeyAction;
+  onUpdate: SqliteForeignKeyAction;
+}
+
+export interface SqliteModelInspection {
+  table: string;
+  schema: string;
+  /** Physical column names keyed by the requested logical fields. */
+  columns: Readonly<Record<string, string>>;
+  foreignKeys: readonly SqliteForeignKey[];
 }
 
 export interface TransactionAdapter extends Omit<Adapter, 'transaction' | 'close'> {
@@ -398,26 +430,14 @@ export interface Logger {
 // Adapter Implementation Types
 // ============================================================================
 
-export interface AdapterImplementation {
-  create<T = any>(params: CreateParams): Promise<T>;
-  findOne<T = any>(params: FindOneParams): Promise<T | null>;
-  findMany<T = any>(params: FindManyParams): Promise<T[]>;
-  update<T = any>(params: UpdateParams): Promise<T>;
-  delete(params: DeleteParams): Promise<void>;
-  createMany<T = any>(params: CreateManyParams): Promise<T[]>;
-  updateMany(params: UpdateManyParams): Promise<number>;
-  deleteMany(params: DeleteManyParams): Promise<number>;
-  upsert<T = any>(params: UpsertParams): Promise<T>;
-  count(params: CountParams): Promise<number>;
-  transaction<R>(callback: (trx: TransactionAdapter) => Promise<R>, options?: { isolationLevel: TransactionIsolation }): Promise<R>;
-  initialize(): Promise<void>;
-  isHealthy(): Promise<HealthStatus>;
-  close(): Promise<void>;
-  getSchemaVersion(namespace: string): Promise<number>;
-  setSchemaVersion(namespace: string, version: number): Promise<void>;
-  validateSchema(schema: TableSchema): Promise<ValidationResult>;
-  createSchema?(params: CreateSchemaParams): Promise<SchemaCreation>;
-}
+/** Operations an implementation supplies to the adapter factory. */
+export interface AdapterImplementation extends Pick<Adapter,
+  | 'create' | 'findOne' | 'findMany' | 'update' | 'delete'
+  | 'createMany' | 'updateMany' | 'deleteMany' | 'upsert' | 'count'
+  | 'transaction' | 'initialize' | 'isHealthy' | 'close'
+  | 'getSchemaVersion' | 'setSchemaVersion' | 'validateSchema' | 'createSchema'
+  | 'inspectSqliteModel'
+> {}
 
 export interface AdapterFactoryOptions {
   config: AdapterFactoryConfig;

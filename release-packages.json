@@ -60,11 +60,13 @@
   { "slug": "superfunctions-errors", "path": "packages/errors", "name": "@superfunctions/errors" },
   { "slug": "superfunctions-delivery", "path": "packages/delivery", "name": "@superfunctions/delivery" },
   { "slug": "superfunctions-evidence", "path": "packages/evidence", "name": "@superfunctions/evidence" },
+  { "slug": "superfunctions-feature-map", "path": "packages/feature-map", "name": "@superfunctions/feature-map" },
   { "slug": "extfn-core", "path": "extfn/core", "name": "@extfn/core" },
   { "slug": "extfn-cli", "path": "extfn/cli", "name": "@extfn/cli" },
   { "slug": "extfn-svelte", "path": "extfn/svelte", "name": "@extfn/svelte" },
   { "slug": "extfn-vite", "path": "extfn/vite", "name": "@extfn/vite" },
   { "slug": "hostfn", "path": "hostfn/cli", "name": "hostfn" },
+  { "slug": "hostfn-cloudflare", "path": "hostfn/cloudflare", "name": "@hostfn/cloudflare" },
   { "slug": "uifn-core", "path": "uifn/core", "name": "@uifn/core" },
   { "slug": "uifn", "path": "uifn/bare", "name": "uifn", "kind": "bare", "core": "uifn-core", "cli": "uifn-registry" },
   { "slug": "uifn-dom", "path": "uifn/dom", "name": "@uifn/dom" },
@@ -210,6 +212,10 @@
   { "slug": "superfunctions-docs-theme", "path": "packages/docs-theme", "name": "@superfunctions/docs-theme" },
   { "slug": "uifn-patterns", "path": "uifn/patterns", "name": "@uifn/patterns" },
   { "slug": "uifn-sf", "path": "uifn/sf", "name": "@uifn/sf" },
+  { "slug": "uifn-shell", "path": "uifn/shell", "name": "@uifn/shell" },
   { "slug": "langfn", "path": "langfn/typescript", "name": "langfn" },
-  { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" }
+  { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" },
+  { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },
+  { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
+  { "slug": "probefn", "path": "probefn/bare", "name": "probefn" }
 ]
