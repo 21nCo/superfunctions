@@ -103,17 +103,20 @@ final class AXBackend: AccessibilityBackend {
     }
 
     private func search(_ element: AXUIElement, identifier: String, depth: Int, visited: inout Int, truncated: inout Bool) throws -> AXUIElement? {
+        if depth > Self.maxSearchDepth {
+            // Skip the deep branch (without charging its nodes) but keep searching siblings.
+            truncated = true
+            return nil
+        }
         visited += 1
         if visited > Self.maxNodes {
             truncated = true
             return nil
         }
-        if depth > Self.maxSearchDepth {
-            // Skip the deep branch but keep searching its siblings.
-            truncated = true
-            return nil
+        // Exact match on the UTF-8 bytes: Swift's `==` would equate canonically equivalent strings.
+        if let found = try stringAttribute(element, "AXIdentifier"), Array(found.utf8) == Array(identifier.utf8) {
+            return element
         }
-        if try stringAttribute(element, "AXIdentifier") == identifier { return element }
         for child in try children(element) {
             if let match = try search(child, identifier: identifier, depth: depth + 1, visited: &visited, truncated: &truncated) {
                 return match
@@ -125,6 +128,10 @@ final class AXBackend: AccessibilityBackend {
 
     private func node(_ element: AXUIElement, depth: Int, budget: inout Int, includeChildren: Bool, strict: Bool) throws -> ElementNode {
         budget -= 1
+        if strict, try attribute(element, kAXRoleAttribute) == nil {
+            // Every live element has a role; none means it was replaced after the match.
+            throw HelperError(.actionFailed, "element changed while reading")
+        }
         var kids: [ElementNode] = []
         if includeChildren && depth > 0 && budget > 0 {
             for child in try children(element) where budget > 0 {
