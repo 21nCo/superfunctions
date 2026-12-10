@@ -99,11 +99,14 @@
   }
 }
 
+/* Touchpad overscroll (rubber-band) stops at the page edge instead of showing the
+   browser's canvas past it. */
 html,
 body {
   font-family: var(--docsfn-font-sans);
   color: var(--text);
   background: var(--bg);
+  overscroll-behavior: none;
 }
 body {
   margin: 0;
@@ -199,7 +202,7 @@ body {
 
 /* Anchored headings land below the sticky header (its measured height). */
 .rails-docs :is(h1, h2, h3, h4, h5, h6)[id],
-#rails-content {
+#main_content {
   scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
 }
 
@@ -227,7 +230,17 @@ body {
   font-size: 14px;
   font-weight: 500;
   color: var(--strong);
+}
+.rails-brand-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
   text-decoration: none;
+}
+.rails-brand a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .rails-brand-mark {
   display: grid;
@@ -246,6 +259,7 @@ body {
 .rails-brand-family {
   color: var(--faint);
   font-weight: 400;
+  text-decoration: none;
 }
 .rails-header nav {
   display: flex;
@@ -543,7 +557,7 @@ body {
 }
 
 /* The skip link's target takes focus without drawing a ring around the article. */
-#rails-content:focus {
+#main_content:focus {
   outline: none;
 }
 
@@ -564,6 +578,9 @@ body {
   padding: 1.25rem 1.5rem;
 }
 .rails-footer p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
   margin: 0;
   font-size: 0.8125rem;
   color: var(--muted);
@@ -575,13 +592,6 @@ body {
 }
 .rails-footer a:hover {
   color: var(--strong);
-}
-
-/* Touchpad overscroll (rubber-band) stops at the page edge instead of showing the
-   browser's canvas past it; html and body already paint the theme background. */
-html,
-body {
-  overscroll-behavior: none;
 }
 
 /* Code blocks use the Rails monospace type. @docsfn/svelte colours each token for the page theme. */
