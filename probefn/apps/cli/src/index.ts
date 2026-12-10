@@ -27,13 +27,13 @@ const HELP_TEXT = `probefn: local-first browser evidence for web apps
 Usage: probefn <command> [options]
 
 Commands:
-  session     start, inspect and stop browser sessions
+  session     start and stop browser sessions
   page        open, find and act on page elements
   checkpoint  capture evidence checkpoints
   audit       run design audits
   baseline    manage visual baselines
   report      export session reports
-  auth        save and load auth profiles
+  auth        save auth profiles (session start --auth-profile loads one)
   run         run flow files
   mcp         serve the MCP tools (probefn mcp serve --stdio)
 
@@ -74,7 +74,7 @@ export async function executeCli(
 
   try {
     if (args[0] === '--help' || args[0] === '-h' || args[0] === 'help') {
-      io.stdout.write(HELP_TEXT);
+      await writeHumanOutput(io.stdout, HELP_TEXT.trimEnd());
       return 0;
     }
 

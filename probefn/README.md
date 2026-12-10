@@ -39,6 +39,8 @@ browser support. Build the closure before running commands directly.
 
 ```bash
 npm ci # from the Superfunctions repository root
+npx turbo run build --filter=@probefn/workspace...
+npm exec --workspace=@probefn/workspace -- playwright install chromium
 npm run test:vectors --workspace=@probefn/workspace
 npm run --silent probefn --workspace=@probefn/workspace -- session start --config test/fixtures/vite-healthy/probefn.config.ts --mode mixed --browser chromium --json
 npm run --silent probefn --workspace=@probefn/workspace -- checkpoint create --session sess_healthy --name landing --json

@@ -4,7 +4,7 @@ Probefn is a local-first browser evidence framework for coding agents and humans
 
 ## Prerequisites
 
-- Node.js `>=22.0.0` is recommended by the workspace.
+- Node.js `>=22.13.0` (the artifact store uses `node:sqlite`).
 - `npm` `10.2+` (root workspace)
 - A local checkout of the repository.
 
@@ -14,6 +14,8 @@ From the repository root:
 
 ```bash
 npm ci # from the Superfunctions repository root
+npx turbo run build --filter=@probefn/workspace...
+npm exec --workspace=@probefn/workspace -- playwright install chromium
 ```
 
 ## Run The Golden Vectors
