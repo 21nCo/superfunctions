@@ -201,6 +201,32 @@ export function repeatsDescription(opening: string | undefined, description: str
   if (!opening || !description) return false;
   const lede = markedText(description);
   if (lede.length === 0) return false;
+  if (!lede.includes(CODE_OPEN)) return repeatsPlainDescription(opening, lede);
   if (opening === lede) return true;
   return /[.!?:]$/.test(lede) && opening.startsWith(`${lede} `);
+}
+
+/**
+ * A description without code spans repeats the opening when it reads the same as the opening's
+ * visible text, code formatting aside. Its closing punctuation has to sit outside any code span, so
+ * "Run echo ready." doesn't match a paragraph whose code span is "echo ready. Then wait".
+ */
+function repeatsPlainDescription(opening: string, lede: string): boolean {
+  let visible = "";
+  let inCode = false;
+  let codeAtLedeEnd = false;
+  for (const char of opening) {
+    if (char === CODE_OPEN || char === CODE_CLOSE) {
+      inCode = char === CODE_OPEN;
+      continue;
+    }
+    // Whitespace collapses as in the description, so positions line up with the lede's.
+    const space = /\s/.test(char);
+    if (space && visible.endsWith(" ")) continue;
+    visible += space ? " " : char;
+    if (visible.length === lede.length) codeAtLedeEnd = inCode;
+  }
+  visible = visible.trim();
+  if (visible === lede) return true;
+  return /[.!?:]$/.test(lede) && !codeAtLedeEnd && visible.startsWith(`${lede} `);
 }

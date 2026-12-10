@@ -91,6 +91,11 @@ describe("page lede", () => {
     expect(repeatsDescription(coded("Call <code>abc once."), "Call abc once.")).toBe(true);
     expect(repeatsDescription(coded("Call <CODE>abc</CODE> once."), "Call `abc` once.")).toBe(true);
     expect(repeatsDescription(coded("Call <code>a<code-note>b</code-note>c</code> once."), "Call `abc` once.")).toBe(true);
+    // A plain description matches a body that only adds code formatting, but not across a code span.
+    expect(repeatsDescription(coded("<code>ConsoleCollector</code> wraps <code>console.log</code>; more here."), "ConsoleCollector wraps console.log; more here.")).toBe(true);
+    expect(repeatsDescription(coded("Every event has a <code>seq</code> number. The format is closed."), "Every event has a seq number.")).toBe(true);
+    expect(repeatsDescription(coded("Run <code>echo ready. Then wait</code> as one command."), "Run echo ready.")).toBe(false);
+    expect(repeatsDescription(coded("Match <code>a  b</code> here."), "Match a b here.")).toBe(true);
   });
 
   it("is kept when the page says something else first", () => {
