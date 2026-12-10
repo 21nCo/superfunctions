@@ -1,0 +1,23 @@
+iconfn/docs/content/docs/component-size-and-stroke.md
+  s_baff4645bebecd::t_c8b497fe48bac3 16-23
+iconfn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_8bfc95088cd98c 123-130
+iconfn/typescript/README.md
+  s_baff4645bebecd::t_55eb7ca9240e99 203-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3589cbebb7f8601e840ffba4907611296f1d23db",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

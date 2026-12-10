@@ -1,0 +1,23 @@
+hostfn/admin/package.json
+  s_932e423fe35801::t_7a68c922a26f0d 42
+hostfn/cli/package.json
+  s_932e423fe35801::t_7a68c922a26f0d 3
+package-lock.json
+  s_932e423fe35801::t_5073a5c7d92a66 14764,15049
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5faa1a56c9fe41249f0e70b4154953e576ea8624",
+  "prompts": {},
+  "sessions": {
+    "s_932e423fe35801": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7f54f436-fb38-4b02-a3de-9b61de10d1d0",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+clifn/core/src/auth/session-store.ts
+  s_816d48c9d8d6cb::t_f8de6be22820b1 1,4-7,25-46,93,161,365,371,389-397,401-411,425-436
+clifn/core/src/auth/index.ts
+  s_742904df4dca77::t_78e505f88925f4 10-11,97-98,123,133-135,259-260,263-268,270-274,277-282,284,286,288,292,295-296,393,404-405,420-424,426,432,443,448-449,455-456,463,487,491,514-517,519,522,570,579,588
+clifn/core/tests/auth.test.ts
+  s_816d48c9d8d6cb::t_2461793e87a6ad 1456-1585
+clifn/core/tests/fixtures/auth-provider.ts
+  s_816d48c9d8d6cb::t_65ed9035a55327 59,62-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "16d0c591217376883965a037e5f478ef6ff57372",
+  "prompts": {},
+  "sessions": {
+    "s_742904df4dca77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e940daa7-f525-47d3-83d2-9420d756c2c5",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_816d48c9d8d6cb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18ee6e15-8f65-4fef-b469-eeefe3e6dff6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

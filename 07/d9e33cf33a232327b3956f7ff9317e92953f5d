@@ -1,0 +1,19 @@
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_accdc526ec53e5::t_6b7d4975b13efa 2829,2844-2845,2848,2850-2851,19816-19818,19905-19908,19911-19914,19929-19932,19941-19942,19944,19947-19950
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07d9e33cf33a232327b3956f7ff9317e92953f5d",
+  "prompts": {},
+  "sessions": {
+    "s_accdc526ec53e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4b765a79-7fd0-4824-ab18-b04b246c6a47",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

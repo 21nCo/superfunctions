@@ -1,0 +1,27 @@
+uifn/components/src/generated/catalog.ts
+  s_accdc526ec53e5::t_fab078c39ca670 365-368
+uifn/docs/generated/docs-coverage.json
+  s_accdc526ec53e5::t_979a46593b0ab0 1494-1495
+uifn/docs/generated/primitives/alert-dialog.md
+  s_accdc526ec53e5::t_7a4d5c0591406f 134
+uifn/docs/generated/site/primitives/alert-dialog.html
+  s_accdc526ec53e5::t_6cc3dbc08f16a7 72
+uifn/registry/generated/delivery-manifest.json
+  s_accdc526ec53e5::t_5dc9df1db72a09 3393-3394,3398-3399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de1b8ee96bcffaef7517f124be2ccf64153c51a0",
+  "prompts": {},
+  "sessions": {
+    "s_accdc526ec53e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4b765a79-7fd0-4824-ab18-b04b246c6a47",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
