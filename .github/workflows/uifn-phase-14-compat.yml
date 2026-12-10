@@ -58,7 +58,7 @@ jobs:
             ${{ runner.temp }}/phase14-frozen/consumer-kit/*
 
       - name: Upload the immutable frozen bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -97,7 +97,7 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Download the one frozen bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -139,7 +139,7 @@ jobs:
         run: cp "${{ steps.attest-cell.outputs.bundle-path }}" "$RUNNER_TEMP/${{ matrix.cell }}.compat.sigstore.json"
 
       - name: Upload signed cell evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-${{ matrix.cell }}-${{ github.sha }}
           path: |
@@ -187,7 +187,7 @@ jobs:
           node-version: "22"
 
       - name: Download the one frozen bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -227,7 +227,7 @@ jobs:
         run: cp "${{ steps.attest-cell.outputs.bundle-path }}" "$RUNNER_TEMP/${{ matrix.cell }}.compat.sigstore.json"
 
       - name: Upload signed cell evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-${{ matrix.cell }}-${{ github.sha }}
           path: |
@@ -281,7 +281,7 @@ jobs:
           node-version: "22"
 
       - name: Download the one frozen bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -325,7 +325,7 @@ jobs:
         run: cp "${{ steps.attest-cell.outputs.bundle-path }}" "$RUNNER_TEMP/${{ matrix.cell }}.compat.sigstore.json"
 
       - name: Upload signed exact-product evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-${{ matrix.cell }}-${{ github.sha }}
           path: |
@@ -363,7 +363,7 @@ jobs:
         with:
           node-version: "22"
       - name: Download the one frozen bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -417,7 +417,7 @@ jobs:
       - name: Preserve the offline Sigstore bundle
         run: cp "${{ steps.attest-cell.outputs.bundle-path }}" "$RUNNER_TEMP/${{ matrix.cell }}.compat.sigstore.json"
       - name: Upload signed Safari evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-${{ matrix.cell }}-${{ github.sha }}
           path: |
@@ -462,7 +462,7 @@ jobs:
         with:
           node-version: "22"
       - name: Download the one frozen bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -501,7 +501,7 @@ jobs:
       - name: Preserve the offline Sigstore bundle
         run: cp "${{ steps.attest-cell.outputs.bundle-path }}" "$RUNNER_TEMP/${{ matrix.cell }}.compat.sigstore.json"
       - name: Upload signed rendering evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-${{ matrix.cell }}-${{ github.sha }}
           path: |
@@ -541,7 +541,7 @@ jobs:
         with:
           node-version: "22"
       - name: Download the one frozen bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: phase14-frozen-${{ github.sha }}
           path: ${{ runner.temp }}/phase14-frozen
@@ -620,7 +620,7 @@ jobs:
       - name: Preserve the offline Sigstore bundle
         run: cp "${{ steps.attest-cell.outputs.bundle-path }}" "$RUNNER_TEMP/${{ matrix.cell }}.compat.sigstore.json"
       - name: Upload signed physical-device evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: phase14-${{ matrix.cell }}-${{ github.sha }}
           path: |
