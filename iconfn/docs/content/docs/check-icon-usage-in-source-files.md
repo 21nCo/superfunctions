@@ -1,6 +1,6 @@
 ---
 title: "Check icon usage in source files"
-description: "Run iconfn check in CI to find missing icons."
+description: "Find icon references in your source that the config does not list, and icons nothing uses."
 ---
 
 Run `iconfn check` in CI to find missing icons. Set each target's `importPath`

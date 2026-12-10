@@ -193,7 +193,7 @@ the namespace. The command stops before previewing or writing any migrations,
 including with `--dry-run` or when other libraries are selected in the same
 invocation. The guard allows AuthFn targets through v3, namespaces with a
 recorded version of v4 or later, and invocations that select only other
-libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
+libraries. Upgrading a MySQL namespace to v4 is not supported yet.
 
 ### AuthFn v4 token-table upgrades on PostgreSQL
 

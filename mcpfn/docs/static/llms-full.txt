@@ -115,7 +115,7 @@ Sessionful handlers bind each session to the principal that created it and answe
 
 `@mcpfn/core` and `@mcpfn/auth` ship self-contained SDK bundles. Enable Cloudflare's `nodejs_compat` flag because the SDK uses Node built-ins such as `node:crypto`. Serve the Web Standard handler from the Worker. To call remote MCP servers from a Worker, import the remote-only `@mcpfn/client` main entry; it does not need `nodejs_compat`. Do not import `@mcpfn/client/stdio` or the Node-oriented CLI, testing, or inspector packages into the edge bundle.
 
-Schema validation uses Ajv draft-07 on Node and `@cfworker/json-schema` in runtimes that forbid runtime code generation. The repository's `cloudflare:worker-startup` release-gate step boots this shape under `workerd` with a protected request. For the exact compatibility and bundling policy, see the [core reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/core.md) and [architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/architecture.md).
+Schema validation uses Ajv draft-07 on Node and `@cfworker/json-schema` in runtimes that forbid runtime code generation. For the exact compatibility and bundling policy, see the [core reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/core.md) and [architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/architecture.md).
 
 ---
 
@@ -200,12 +200,14 @@ For a complete runnable example, see the [calculator server](https://github.com/
 ---
 
 <!-- page:docs:index.md path:/docs -->
-# McpFn documentation
+# McpFn
 
-> Consumer guide to building, connecting to, securing, and testing MCP servers.
+> Build MCP servers, connect to them, protect them with OAuth, and test them for regressions.
 
 
 McpFn provides a validated Model Context Protocol server runtime, a production client, OAuth integration, contract testing, inspection, and a command-line workflow. It delegates the wire protocol and transports to the official MCP SDK. You can adopt its testing and client packages against an existing MCP server without migrating that server to McpFn.
+
+**Status:** pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.3.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.2.0, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. TypeScript only. Use the scoped names: the unscoped `mcpfn` isn't published.
 
 ## Choose a path
 
@@ -227,7 +229,7 @@ McpFn provides a validated Model Context Protocol server runtime, a production c
 | `@mcpfn/datafn` | Explicit, bounded DataFn-to-MCP tool projection |
 | `@mcpfn/cli` | Manifest, diff, test, inspect, authorization, and conformance commands |
 
-The [package reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/index.md) includes the source-aligned README for every package, architecture details, and the full CI guide. Install only the packages your application uses. Node.js 18.18 or newer supports normal McpFn commands; the pinned official conformance runner requires Node.js 22 or newer.
+The [package reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/index.md) has the full API for each package, plus architecture notes and a CI guide. Install only the packages your application uses. Node.js 18.18 or newer supports normal McpFn commands; the pinned official conformance runner requires Node.js 22 or newer.
 
 ---
 
@@ -250,7 +252,7 @@ The [migration source guide](https://github.com/21nCo/superfunctions/blob/dev/mc
 <!-- page:docs:reference/architecture.md path:/docs/reference/architecture -->
 # Architecture
 
-> Source-aligned McpFn architecture documentation.
+> How the McpFn packages are layered, and what each one is responsible for.
 
 
 McpFn separates protocol correctness from product correctness and gives every
@@ -409,96 +411,9 @@ property. Values are excluded. Optional lifecycle evidence likewise contains
 only profile references, tool names, stage, result, codes, and structural
 issues; evidence-sink failures cannot alter request behavior.
 
-## DataFn integration
+## OAuth sessions across workers
 
-`DatafnServer.executor` is an in-process boundary over the same query, mutation, transaction, and search handlers used by HTTP. It preserves authorization callbacks, namespace and actor derivation, schema permissions, plugins, rate limits, payload limits, and DataFn error envelopes.
-
-`@mcpfn/datafn` consumes that executor. It never accepts tenant, principal, namespace, or DataFn `clientId` values as tool arguments. Reads default on only after a resource is explicitly exposed; writes never default on.
-
-## Security invariants
-
-- Treat names, descriptions, annotations, schemas, and output shapes as versioned public contracts.
-- Build trusted context from the transport/authentication layer, not model-provided arguments.
-- Select client profiles only from verified identity; client names and capabilities are forgeable compatibility inputs.
-- Reject forged server-owned arguments before canonical validation and fail closed when enrichment lacks trusted context.
-- Keep `additionalProperties: false` unless unknown keys are an intentional contract.
-- Prefer explicit output schemas for stable consumers.
-- Mark destructive and read-only annotations accurately; they influence client UX but do not replace server authorization.
-- Do not expose DataFn fields that its resolved read/write capabilities reject.
-- Require OAuth resource indicators and scopes at the HTTP boundary; never infer identity from model arguments.
-- Treat MCP Apps as untrusted HTML and declare the narrowest CSP and permissions.
-- Never write authorization codes, states, verifiers, tokens, cookies, or URL
-  credentials to diagnostic, inspection, or test artifacts.
-
----
-
-<!-- page:docs:reference/auth.md path:/docs/reference/auth -->
-# Authorization
-
-> Source-aligned McpFn authorization documentation.
-
-
-OAuth integration for MCP clients, resource servers, and hosted authorization
-systems. Protocol mechanics remain in the official MCP SDK.
-
-```ts
-import { createOAuthResourceServerHandler } from "@mcpfn/auth";
-
-const mcp = await server.createWebStandardHandler({ enableJsonResponse: true });
-const fetch = createOAuthResourceServerHandler(mcp, {
-  resource: "https://api.example.com/mcp",
-  authorizationServers: ["https://login.example.com"],
-  scopesSupported: ["mcp:read"],
-  requiredScopes: ["mcp:read"],
-  verifier,
-});
-```
-
-The verifier's `AuthInfo` must carry an `expiresAt` in the future and a
-`resource` equal to the configured resource. Tokens without `expiresAt` are
-refused unless `allowTokensWithoutExpiry: true` is set.
-
-Enterprise-managed authorization helpers advertise the stable ID-JAG grant profile in authorization-server metadata and build the request metadata used by supporting clients.
-
-## Client provider
-
-`createMcpFnOAuthClientProvider()` implements the official
-`OAuthClientProvider`. It validates the requested redirect against registered
-metadata before opening a browser, correlates callback state, stores PKCE and
-tokens in memory unless an encrypted store is supplied, classifies token
-exchange/refresh/revocation diagnostics, and redacts credentials.
-Stored tokens and client information keep the `issuer` the MCP SDK records,
-so refresh tokens and client secrets are only presented to that authorization
-server during OAuth. The access token itself is sent to the MCP server the
-provider is used with, so give each MCP resource its own credential store (or
-encrypted-store namespace). Tokens saved without an
-`issuer` (by an earlier version) are returned without their refresh token, so
-the client authorizes again when the access token expires, and confidential
-client information (with a `client_secret`) saved without an `issuer` is not
-returned, so the client registers again; neither secret is presented to
-whichever authorization server an MCP server names. Store pre-registered
-confidential clients with their `issuer`. Callback `state` is checked by this provider's
-`validateAuthorizationState()`; a plain SDK provider without that method gets
-PKCE protection only.
-
-```ts
-const provider = createMcpFnOAuthClientProvider({
-  redirectUrl: "http://127.0.0.1/callback",
-  clientMetadata: {
-    redirect_uris: ["http://127.0.0.1/callback"],
-    response_types: ["code"],
-    grant_types: ["authorization_code", "refresh_token"],
-  },
-  openAuthorization: (url) => browser.open(url),
-});
-```
-
-Pass it to `streamableHttpTarget`. Complete interactive authorization with
-`client.completeAuthorization({ code, state })`; a missing or mismatched state
-fails before token exchange. Dynamic loopback ports are accepted only when the
-registered URI omits the port. Other redirect URIs require exact equality.
-
-### Several workers and restarts
+This is the full contract behind the [multi-worker summary in the authorization reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/auth.md#several-workers-and-restarts). You need it when you implement your own `McpFnOAuthSessionStore` or debug a race.
 
 Every worker that serves a session builds its own provider over the same
 store, for example `createEncryptedMcpFnOAuthSessionStore()` over a shared
@@ -784,6 +699,108 @@ a new version, and a removal written with `rejectedVersion` reports it from
 pending authorization per session in `setState()`/`setCodeVerifier()`,
 without expiry.
 
+## DataFn integration
+
+`DatafnServer.executor` is an in-process boundary over the same query, mutation, transaction, and search handlers used by HTTP. It preserves authorization callbacks, namespace and actor derivation, schema permissions, plugins, rate limits, payload limits, and DataFn error envelopes.
+
+`@mcpfn/datafn` consumes that executor. It never accepts tenant, principal, namespace, or DataFn `clientId` values as tool arguments. Reads default on only after a resource is explicitly exposed; writes never default on.
+
+## Security invariants
+
+- Treat names, descriptions, annotations, schemas, and output shapes as versioned public contracts.
+- Build trusted context from the transport/authentication layer, not model-provided arguments.
+- Select client profiles only from verified identity; client names and capabilities are forgeable compatibility inputs.
+- Reject forged server-owned arguments before canonical validation and fail closed when enrichment lacks trusted context.
+- Keep `additionalProperties: false` unless unknown keys are an intentional contract.
+- Prefer explicit output schemas for stable consumers.
+- Mark destructive and read-only annotations accurately; they influence client UX but do not replace server authorization.
+- Do not expose DataFn fields that its resolved read/write capabilities reject.
+- Require OAuth resource indicators and scopes at the HTTP boundary; never infer identity from model arguments.
+- Treat MCP Apps as untrusted HTML and declare the narrowest CSP and permissions.
+- Never write authorization codes, states, verifiers, tokens, cookies, or URL
+  credentials to diagnostic, inspection, or test artifacts.
+
+---
+
+<!-- page:docs:reference/auth.md path:/docs/reference/auth -->
+# Authorization
+
+> Full API reference for @mcpfn/auth: protected resources, bearer verification, client OAuth and hosted authorization.
+
+
+OAuth integration for MCP clients, resource servers, and hosted authorization
+systems. Protocol mechanics remain in the official MCP SDK.
+
+```ts
+import { createOAuthResourceServerHandler } from "@mcpfn/auth";
+
+const mcp = await server.createWebStandardHandler({ enableJsonResponse: true });
+const fetch = createOAuthResourceServerHandler(mcp, {
+  resource: "https://api.example.com/mcp",
+  authorizationServers: ["https://login.example.com"],
+  scopesSupported: ["mcp:read"],
+  requiredScopes: ["mcp:read"],
+  verifier,
+});
+```
+
+The verifier's `AuthInfo` must carry an `expiresAt` in the future and a
+`resource` equal to the configured resource. Tokens without `expiresAt` are
+refused unless `allowTokensWithoutExpiry: true` is set.
+
+Enterprise-managed authorization helpers advertise the stable ID-JAG grant profile in authorization-server metadata and build the request metadata used by supporting clients.
+
+## Client provider
+
+`createMcpFnOAuthClientProvider()` implements the official
+`OAuthClientProvider`. It validates the requested redirect against registered
+metadata before opening a browser, correlates callback state, stores PKCE and
+tokens in memory unless an encrypted store is supplied, classifies token
+exchange/refresh/revocation diagnostics, and redacts credentials.
+Stored tokens and client information keep the `issuer` the MCP SDK records,
+so refresh tokens and client secrets are only presented to that authorization
+server during OAuth. The access token itself is sent to the MCP server the
+provider is used with, so give each MCP resource its own credential store (or
+encrypted-store namespace). Tokens saved without an
+`issuer` (by an earlier version) are returned without their refresh token, so
+the client authorizes again when the access token expires, and confidential
+client information (with a `client_secret`) saved without an `issuer` is not
+returned, so the client registers again; neither secret is presented to
+whichever authorization server an MCP server names. Store pre-registered
+confidential clients with their `issuer`. Callback `state` is checked by this provider's
+`validateAuthorizationState()`; a plain SDK provider without that method gets
+PKCE protection only.
+
+```ts
+const provider = createMcpFnOAuthClientProvider({
+  redirectUrl: "http://127.0.0.1/callback",
+  clientMetadata: {
+    redirect_uris: ["http://127.0.0.1/callback"],
+    response_types: ["code"],
+    grant_types: ["authorization_code", "refresh_token"],
+  },
+  openAuthorization: (url) => browser.open(url),
+});
+```
+
+Pass it to `streamableHttpTarget`. Complete interactive authorization with
+`client.completeAuthorization({ code, state })`; a missing or mismatched state
+fails before token exchange. Dynamic loopback ports are accepted only when the
+registered URI omits the port. Other redirect URIs require exact equality.
+
+### Several workers and restarts
+To run several workers, give every worker a provider over the same shared, versioned store, for example `createEncryptedMcpFnOAuthSessionStore()` over one database table with `versioned: true`, and send token requests through `provider.coordinateFetch()`. Then:
+
+- Any worker can complete a sign-in callback, including after the worker that started it restarted.
+- A pending sign-in expires after 10 minutes (`pendingAuthorizationTtlMs`) and can be completed once. An expired state fails with `MCPFN_STATE_EXPIRED`; an unknown or reused one with `MCPFN_STATE_UNKNOWN` (both `McpFnOAuthStateError`).
+- Token refresh is single-flight per session, so a rotated refresh token is never presented twice.
+- `invalidateCredentials("all")` signs the session out on every worker.
+- At most 64 sign-ins can be pending per session; past that, `state()` fails with `MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT`.
+
+> **Warning:** a store without `versioned: true` is last-writer-wins. Refreshes on different workers can overwrite each other's rotation, and two workers can both accept one callback. Use it for a single worker only.
+
+The exact store contract (versioning, `retainUntil`, refresh claims, the pending-authorization operations a custom `McpFnOAuthSessionStore` implements) and the behaviour of each race are in [architecture: OAuth sessions across workers](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/architecture.md#oauth-sessions-across-workers).
+
 Native private-use redirects use RFC 8252's reverse-domain scheme policy by
 default, accepting values such as `com.example.app:/oauth/callback`. Hosts can
 set `redirectPolicy.privateUseSchemePolicy: "disabled"` to reject all native
@@ -901,7 +918,7 @@ client source. To restore that behaviour, pass all four sources:
 <!-- page:docs:reference/cli.md path:/docs/reference/cli -->
 # CLI
 
-> Source-aligned McpFn cli documentation.
+> The mcpfn command: manifest, diff, test, inspect, authorization and conformance.
 
 
 The `mcpfn` CLI provides stable CI exit behavior:
@@ -972,7 +989,7 @@ version 1 `mcpfn.scenarios` artifact. See the runnable [server](https://github.c
 <!-- page:docs:reference/client.md path:/docs/reference/client -->
 # Client
 
-> Source-aligned McpFn client documentation.
+> Full API reference for @mcpfn/client: targets, sessions, inventories, events and OAuth.
 
 
 Production MCP client and headless session engine for Node.js 18.18 or newer.
@@ -1028,7 +1045,7 @@ never implicitly replays tool calls, writes, or other capability operations.
 <!-- page:docs:reference/core.md path:/docs/reference/core -->
 # Core runtime
 
-> Source-aligned McpFn core runtime documentation.
+> Full API reference for @mcpfn/core: declarations, registry, runtime, profiles and errors.
 
 
 `defineMcpFnServer()` creates a side-effect-free declaration whose registry and
@@ -1315,7 +1332,7 @@ Lifecycle evidence retains only recognized framework error codes; application-de
 <!-- page:docs:reference/datafn.md path:/docs/reference/datafn -->
 # DataFn adapter
 
-> Source-aligned McpFn datafn adapter documentation.
+> Full API reference for @mcpfn/datafn: expose approved DataFn operations as MCP tools.
 
 
 `@mcpfn/datafn` turns explicitly approved DataFn operations into stable MCP tools. It is deny-by-default:
@@ -1386,12 +1403,12 @@ Adapter construction fails before serving if a resource is unknown, a read field
 ---
 
 <!-- page:docs:reference/index.md path:/docs/reference -->
-# Package reference
+# Reference
 
-> Source-aligned package documentation and implementation architecture.
+> Full API reference for each McpFn package.
 
 
-These pages incorporate the package documentation from the current `origin/dev` source. Use them for detailed API examples and edge cases after the guides.
+Use these pages for detailed API examples and edge cases after the guides. Each page documents the version on npm listed on the [docs home](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/index.md).
 
 - [Core runtime](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/core.md): declarations, registries, profiles, resources, tasks, apps, and error behavior.
 - [Client](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/client.md): targets, lifecycle, inventories, events, and OAuth completion.
@@ -1400,16 +1417,17 @@ These pages incorporate the package documentation from the current `origin/dev` 
 - [Inspector](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/inspector.md): headless operations and sanitized scenario export.
 - [DataFn adapter](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/datafn.md): allowlisted resource and field exposure.
 - [CLI](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/cli.md): command usage and result behavior.
-- [Architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/architecture.md) and [testing and CI](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/testing-and-ci.md): design boundaries and release evidence.
+- [Architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/architecture.md): how the packages divide the work.
+- [Testing in CI](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/testing-and-ci.md): manifests, scenarios and conformance in your pipeline.
 
-The source of truth for a published package's exact exports is its versioned package artifact. These pages describe the code on `origin/dev` at the time this site was prepared.
+The package's type declarations on npm are the final word on its exact exports.
 
 ---
 
 <!-- page:docs:reference/inspector.md path:/docs/reference/inspector -->
 # Inspector
 
-> Source-aligned McpFn inspector documentation.
+> Full API reference for @mcpfn/inspector: headless inspection and redacted scenario export.
 
 
 `@mcpfn/inspector` is a headless MCP inspection engine. It connects through
@@ -1459,7 +1477,7 @@ the full SDK response as an incompatible expectation object.
 <!-- page:docs:reference/testing-and-ci.md path:/docs/reference/testing-and-ci -->
 # Testing and CI
 
-> Source-aligned McpFn testing and ci documentation.
+> Run McpFn regression checks, scenarios and conformance in your own CI.
 
 
 A regression-free MCP project needs six independent layers.
@@ -1468,8 +1486,8 @@ Scenario arrays remain readable for compatibility, while new portable bundles
 use the version 1 `mcpfn.scenarios` artifact. Every scenario can declare a
 timeout, side-effect class, required variable names, or an explicit incomplete
 state. Reports and inspector timelines apply aggregate bounds and record
-truncation rather than silently dropping evidence. See `TEST_VECTORS.md` for
-the maintained compatibility matrix.
+truncation rather than silently dropping evidence. See [TEST_VECTORS.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/TEST_VECTORS.md) for
+the compatibility matrix.
 
 | Layer | What it catches | McpFn surface |
 | --- | --- | --- |
@@ -1590,18 +1608,6 @@ The `@mcpfn/testing/playwright` subpath exports a Playwright `test` extended wit
 
 Keep application-specific UI selectors, real-provider secrets, workspace authorization, and least-privilege assertions in the application repository. McpFn owns the reusable protocol and credential-lifecycle mechanics.
 
-## Proof levels
-
-| Level | What it proves | What it does not prove |
-| --- | --- | --- |
-| Workspace | Source, focused tests, profile contracts, and builds pass in this checkout. | Packed-package resolution or any live environment. |
-| Installed | Packed tarballs install and execute in a clean consumer. | Registry publication or live-provider behavior. |
-| Published | A named registry version resolves and executes. | A particular deployment or host authorization. |
-| Controlled live | A controlled endpoint completes protocol and OAuth checks. | Production deployment, production data, or end-user host acceptance. |
-| Deployed | The named production revision and configuration are running. | External host acceptance unless that host is tested separately. |
-
-Each release claim must name its highest verified level. Evidence at one level never implies a later level.
-
 ## Official conformance
 
 Start a real Streamable HTTP endpoint, then run:
@@ -1616,52 +1622,14 @@ bounded redacted machine artifact. McpFn delegates to the pinned official
 `@modelcontextprotocol/conformance@0.1.16` package and returns its exit code.
 The runner requires Node.js 22 or newer. Use an expected-failures file only for
 reviewed, time-bounded exceptions; do not turn new failures into a silent
-baseline update.
-
-The conformance pin is intentional. Upgrade it in a dedicated change that
-records the old and new versions, runs the full release gate, and reviews every
-new failure against the MCP specification. Roll back the pin if the new runner
-cannot produce a deterministic workspace result; do not preserve a passing
-build by weakening scenarios or expanding expected failures without review.
-
-## Superfunctions release gate
-
-```sh
-npm run gate:mcpfn-release
-```
-
-The gate typechecks, tests, and builds all seven McpFn packages; runs real stdio
-and Streamable HTTP round trips, OAuth boundary tests, a real Chromium PKCE
-flow, and the official active conformance suite; bundles and boots a Cloudflare
-Worker under `workerd` with `nodejs_compat` that imports `@mcpfn/core` and
-`@mcpfn/auth` next to a root `zod`, proves the codegen-free schema engine was
-selected, and drives a real authenticated MCP client through `initialize`,
-`tools/list`, and valid and invalid `tools/call` requests
-(`cloudflare:worker-startup`); runs the complete DataFn server suite; exercises
-the real CLI; checks package contents; and installs packed artifacts into a
-temporary external consumer for ESM and CommonJS imports. LangFn, MemoryFn, and
-ProbeFn are not covered by this release gate.
-
-CI routes a change set made entirely of the McpFn runtime, its DataFn adapter, README, and release metadata through this dedicated Node.js 22 gate. Root package manifests, lockfiles, CI workflows, and the CI planner always run the repository's generic JavaScript job as well as the McpFn gate. This conservative boundary prevents unrelated global changes from gaining coverage merely by being included with McpFn work.
-
-When publishing manually, release the required `@superfunctions/oauth-*`
-versions, then `@mcpfn/core`, `@mcpfn/client`, and `@mcpfn/auth`, followed by
-`@mcpfn/testing`, `@mcpfn/inspector`, `@mcpfn/datafn`, and `@mcpfn/cli`. The
-repository's package release workflow publishes one selected package at a time;
-it does not infer dependency order.
-
-After publishing `@mcpfn/testing` or `@mcpfn/cli`, the package workflow installs
-the exact published version into a clean temporary consumer using the configured
-npm registry and runs the SDK-only external server fixture. Registry propagation
-is retried within a fixed window. This post-publication check is the published
-proof level; pull requests and the local gate remain workspace/packed proof.
+baseline update. A new `@mcpfn/cli` release may pin a newer runner; read [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) before upgrading.
 
 ---
 
 <!-- page:docs:reference/testing.md path:/docs/reference/testing -->
 # Testing API
 
-> Source-aligned McpFn testing api documentation.
+> Full API reference for @mcpfn/testing: test clients, profile contracts, remote suites and auth fixtures.
 
 
 `@mcpfn/testing` provides deterministic MCP regression testing over the official SDK's in-memory transport and against arbitrary stdio or Streamable HTTP MCP servers. It tests the protocol boundary rather than calling handlers directly; the server under test does not need to use McpFn.
@@ -2045,6 +2013,6 @@ For a running Streamable HTTP endpoint, use the pinned official runner:
 mcpfn conformance http://127.0.0.1:3000/mcp --suite active
 ```
 
-Conformance requires Node.js 22 or newer. The [full testing and CI reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/testing-and-ci.md) covers profile fixtures, scenario format, proof levels, and the repository release gate.
+Conformance requires Node.js 22 or newer. The [testing in CI reference](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/testing-and-ci.md) covers profile fixtures, the scenario format and conformance options.
 
 ---

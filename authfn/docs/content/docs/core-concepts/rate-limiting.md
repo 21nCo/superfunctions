@@ -134,7 +134,7 @@ The kernel will translate the throw into a `429 AUTHFN_RATE_LIMITED` envelope wi
 
 ## How clients should behave
 
-`@authfn/client`, the Python SDK, and `AuthFnSwift` all handle `AUTHFN_RATE_LIMITED` by:
+`@authfn/client`, the Python SDK, and the Swift client all handle `AUTHFN_RATE_LIMITED` by:
 
 1. Reading `details.retryAfterMs` if present.
 2. Surfacing a typed `AuthFnError` (or its language equivalent) with `code === 'AUTHFN_RATE_LIMITED'`.

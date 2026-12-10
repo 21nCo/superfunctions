@@ -1,9 +1,9 @@
 ---
 title: Package README
-description: The npm package guide for cliFn.
+description: The npm package guide for CliFn.
 ---
 
-cliFn is a toolkit for building Node.js command-line tools. Your parser handles commands, arguments, help and version flags. Call cliFn from your actions for text and JSON results, terminal behavior, per-app settings, update notices and shell completion. Keep Commander, cac, Node's `parseArgs` or whichever parser you already use.
+CliFn is a toolkit for building Node.js command-line tools. Your parser handles commands, arguments, help and version flags. Call CliFn from your actions for text and JSON results, terminal behavior, per-app settings, update notices and shell completion. Keep Commander, cac, Node's `parseArgs` or whichever parser you already use.
 
 ## Start a CLI
 
@@ -50,7 +50,7 @@ assert.equal(stdout.join(""), '{"ok":true,"data":{"message":"Hello, Ada!"}}\n');
 assert.equal(stderr.join(""), '{"level":"info","message":"Preparing greeting"}\n');
 ```
 
-Use the [JSON output guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) to wire parse failures, failure codes and diagnostics into the same document format.
+Use the [JSON output guide](/docs/json-output) to wire parse failures, failure codes and diagnostics into the same document format.
 
 ## Resolve terminal behavior
 
@@ -70,7 +70,7 @@ assert.equal(options.color, false);
 assert.equal(options.nonInteractive, true);
 ```
 
-See the [terminal guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) for precedence and piped output.
+See the [terminal guide](/docs/terminal) for precedence and piped output.
 
 ## Find per-app directories
 
@@ -85,7 +85,7 @@ const paths = resolveAppPaths("my-cli", { platform: "linux", env: {}, homedir: "
 assert.equal(paths.config, "/home/ada/.config/my-cli");
 ```
 
-Omit the second argument in your CLI to use its environment. Pass the same name to `createProjectConfig({ appName: "my-cli" })` for a JSON settings store. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md).
+Omit the second argument in your CLI to use its environment. Pass the same name to `createProjectConfig({ appName: "my-cli" })` for a JSON settings store. See [app directories](/docs/app-directories).
 
 ## Start an update check
 
@@ -120,7 +120,7 @@ assert.equal(stdout, '{"ok":true,"data":{"ready":true}}\n');
 assert.equal(stderr, "");
 ```
 
-In an interactive text run the runner can write an update notice to stderr once the action finishes. See [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) for opt-outs, cache behavior and timeouts.
+In an interactive text run the runner can write an update notice to stderr once the action finishes. See [update checks](/docs/update-checks) for opt-outs, cache behavior and timeouts.
 
 ## Generate completion
 
@@ -144,18 +144,18 @@ process.stdout.write(script);
 process.stderr.write(instructions);
 ```
 
-See the [completion guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) for bash, zsh and fish setup.
+See the [completion guide](/docs/completion) for bash, zsh and fish setup.
 
 ## Generate commands from OpenAPI
 
-Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
+Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](/docs/openapi) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
 
 ## Compatibility notes
 
-Existing public imports, defaults and output are preserved. New behavior is opt-in through optional settings or additional exports. The [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the supported entry points.
+Existing public imports, defaults and output are preserved. New behavior is opt-in through optional settings or additional exports. The [export reference](/docs/reference/exports) lists the supported entry points.
 
 - `runAction` with `{ mode: "json" }` keeps the original line-oriented output. Use `jsonStyle: "document"` for one result. `resolveRunnerOptions({ json: true })` selects it for new CLIs.
 - `createCredentialStore()` defaults to `~/.conduct/credentials` and `createProjectConfig()` to `conduct.config.json` in the working directory. Pass `{ appName }` to use your own per-user location, or supply a path explicitly.
 - Legacy `ui` and `prompt` imports remain supported. The default prompt writes questions to stdout. Use `createPrompt({ output: process.stderr, nonInteractive })` to keep stdout available for command results.
 
-See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) for production examples. Guides also cover [config loading and environment variables](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/configuration.md), [diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md), [credentials and HTTP retries](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/credentials-and-client.md), and [subprocesses and scaffolding](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/automation.md).
+See [Built with CliFn](/docs/built-with-clifn) for production examples. Guides also cover [config loading and environment variables](/docs/configuration), [diagnostics](/docs/output-and-diagnostics), [credentials and HTTP retries](/docs/credentials-and-client), and [subprocesses and scaffolding](/docs/automation).

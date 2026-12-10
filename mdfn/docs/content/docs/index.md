@@ -1,8 +1,18 @@
 ---
-title: MDFN
-description: Markdown-native authoring with a durable source contract.
+title: MdFn
+description: "Edit Markdown and keep the source: a Markdown editor for React, Svelte, Solid or plain DOM."
 ---
 
-MDFN treats Markdown as the durable document boundary. It derives a structured editor model while retaining source spans and raw slices, so unsupported syntax can survive editing. The package graph separates headless parsing and rendering, framework editors, persistence, collaboration, review, and ecosystem bridges.
+MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. You store plain Markdown; the editor state is rebuilt from it.
 
-Start with [getting started](/docs/getting-started) or explore the [package map](/docs/reference). Read [source preservation](/docs/source-preservation) and [rendering safety](/docs/rendering-and-security) before integrating the editor into a content pipeline.
+**Status:** pre-1.0. Every `@mdfn/*` package is on npm at 0.1.1. The API can change between minor versions until 1.0. MdFn is JavaScript only, and there is no Python or Swift package.
+
+## Pick a path
+
+- **Parse and render Markdown, no editor:** [getting started](/docs/getting-started) with `@mdfn/facade`, then [rendering and security](/docs/rendering-and-security).
+- **Add an editor to an app:** [framework editors](/docs/framework-editors) for React, Svelte, Solid or plain DOM, or the styled shells in [`@mdfn/components-react`](/docs/reference/components-react).
+- **Save documents on a server:** [server and storage](/docs/server-and-storage).
+- **Edit together in real time:** [collaboration](/docs/collaboration).
+- **Comments, suggestions and review:** [review and sidecar](/docs/review-and-sidecar).
+
+Read [source preservation](/docs/source-preservation) and [rendering and security](/docs/rendering-and-security) before you put the editor in front of real content. Every package is listed in the [reference](/docs/reference).

@@ -1,6 +1,6 @@
 ---
 title: DataFn adapter
-description: Source-aligned McpFn datafn adapter documentation.
+description: "Full API reference for @mcpfn/datafn: expose approved DataFn operations as MCP tools."
 ---
 
 `@mcpfn/datafn` turns explicitly approved DataFn operations into stable MCP tools. It is deny-by-default:

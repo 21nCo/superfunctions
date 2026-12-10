@@ -1,10 +1,97 @@
 ---
 title: Providers
-description: Inject delivery adapters and keep credentials in your deployment.
+description: Set up AWS SES, Resend, Meta WhatsApp, APNS and FCM, and keep their credentials out of code.
 ---
 
-SendFn separates sending from providers. The TypeScript package includes AWS SES email, Meta WhatsApp, APNS/FCM push, and console SMS development paths. Supply the relevant adapter in `sendfn({ ... })`; omit channels the application does not use.
+Pass one provider per channel to `sendfn({ ... })` and leave out channels you don't use. Read
+credentials from your secret store or environment, and check they are set before you build the
+client.
 
-Keep provider credentials in a secret store or deployment environment. Validate required variables before constructing adapters. The SDK's database adapter persists transactions, events, device tokens, and suppressions, so a production deployment needs durable storage.
+## Email: AWS SES
 
-The package [configuration guide](/docs/reference/typescript) shows imports and settings. Check each provider's delivery prerequisites, sender identity, and test versus production endpoints before sending live traffic.
+```ts
+import { sendfn, awsSesAdapter } from "sendfn";
+
+const client = sendfn({
+  database,
+  emailProvider: awsSesAdapter({
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+    region: "us-east-1",
+    configurationSetName: "sendfn", // optional SES configuration set
+  }),
+  email: { fromEmail: "noreply@example.com", fromName: "Example" },
+});
+```
+
+The sender address must be verified in SES, and a new SES account sends only to verified
+addresses until AWS moves it out of the sandbox. To record bounces and complaints, see
+[SES webhooks](/docs/webhooks).
+
+## Email: Resend
+
+```ts
+import { sendfn, resendAdapter } from "sendfn";
+
+const client = sendfn({
+  database,
+  emailProvider: resendAdapter({ apiKey: process.env.RESEND_API_KEY! }),
+  email: { fromEmail: "noreply@example.com" },
+});
+```
+
+## WhatsApp: Meta Cloud API
+
+```ts
+import { metaWhatsAppAdapter } from "sendfn/adapters/meta-whatsapp";
+
+const client = sendfn({
+  database,
+  whatsappProvider: metaWhatsAppAdapter({
+    accessToken: process.env.WHATSAPP_ACCESS_TOKEN!,
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID!,
+  }),
+});
+```
+
+`apiVersion` and `endpoint` are optional overrides. Meta only delivers free-form messages inside
+the customer service window; outside it, Meta requires an approved template.
+
+## Push: APNS and FCM
+
+Push providers are keyed by platform:
+
+```ts
+import { apnsAdapter } from "sendfn/adapters/apns";
+import { fcmAdapter } from "sendfn/adapters/fcm";
+
+const client = sendfn({
+  database,
+  pushProviders: {
+    ios: apnsAdapter({
+      bundleId: "com.example.app",
+      keyId: process.env.APNS_KEY_ID!,
+      teamId: process.env.APNS_TEAM_ID!,
+      key: process.env.APNS_PRIVATE_KEY!, // the .p8 key contents
+      production: false, // true for App Store and TestFlight builds
+    }),
+    android: fcmAdapter({
+      serviceAccountKey: process.env.FCM_SERVICE_ACCOUNT_JSON!, // JSON string or parsed object
+    }),
+  },
+});
+```
+
+`fcmAdapter` also takes an optional `projectId`.
+
+## SMS
+
+There is no production SMS provider yet. `consoleSmsAdapter()` logs messages for development.
+To send real SMS, implement the `SmsProvider` interface (`name`, `initialize`, `sendSms`, `isHealthy`,
+`close`) around your SMS service and pass it as `smsProvider`.
+
+## Writing your own provider
+
+`EmailProvider`, `SmsProvider`, `WhatsAppProvider` and `PushProvider` are exported types, so any
+service can be plugged in the same way. Test against each provider's sandbox or test endpoint
+before sending live traffic.

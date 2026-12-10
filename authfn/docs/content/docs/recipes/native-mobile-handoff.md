@@ -61,13 +61,13 @@ if (handoff.ok) {
 ```swift
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
-    accountBaseURL: configuration.baseURL,
+    accountBaseURL: URL(string: "https://api.example.com")!,
     device: ["model": UIDevice.current.model]
 )
-// credential.session, credential.bearerToken
+// credential.session, credential.token
 ```
 
-Store the bearer token in Keychain. Subsequent requests authenticate with `Authorization: Bearer <token>`.
+The client saves the credential in its credential store; use `AuthFnKeychainCredentialStore` so the token lives in the Keychain. Subsequent requests authenticate with `Authorization: Bearer <token>`.
 
 ## Multi-region
 

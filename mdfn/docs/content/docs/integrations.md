@@ -1,8 +1,15 @@
 ---
 title: Integrations
-description: Connect assets, search, content, and AI through explicit bridges.
+description: "Optional bridges for assets, search, CMS content and AI edits."
 ---
 
-MDFN keeps ecosystem bridges separate from the headless controller. `@mdfn/filefn` formats and checks asset URLs; `@mdfn/searchfn` extracts searchable content; `@mdfn/contentfn` maps snapshots and sidecars into content workflows. `@mdfn/ai` treats model output as data, validates ranges, and sends accepted edits through the regular transaction pipeline.
+The editor doesn't depend on any of these. Install a bridge only when you need it, and keep storage and access control in the service it connects to.
 
-Use only the bridge needed by the host. Keep access control and storage in the respective host service. Package guides: [FileFn](/docs/reference/filefn), [SearchFn](/docs/reference/searchfn), [ContentFn](/docs/reference/contentfn), and [AI](/docs/reference/ai).
+| Package | Use it to |
+| --- | --- |
+| [`@mdfn/filefn`](/docs/reference/filefn) | Store images and files with [FileFn](https://filefn.com) and reference them from Markdown with durable `mdfn-asset:` links. |
+| [`@mdfn/searchfn`](/docs/reference/searchfn) | Turn documents into search records, for example for [SearchFn](https://searchfn.com). |
+| [`@mdfn/contentfn`](/docs/reference/contentfn) | Store Markdown in a CMS field or JSON column with its parsing profile, and migrate older rich-text content. |
+| [`@mdfn/ai`](/docs/reference/ai) | Check an edit proposed by a model and apply it as a normal undoable change or a review suggestion. |
+
+Each of these works on the same document and controller as the editor, so changes they make go through undo history and the review sidecar like any other edit.

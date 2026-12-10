@@ -1,9 +1,9 @@
 ---
-title: Storage and lifecycle source guide
-description: Detailed storage, migration, scope and lifecycle contract of the MemoryFn TypeScript source.
+title: Storage and lifecycle
+description: The detailed storage, migration, scope and lifecycle contract of @memoryfn/core.
 ---
 
-The source on `dev` adds explicit scope and lifecycle changes to the earlier implementation. It is an unpublished candidate; the same-version registry package does not contain these changes.
+This is the full contract for storage, migrations, scope and the memory lifecycle in `@memoryfn/core` 0.0.8.
 
 ## PostgreSQL and ownership
 
@@ -42,7 +42,7 @@ The HTTP router requires an `authorize(request)` callback returning trusted scop
 - Fact extraction across multiple facts is not an atomic batch transaction. A failure can follow some inserts; reconcile before replaying an entire extracted batch. Prefer explicit single-memory writes for confirmed user memory until an application-level ingestion job provides reconciliation.
 - Configure an embedder for meaningful vector search; the legacy no-embedder vector fallback is not a lexical search engine.
 
-Run the test suite with `MEMORYFN_TEST_DATABASE_URL` pointing only to a disposable database. Integration tests create tables and truncate memory data.
+Run your own integration tests against a disposable database: the PostgreSQL adapter writes and deletes memory rows.
 
 The factory currently supports only OpenAI for `llm.provider` and `embedder.provider`.
 Other values supplied from JavaScript or unvalidated configuration fail at initialization;

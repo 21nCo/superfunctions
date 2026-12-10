@@ -1,8 +1,46 @@
 ---
 title: Idempotent email sends
-description: Use stable keys for retried outbound requests.
+description: Use a stable key so a retried email request doesn't send twice.
 ---
 
-Email calls can include an `idempotencyKey` so a retried request maps to the same logical transaction. Keep the key stable for one logical message and change it for a new send. Provider behavior matters: the edge email adapter rejects an idempotency key when the selected provider does not declare idempotency support.
+Pass an `idempotencyKey` when a request may be retried, for example from a job queue or after a
+timeout:
 
-Do not blindly retry after an ambiguous provider response. Check the transaction status and provider guarantees before retrying. The TypeScript email service stores request fingerprints and ambiguity state to help distinguish these outcomes. See the [source email service](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/src/email/service.ts) and [edge adapter](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/src/edge.ts).
+```ts
+const sent = await client.email({
+  userId: "user-123",
+  idempotencyKey: `receipt-${orderId}`,
+  to: "user@example.com",
+  subject: "Your receipt",
+  html: "<p>Thanks for your order.</p>",
+});
+```
+
+Use one key per logical message and a new key for a new message. The key is scoped to the
+`userId`.
+
+## What happens on a repeat call
+
+SendFn derives the transaction ID from the `userId` and the key, so a repeat call finds the
+first transaction:
+
+- If the first send finished (sent, delivered or failed), you get that transaction back and
+  nothing is sent again.
+- If the first send is still `pending` and less than 5 minutes old, you get the pending
+  transaction back.
+- If it has been `pending` for 5 minutes or more, the outcome is unknown: the provider may or
+  may not have sent it. With a provider that supports idempotency keys (Resend), SendFn retries
+  with the same key and the provider drops the duplicate. With one that doesn't (AWS SES, a
+  connected mailbox), SendFn marks the transaction `failed` with
+  `metadata.failureCode: "SENDFN_AMBIGUOUS_PENDING"` instead of risking a second send. Check
+  the provider's records before sending it again under a new key.
+
+A repeat call returns the first transaction even if its message differs, so don't reuse a key
+for a different message. When SendFn retries a stale pending send, it checks the message matches
+the first one and throws a `ValidationError` with code `SENDFN_IDEMPOTENCY_CONFLICT` if it
+doesn't.
+
+## Edge client
+
+The client from `sendfn/edge` has no database, so it can't detect repeats itself. It
+passes the key to the provider and throws if the provider doesn't support idempotency keys.

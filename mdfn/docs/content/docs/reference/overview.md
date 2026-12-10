@@ -1,15 +1,11 @@
 ---
-title: MDFN overview
-description: How the MDFN package graph separates layers, stable and optional packages, and their dependencies.
+title: Overview
+description: "What MdFn guarantees about your Markdown, and how the packages fit together."
 ---
 
-mdfn is the Markdown-native authoring platform for Superfunctions. Markdown is
-the durable boundary; structured editor state is derived, versioned, and
-replaceable.
+MdFn edits Markdown and keeps the Markdown as the thing you store. The editor state is derived from it and can be rebuilt at any time.
 
-The package graph separates environment-neutral parsing, transactions, safe
-rendering, and extension contracts from browser editing, framework bindings,
-UIFn chrome, persistence, collaboration, and ecosystem bridges.
+The packages come in layers. Parsing, transactions, rendering and extensions run anywhere. Browser editing, framework bindings and the styled UIFn controls sit on top. Persistence, collaboration and the search, asset and content bridges are separate packages you add when you need them.
 
 ## Guarantees
 
@@ -37,29 +33,10 @@ component packages render the same model with UIFn. The vanilla DOM adapter and
 all framework adapters share command, selection, undo/redo, file-drop, paste,
 and source-fallback semantics.
 
-The Svelte and Solid packages publish separate browser and server entry points; the React package ships one root entry that is safe to import during SSR. Packed
-consumer verification builds and executes browser and SSR applications for all
-three framework adapters and checks ESM, CJS, and extension subpath exports.
+The Svelte and Solid packages publish separate browser and server entry points; the React package ships one root entry that is safe to import during SSR.
 
-## Verification
+## How it's tested
 
-From the repository root:
+The test suite covers the official CommonMark examples, a seeded fuzz corpus, large documents and server-side rendering, and installs the packed packages into fresh React, Svelte and Solid apps that run in Chromium, Firefox, WebKit and a mobile viewport. The fixtures and checks for your own documents are in [`@mdfn/testing`](/docs/reference/testing).
 
-```sh
-npm run verify:mdfn
-npm run verify:mdfn-browser
-npm run verify:mdfn-consumers
-npm run verify:mdfn-examples
-```
-
-The complete gate includes the official CommonMark examples, deterministic
-fuzz and large-document checks, package builds/typechecks/tests/packs, runtime
-export checks, SSR execution, and Chromium, Firefox, WebKit, and mobile browser
-flows.
-
-Runnable React, Svelte, and Solid authoring apps, together with their browser
-workflow and artifact contract, are documented in `mdfn/examples/README.md`.
-
-See [Source preservation](/docs/source-preservation), [Extensions](/docs/extensions),
-[Collaboration](/docs/collaboration), and [Server and storage](/docs/server-and-storage)
-for the consumer contracts.
+See [source preservation](/docs/source-preservation), [extensions](/docs/extensions), [collaboration](/docs/collaboration) and [server and storage](/docs/server-and-storage) for the details of each guarantee.

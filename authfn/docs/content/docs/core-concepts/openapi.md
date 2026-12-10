@@ -81,7 +81,7 @@ The current document is intentionally small at the schema level. Operation IDs, 
 
 If you want richer schemas, we recommend either:
 
-- **Run authfn behind a typed wrapper.** The first-party SDKs (`@authfn/client`, the Python package, `AuthFnSwift`) already encode the schemas. Use them directly.
+- **Run authfn behind a typed wrapper.** The first-party SDKs (`@authfn/client`, the Python package, the Swift client) already encode the schemas. Use them directly.
 - **Generate from the SDK types.** The TypeScript types in `authfn` are the source of truth; `tsc --emitDeclarationOnly` plus a small adapter gives you a typed wire schema.
 
 ## Build-time generation

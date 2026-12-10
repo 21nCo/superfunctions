@@ -1,9 +1,54 @@
 ---
 title: "@mdfn/components-react"
-description: React editor shell, authoring controls, editorial surfaces, and toolbar rendered with UIFn components.
+description: "A styled React editor shell: the editor plus toolbar, mode switch, review panels and file insert."
 ---
 
-React editor shell, authoring controls, editorial surfaces, and toolbar rendered
-with UIFn components. It supports Strict Mode, hydration, source fallback, and
-the shared adapter command/file contract. Import the UIFn and MDFN component
-styles once at the app boundary.
+```sh
+npm install @mdfn/facade @mdfn/components-react @uifn/components
+```
+
+Peer dependencies: `react` and `react-dom` 18.2 or later, below 20. The controls are [UIFn](https://uifn.dev) components.
+
+```tsx
+"use client";
+import "@uifn/components/styles.css";
+import "@mdfn/components/styles.css";
+import { useEffect, useState } from "react";
+import { createMdfn, type EditorController } from "@mdfn/facade";
+import { MdfnEditorShell } from "@mdfn/components-react";
+
+export default function DocumentEditor({ userId }: { userId: string }) {
+  const [controller, setController] = useState<EditorController | null>(null);
+  useEffect(() => {
+    const editor = createMdfn({ markdown: "# New document\n" });
+    setController(editor);
+    return () => editor.destroy();
+  }, []);
+  if (!controller) return null;
+  // upload() is your own function that stores the file and returns its URL.
+  return (
+    <MdfnEditorShell
+      controller={controller}
+      mode="visual"
+      ariaLabel="Document editor"
+      actor={{ id: userId }}
+      onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`}
+    />
+  );
+}
+```
+
+## `MdfnEditorShell`
+
+Takes every [`MdfnEditor`](/docs/reference/react) prop (`controller`, `mode`, `readOnly`, `ariaLabel`, `onLoadError`, `onFiles`, `onReady`, div attributes) and forwards its ref, plus:
+
+| Prop | Notes |
+| --- | --- |
+| `toolbarGroups` | Replace the default toolbar. See [`@mdfn/components`](/docs/reference/components#toolbar). |
+| `hideToolbar`, `hideAuthoringChrome` | Hide the toolbar or the side panels. The toolbar is also hidden when read-only. |
+| `actor` | `{ id }` of the current user, used for comments and suggestions. |
+| `onSelectFiles(files)` | Upload the files and return the Markdown to insert, or `{ markdown, rollback }`. It's inserted where the cursor was when the user picked them. |
+| `onModeChange(mode)` | Called when the user switches mode. Keep `mode` in your state. |
+| `versions`, `onRestoreVersion(version)` | Show a version list and handle restores. |
+
+Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, `MdfnOutline`, `MdfnDiagnostics`, and `MdfnEditor` re-exported from `@mdfn/react`. Use them to arrange the pieces yourself.

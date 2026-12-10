@@ -1,6 +1,6 @@
 ---
 title: "@devfn/cli"
-description: Source package guide for @devfn/cli.
+description: "The devfn command: init, doctor, up, status, logs, restart and down."
 ---
 
 DevFn runs heterogeneous local environments through one command contract while keeping application processes native and infrastructure Compose-backed where appropriate.

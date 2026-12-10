@@ -7,4 +7,10 @@ ExtFn provides code-first configuration, runtime helpers, a Vite build pipeline,
 
 The [getting-started guide](/docs/getting-started) walks through a config and the CLI. Read [runtime](/docs/runtime) for browser APIs and messaging, [content and background](/docs/content-and-background) for handler discovery and mounts, and [scan and package](/docs/scan-and-package) before distributing an extension.
 
-ExtFn owns extension infrastructure. Domain logic stays in packages such as `@datafn/extfn`, which bridges DataFn authority into extension contexts. The optional `@extfn/admin` package currently declares an unavailable capability; it is not an operator UI. See [package integrations](/docs/integrations).
+**Status:** pre-1.0. `@extfn/core` 0.1.1, `@extfn/vite` 0.1.3, `@extfn/cli` 0.1.1 and `@extfn/svelte` 0.1.1 are on npm; minor releases can change the API. The CLI installs as `@extfn/cli`; there is no unscoped `extfn` package yet.
+
+```sh
+npm install @extfn/core @extfn/vite @extfn/cli vite
+```
+
+For DataFn sync in an extension, add `@datafn/extfn`; see [integrations](/docs/integrations).

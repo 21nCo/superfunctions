@@ -5,4 +5,24 @@ description: Keep editorial data bound to canonical source.
 
 Comments, replies, suggestions, review transitions, history references, audit data, and asset references live in a validated sidecar bound to the Markdown source. Immutable revision history is stored separately by `@mdfn/server`. Source edits map anchors through the transaction pipeline.
 
+## Example
+
+```ts
+import { createCommentThread, transitionReview, Transaction } from "@mdfn/facade";
+
+const actor = { id: "user-7" };
+const { markdown, sidecar } = controller.getState();
+const { sidecar: withComment } = createCommentThread({
+  sidecar, actor, anchor: { from: 0, to: 12 }, body: "Is this title final?", markdownLength: markdown.length,
+});
+const inReview = transitionReview({ sidecar: withComment, to: "in-review", actor });
+controller.dispatch(new Transaction().setSidecar(inReview).withSource("review"));
+```
+
+Each helper returns a new sidecar and adds an audit entry. Comment and suggestion anchors are checked against the Markdown length, and move with later edits. `decideSuggestion({ controller, suggestionId, decision, actor })` records the decision, and for an accepted suggestion also applies it to the source as an undoable change.
+
+Review state moves `draft` → `in-review` → `changes-requested` or `approved`, and either can go back to `draft` or `in-review`. Other moves throw `MDFN_REVIEW_TRANSITION_INVALID`.
+
+## Saving
+
 Persist the source and complete sidecar together. A client must use the document version and the server's authorization policy when changing review state. The [core](/docs/reference/core), [server](/docs/reference/server), and [components](/docs/reference/components) packages define the underlying model.

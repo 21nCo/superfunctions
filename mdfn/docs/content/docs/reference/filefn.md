@@ -1,16 +1,40 @@
 ---
 title: "@mdfn/filefn"
-description: Storage-neutral asset contracts and the FileFn client bridge for upload, resolution, rendering, and cleanup.
+description: "Upload, reference and render files in Markdown through FileFn or your own storage."
 ---
 
-Storage-neutral asset contracts plus the production FileFn client bridge for
-selection, upload, resolution, document association, rendering, and cleanup.
-Every operation can be authorized by the host, references are bound to a
-document, durable references omit delivery URLs, and resolved URLs pass the
-shared MDFN URL policy before rendering.
+```sh
+npm install @mdfn/filefn
+```
 
-`createAssetGateway` enforces the contract for any provider.
-`createFileFnAssetProvider` bridges the real FileFn client and requires a
-`resolveDocumentId` callback backed by the durable FileFn upload metadata so
-management operations never trust a document id supplied by the caller. The deterministic
-memory provider exists only for tests and examples and is not durable storage.
+Markdown stores a durable `mdfn-asset:<provider>/<id>?document=<id>` link, never a delivery URL. When the page renders, the link is resolved to a URL through your provider, after your `authorize` check, and the URL must pass the same URL policy as any other link.
+
+```ts
+import { createFileFnClient } from "@filefn/client";
+import { createFileFnAssetProvider, createAuthoringAssetHandler } from "@mdfn/filefn";
+
+const provider = createFileFnAssetProvider({
+  client: createFileFnClient({ /* your FileFn config */ }),
+  uploadPolicy: "document-images",
+  resolveDocumentId: (fileId) => lookUpDocumentForFile(fileId), // from your FileFn upload metadata
+  authorize: async (operation, reference, context) => {
+    if (!(await canEdit(context.userId, context.documentId))) throw new Error("forbidden");
+  },
+});
+
+const onSelectFiles = createAuthoringAssetHandler({ provider, context: { documentId, userId } });
+// <MdfnEditorShell controller={controller} onSelectFiles={onSelectFiles} />
+```
+
+## Functions
+
+| Function | Notes |
+| --- | --- |
+| `createFileFnAssetProvider({ client, uploadPolicy, resolveDocumentId, select?, authorize? })` | Provider backed by a [FileFn](https://filefn.com) client. `resolveDocumentId` must read the document id from FileFn's stored upload metadata, so a caller can't claim a file belongs to a different document. |
+| `createAssetGateway(provider)` | Wraps any provider so every `select`, `upload`, `resolve` and `delete` checks that the reference belongs to `context.documentId` and calls `authorize` first. |
+| `createAuthoringAssetHandler({ provider, context, separator? })` | An `onSelectFiles` handler for the editor shells. It uploads the files and returns their Markdown. If inserting fails, it deletes the uploads; if that fails too, it throws `MdfnAssetRollbackError` listing what's left. |
+| `assetReferenceMarkdown(reference, alt?)` | The `![alt](mdfn-asset:…)` Markdown for a reference. |
+| `resolvedAssetRenderNode(asset)` | A render node for a resolved asset: image, audio, video, download link or placeholder. |
+| `createMemoryAssetProvider(options)` | In-memory provider for tests and examples. Not durable. |
+
+To use other storage, implement `MdfnAssetProvider`: `resolve` is required; `select`, `upload`, `delete` and `authorize` are optional.
