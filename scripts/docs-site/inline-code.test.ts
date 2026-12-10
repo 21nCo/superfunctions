@@ -86,6 +86,10 @@ describe("page lede", () => {
     expect(openingParagraph([quote])).toBeUndefined();
     // A hard line break stays inside one paragraph and reads as a space.
     expect(repeatsDescription(coded("Foo.<br>\nBar"), "Foo.")).toBe(true);
+    // Tags inside code are dropped, a code tag that never closes reads as plain text.
+    expect(repeatsDescription(coded("Call <code>a<span>b</span>c</code> once."), "Call `abc` once.")).toBe(true);
+    expect(repeatsDescription(coded("Call <code>abc once."), "Call abc once.")).toBe(true);
+    expect(repeatsDescription(coded("Call <CODE>abc</CODE> once."), "Call `abc` once.")).toBe(true);
   });
 
   it("is kept when the page says something else first", () => {
