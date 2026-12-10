@@ -34,6 +34,7 @@
     "datafn/svelte",
     "datafn/swift-bridge",
     "mcpfn/*",
+    "probefn",
     "reviewfn/*",
     "mailfn/*",
     "mdfn/*",
