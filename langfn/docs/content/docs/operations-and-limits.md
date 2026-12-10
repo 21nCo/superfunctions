@@ -47,8 +47,9 @@ not exactly-once execution.
 The HTTP routes list traces and accept feedback only for an authenticated actor, and they take
 the tenant and user from trusted session metadata, never from the request body. A custom trace
 store used behind these routes must set `supportsScope: true`, filter by tenant and user before
-paginating, and implement `findOne(traceId, scope)` so feedback can check ownership. Stores that
-can't do this are rejected. Traces saved without an owner, such as those from an evaluation run,
+paginating, and implement `findOne(traceId, scope)` so feedback can check ownership. A store
+without `supportsScope` (or, for feedback, `findOne`) is rejected. LangFn doesn't check that the
+store filters before it paginates, so your store must do that. Traces saved without an owner, such as those from an evaluation run,
 don't appear in HTTP results. Provider errors returned over HTTP leave out the upstream body and
 metadata.
 

@@ -7,7 +7,7 @@ MailFn gives apps, agents and tests real inboxes. It receives mail on a domain y
 each original message and its attachments, parses them, and lets you wait for a message and pull
 a one-time code or verification link out of it. You run the service in your own Cloudflare
 account; your code talks to it with the `mailfn` client, the CLI or the MCP server. Sending mail
-goes through [SendFn](https://sendfn.com).
+is optional; you add it with a send adapter such as [SendFn](https://sendfn.com).
 
 **Status:** 0.1 (`mailfn` 0.1.2, the `@mailfn/*` packages 0.1.1). Self-hosted on Cloudflare
 Workers with D1, R2 and Queues. The API is versioned as `v1`; the packages are pre-1.0 and can

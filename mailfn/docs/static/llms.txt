@@ -23,7 +23,7 @@
 - [@mailfn/mcp](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/mcp.md) — The MailFn MCP server for agents.
 - [Operations](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) — Cloudflare setup, monitoring, queues and recovery.
 - [@mailfn/sendfn](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/sendfn.md) — Send replies and outbound mail through SendFn.
-- [@mailfn/testing](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/testing.md) — In-memory MailFn for unit tests and local examples.
+- [@mailfn/testing](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/testing.md) — Inbox fixtures, OTP and link waits, and message assertions for tests that run against a MailFn client.
 - [Threat model](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) — Ingress, credentials, webhooks, retention, and deployment trust.
 - [Testing with inbox fixtures](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/testing.md) — Use expiring fixtures, deterministic waits, and scoped cleanup.
 - [Webhooks and domains](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/webhooks-and-domains.md) — Configure durable delivery and verified inbound domain routing.

@@ -43,7 +43,7 @@ import { Accordion } from "@uifn/react/accordion";
 
 ## Example
 
-Several sections open at once, with the open sections kept in your own state:
+Several sections open at once, with the open sections kept in your own state. With `@uifn/components-svelte` 0.0.3, `svelte-check` reports missing styling props on the Svelte parts; see the note in [Getting started](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/getting-started.md).
 
 <Tabs items={["Svelte", "React"]}>
 <Tab value="Svelte">
@@ -59,7 +59,12 @@ Several sections open at once, with the open sections kept in your own state:
   let open = $state<string | string[]>(["billing"]);
 </script>
 
-<Accordion.Root type="multiple" value={open} onValueChange={(next: string | string[]) => (open = next)}>
+<Accordion.Root
+  type="multiple"
+  items={sections.map((section) => section.id)}
+  value={open}
+  onValueChange={(next: string | string[]) => (open = next)}
+>
   {#each sections as section (section.id)}
     <Accordion.Item value={section.id}>
       <Accordion.Header value={section.id}>
@@ -89,7 +94,12 @@ const sections = [
 export function Faq() {
   const [open, setOpen] = useState<string | string[]>(["billing"]);
   return (
-    <Accordion.Root type="multiple" value={open} onValueChange={setOpen}>
+    <Accordion.Root
+      type="multiple"
+      items={sections.map((section) => section.id)}
+      value={open}
+      onValueChange={setOpen}
+    >
       {sections.map((section) => (
         <Accordion.Item key={section.id} value={section.id}>
           <Accordion.Header value={section.id}>
@@ -130,6 +140,7 @@ Every part except `Root` takes the `value` of the item it belongs to.
 | Prop | Type | Default | Description |
 | --- | --- | --- | --- |
 | `type` | `"single" \| "multiple"` | `"single"` | Whether one or several sections can be open. |
+| `items` | `string[]` | `[]` | The section values, in order. Pass it: the first section's header is in the Tab order only when it is listed here, because UIFn doesn't collect sections from the rendered items yet. |
 | `value` | `string \| string[]` | | The open sections, when you control them. Pair it with `onValueChange`; the headless Svelte root also accepts `bind:value`. |
 | `defaultValue` | `string \| string[]` | | The sections open at first, when UIFn keeps the state. |
 | `onValueChange` | `(value) => void` | | Called with the new open sections. |
@@ -219,6 +230,10 @@ bundle only carries what you use.
 </Button.Root>
 ```
 
+With `@uifn/components-svelte` 0.0.3, `svelte-check` reports missing props such as `size`,
+`density`, `classes` and `styles` on these components. They still render, and a later release makes
+those props optional.
+
 </Tab>
 <Tab value="React">
 
@@ -242,7 +257,7 @@ export function SaveButton() {
 
 Every styled part also accepts `class` (`className` in React), `variant`, `size`, `density` and
 `unstyled`. `variant` is one of `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`,
-`danger-outline`, `success` or `link`; `size` is `sm`, `md`, `lg` or an `icon-*` size.
+`danger-outline`, `success` or `link` (Badge also has `destructive`); `size` is `sm`, `md`, `lg` or an `icon-*` size.
 
 ## Go headless instead
 
@@ -259,7 +274,7 @@ npm install @uifn/react @uifn/core @uifn/dom @uifn/adapter-kit
   import { Accordion } from "@uifn/svelte/accordion";
 </script>
 
-<Accordion.Root type="single" collapsible>
+<Accordion.Root type="single" collapsible items={["shipping"]}>
   <Accordion.Item value="shipping">
     <Accordion.Header value="shipping">
       <Accordion.Trigger value="shipping">Shipping</Accordion.Trigger>
@@ -427,7 +442,7 @@ Styled parts accept:
 | Prop | Description |
 | --- | --- |
 | `class` (`className` in React) | Extra classes on that part. |
-| `variant` | `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`, `danger-outline`, `success` or `link`, where the component uses variants. |
+| `variant` | `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`, `danger-outline`, `success` or `link`, where the component uses variants. Badge also has `destructive`. |
 | `size` | `sm`, `md`, `lg`, or `icon-sm`, `icon-md`, `icon-lg` for icon-only buttons. |
 | `density` | `compact`, `comfortable` or `spacious` for this part. |
 | `unstyled` | Drops UIFn's classes from this part while keeping its behaviour and attributes. |

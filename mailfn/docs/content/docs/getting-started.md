@@ -131,8 +131,8 @@ const scoped = new MailFnClient({
 });
 
 const result = await scoped.waitForMessages(inbox.id, {
-  senderDomain: "example.com",
-  subject: "Verify",
+  senderDomain: "example.com", // replace with your app's sending domain
+  subject: "Verify", // a word in your verification email's subject
   after: startedAt,
   timeoutMs: 30_000,
 });

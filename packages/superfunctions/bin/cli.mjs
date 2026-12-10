@@ -10,6 +10,12 @@
 // the CLI runs as a child process with this terminal, and this command exits as it did. The CLI is told the exact
 // version expected (BARE_EXPECTED_CLI) and refuses to run as any other.
 //
+// Nothing here goes through a shell. The CLI or npm starts with an argument array (shell: false), the program is
+// either this Node.js or npm, and the names and version that make up the npm command come from this package's own
+// manifest and are checked before use: package names must be valid npm names and the version strict semver, so none
+// can carry an option or a path. The command's own arguments go to the installed CLI unchanged, or to npm unchanged
+// after its `--`; npm exec then starts the CLI's bin itself, with its own argument escaping.
+//
 // The release gate keeps this file byte-for-byte identical to the shared template in every bare package.
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -24,9 +30,22 @@ const cli = own.frontDoor?.cli;
 const spec = `${cli}@${own.version}`;
 
 function fail(message) {
-  console.error(`${own.name}: ${message}`);
+  console.error(`${typeof own.name === 'string' ? own.name : 'bare package'}: ${message}`);
   process.exit(1);
 }
+
+// npm package names, a little stricter than npm: lowercase, URL-safe, at most 214 characters, and each part starting
+// with a letter or digit (so never with - as an option does); and strict semver with no leading zeros, as release
+// tags use.
+const NAME_PART = '[a-z0-9][a-z0-9-._~]*';
+const BARE_NAME = new RegExp(`^${NAME_PART}$`);
+const SCOPED_NAME = new RegExp(`^@${NAME_PART}/${NAME_PART}$`);
+const NUMBER = '(?:0|[1-9][0-9]*)';
+const IDENTIFIER = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
+const SEMVER = new RegExp(`^${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-${IDENTIFIER}(?:\\.${IDENTIFIER})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+// npm also refuses these as package names.
+const RESERVED_NAMES = new Set(['node_modules', 'favicon.ico']);
+const validName = (name, pattern) => typeof name === 'string' && name.length <= 214 && pattern.test(name) && !RESERVED_NAMES.has(name);
 
 // The CLI's bin file in packageDir, as a real path: undefined unless packageDir holds the CLI at this exact version
 // with a bin named after this package that exists and, once symlinks are resolved, stays inside the CLI package.
@@ -71,7 +90,7 @@ function installedBin() {
 // the npm installed with Node.js. Elsewhere `npm` from PATH is an executable script that needs no shell.
 function npmCommand() {
   const launcher = process.env.npm_execpath;
-  if (launcher && /(?:^|[\\/])np[mx]-cli\.js$/.test(launcher)) {
+  if (launcher && path.isAbsolute(launcher) && /(?:^|[\\/])np[mx]-cli\.js$/.test(launcher)) {
     const npmCli = path.join(path.dirname(launcher), 'npm-cli.js');
     if (existsSync(npmCli)) return [process.execPath, [npmCli]];
   }
@@ -92,7 +111,9 @@ function npmCommand() {
 // SIGINT to the CLI it runs, as it does under npx.) SIGTERM and SIGHUP, which a supervisor may send to this process
 // alone, reach the command as SIGTERM (npm relays only SIGINT and SIGTERM).
 function runAndExit(command, args, startFailure, { env = process.env } = {}) {
-  const child = spawn(command, args, { stdio: 'inherit', env });
+  // Only this Node.js, or npm from PATH where npm is an executable script, ever starts; never through a shell.
+  if (command !== process.execPath && !(command === 'npm' && process.platform !== 'win32')) fail(`refusing to run ${command}`);
+  const child = spawn(command, args, { stdio: 'inherit', env, shell: false });
   const wait = () => {};
   const terminate = () => child.kill('SIGTERM');
   const handlers = [['SIGINT', wait], ['SIGTERM', terminate], ['SIGHUP', terminate]];
@@ -117,7 +138,10 @@ function runAndExit(command, args, startFailure, { env = process.env } = {}) {
 // on a mismatch (see the README's "Bare packages"); this command refuses to start again under its own expectation.
 const EXPECTED = 'BARE_EXPECTED_CLI';
 
+if (!validName(own.name, BARE_NAME)) fail('package.json has no valid unscoped npm package name.');
 if (typeof cli !== 'string' || cli === '') fail('package.json names no CLI package in frontDoor.cli.');
+if (!validName(cli, SCOPED_NAME)) fail(`frontDoor.cli ${JSON.stringify(cli)} is not a valid scoped npm package name.`);
+if (typeof own.version !== 'string' || !SEMVER.test(own.version)) fail(`version ${JSON.stringify(own.version)} is not a valid semver version.`);
 if (process.env[EXPECTED] === spec) {
   fail(`npm ran this command again instead of ${spec}'s ${own.name} bin. Install ${spec} in this project, or run npx ${spec} from another folder.`);
 }

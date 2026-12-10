@@ -24,4 +24,4 @@ The site defaults to port 6023. `site.canonicalUrl` is set from `CLOUDFLARE_DOCS
 
 The LLM resources are served at `/docs/llms.txt` and `/docs/llms-full.txt` so they stay inside the shared docs Worker route. Without a canonical origin (the committed artifacts), generated page links point to their source files on GitHub (`blob/dev`) and the full corpus's page-index footer points to the GitHub copy of `static/llms.txt`. Deploy builds resolve page links and the footer against the public origin. Both mounted `/docs/llms*` endpoints and legacy root static resources use the same generated files; Cloudflare routes only the `/docs*` prefix, so root static compatibility does not change public-root routing.
 
-CI checks the committed LLM artifacts before Build can regenerate them; developer prebuild regeneration remains available.
+`npm test` runs `check:llms`. After editing pages, regenerate and commit `static/llms*.txt`.

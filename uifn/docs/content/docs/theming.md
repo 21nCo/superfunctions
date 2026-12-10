@@ -76,7 +76,7 @@ Styled parts accept:
 | Prop | Description |
 | --- | --- |
 | `class` (`className` in React) | Extra classes on that part. |
-| `variant` | `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`, `danger-outline`, `success` or `link`, where the component uses variants. |
+| `variant` | `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`, `danger-outline`, `success` or `link`, where the component uses variants. Badge also has `destructive`. |
 | `size` | `sm`, `md`, `lg`, or `icon-sm`, `icon-md`, `icon-lg` for icon-only buttons. |
 | `density` | `compact`, `comfortable` or `spacious` for this part. |
 | `unstyled` | Drops UIFn's classes from this part while keeping its behaviour and attributes. |
