@@ -3,39 +3,27 @@ title: "LogFn"
 description: "Structured logs for browser and server, with redaction and sampling."
 ---
 
-Structured logging for browser and server with redaction, enrichment, sampling
-and bounded transports. No runtime dependencies.
+LogFn is a structured logger for browser and server code. Each event passes
+through a pipeline (add context, redact secrets, sample by level) and then to
+one or more sinks: the console, or an HTTP collector with batching, retries and
+a bounded queue. It has no runtime dependencies.
 
-This is the reusable LogFn event pipeline on `dev`, ported from
-`21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/typescript`). The HTTP framework middleware (`http/express`,
-`http/fastify`, `http/hono`, `http/watch`) and the LogFn admin product are not
-part of this package.
+**Status: not published yet.** The API on these pages is `@logfn/core` 0.1.2,
+which is not on npm yet. npm has 0.1.1, an older API without the `/browser` and
+`/server` entry points, so the examples here won't run against it. Use the
+scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to
+someone else. Python has an early `logfn` 0.0.1 on PyPI that these pages don't
+cover.
 
-> These pages describe `@logfn/core` on the `dev` branch. The version on npm (0.1.1) predates it: it has no `./browser` or `./server` entry points. Use the source until the next release.
-
-## Install
-
-Until the next npm release, build `@logfn/core` from source and install the packed tarball:
-
-```sh
-git clone https://github.com/21nCo/superfunctions.git
-cd superfunctions
-npm ci
-npm run build --workspace @logfn/core
-npm pack --workspace @logfn/core
-# then, in your project:
-npm install /path/to/superfunctions/logfn-core-*.tgz
-```
+Until 0.1.2 is on npm, you can build the package from the
+[source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript)
+and install the packed tarball.
 
 ## Pages
 
-- [Entry points](/docs/entry-points)
-- [Quick start](/docs/quick-start)
-- [Logger](/docs/logger)
-- [Redaction](/docs/redaction)
-- [Sinks](/docs/sinks)
-- [Other stages](/docs/other-stages)
-- [Development](/docs/development)
-
-Source: [logfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn).
+- [Quick start](/docs/quick-start): a console logger, and a logger that ships events to a collector.
+- [Entry points](/docs/entry-points): the root, browser and server imports.
+- [Logger](/docs/logger): levels, child loggers and flushing.
+- [Redaction](/docs/redaction): what is removed before a sink sees an event.
+- [Sinks](/docs/sinks): the console and HTTP sinks.
+- [Other stages](/docs/other-stages): context, sampling and request ids.

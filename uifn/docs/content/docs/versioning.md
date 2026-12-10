@@ -1,6 +1,31 @@
 ---
-title: "Versioning"
-description: "Breaking cleanup is authorized before 1.0; legacy compatibility scaffolding is removed instead of preserved."
+title: "Versions and status"
+description: "How mature UIFn is, what can change between releases, and how to upgrade."
 ---
 
-Breaking cleanup is authorized before 1.0; legacy compatibility scaffolding is removed instead of preserved. After 1.0, stable public packages follow semantic versioning. Source-installed consumers use `uifn diff` and `uifn update` to review local changes.
+UIFn is early. Every package is at 0.0.x on npm, and the headless and styled packages are
+released separately (for example `@uifn/svelte` 0.0.5 and `@uifn/components-svelte` 0.0.3 today).
+
+What that means for you:
+
+- **Breaking changes can land in any release before 1.0.** Old names are removed rather than
+  kept as aliases. Pin exact versions (`npm install @uifn/svelte@0.0.5`) and upgrade on purpose.
+- **Keep the packages of one framework in step.** Each styled package depends on an exact
+  version of its headless package and of `@uifn/components`, so upgrade them together and let
+  npm resolve the shared `@uifn/core`, `@uifn/dom` and `@uifn/adapter-kit` versions.
+- **After 1.0**, the stable packages follow semantic versioning: breaking changes only in major
+  releases.
+
+## Experimental packages
+
+`@uifn/patterns` holds larger, composed patterns built on the primitives. It is published under
+the `experimental` dist-tag and is not covered by the guarantees above:
+
+```sh
+npm install @uifn/patterns@experimental
+```
+
+## Where to find changes
+
+Each package ships a `CHANGELOG.md`, which npm shows on the package page. Release notes are also
+on [GitHub releases](https://github.com/21nCo/superfunctions/releases).

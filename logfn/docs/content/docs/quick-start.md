@@ -1,7 +1,9 @@
 ---
 title: "Quick start"
-description: "devLogger(name) logs pretty, colored output at debug."
+description: "Log to the console, then ship redacted, sampled events to a collector."
 ---
+
+These examples need `@logfn/core` 0.1.2, which is [not on npm yet](/docs). Import from `@logfn/core/browser` or `@logfn/core/server` to get the helpers for that runtime.
 
 ```typescript
 import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@logfn/core";

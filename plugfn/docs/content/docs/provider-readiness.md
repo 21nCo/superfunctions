@@ -1,8 +1,41 @@
 ---
-title: Provider readiness
-description: Use per-provider status and the release gate together.
+title: Provider status
+description: Which PlugFn providers are supported, in beta or experimental, in TypeScript and Python.
 ---
 
-The [readiness matrix](/docs/reference/readiness) mirrors the [release-gated source matrix](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/provider-readiness-matrix.md). The matrix lists the core provider set tracked by the release gate, adjacent and vertical-only providers, and each provider's overall, TypeScript, and Python status. Read the status from the matrix rather than from this summary. Unlisted providers are unsupported by default.
+Status as of `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4.
 
-A provider is production-ready only when the matrix marks it `production` **and** `npm run gate:plugfn-release` passes from the repository root on the same commit. Presence in the source tree or a passing provider-specific test alone is insufficient. Check the exact TypeScript and Python columns before adoption.
+| Status | Meaning |
+| --- | --- |
+| `supported` | Covered by the full test suite; use it by default. |
+| `beta` | Works and is maintained, but its tests don't cover everything a supported provider's do. |
+| `experimental` | Present, but incomplete or still changing. |
+| `inbound mail only` | Reads mail into your app; sending mail is SendFn's job. |
+
+## TypeScript
+
+Every provider is exported from `@plugfn/providers` (for example `githubProvider`). Most also have
+their own subpath, such as `@plugfn/providers/github`, which keeps the others out of your bundle.
+
+| Provider | Status | Notes |
+| --- | --- | --- |
+| GitHub | supported | |
+| Linear | supported | |
+| ClickUp | supported | |
+| Gmail | supported | |
+| Notion | supported | Not available in Python. |
+| Slack | experimental | |
+| Discord | experimental | |
+| Stripe | experimental | |
+| Outlook | inbound mail only | Microsoft Graph mail connector. |
+| Yahoo | inbound mail only | OAuth IMAP connector. |
+| iCloud | inbound mail only | IMAP with an app password. |
+| IMAP (`imap-smtp`) | inbound mail only | Generic IMAP connector. |
+
+The package also exports Google Drive, Docs, Sheets and Calendar, Jira and OneDrive providers.
+They have no status yet; treat them as experimental.
+
+## Python
+
+The Python `plugfn` package is experimental. PyPI has 0.0.1, which is behind the TypeScript
+package; its providers are GitHub, Linear, ClickUp and Gmail. See [Python runtime](/docs/python).

@@ -9,4 +9,4 @@ The Python `plugfn` package is an experimental baseline. It exports the declared
 pip install plugfn
 ```
 
-The [Python source guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/python/README.md) shows its setup shape. Check the [readiness matrix](/docs/reference/readiness)'s Python column for each provider and avoid assuming parity with TypeScript.
+The [Python source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/python/README.md) shows its setup shape. Check the [readiness matrix](/docs/reference/readiness)'s Python column for each provider and avoid assuming parity with TypeScript.

@@ -7,118 +7,476 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 # Documentation
 
-<!-- page:docs:experimental-products.md path:/docs/experimental-products -->
-# Experimental products
+<!-- page:docs:components/accordion.md path:/docs/components/accordion -->
+# Accordion
 
-> @uifn/patterns, @uifn/sf, and @uifn/shell are independently versioned experimental products.
+> Stacked sections that expand and collapse, with keyboard navigation between headers.
 
 
-`@uifn/patterns`, `@uifn/sf`, and `@uifn/shell` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
+An accordion shows a list of headers; each opens a panel of content. UIFn handles the
+`aria-expanded` and `aria-controls` wiring, focus moving between headers with the arrow keys,
+and Home and End.
+
+## Import
+
+<Tabs items={["Svelte", "React"]}>
+<Tab value="Svelte">
+
+```ts
+// Styled
+import { Accordion } from "@uifn/components-svelte/accordion";
+// Headless
+import { Accordion } from "@uifn/svelte/accordion";
+```
+
+</Tab>
+<Tab value="React">
+
+```ts
+// Styled
+import { Accordion } from "@uifn/components-react/accordion";
+// Headless
+import { Accordion } from "@uifn/react/accordion";
+```
+
+</Tab>
+</Tabs>
+
+## Example
+
+Several sections open at once, with the open sections bound to a variable:
+
+<Tabs items={["Svelte", "React"]}>
+<Tab value="Svelte">
+
+```svelte
+<script lang="ts">
+  import { Accordion } from "@uifn/components-svelte/accordion";
+
+  const sections = [
+    { id: "billing", title: "Billing", body: "Invoices are sent on the first of the month." },
+    { id: "shipping", title: "Shipping", body: "Orders ship within two days." },
+  ];
+  let open = $state<string | string[]>(["billing"]);
+</script>
+
+<Accordion.Root type="multiple" bind:value={open}>
+  {#each sections as section (section.id)}
+    <Accordion.Item value={section.id}>
+      <Accordion.Header value={section.id}>
+        <Accordion.Trigger value={section.id}>
+          {section.title}
+          <Accordion.Indicator value={section.id} />
+        </Accordion.Trigger>
+      </Accordion.Header>
+      <Accordion.Content value={section.id}>{section.body}</Accordion.Content>
+    </Accordion.Item>
+  {/each}
+</Accordion.Root>
+```
+
+</Tab>
+<Tab value="React">
+
+```tsx
+import { useState } from "react";
+import { Accordion } from "@uifn/components-react/accordion";
+
+const sections = [
+  { id: "billing", title: "Billing", body: "Invoices are sent on the first of the month." },
+  { id: "shipping", title: "Shipping", body: "Orders ship within two days." },
+];
+
+export function Faq() {
+  const [open, setOpen] = useState<string | string[]>(["billing"]);
+  return (
+    <Accordion.Root type="multiple" value={open} onValueChange={setOpen}>
+      {sections.map((section) => (
+        <Accordion.Item key={section.id} value={section.id}>
+          <Accordion.Header value={section.id}>
+            <Accordion.Trigger value={section.id}>
+              {section.title}
+              <Accordion.Indicator value={section.id} />
+            </Accordion.Trigger>
+          </Accordion.Header>
+          <Accordion.Content value={section.id}>{section.body}</Accordion.Content>
+        </Accordion.Item>
+      ))}
+    </Accordion.Root>
+  );
+}
+```
+
+</Tab>
+</Tabs>
+
+Leave out `value` and use `defaultValue` when you don't need to read or set the open sections
+yourself.
+
+## Parts
+
+| Part | Element | Purpose |
+| --- | --- | --- |
+| `Root` | `div` | Holds the state. Takes the props below. |
+| `Item` | `div` | One section. `value` names it. |
+| `Header` | `h2` | The heading that wraps the trigger. Change the level with the `render` snippet (Svelte) or composition props (React). |
+| `Trigger` | `button` | Opens and closes its section. |
+| `Content` | `div` | The section's panel. Hidden while closed; pass `forceMount` to keep it in the DOM. |
+| `Indicator` | `span` | Optional chevron or icon that follows the open state. |
+
+Every part except `Root` takes the `value` of the item it belongs to.
+
+## Root props
+
+| Prop | Type | Default | Description |
+| --- | --- | --- | --- |
+| `type` | `"single" \| "multiple"` | `"single"` | Whether one or several sections can be open. |
+| `value` | `string \| string[]` | | The open sections, when you control them. Bindable in Svelte (`bind:value`). |
+| `defaultValue` | `string \| string[]` | | The sections open at first, when UIFn keeps the state. |
+| `onValueChange` | `(value) => void` | | Called with the new open sections. |
+| `collapsible` | `boolean` | `false` | With `type="single"`, lets the open section close again. |
+| `disabled` | `boolean` | `false` | Disables every section. |
+| `orientation` | `"vertical" \| "horizontal"` | `"vertical"` | Which arrow keys move between headers. |
+
+The styled parts also take `class` (`className` in React), `variant`, `size`, `density` and
+`unstyled`; see [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md).
+
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| Enter, Space | Open or close the focused section. |
+| Arrow Down / Arrow Up | Move focus to the next or previous header (Right and Left when horizontal). |
+| Home / End | Move focus to the first or last header. |
+
+## Styling hooks
+
+Parts carry data attributes you can target from CSS, such as `data-state="open"` or
+`data-state="closed"` on items, triggers and content, and `data-disabled` on disabled parts.
+
+---
+
+<!-- page:docs:getting-started.md path:/docs/getting-started -->
+# Getting started
+
+> Install UIFn, import the stylesheet and render a first component in Svelte or React.
+
+
+## Requirements
+
+- Svelte 5.20 or later (below 6), or React 18.3 or 19 with `react-dom`.
+- Node.js 20 to 24 for builds and server rendering.
+
+## Install the styled components
+
+The styled packages are the quickest start: they render the headless parts with UIFn's default
+look, and you restyle them with CSS variables later.
+
+<Tabs items={["Svelte", "React"]}>
+<Tab value="Svelte">
+
+```sh
+npm install @uifn/components-svelte @uifn/components
+```
+
+</Tab>
+<Tab value="React">
+
+```sh
+npm install @uifn/components-react @uifn/components
+```
+
+</Tab>
+</Tabs>
+
+`@uifn/components` holds the stylesheet. Import it once, at the root of your app (a root layout
+or your entry file):
+
+```ts
+import "@uifn/components/styles.css";
+```
+
+## Render a component
+
+Each component is a compound: a `Root` plus named parts. Import it from its own subpath so your
+bundle only carries what you use.
+
+<Tabs items={["Svelte", "React"]}>
+<Tab value="Svelte">
+
+```svelte
+<script lang="ts">
+  import { Button } from "@uifn/components-svelte/button";
+  import "@uifn/components/styles.css";
+
+  let saving = $state(false);
+</script>
+
+<Button.Root variant="primary" onclick={() => (saving = true)}>
+  <Button.Label>{saving ? "Saving…" : "Save"}</Button.Label>
+</Button.Root>
+```
+
+</Tab>
+<Tab value="React">
+
+```tsx
+import { useState } from "react";
+import { Button } from "@uifn/components-react/button";
+import "@uifn/components/styles.css";
+
+export function SaveButton() {
+  const [saving, setSaving] = useState(false);
+  return (
+    <Button.Root variant="primary" onClick={() => setSaving(true)}>
+      <Button.Label>{saving ? "Saving…" : "Save"}</Button.Label>
+    </Button.Root>
+  );
+}
+```
+
+</Tab>
+</Tabs>
+
+Every styled part also accepts `class` (`className` in React), `variant`, `size`, `density` and
+`unstyled`. `variant` is one of `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`,
+`danger-outline`, `success` or `link`; `size` is `sm`, `md`, `lg` or an `icon-*` size.
+
+## Go headless instead
+
+If you want no default styling at all, install the headless package for your framework and
+style the parts yourself. The parts render the same elements and data attributes, without CSS.
+
+```sh
+npm install @uifn/svelte @uifn/core @uifn/dom @uifn/adapter-kit
+npm install @uifn/react @uifn/core @uifn/dom @uifn/adapter-kit
+```
+
+```svelte
+<script lang="ts">
+  import { Accordion } from "@uifn/svelte/accordion";
+</script>
+
+<Accordion.Root type="single" collapsible>
+  <Accordion.Item value="shipping">
+    <Accordion.Header value="shipping">
+      <Accordion.Trigger value="shipping">Shipping</Accordion.Trigger>
+    </Accordion.Header>
+    <Accordion.Content value="shipping">Orders ship within two days.</Accordion.Content>
+  </Accordion.Item>
+</Accordion.Root>
+```
+
+## Server rendering
+
+Components render plain semantic HTML on the server and take over in the browser without
+changing their IDs, so they work with SvelteKit and Next.js server rendering. Popups and other
+portal parts render in place on the server and move to their container after the page loads.
+
+## Next steps
+
+- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md) shows a complete component with its props.
+- [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md) covers colours, dark mode and density.
 
 ---
 
 <!-- page:docs:index.md path:/docs -->
 # UIFn
 
-> Headless and styled UI primitives for React, Svelte, and Solid.
+> Accessible UI components for React, Svelte and Solid: use them headless or with the default styles.
 
 
-`uifn` is the clean-room UI primitive and component system for Superfunctions. Its stable architecture is one private behavior runtime, one public controller contract, one owned DOM layer, thin framework-native adapters, framework-isolated styled packages, and a deterministic package/source delivery pipeline.
+UIFn gives you accessible components (accordion, dialog, menu, select, tabs, date picker and
+about 60 more) for React, Svelte and Solid. Each framework has two packages:
 
-## Install
+- a **headless** package (`@uifn/react`, `@uifn/svelte`, `@uifn/solid`) with behaviour,
+  keyboard handling and ARIA, and no CSS. Use it to build your own design system.
+- a **styled** package (`@uifn/components-react`, `@uifn/components-svelte`,
+  `@uifn/components-solid`) that wraps the headless parts and works with one shared stylesheet,
+  `@uifn/components/styles.css`.
 
-Headless packages, one per framework:
+**Status:** early (0.0.x). The component API can still change between releases; pin exact
+versions and read the release notes before upgrading. See [Versions and status](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md).
 
-```sh
-npm install @uifn/react
-npm install @uifn/svelte
-npm install @uifn/solid
-```
+## Start here
 
-Styled components, one per framework:
-
-```sh
-npm install @uifn/components-react @uifn/components
-npm install @uifn/components-svelte @uifn/components
-npm install @uifn/components-solid @uifn/components
-```
-
-Import the shared styles once in your app to apply the public visual defaults:
-
-```ts
-import "@uifn/components/styles.css";
-```
-
-## Pages
-
-- [Stable package graph](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/stable-package-graph.md)
-- [Experimental products](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/experimental-products.md)
-- [Verification](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/verification.md)
-- [Versioning](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md)
-
-Source: [uifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/uifn).
+- [Getting started](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/getting-started.md): install, add the styles and render a first component.
+- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md): a full component page, with props for the root and each part.
+- [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md): colours, radius, density, dark mode and overriding the defaults.
+- [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md): what each package is for and which version is on npm.
 
 ---
 
-<!-- page:docs:stable-package-graph.md path:/docs/stable-package-graph -->
-# Stable package graph
+<!-- page:docs:packages.md path:/docs/packages -->
+# Packages
 
-> The stable UIFn packages, their layers and roles, as recorded in uifn/package-graph.json.
+> Which UIFn package to install for each framework, and what the shared packages do.
 
 
-| Package | Layer | Current role |
-| --- | --- | --- |
-| `@uifn/core` | `core` | Framework-agnostic controllers and pure logic |
-| `@uifn/dom` | `dom` | Owned browser-service boundary |
-| `@uifn/adapter-kit` | `adapter-kit` | Shared binding and conformance contract |
-| `@uifn/react` | `adapter` | React headless package |
-| `@uifn/svelte` | `adapter` | Svelte headless package |
-| `@uifn/solid` | `adapter` | Solid headless package |
-| `@uifn/tokens` | `styling` | Semantic token contracts |
-| `@uifn/theme` | `styling` | Theme contracts and mounting |
-| `@uifn/recipes` | `styling` | Framework-neutral part recipes |
-| `@uifn/theme-tailwind` | `styling` | Generated Tailwind integration |
-| `@uifn/components` | `components-neutral` | Framework-neutral contracts, CSS, recipes, and metadata |
-| `@uifn/components-react` | `components-framework` | React styled-package boundary |
-| `@uifn/components-svelte` | `components-framework` | Svelte styled-package boundary |
-| `@uifn/components-solid` | `components-framework` | Solid styled-package boundary |
-| `@uifn/registry` | `registry` | Source installation, locks, diff, update, versioned presets, and Create CLI |
-| `@uifn/storybook` | `storybook` | Storybook integration and documentation tooling |
+Install one headless package or one styled package per framework. The shared packages come in as
+dependencies; you rarely install them by hand.
 
-The authoritative machine-readable DAG is `uifn/package-graph.json`. React, Svelte, and Solid are equal stable targets. Stable packages cannot depend on examples, product demos, or experimental products.
+## Per framework
 
-The private `@uifn/create` editor is a client of the same preset contract. Run `npm --workspace @uifn/create run dev` for the schema-driven configurator.
+| Framework | Headless | Styled | Framework version |
+| --- | --- | --- | --- |
+| Svelte | `@uifn/svelte` | `@uifn/components-svelte` | Svelte 5.20 or later, below 6 |
+| React | `@uifn/react` | `@uifn/components-react` | React 18.3 or 19 |
+| Solid | `@uifn/solid` | `@uifn/components-solid` | Solid 1.9 or later, below 2 |
+
+Each component also has its own subpath, such as `@uifn/svelte/accordion` or
+`@uifn/components-react/button`, so you can import only what you use.
+
+## Shared
+
+| Package | What it is |
+| --- | --- |
+| `@uifn/components` | The default stylesheet (`@uifn/components/styles.css`) used by the styled packages. |
+| `@uifn/core` | Framework-free component state and behaviour (controllers) that every adapter uses. |
+| `@uifn/dom` | Browser behaviour shared by the adapters: focus, layers, portals, positioning. |
+| `@uifn/adapter-kit` | Helpers the framework adapters are built on. |
+
+## Experimental
+
+| Package | What it is |
+| --- | --- |
+| `@uifn/patterns` | Composed patterns built on the primitives. Install with `@experimental`; see [Versions and status](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md). |
 
 ---
 
-<!-- page:docs:verification.md path:/docs/verification -->
-# Verification
+<!-- page:docs:theming.md path:/docs/theming -->
+# Theming
 
-> The package-surface checks and the version-bump rule for stable UIFn packages.
+> Change UIFn's colours, radius and density, follow dark mode, and override the default styles.
 
 
-Run package-surface checks from the repository root:
+The styled packages get their look from one stylesheet, `@uifn/components/styles.css`. It is
+built so you can restyle it without fighting specificity:
 
-```bash
-npm run verify:uifn-package-graph
-npm run verify:uifn-stable
-npm run verify:uifn-lanes
+- every rule is wrapped in `:where()`, so your own selectors always win;
+- the rules sit in three cascade layers, `uifn.reset`, `uifn.components` and
+  `uifn.preferences`, which come before any unlayered CSS of yours;
+- colours, radius, spacing and control sizes come from CSS custom properties.
+
+## Set your colours
+
+Each component reads `--uifn-component-*` variables, and those fall back to the semantic
+`--uifn-color-*` tokens. Set the semantic tokens once, on `:root` or any wrapper, and every
+component picks them up:
+
+```css
+:root {
+  --uifn-color-accent-solid: #0f766e;
+  --uifn-color-accent-contrast: #ffffff;
+  --uifn-color-surface-raised: #ffffff;
+  --uifn-color-surface-sunken: #f4f4f5;
+  --uifn-color-text-primary: #18181b;
+  --uifn-color-text-secondary: #52525b;
+  --uifn-color-border-default: #d4d4d8;
+  --uifn-color-border-strong: #a1a1aa;
+  --uifn-color-danger-solid: #b42318;
+  --uifn-radius-sm: 4px;
+  --uifn-radius-md: 6px;
+}
 ```
 
-Pull requests to `dev` that change a stable package's shipped code (sources, build configuration, published `package.json` fields including dependency pins) must bump that package's version and add a `## <version>` entry with content to its `CHANGELOG.md`. Tests, fixtures, stories, harnesses and Markdown need neither when they are outside the files the package ships and its build inputs. The full rule, including which build inputs outside a package count as shipped and how to check a change locally, is in the [UIFn README](https://github.com/21nCo/superfunctions/blob/dev/uifn/README.md#verification).
+To change one component only, set its `--uifn-component-*` variables on that component, for
+example `--uifn-component-accent` or `--uifn-component-radius-md`.
 
-`verify:uifn-stable` covers only the stable lane. Run `npm run verify:uifn-phase-01` for the isolated proof that the stable lane executes with the experimental workspaces absent. `verify:uifn-lanes` always reports experimental results separately. The full 1.0 release remains fail-closed until the architecture, behavior, accessibility, compatibility, performance, security, and release gates are complete.
+## Dark mode
 
-Private React, Svelte, and Solid Workbench apps live under `uifn/examples`. Integrated pattern and Superfunction panels are experimental-demo surfaces and are excluded from the stable package result.
+When a token is not set, the defaults use the browser's system colours (`Canvas` and
+`CanvasText`), so components follow the page's `color-scheme`. Set `color-scheme: light dark`
+on `:root` to follow the operating system, or set the tokens yourself per theme:
+
+```css
+:root {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --uifn-color-surface-raised: #18181b;
+  --uifn-color-surface-sunken: #09090b;
+  --uifn-color-text-primary: #fafafa;
+  --uifn-color-text-secondary: #a1a1aa;
+  --uifn-color-border-default: #3f3f46;
+}
+```
+
+## Density
+
+Put `data-uifn-density` on any element to change control height, gaps and padding for
+everything inside it. The values are `compact`, `comfortable` and `spacious`:
+
+```html
+<section data-uifn-density="compact">…</section>
+```
+
+A single part can take the `density` prop instead.
+
+## Per-part classes and variants
+
+Styled parts accept:
+
+| Prop | Description |
+| --- | --- |
+| `class` (`className` in React) | Extra classes on that part. |
+| `variant` | `default`, `primary`, `secondary`, `outline`, `ghost`, `danger`, `danger-outline`, `success` or `link`, where the component uses variants. |
+| `size` | `sm`, `md`, `lg`, or `icon-sm`, `icon-md`, `icon-lg` for icon-only buttons. |
+| `density` | `compact`, `comfortable` or `spacious` for this part. |
+| `unstyled` | Drops UIFn's classes from this part while keeping its behaviour and attributes. |
+
+## Target states from CSS
+
+Parts carry data attributes for their anatomy and state: `data-uifn-component` and
+`data-uifn-part` name the component and part, and state attributes such as `data-state="open"`,
+`data-disabled` or `data-highlighted` change as the user interacts. Style against those rather
+than against class names:
+
+```css
+[data-uifn-component="accordion"][data-uifn-part="trigger"][data-state="open"] {
+  font-weight: 600;
+}
+```
+
+## Built in
+
+The stylesheet also handles right-to-left layouts (`dir="rtl"`), `prefers-reduced-motion`
+(animations are cut to near zero) and Windows high-contrast mode (`forced-colors`).
 
 ---
 
 <!-- page:docs:versioning.md path:/docs/versioning -->
-# Versioning
+# Versions and status
 
-> Breaking cleanup is authorized before 1.0; legacy compatibility scaffolding is removed instead of preserved.
+> How mature UIFn is, what can change between releases, and how to upgrade.
 
 
-Breaking cleanup is authorized before 1.0; legacy compatibility scaffolding is removed instead of preserved. After 1.0, stable public packages follow semantic versioning. Source-installed consumers use `uifn diff` and `uifn update` to review local changes.
+UIFn is early. Every package is at 0.0.x on npm, and the headless and styled packages are
+released separately (for example `@uifn/svelte` 0.0.5 and `@uifn/components-svelte` 0.0.3 today).
+
+What that means for you:
+
+- **Breaking changes can land in any release before 1.0.** Old names are removed rather than
+  kept as aliases. Pin exact versions (`npm install @uifn/svelte@0.0.5`) and upgrade on purpose.
+- **Keep the packages of one framework in step.** Each styled package depends on an exact
+  version of its headless package and of `@uifn/components`, so upgrade them together and let
+  npm resolve the shared `@uifn/core`, `@uifn/dom` and `@uifn/adapter-kit` versions.
+- **After 1.0**, the stable packages follow semantic versioning: breaking changes only in major
+  releases.
+
+## Experimental packages
+
+`@uifn/patterns` holds larger, composed patterns built on the primitives. It is published under
+the `experimental` dist-tag and is not covered by the guarantees above:
+
+```sh
+npm install @uifn/patterns@experimental
+```
+
+## Where to find changes
+
+Each package ships a `CHANGELOG.md`, which npm shows on the package page. Release notes are also
+on [GitHub releases](https://github.com/21nCo/superfunctions/releases).
 
 ---

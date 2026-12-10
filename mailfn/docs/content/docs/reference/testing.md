@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/testing"
-description: Source package guide for MailFn testing.
+description: In-memory MailFn for unit tests and local examples.
 ---
 
 Deterministic test primitives for MailFn.

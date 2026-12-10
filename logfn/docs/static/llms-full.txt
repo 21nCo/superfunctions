@@ -7,23 +7,6 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 # Documentation
 
-<!-- page:docs:development.md path:/docs/development -->
-# Development
-
-> How to run LogFn's tests, including the check that the packed package installs and runs in a clean project.
-
-
-```bash
-npx turbo run build typecheck test lint --filter=@logfn/core...
-```
-
-`npm test` runs the unit and conformance tests and then
-`scripts/verify-packed.mjs`, which packs the package, installs the tarball
-offline into a clean project outside the repository and runs ESM, CommonJS and
-type-checked consumers against it.
-
----
-
 <!-- page:docs:entry-points.md path:/docs/entry-points -->
 # Entry points
 
@@ -32,7 +15,7 @@ type-checked consumers against it.
 
 | Import | Contents |
 | --- | --- |
-| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below (compatible with the `next` package) |
+| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below |
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
 | `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |
@@ -51,42 +34,30 @@ platform and fail on any Node built-in.
 > Structured logs for browser and server, with redaction and sampling.
 
 
-Structured logging for browser and server with redaction, enrichment, sampling
-and bounded transports. No runtime dependencies.
+LogFn is a structured logger for browser and server code. Each event passes
+through a pipeline (add context, redact secrets, sample by level) and then to
+one or more sinks: the console, or an HTTP collector with batching, retries and
+a bounded queue. It has no runtime dependencies.
 
-This is the reusable LogFn event pipeline on `dev`, ported from
-`21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/typescript`). The HTTP framework middleware (`http/express`,
-`http/fastify`, `http/hono`, `http/watch`) and the LogFn admin product are not
-part of this package.
+**Status: not published yet.** The API on these pages is `@logfn/core` 0.1.2,
+which is not on npm yet. npm has 0.1.1, an older API without the `/browser` and
+`/server` entry points, so the examples here won't run against it. Use the
+scoped name `@logfn/core`: the unscoped `logfn` package on npm belongs to
+someone else. Python has an early `logfn` 0.0.1 on PyPI that these pages don't
+cover.
 
-> These pages describe `@logfn/core` on the `dev` branch. The version on npm (0.1.1) predates it: it has no `./browser` or `./server` entry points. Use the source until the next release.
-
-## Install
-
-Until the next npm release, build `@logfn/core` from source and install the packed tarball:
-
-```sh
-git clone https://github.com/21nCo/superfunctions.git
-cd superfunctions
-npm ci
-npm run build --workspace @logfn/core
-npm pack --workspace @logfn/core
-# then, in your project:
-npm install /path/to/superfunctions/logfn-core-*.tgz
-```
+Until 0.1.2 is on npm, you can build the package from the
+[source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript)
+and install the packed tarball.
 
 ## Pages
 
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/entry-points.md)
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/quick-start.md)
-- [Logger](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/logger.md)
-- [Redaction](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/redaction.md)
-- [Sinks](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/sinks.md)
-- [Other stages](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/other-stages.md)
-- [Development](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/development.md)
-
-Source: [logfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn).
+- [Quick start](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/quick-start.md): a console logger, and a logger that ships events to a collector.
+- [Entry points](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/entry-points.md): the root, browser and server imports.
+- [Logger](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/logger.md): levels, child loggers and flushing.
+- [Redaction](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/redaction.md): what is removed before a sink sees an event.
+- [Sinks](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/sinks.md): the console and HTTP sinks.
+- [Other stages](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/other-stages.md): context, sampling and request ids.
 
 ---
 
@@ -157,8 +128,10 @@ Source: [logfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn
 <!-- page:docs:quick-start.md path:/docs/quick-start -->
 # Quick start
 
-> devLogger(name) logs pretty, colored output at debug.
+> Log to the console, then ship redacted, sampled events to a collector.
 
+
+These examples need `@logfn/core` 0.1.2, which is [not on npm yet](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/index.md). Import from `@logfn/core/browser` or `@logfn/core/server` to get the helpers for that runtime.
 
 ```typescript
 import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@logfn/core";
@@ -280,7 +253,7 @@ are covered by each runtime's own tests.
 <!-- page:docs:sinks.md path:/docs/sinks -->
 # Sinks
 
-> Writes synchronously to the console; error and fatal go to console.error, warn to console.warn.
+> The console sink and the batching HTTP sink, with their queue, retry and redirect rules.
 
 
 ## `sinkConsole({ json, color, levelColors })`

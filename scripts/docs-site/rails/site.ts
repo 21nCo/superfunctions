@@ -11,8 +11,8 @@ export interface RailsSite {
   name: string;
   /** The live product origin, without a trailing slash (for example https://authfn.com). */
   liveOrigin: string;
-  /** Setup command shown on the docs home. */
-  install: string;
+  /** Setup command shown on the docs home. Leave it out while nothing installs from a registry. */
+  install?: string;
   /** Source link in the header. */
   source: string;
 }

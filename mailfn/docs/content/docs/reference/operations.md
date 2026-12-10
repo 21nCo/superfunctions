@@ -1,6 +1,6 @@
 ---
 title: "Operations"
-description: Cloudflare setup, queues, reconciliation, and release gates.
+description: Cloudflare setup, monitoring, queues and recovery.
 ---
 
 ## Cloudflare deployment inputs
@@ -14,7 +14,7 @@ Use `@mailfn/cloudflare` and copy `wrangler.example.jsonc`. Provision one D1 dat
 - optional `MAILFN_CORS_ORIGINS`
 - optional Cloudflare API token, zone ID, and Worker name for custom domains
 - custom domains also require `CLOUDFLARE_ZONE_NAME`; it must exactly match the custom domain being enabled, which must be the apex of the zone identified by `CLOUDFLARE_ZONE_ID`
-- keep `MAILFN_PUBLIC_PLATFORM_ENABLED`, production approval, billing, and support false until separately approved
+- keep `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_PRODUCTION_SECURITY_APPROVED`, billing, and support set to false unless you run MailFn as a hosted multi-tenant service
 - keep `MAILFN_PROTOCOL_SERVICES_ENABLED=false`; HTTP/MCP availability never authorizes public IMAP/SMTP/JMAP services
 
 Apply `migrations/0001_mailfn.sql` or allow `createCloudflareMailFn` to run versioned migrations. Bootstrap once with `POST /v1/admin/projects`, store the returned project credential in a secret manager, then set the project ID used by administrative operations.
@@ -26,7 +26,6 @@ Provision a separate Worker/D1/R2 deployment for every supported data region. Ma
 
 Alert on Queue DLQ growth, `queue_failed` or `parse_failed` messages, webhook quarantine, authorization/rate-limit spikes, R2/D1 errors, retention deletion failures, stored-byte growth, and Email Routing failures. Cloudflare logs must not capture Authorization headers or content-bearing bodies.
 
-Internal rollout succeeds only after a seven-day observation window meets all of these thresholds: at least 99.9% of accepted messages reach `ready` without operator repair, parse latency p95 is under 30 seconds, wait-to-visible latency p95 is under 35 seconds, the committed MIME extraction fixture set remains 100% deterministic, attachment/raw hash mismatches are zero, orphaned R2 objects found by reconciliation are zero, DLQ rate is below 0.1%, and MailFn-specific operational work is below one intervention per 1,000 accepted messages. Any threshold breach pauses expansion and triggers rollback to the prior Worker route.
 
 ## Recovery
 
@@ -44,14 +43,3 @@ Internal rollout succeeds only after a seven-day observation window meets all of
 - Outbound failure: a newly created daily quota reservation is released when SendFn rejects before accepting the send; queued/sent provider acceptance keeps one deterministic per-draft usage record.
 
 Before runtime changes, export D1 with `wrangler d1 export`, confirm R2 object-version recovery for the target bucket, and retain the prior Worker version and Email Routing rule ID. Restore validation must compare message IDs, raw object keys, attachment hashes, credential status, and schema version in a disposable environment. Rollback restores the previous Worker route; keep the current D1 data when the schema is still compatible, because the pre-release export predates any mail and credentials written since. Restore the D1 export only for an incompatible schema change, after stopping writes and preserving or replaying every post-export write. Never roll schema state backward while leaving a newer Worker active.
-
-## Verification and release
-
-Before a package release, use Node 22 and run:
-
-```sh
-npm run gate:mailfn-release
-sqlite3 :memory: < mailfn/cloudflare/migrations/0001_mailfn.sql
-```
-
-Before a runtime release, additionally deploy to a non-production Cloudflare environment, bootstrap a disposable project, create an expiring inbox, deliver real multipart mail through Email Routing, verify raw/attachment hashes, OTP/link extraction, webhook signature/replay handling, Queue retry/DLQ, retention, custom-domain enable/disable, and log redaction. Run a restore rehearsal from the D1 export and R2 recovery configuration, then record the rollout thresholds above for Router and one unrelated consumer. Deployment, DNS mutation, registry publication, and public-platform approval require explicit authorization.

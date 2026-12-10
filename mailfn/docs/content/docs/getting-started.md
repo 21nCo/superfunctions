@@ -1,9 +1,103 @@
 ---
 title: Getting started
-description: Create a scoped inbox, wait for mail, and extract a verification value.
+description: Deploy the MailFn service to Cloudflare, create an inbox and read a verification code from it.
 ---
 
-The `mailfn` facade exports `MailFnClient` and public core types. Point the client at a deployed MailFn `/v1` API using a token with the needed project scope. Creating an inbox returns its address and a one-time scoped credential; use that credential for subsequent inbox access.
+MailFn has two halves: a service you deploy to your own Cloudflare account, which receives and
+stores mail, and the `mailfn` client, which your app or tests use to create inboxes and read
+messages. Start with the service.
+
+## 1. Deploy the MailFn service
+
+You need a Cloudflare account with a zone (domain) you can point mail at, and Wrangler.
+
+Create a Worker project and install the runtime:
+
+```sh
+mkdir mailfn-service && cd mailfn-service
+npm init -y
+npm install @mailfn/cloudflare
+npm install --save-dev wrangler
+cp node_modules/@mailfn/cloudflare/wrangler.example.jsonc wrangler.jsonc
+```
+
+Add the Worker entry file, `src/index.ts`:
+
+```ts
+import { createMailFnCloudflareHandlers } from "@mailfn/cloudflare";
+
+export default createMailFnCloudflareHandlers();
+```
+
+Set `"main": "src/index.ts"` in `wrangler.jsonc`, and `MAILFN_DOMAIN` to the domain that will
+receive mail, for example `inbound.example.com`.
+
+Create the storage the Worker uses. The names match the example config:
+
+```sh
+npx wrangler d1 create mailfn
+npx wrangler r2 bucket create mailfn-objects
+npx wrangler queues create mailfn-parse
+npx wrangler queues create mailfn-parse-dlq
+npx wrangler queues create mailfn-webhook
+npx wrangler queues create mailfn-webhook-dlq
+```
+
+Copy the `database_id` that `d1 create` prints into `wrangler.jsonc`. The Worker applies its
+database migrations when it starts; the SQL is also in
+`node_modules/@mailfn/cloudflare/migrations` if you prefer to apply it yourself.
+
+Set two secrets. `MAILFN_SECRET_KEY` must be 32 random bytes as hex or base64; the Worker won't
+start without a valid one. `MAILFN_ADMIN_TOKEN` is the credential for creating your first
+project.
+
+```sh
+openssl rand -hex 32 | npx wrangler secret put MAILFN_SECRET_KEY
+openssl rand -hex 32 | npx wrangler secret put MAILFN_ADMIN_TOKEN
+```
+
+Keep a copy of the admin token somewhere safe; you need it in step 2. Then deploy:
+
+```sh
+npx wrangler deploy
+```
+
+Finally, send mail to the Worker. In the Cloudflare dashboard, open Email Routing for your zone,
+enable it, and add a catch-all rule (or a rule for the `MAILFN_DOMAIN` addresses) whose action is
+**Send to a Worker** with this Worker selected. Email Routing is configured on the zone, not in
+`wrangler.jsonc`.
+
+Check the service is up:
+
+```sh
+curl https://mailfn.<your-subdomain>.workers.dev/health
+```
+
+## 2. Create a project
+
+A project owns inboxes and credentials. Create one with the admin token:
+
+```sh
+curl -X POST https://mailfn.<your-subdomain>.workers.dev/v1/admin/projects \
+  -H "Authorization: Bearer $MAILFN_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"slug": "my-app", "displayName": "My app"}'
+```
+
+The response's `data.credential.token` is the project token, and `data.project.id` the project
+ID. The token is shown once: store it in your secret manager. Set the project ID on the Worker as
+`MAILFN_PROJECT_ID` (a plain variable in `wrangler.jsonc`) and deploy again.
+
+## 3. Wait for a verification email
+
+Install the client in your app or test suite:
+
+```sh
+npm install mailfn
+```
+
+Use the project token to create an inbox. Creating an inbox returns its address and a token
+scoped to that inbox; use that token to read it.
 
 ```ts
 import { MailFnClient } from "mailfn";
@@ -13,7 +107,7 @@ const admin = new MailFnClient({
   token: process.env.MAILFN_TOKEN!,
 });
 
-// Record the wait boundary before the inbox exists so early mail is not filtered out.
+// Record the start time before the inbox exists, so mail that arrives early is not filtered out.
 const startedAt = new Date().toISOString();
 
 const { inbox, credential } = await admin.createInbox({
@@ -21,6 +115,8 @@ const { inbox, credential } = await admin.createInbox({
   expirySeconds: 3600,
   idempotencyKey: `signup:${crypto.randomUUID()}`,
 });
+
+// Sign up in your app with inbox.address here.
 
 const scoped = new MailFnClient({
   baseUrl: process.env.MAILFN_URL!,
@@ -36,8 +132,18 @@ const result = await scoped.waitForMessages(inbox.id, {
 
 if (result.status === "matched") {
   const verification = await scoped.extractVerification(inbox.id, result.messages[0].id, "otp");
-  console.log(verification.value, verification.sourceMessageId);
+  console.log(verification.value);
 }
 ```
 
-`waitForMessages` returns a normal `{ status: "timeout", retryable: true }` result on timeout. Cancellation uses `AbortSignal`. Filter by sender, subject, time, and expected count when multiple messages may arrive. On a matched result, call `extractVerification` explicitly with `"otp"` or `"verification_link"` to retrieve the value. The [client guide](/docs/reference/client) lists the rest of the API.
+`waitForMessages` returns `{ status: "timeout", retryable: true }` instead of throwing when
+nothing arrives in time, and it stops early if you pass an `AbortSignal`. Filter by sender,
+subject, time and expected count when several messages may arrive. Use `"verification_link"`
+instead of `"otp"` to pull out a link.
+
+## Next steps
+
+- [Credentials and scope](/docs/credentials-and-scope): which token can do what.
+- [Webhooks and domains](/docs/webhooks-and-domains): get notified of new mail, or use your own domain.
+- [Cloudflare runtime](/docs/cloudflare-runtime): every setting the Worker reads.
+- [Client reference](/docs/reference/client): the rest of the `MailFnClient` methods.

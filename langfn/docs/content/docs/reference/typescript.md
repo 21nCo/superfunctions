@@ -1,21 +1,17 @@
 ---
 title: TypeScript package
-description: Current langfn TypeScript package guide.
+description: Install the langfn package and the imports most apps use.
 ---
 
-LangFn for TypeScript ships the canonical `langfn` package plus the documented subpath exports used throughout the SDK examples and tests.
-
-Current release target: `0.2.4`.
+LangFn ships as one npm package, `langfn` (0.2.4), with subpath exports for each area.
 
 ## Install
 
 ```bash
-npm install langfn@0.2.4
+npm install langfn
 ```
 
-To work on the SDK itself, build it from the repository root with `npm install` and `npm run build --workspace=langfn`.
-
-The Python SDK releases separately; its PyPI release isn't usable yet, so this site doesn't give a Python install.
+Python is not supported yet.
 
 ## Supported imports
 
@@ -42,16 +38,6 @@ const prompt = new PromptTemplate({ template: "Say hi to {name}" });
 const response = await client.complete(prompt.format({ name: "Ada" }));
 
 console.log(response.content);
-```
-
-## Release checks
-
-From the repository root:
-
-```bash
-npm --prefix langfn/typescript run build
-npm --prefix langfn/typescript test
-npm run gate:langfn-release
 ```
 
 ## Compatibility

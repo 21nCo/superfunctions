@@ -1,6 +1,6 @@
 ---
 title: "mailfn facade"
-description: Source package guide for MailFn facade.
+description: "The mailfn package: one import for the client and helpers."
 ---
 
 Convenience facade for the MailFn TypeScript client and public core types.

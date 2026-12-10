@@ -1,10 +1,42 @@
 ---
 title: Operations and limits
-description: Release gate, retention, production flags, and live-service proof.
+description: What to monitor, how retention and recovery work, and the settings that stay off by default.
 ---
 
-The MailFn release gate builds, tests, packs, installs, and imports every public package. It runs the Cloudflare adapter in workerd with local D1/R2, Email and Queue handlers, durable webhook replay, and concurrent quota checks, and typechecks Router-shaped and framework-neutral consumers from packed tarballs. Run `npm run gate:mailfn-release` from the repository root for this qualification.
+## Before you receive real mail
 
-Provision D1, R2, Queues, Email Routing, secrets, migrations, and region settings before deploying. Queue failures require reconciliation; scheduled retention must run; webhook DNS targets must be direct public origins. Public-platform, billing, support, future protocol compatibility, and production-security approval are distinct gates. Outbound stays denied in public-platform mode without explicit production-security approval.
+- Provision D1, R2, both Queues with their dead-letter queues, the Email Routing rule and the
+  secrets described in [Getting started](/docs/getting-started).
+- Keep the scheduled trigger (`*/15 * * * *` in the example config): it runs retention and
+  recovers webhook deliveries that were never sent.
+- Point webhooks at a DNS name that resolves straight to your origin. Cloudflare-proxied hosts are
+  rejected, because a Worker can't open a TCP connection to Cloudflare's own IP ranges.
+- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live. One deployment
+  serves one region; run a separate Worker, database and bucket per region.
 
-The local gate does not prove live Cloudflare DNS or Email Routing, public production security, package publication, or an operated service. Review the [operations guide](/docs/reference/operations), [threat model](/docs/reference/threat-model), and [specification](/docs/reference/spec) for the full contract.
+## Monitor
+
+`GET /health` returns the API version. `GET /v1/operations/snapshot` reports active and expired
+inboxes, pending and failed parses, storage, webhook failures, authorization failures and
+rate-limit events. Alert on dead-letter queue growth, messages stuck in `queue_failed` or
+`parse_failed`, webhook quarantine, D1 or R2 errors and retention failures. Make sure your logs
+don't capture `Authorization` headers or message bodies.
+
+## Recovery
+
+- **Queue outage:** messages that arrived stay in `queue_failed` with their raw MIME. Call
+  `POST /v1/admin/reconcile` once the queue is back.
+- **Before a change:** export D1 with `wrangler d1 export`, check that R2 object versioning lets
+  you recover the bucket, and keep the previous Worker version and Email Routing rule so you can
+  roll back.
+
+## Off by default
+
+These settings in `wrangler.jsonc` stay `false` unless you are building a multi-tenant hosted
+service on top of MailFn: `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_PRODUCTION_SECURITY_APPROVED`,
+`MAILFN_BILLING_ENABLED`, `MAILFN_SUPPORT_ENABLED` and `MAILFN_PROTOCOL_SERVICES_ENABLED`. With the
+public platform on, outbound mail stays blocked until `MAILFN_PRODUCTION_SECURITY_APPROVED` is
+also set. MailFn has no IMAP, SMTP or JMAP server.
+
+See the [operations guide](/docs/reference/operations) and [threat model](/docs/reference/threat-model)
+for the full detail.

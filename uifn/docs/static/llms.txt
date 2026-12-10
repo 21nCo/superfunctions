@@ -4,8 +4,9 @@
 
 ## Documentation
 
-- [Experimental products](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/experimental-products.md) — @uifn/patterns, @uifn/sf, and @uifn/shell are independently versioned experimental products.
-- [UIFn](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/index.md) — Headless and styled UI primitives for React, Svelte, and Solid.
-- [Stable package graph](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/stable-package-graph.md) — The stable UIFn packages, their layers and roles, as recorded in uifn/package-graph.json.
-- [Verification](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/verification.md) — The package-surface checks and the version-bump rule for stable UIFn packages.
-- [Versioning](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md) — Breaking cleanup is authorized before 1.0; legacy compatibility scaffolding is removed instead of preserved.
+- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md) — Stacked sections that expand and collapse, with keyboard navigation between headers.
+- [Getting started](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/getting-started.md) — Install UIFn, import the stylesheet and render a first component in Svelte or React.
+- [UIFn](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/index.md) — Accessible UI components for React, Svelte and Solid: use them headless or with the default styles.
+- [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md) — Which UIFn package to install for each framework, and what the shared packages do.
+- [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md) — Change UIFn's colours, radius and density, follow dark mode, and override the default styles.
+- [Versions and status](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md) — How mature UIFn is, what can change between releases, and how to upgrade.

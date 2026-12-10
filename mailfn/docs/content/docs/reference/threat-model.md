@@ -32,4 +32,3 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 
 ## Public launch checklist
 
-Public launch remains blocked until production-security approval is explicitly set after external review of tenant isolation, egress/SSRF policy, domain ownership, abuse response, billing enforcement, support operations, compliance/data residency, deletion evidence, alert routing, incident runbooks, and any IMAP/SMTP/JMAP compatibility service. Code defaults alone do not satisfy those reviews.

@@ -20,14 +20,15 @@ The server must authenticate every request and enforce ownership. A browser help
 ---
 
 <!-- page:docs:cli-and-admin.md path:/docs/cli-and-admin -->
-# CLI and administration
+# CLI
 
-> Use local diagnostics and a scoped admin adapter.
+> Scaffold a project, add providers and diagnose a running setup.
 
 
 `@plugfn/cli` supplies project initialization, provider scaffolding, and runtime diagnostics. Runtime commands discover only `plugfn.config.json` and can read explicitly selected JSON as data. For commands that need runtime methods, select a trusted config module with `--config ./plugfn.config.ts --trust-config`. The flag allows the selected module to run code, including in scripts and CI. See the [CLI source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/README.md) for commands and examples.
 
-`@plugfn/admin` exposes a function-owned Super Console capability and adapter through a project-owned public PlugFn facade. The host maps admin context to PlugFn identity and supplies project scope, authorization, audit, and high-assurance confirmation for destructive actions. The [admin guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/admin/README.md) lists supported actions and deliberately absent ones.
+`@plugfn/admin`, an admin adapter for managing connections from an operator console, is not published
+on npm yet.
 
 ---
 
@@ -41,7 +42,7 @@ Register a provider and its application credentials on the server. A user starts
 
 The TypeScript router exposes provider discovery, connection list/get/status, start, and disconnect routes. For non-webhook routes, it derives the principal from `auth.authenticate` unless a router override is supplied. Caller-provided `userId` and `tenantId` values are checked against that principal and rejected on mismatch.
 
-See the [source setup guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/getting-started.md) for route inventory and the [OAuth incident runbook](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/oauth-incident.md) for operations.
+See the [source setup guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/getting-started.md) for route inventory and the [OAuth incident runbook](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/oauth-incident.md) for operations.
 
 ## Connect from the browser
 
@@ -177,42 +178,94 @@ The host resolver returns an authenticated `userId` and, where applicable, `tena
 <!-- page:docs:index.md path:/docs -->
 # PlugFn
 
-> A shared integration runtime for provider connections and workflows.
+> Connect third-party services once on your server and reuse the connection across your app.
 
 
-PlugFn is a self-hosted integration runtime for provider registration, connection lifecycle, OAuth callbacks, webhook reception, actions, workflows, and sync jobs. It is a server-side substrate shared by applications; `@plugfn/client` is a narrow browser helper for owned routes.
+PlugFn runs inside your own server and handles the integration plumbing for services such as
+GitHub, Linear, ClickUp, Gmail and Notion: registering providers, OAuth sign-in and token
+storage, webhook verification, provider actions, workflows and sync jobs. Your app keeps the
+users, the database and the authorization rules; `@plugfn/client` is a small browser helper for
+the routes you mount.
 
-Start with [getting started](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/getting-started.md), then check [provider readiness](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md). Read the [security boundaries](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/security-boundaries.md) before exposing routes. The current [release contract](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/release-gates.md) limits production claims by provider and commit.
+**Status:** `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4 on npm. Pre-1.0, so the API can change
+between minor releases. GitHub, Linear, ClickUp and Gmail are the supported providers today;
+others are beta or experimental. See [Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md).
+
+## Start here
+
+- [Getting started](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/getting-started.md): install, configure the runtime and mount its routes.
+- [Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md): which providers are supported, in beta or experimental.
+- [Connections and OAuth](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/connections-and-oauth.md): connect a user's account and store the tokens.
+- [Security boundaries](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/security-boundaries.md): read before exposing routes.
 
 ---
 
 <!-- page:docs:operations.md path:/docs/operations -->
 # Operations
 
-> Run the release gate and consult incident runbooks.
+> What to watch in production and where the incident runbooks are.
 
 
-Run the authoritative repo-root gate on the exact commit you plan to use:
+Before going live:
 
-```sh
-npm run gate:plugfn-release
-```
+- Use a provider marked `supported` on [Provider status](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/provider-readiness.md) for anything
+  users depend on. Treat `beta` and `experimental` providers as such.
+- Pin exact versions of `plugfn`, `@plugfn/providers` and `@plugfn/client`, and upgrade them
+  together.
+- Store connection tokens in a durable database and keep the encryption key out of source control.
+- Mount the webhook routes with the raw request body so signatures can be checked (see
+  [Webhooks](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/webhooks.md)).
 
-The gate covers the runtime, browser helper, providers, CLI, Python baseline, provider-specific checks, and docs inventory. A green result is still subject to each provider's matrix row. Production claims apply only to surfaces marked `production` on that same commit.
+Runbooks for common incidents:
 
-The [release guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/release-gates.md) gives the gate steps. Source runbooks cover [OAuth](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/oauth-incident.md), [provider throttling](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md), and [webhook security](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/webhook-security-incident.md).
+- [OAuth failures](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/oauth-incident.md)
+- [Provider rate limits](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md)
+- [Webhook security](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/webhook-security-incident.md)
 
 ---
 
 <!-- page:docs:provider-readiness.md path:/docs/provider-readiness -->
-# Provider readiness
+# Provider status
 
-> Use per-provider status and the release gate together.
+> Which PlugFn providers are supported, in beta or experimental, in TypeScript and Python.
 
 
-The [readiness matrix](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/readiness.md) mirrors the [release-gated source matrix](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/provider-readiness-matrix.md). The matrix lists the core provider set tracked by the release gate, adjacent and vertical-only providers, and each provider's overall, TypeScript, and Python status. Read the status from the matrix rather than from this summary. Unlisted providers are unsupported by default.
+Status as of `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4.
 
-A provider is production-ready only when the matrix marks it `production` **and** `npm run gate:plugfn-release` passes from the repository root on the same commit. Presence in the source tree or a passing provider-specific test alone is insufficient. Check the exact TypeScript and Python columns before adoption.
+| Status | Meaning |
+| --- | --- |
+| `supported` | Covered by the full test suite; use it by default. |
+| `beta` | Works and is maintained, but its tests don't cover everything a supported provider's do. |
+| `experimental` | Present, but incomplete or still changing. |
+| `inbound mail only` | Reads mail into your app; sending mail is SendFn's job. |
+
+## TypeScript
+
+Every provider is exported from `@plugfn/providers` (for example `githubProvider`). Most also have
+their own subpath, such as `@plugfn/providers/github`, which keeps the others out of your bundle.
+
+| Provider | Status | Notes |
+| --- | --- | --- |
+| GitHub | supported | |
+| Linear | supported | |
+| ClickUp | supported | |
+| Gmail | supported | |
+| Notion | supported | Not available in Python. |
+| Slack | experimental | |
+| Discord | experimental | |
+| Stripe | experimental | |
+| Outlook | inbound mail only | Microsoft Graph mail connector. |
+| Yahoo | inbound mail only | OAuth IMAP connector. |
+| iCloud | inbound mail only | IMAP with an app password. |
+| IMAP (`imap-smtp`) | inbound mail only | Generic IMAP connector. |
+
+The package also exports Google Drive, Docs, Sheets and Calendar, Jira and OneDrive providers.
+They have no status yet; treat them as experimental.
+
+## Python
+
+The Python `plugfn` package is experimental. PyPI has 0.0.1, which is behind the TypeScript
+package; its providers are GitHub, Linear, ClickUp and Gmail. See [Python runtime](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/python.md).
 
 ---
 
@@ -228,17 +281,15 @@ The Python `plugfn` package is an experimental baseline. It exports the declared
 pip install plugfn
 ```
 
-The [Python source guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/python/README.md) shows its setup shape. Check the [readiness matrix](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/readiness.md)'s Python column for each provider and avoid assuming parity with TypeScript.
+The [Python source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/python/README.md) shows its setup shape. Check the [readiness matrix](/docs/reference/readiness)'s Python column for each provider and avoid assuming parity with TypeScript.
 
 ---
 
 <!-- page:docs:reference/client-boundary.md path:/docs/reference/client-boundary -->
 # Client SDK boundary
 
-> Generated mirror of the release-gated PlugFn source guide.
+> What the browser helper does and what stays on the server.
 
-
-This page mirrors [plugfn/docs/client-sdk-boundary.md](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/client-sdk-boundary.md). Edit that source and run `npm --workspace @plugfn/docs run generate:references` to update this page.
 
 ## Current status
 
@@ -285,208 +336,13 @@ Browser attempts to perform server-only operations should be treated as contract
 ---
 
 <!-- page:docs:reference/index.md path:/docs/reference -->
-# Source reference
+# Reference
 
-> Authoritative readiness, browser, and release contracts.
-
-
-The [provider readiness matrix](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/readiness.md), [client boundary](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md), and [release gates](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/release-gates.md) are mirrored here from the existing PlugFn Markdown guides. The complete [specification](https://github.com/21nCo/super-functions/blob/dev/plugfn/SPEC.md), [runtime guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/core/README.md), and [provider guides](https://github.com/21nCo/super-functions/tree/dev/plugfn/docs/providers) remain in the source tree.
-
----
-
-<!-- page:docs:reference/readiness.md path:/docs/reference/readiness -->
-# Provider readiness matrix
-
-> Generated mirror of the release-gated PlugFn source guide.
+> The browser client's boundary and the full specification.
 
 
-This page mirrors [plugfn/docs/provider-readiness-matrix.md](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/provider-readiness-matrix.md). Edit that source and run `npm --workspace @plugfn/docs run generate:references` to update this page.
-
-The linked source matrix defines provider readiness. A provider is not production-ready unless:
-
-1. this matrix marks it `production`
-2. the repo-root PlugFn release gate passes on the same commit
-
-Unlisted providers are unsupported by default.
-
-Important: a `production` row means the provider contract and parity scope are the intended release target. The provider is only production-ready on a given commit when the repo-root PlugFn release gate is also green on that same commit.
-
-## Status vocabulary
-
-- `production`: release-gated and approved for default adoption
-- `beta`: useful and intentionally supported, but not yet release-gated
-- `experimental`: present but still under hardening or incomplete
-- `vertical-only`: useful for a specific product or mail workflow, not part of the default shared-runtime adoption story
-- `unsupported`: not currently available for adoption
-
-## Core provider set tracked by the release gate
-
-The minimum provider set that the release gate tracks is:
-
-- `github`
-- `linear`
-- `clickup`
-- `gmail`
-- `notion`
-
-## Matrix
-
-| Provider | Scope | Overall status | TypeScript readiness | Python readiness | Notes |
-| --- | --- | --- | --- | --- | --- |
-| github | core | production | production | production | Core provider contract exists in both languages; final production-ready claim still depends on the repo-root release gate. |
-| linear | core | production | production | production | Core provider contract exists in both languages; final production-ready claim still depends on the repo-root release gate. |
-| clickup | core | production | production | production | Core provider contract exists in both languages; final production-ready claim still depends on the repo-root release gate. |
-| gmail | core | production | production | production | Core provider contract exists in both languages; final production-ready claim still depends on the repo-root release gate. |
-| notion | core | beta | production | unsupported | TypeScript provider is release-gated for Nucleum adoption; overall status stays beta until Python parity exists. |
-| slack | adjacent | experimental | experimental | experimental | Present in both trees, but not part of the declared core release set. |
-| discord | adjacent | experimental | experimental | unsupported | TypeScript-only today. |
-| stripe | adjacent | experimental | experimental | unsupported | TypeScript-only today. |
-| outlook | vertical | vertical-only | vertical-only | unsupported | Inbound Microsoft Graph mail connector; outbound delivery is SendFn scope. |
-| yahoo | vertical | vertical-only | vertical-only | unsupported | Inbound OAuth IMAP connector; outbound delivery is SendFn scope. |
-| icloud | vertical | vertical-only | vertical-only | unsupported | Inbound app-password IMAP connector; outbound delivery is SendFn scope. |
-| imap-smtp | vertical | vertical-only | vertical-only | unsupported | Compatibility provider ID for the generic inbound IMAP connector; SMTP delivery is SendFn scope. |
-
-## Interpretation rules
-
-- Do not convert `beta`, `experimental`, or `vertical-only` entries into blanket production claims.
-- Do not assume source-tree presence equals supported adoption.
-- Python parity for the core set is now tracked provider-by-provider in this matrix rather than by blanket language claims.
-
----
-
-<!-- page:docs:reference/release-gates.md path:/docs/reference/release-gates -->
-# Release gates
-
-> Generated mirror of the release-gated PlugFn source guide.
-
-
-This page mirrors [plugfn/docs/operations/release-gates.md](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/operations/release-gates.md). Edit that source and run `npm --workspace @plugfn/docs run generate:references` to update this page.
-
-## Canonical command
-
-The authoritative repo-root release proof is:
-
-```bash
-npm run gate:plugfn-release
-```
-
-This command is the only supported global readiness check for PlugFn. It emits a deterministic JSON result with step status, docs inventory status, and the final production-claim rule.
-
-## Gate coverage
-
-`npm run gate:plugfn-release` proves all of the following from the repository root:
-
-Before these checks, the gate runs `npm --prefix plugfn/core run clean` and,
-before provider builds, `npm --prefix plugfn/providers run clean`. It also
-checks that the site reference mirrors match their source guides.
-
-1. `npm --prefix plugfn/core run build`
-2. `npm --prefix plugfn/core run type-check`
-3. `npm --prefix plugfn/core test -- --run`
-4. `npm --prefix plugfn/client run build`
-5. `npm --prefix plugfn/client run typecheck`
-6. `npm --prefix plugfn/client test -- --run`
-7. `npm --prefix plugfn/providers run build`
-8. `npm --prefix plugfn/providers run typecheck`
-9. `npm --prefix plugfn/providers test -- --run`
-10. `npm --prefix plugfn/providers test -- --run tests/webhook-raw-body.test.ts tests/e2e/oauth-callback.test.ts tests/e2e/webhook-verification.test.ts`
-11. provider-specific gates:
-   - `npm run gate:plugfn-provider-github`
-   - `npm run gate:plugfn-provider-linear`
-   - `npm run gate:plugfn-provider-clickup`
-   - `npm run gate:plugfn-provider-gmail`
-   - `npm run gate:plugfn-provider-notion`
-12. `npm --prefix plugfn/cli run build`
-13. `npm --prefix plugfn/cli run type-check`
-14. `npm --prefix plugfn/cli test -- --run`
-15. `python3 -m pytest -q plugfn/python/tests`
-16. docs/status inventory checks for:
-   - portable paths in public docs
-   - package-name truth
-   - current gate wording
-   - readiness-matrix coverage for `github`, `linear`, `clickup`, `gmail`, and `notion`
-
-## Production-ready claim rule
-
-PlugFn still does not make blanket claims for every provider or vertical module.
-
-A PlugFn provider or runtime surface may be described as production-ready only when both conditions are true on the same commit:
-
-1. `npm run gate:plugfn-release` passes
-2. the surface is marked `production` in [../provider-readiness-matrix.md](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/provider-readiness-matrix.md)
-
-Anything outside that boundary remains `beta`, `experimental`, `vertical-only`, or `unsupported` according to the matrix.
-
-## Repo-root verification commands
-
-These commands are the reproducible repo-root verification surface:
-
-```bash
-npm run gate:plugfn-release
-npm run gate:plugfn-provider-github
-npm run gate:plugfn-provider-linear
-npm run gate:plugfn-provider-clickup
-npm run gate:plugfn-provider-gmail
-npm run gate:plugfn-provider-notion
-npm test --workspace @plugfn/core
-npm test --workspace @plugfn/cli
-python3 -m pytest -q plugfn/python/tests
-```
-
-## Workflow runtime semantics
-
-Workflow lifecycle handling uses the following production-truth model:
-
-- Trigger backend coverage: in-process `WebhookHandler` bindings only.
-- Unregister semantics: disable/delete must detach the active local binding; if no live binding exists to detach, the runtime returns `WORKFLOW_TRIGGER_UNREGISTER_FAILED` instead of silently logging and continuing.
-- Durability model: idempotent resume is DB-backed through `workflow_executions` state, so failed executions can resume after restart or from another engine instance when the same durable storage is shared.
-- Delay semantics: process-local timers are not treated as production-safe. Delay steps fail closed with `WORKFLOW_DURABILITY_UNSUPPORTED` until a durable scheduler backend exists.
-
-CLI diagnostics use the following deterministic exit-code contract:
-
-- `0`: runtime load, connection resolution, provider action, and any requested OAuth/webhook diagnostics all passed.
-- `1`: validation or runtime/config loading failed before provider execution.
-- `2`: provider registration, connection resolution, or action execution failed.
-- `3`: requested webhook diagnostic failed.
-
-## Documentation checks
-
-These checks are intentionally lightweight and only prove contract truth, not runtime readiness. They should look for:
-
-- outdated scoped-package install instructions
-- machine-specific local paths in public docs
-- broad unsupported readiness language in the primary contract docs
-
-Expected interpretation:
-
-- old package names should be absent from public docs
-- machine-specific absolute paths should be absent from public docs
-- broad unsupported readiness claims should be absent from the primary contract docs
-
-## Isolated npm packaging and registry reconciliation
-
-Provider `build`, `typecheck`, and tests resolve `@plugfn/core` (published as `plugfn` up to 0.3.0) through its installed public exports. They do not build `../core`, resolve sibling declarations, or alias sibling source. Install the prerequisite core artifact before testing providers; `plugfn@0.1.0` does not export the new `ActionContract` type or `resolveActionContract` runtime API used by the current providers and their lifecycle/wire tests.
-
-Build and pack each package in its own directory after installing its declared dependencies. The CLI publishes only `dist`, its README, and its license. Provider-backed raw-body webhook and OAuth/webhook end-to-end suites live under providers tests and exercise the installed public core entry point. Core unit tests no longer import sibling providers.
-
-Registry baselines inspected:
-
-- `plugfn@0.1.0`: git head `7d2d6754af44f61830ed43c141c2c3c205996ef9`.
-- `@plugfn/cli@0.0.3` and `@plugfn/client@0.0.1`: git head `c721fdfe1e5a372e4407b12d2bd5865d4162bc6c`.
-- `@plugfn/providers@0.0.2`: git head `162d2c4c5e05c500c4e15b598cad183ef42cb8bd`.
-
-These published histories diverge from the development snapshot; merging the registry branch is not the reconciliation strategy. Current CLI scaffolding already fixes the old unpublished `@superfunctions/plugfn` imports to public `plugfn` and `@plugfn/providers` names. Client source is unchanged from its published baseline.
-
-The following published surfaces were intentionally removed by the ownership cutover, not accidentally lost packaging fixes:
-
-- CLI `generate-types`, which generated empty configuration/action/trigger interfaces rather than provider types.
-- Providers `forwardingProvider` and `managedMailProvider`, and their entries in `requiredMailProviderIds`; platform-owned forwarding and managed mailboxes belong to MailFn.
-- Outbound mail actions and SMTP connection/configuration fields; outbound delivery belongs to SendFn.
-- Core `BackupAlertEvent`, `BackupChannel`, `BackupChannelError`, `BackupChannelType`, `assertBackupChannelConfirmed`, and `buildBackupAlertEvent`.
-- Core `ManagedMailboxIncidentInput`, `ManagedMailboxIncidentResult`, `ManagedMailboxPolicyError`, `ManagedMailboxSetupInput`, `ManagedMailboxSetupResult`, `ManagedMailboxState`, `enforceManagedMailboxSetup`, and `handleManagedMailboxIncident`.
-- Core `EscrowRecoveryInput`, `ManagedMailboxSecurityAuditEvent`, `ManagedMailboxSecurityError`, `ManagedMailboxSecurityMetadata`, `ManagedMailboxSecurityMode`, `ManagedMailboxSecurityService`, `SetManagedMailboxSecurityModeInput`, `assertManagedMailboxSecurityMode`, and `buildManagedMailboxSecurityMetadata`.
-
-Do not reintroduce obsolete exports or placeholder commands as compatibility shims. The approved `plugfn@0.2.0` release is a **breaking ownership cutover** relative to `plugfn@0.1.0`, not a compatible minor, despite its compatible new action-contract APIs. Future CLI/provider versions must exceed their actual registry latest versions (`0.0.3`/`0.0.2`), not merely the stale development manifests (`0.0.1`).
+- [Client SDK boundary](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md): what `@plugfn/client` does in the browser and what stays on the server.
+- [Specification](https://github.com/21nCo/superfunctions/blob/dev/plugfn/SPEC.md), the [runtime guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/core/README.md) and the [provider guides](https://github.com/21nCo/superfunctions/tree/dev/plugfn/docs/providers) on GitHub.
 
 ---
 
@@ -500,7 +356,7 @@ Provider secrets, refresh tokens, OAuth exchange, webhook signature checks, dire
 
 Authentication identifies the caller; authorization still has to enforce user, tenant, and organization ownership at each route and admin action. For inbound email connectors, PlugFn owns account connections and ingestion, while programmable inboxes belong to MailFn and outbound delivery to SendFn.
 
-See the [client contract](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md) and [provider readiness matrix](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/readiness.md).
+See the [client contract](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/client-boundary.md) and [provider readiness matrix](/docs/reference/readiness).
 
 ---
 
@@ -512,7 +368,7 @@ See the [client contract](https://github.com/21nCo/super-functions/blob/dev/plug
 
 Mount the PlugFn webhook routes under the application's integration path, including `POST /webhooks/:provider` and `POST /webhooks/:provider/:event`. Configure provider-specific signing secrets and route policies before accepting public traffic. Verification must happen before a payload changes connection, workflow, or sync state.
 
-Webhook receipts and delivery attempts are administrative surfaces. Operate with replay controls and incident procedures from the [webhook security runbook](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/webhook-security-incident.md). For provider-specific behavior, consult the [provider docs](https://github.com/21nCo/super-functions/tree/dev/plugfn/docs/providers).
+Webhook receipts and delivery attempts are administrative surfaces. Operate with replay controls and incident procedures from the [webhook security runbook](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/webhook-security-incident.md). For provider-specific behavior, consult the [provider docs](https://github.com/21nCo/superfunctions/tree/dev/plugfn/docs/providers).
 
 ---
 
@@ -524,7 +380,7 @@ Webhook receipts and delivery attempts are administrative surfaces. Operate with
 
 PlugFn coordinates provider actions, workflows, sync jobs, checkpoints, events, and metrics. The TypeScript router includes workflow discovery, sync-job create/list/get/cancel, checkpoint upsert, event list, and metrics routes. Keep workflow execution server-side and authorize it against the derived principal.
 
-The release contract describes DB-backed idempotent workflow resume. Process-local delay timers are not considered production-safe; delay steps fail closed until a durable scheduler exists. Read the [release gates](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/content/docs/reference/release-gates.md) and [provider throttle runbook](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md).
+Workflows resume from the database and are idempotent. Delay steps don't run yet: they fail with an error until PlugFn has a durable scheduler, because an in-process timer would be lost on restart. See the [provider throttle runbook](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md).
 
 ## Execute an action on the server
 
