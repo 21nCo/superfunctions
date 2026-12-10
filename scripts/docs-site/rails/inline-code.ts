@@ -71,10 +71,15 @@ export function visibleText(label: string): string {
   return inlineCode(label).map((part) => part.text).join("").replace(/\s+/g, " ").trim();
 }
 
-/** The first block of compiled page content as visible text, when it is a paragraph. */
-export function openingParagraph(blocks: ReadonlyArray<{ type: string; text?: string; level?: number }> | undefined): string | undefined {
+/**
+ * The first block of compiled page content as visible text, when it is a paragraph. A paragraph
+ * with an image has none: its text includes alt text the reader doesn't see as text.
+ */
+export function openingParagraph(blocks: ReadonlyArray<{ type: string; text?: string; html?: string; level?: number }> | undefined): string | undefined {
   const first = blocks?.find((block) => !(block.type === "heading" && block.level === 1));
-  return first?.type === "paragraph" && typeof first.text === "string" ? first.text.replace(/\s+/g, " ").trim() : undefined;
+  if (first?.type !== "paragraph" || typeof first.text !== "string") return undefined;
+  if (typeof first.html === "string" && /<img\b/i.test(first.html)) return undefined;
+  return first.text.replace(/\s+/g, " ").trim();
 }
 
 /**

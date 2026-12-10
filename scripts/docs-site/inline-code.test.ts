@@ -52,6 +52,7 @@ describe("page lede", () => {
     expect(openingParagraph([{ type: "heading", level: 1, text: "Title" }, { type: "paragraph", text: "Load  an\nIconFn config." }])).toBe("Load an IconFn config.");
     expect(openingParagraph([{ type: "heading", level: 2, text: "Install" }, { type: "paragraph", text: "Run it." }])).toBeUndefined();
     expect(openingParagraph(undefined)).toBeUndefined();
+    expect(openingParagraph([{ type: "paragraph", text: "Install the CLI.", html: 'Install <img src="cli.svg" alt="the CLI">.' }])).toBeUndefined();
   });
 
   it("shows the description as a reader sees it", () => {
