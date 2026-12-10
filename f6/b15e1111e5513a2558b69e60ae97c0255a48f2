@@ -1,0 +1,67 @@
+secfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 21,23-25,28
+apifn/docs/package.json
+  s_ab2756fe94ffb6::t_bc1ddd91f52d85 20
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,25
+  s_ab2756fe94ffb6::t_13788289e36356 21-22
+logfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+uifn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+mcpfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+filefn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 20,22-24,32
+  s_ab2756fe94ffb6::t_13463aaf3a17f4 38-50
+mailfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+extfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+watchfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+sendfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 21,23-25,28
+catchfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+iconfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+langfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+mdfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 19,21-23,26
+clifn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+reviewfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 20,22-24,27
+devfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+memoryfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+plugfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 20,22-24,27
+authfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 19,21-23,33
+  s_ab2756fe94ffb6::t_8d8b599f427b68 42
+scripts/docs-site/dependency-owner.test.ts
+  s_ab2756fe94ffb6::t_caa3c3adba43cf 23
+botfn/docs/package.json
+  s_ab2756fe94ffb6::t_a5555d57028f18 18,20-22,25
+package-lock.json
+  s_ab2756fe94ffb6::t_7a9aa7bde5e97a 403,405,410,2044,2046,2058,7542,7544,7549,8710,8712,8717,10128,10130,10135,12893,12895,12900,13577,13579,13584,14281,14283,14293,17581,17583,17588,18596,18598,18603,19531,19533,19538,22151,22153,22158,24783,24785,24790,27392,27394,27399,30029,30031,30036,33966-34148,68568,68570,68575,69141,69143,69148,71459,71461,71466,72095,72097,72102,76644,76646,76651,82410,82412,82417
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f6b15e1111e5513a2558b69e60ae97c0255a48f2",
+  "prompts": {},
+  "sessions": {
+    "s_ab2756fe94ffb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c16108b8-41c7-4628-b429-2a475a049f1d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
