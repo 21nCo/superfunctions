@@ -1,0 +1,27 @@
+.github/workflows/uifn-phase-14-compat.yml
+  s_3e39240d168de3::t_be469c1ad8a093 107,197,291,372,471,550
+scripts/verify-uifn-phase-14-compat.mjs
+  s_3e39240d168de3::t_9224aba61f9299 82-84
+scripts/verify-uifn-phase-14-compat.test.mjs
+  s_3e39240d168de3::t_3711373a2831a2 24-25,82,191
+scripts/verify-uifn-phase-14-workflow.mjs
+  s_3e39240d168de3::t_c5a4df53396fd1 148
+uifn/evidence/compatibility/phase-14-trust-policy.json
+  s_3e39240d168de3::t_ba1aa1781e58e0 4,6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6c2f34aea3dfb578910dea4d8d7a9e403f159638",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
