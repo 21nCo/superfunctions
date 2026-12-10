@@ -268,13 +268,13 @@ describe('styled presentation contract', () => {
     for (const marker of markers) expect(marker).toContain('[data-uifn-component="command"][data-uifn-part="root"]:focus-within [data-uifn-component="command"]');
   });
 
-  it('keeps icon segments, tabs and toggles on the centred flex row and ellipsizes text-only ones', () => {
-    const textOnly = declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(svg, img))');
+  it('keeps icon segments and tabs or toggles with child elements on the centred flex row and ellipsizes text-only ones', () => {
+    const textOnly = declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img)), :is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(*))');
     expect(textOnly).toContain('display: block;');
     expect(textOnly).toContain('text-overflow: ellipsis;');
     const base = sourceStyles.match(/:where\(\[data-uifn-component="segment-group"\]\[data-uifn-part="item"\]\) \{([^}]+)\}/)?.[1];
     expect(base).not.toContain('display:');
-    expect(declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(svg, img)')).toContain('justify-content: safe center;');
+    expect(declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img), :is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(*)')).toContain('justify-content: safe center;');
     expect(declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]) > :is(svg, img)')).toContain('flex: none;');
   });
 

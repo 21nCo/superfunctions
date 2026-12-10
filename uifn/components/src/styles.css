@@ -3534,8 +3534,8 @@
     overflow: hidden;
   }
 
-  /* An item with an icon stays a centred flex row; when it overflows, it aligns to the start so the icon stays in view. */
-  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(svg, img)) {
+  /* An item with an icon (or a tab or toggle with any child element, such as a badge) stays a centred flex row; when it overflows, it aligns to the start so the first child stays in view. */
+  :where([data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img), :is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(*)) {
     justify-content: safe center;
   }
 
@@ -3543,8 +3543,8 @@
     flex: none;
   }
 
-  /* A text-only item is a block box so a long label ellipsizes; items with an icon keep the centred flex row and gap. */
-  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(svg, img))) {
+  /* A text-only item is a block box so a long label ellipsizes; items with an icon, and tabs or toggles with any child element, keep the centred flex row and gap. */
+  :where([data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img)), :is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(*))) {
     display: block;
     line-height: calc(var(--uifn-selection-size) - var(--uifn-selection-inset) * 2);
     text-align: center;
