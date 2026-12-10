@@ -1,0 +1,19 @@
+reviewfn/cli/test/cli.test.ts
+  s_2e172c8aaaa04e::t_79fa2617d65b66 16,24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5da2a7ad32df304fca545479ab330af14362ac74",
+  "prompts": {},
+  "sessions": {
+    "s_2e172c8aaaa04e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2feb116-af9f-4cf6-bfdb-07f2934c7549",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
