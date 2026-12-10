@@ -25,7 +25,7 @@ try {
 
   const help = run('npx', ['--no-install', 'probefn', '--help'], project);
   assert.match(help, /Usage: probefn <command>/);
-  assert.match(help, /npx playwright install chromium/);
+  assert.match(help, /probefn browsers install/);
 
   const listing = `
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -46,10 +46,13 @@ await client.close();
   try {
     audit = run('npm', ['audit', '--omit=dev', '--json'], project);
   } catch (error) {
+    // npm audit exits non-zero when it finds advisories; its report is still on stdout.
     audit = error.stdout;
   }
-  const vulnerabilities = JSON.parse(audit).metadata?.vulnerabilities ?? {};
-  assert.equal((vulnerabilities.high ?? 0) + (vulnerabilities.critical ?? 0), 0, `production audit: ${JSON.stringify(vulnerabilities)}`);
+  const vulnerabilities = JSON.parse(audit ?? '{}').metadata?.vulnerabilities;
+  // A registry error returns JSON without the severity counts: that is a failed audit, not a clean one.
+  assert.ok(['high', 'critical', 'total'].every(level => Number.isInteger(vulnerabilities?.[level])), `the production audit did not report severity counts: ${audit}`);
+  assert.equal(vulnerabilities.high + vulnerabilities.critical, 0, `production audit: ${JSON.stringify(vulnerabilities)}`);
   console.log(`probefn ${packed.version}: ${paths.length} files, ${tools.length} MCP tools, audit ${JSON.stringify(vulnerabilities)}`);
 } finally {
   await rm(work, { recursive: true, force: true });

@@ -21,7 +21,13 @@ test('probefn --help prints the usage and the Playwright browser step', () => {
   const result = spawnSync(process.execPath, [bin, '--help'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Usage: probefn <command>/);
-  assert.match(result.stdout, /npx playwright install chromium/);
+  assert.match(result.stdout, /probefn browsers install/);
+});
+
+test('probefn browsers install refuses an unknown browser before downloading anything', () => {
+  const result = spawnSync(process.execPath, [bin, 'browsers', 'install', 'netscape'], { encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unknown browser netscape/);
 });
 
 test('probefn mcp serve --stdio lists the probefn tools', async () => {

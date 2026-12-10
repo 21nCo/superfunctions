@@ -28,7 +28,7 @@ npm install --save-dev probefn
 Browsers are not downloaded when you install the package. Install the Chromium that Playwright drives once:
 
 ```sh
-npx playwright install chromium
+npx probefn browsers install
 ```
 
 ## Use it from the command line

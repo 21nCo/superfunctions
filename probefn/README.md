@@ -142,7 +142,7 @@ CLI/MCP subprocesses. Node 22 emits an experimental SQLite warning on stderr.
 packages bundled into `dist/bin.js` by `npm run build --workspace=probefn`. Its release entry is `probefn` in
 `release-packages.json`, so the tag `probefn-v<version>` releases it through `publish-tag.yml`. Playwright is a
 dependency but browsers are not downloaded on install; the package README and `probefn --help` say to run
-`npx playwright install chromium`. `npm run verify:install --workspace=probefn` packs it, installs the tarball in a clean
+`npx probefn browsers install`. `npm run verify:install --workspace=probefn` packs it, installs the tarball in a clean
 project, runs `probefn --help`, lists the MCP tools and checks the tarball and the production audit.
 
 ## Private installed distribution
