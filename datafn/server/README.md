@@ -870,6 +870,10 @@ in every adapter representation. If a number mapping rounds a stored value
 outside that range and the guard cannot match it, the sweep reports `changed`.
 Use a lossless bigint or decimal-string mapping to persist the quarantine.
 
+Each result includes the grant `id` and its `storagePartition`, which is the
+stored discriminator or `null` for an unpartitioned store. The pair distinguishes
+grants with the same ID in different partitions.
+
 Dry runs return proposed changes. A write sweep updates only the classification
 field and reports `changed` when the row or marker has changed since it was
 read. After an interruption or concurrent edit, rerun the sweep and verify

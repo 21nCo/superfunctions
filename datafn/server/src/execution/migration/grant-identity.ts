@@ -176,10 +176,45 @@ export interface ClassifyLegacyGrantIdentitiesOptions extends GrantStorageOption
   dryRun?: boolean;
 }
 
-export type LegacyGrantClassificationResult = { id: string } & (
+export type LegacyGrantClassificationResult = { id: string; storagePartition: unknown } & (
   | { outcome: "changed" }
   | { outcome: "planned" | "unchanged" | "written"; status: "qualified" | "quarantined" }
 );
+
+async function selectGrantCandidates(
+  db: Pick<Adapter, "findMany">,
+  namespace: string,
+  column: string | null,
+): Promise<{ row: GrantRow; storagePartition: unknown }[]> {
+  const resourceNamespace: WhereClause = { field: "resourceNs", operator: "eq", value: namespace };
+  const findActiveGrants = (scope: WhereClause[]) => db.findMany<GrantRow>({
+    model: GLOBAL_PERMISSIONS_TABLE,
+    namespace,
+    where: [...scope, { field: "revokedAt", operator: "eq", value: null }],
+    orderBy: [{ field: "id", direction: "asc" }],
+  });
+  if (!column) {
+    const rows = await findActiveGrants([resourceNamespace]);
+    return rows.map((row) => ({ row, storagePartition: null }));
+  }
+
+  const partition = { ...resourceNamespace, field: column };
+  const scoped = await findActiveGrants([partition]);
+  const candidates = scoped.map((row) => ({
+    row,
+    storagePartition: hasOwnProperty.call(row, column) ? row[column] : namespace,
+  }));
+  // SQL inequality excludes NULL. The wrapper strips the discriminator from
+  // its results, so only raw reads contribute to these supplemental scans.
+  const missing = await findActiveGrants([resourceNamespace, { ...partition, value: null }]);
+  const other = await findActiveGrants([resourceNamespace, { ...partition, operator: "ne" }]);
+  for (const row of [...missing, ...other]) {
+    if (hasOwnProperty.call(row, column) && isMalformedPartition(row[column])) {
+      candidates.push({ row, storagePartition: row[column] });
+    }
+  }
+  return candidates;
+}
 
 /** Classify canonical SPV2 rows in place. Each write compares the source row and
  * its prior classification, so interruption can be retried and a changed row
@@ -195,45 +230,17 @@ export async function classifyLegacyGrantIdentities(
   if (!isRegionField(regionField)) throw new TypeError("Invalid grant migration regionField");
   const model = GLOBAL_PERMISSIONS_TABLE;
   const column = partitionColumn(options.rowLevelNamespace);
-  const resourceNamespace: WhereClause = { field: "resourceNs", operator: "eq", value: namespace };
-  const findActiveGrants = (scope: WhereClause[]) => db.findMany<GrantRow>({
-    model,
-    namespace,
-    where: [
-      ...scope,
-      { field: "revokedAt", operator: "eq", value: null },
-    ],
-    orderBy: [{ field: "id", direction: "asc" }],
-  });
-  const partition = column ? { ...resourceNamespace, field: column } : resourceNamespace;
-  const scopedRows = await findActiveGrants([partition]);
-  const rows = new Map(scopedRows.map((row) => [row.id, row]));
-  if (column) {
-    // SQL inequality excludes NULL. The wrapper substitutes its own partition
-    // predicate and strips the discriminator, so only raw reads add these rows.
-    for (const filter of [
-      { ...partition, value: null },
-      { ...partition, operator: "ne" as const },
-    ]) {
-      const candidates = await findActiveGrants([resourceNamespace, filter]);
-      for (const row of candidates) {
-        if (hasOwnProperty.call(row, column) && isMalformedPartition(row[column]) && !rows.has(row.id)) {
-          rows.set(row.id, row);
-        }
-      }
-    }
-  }
-
+  const candidates = await selectGrantCandidates(db, namespace, column);
   const results: LegacyGrantClassificationResult[] = [];
-  for (const row of rows.values()) {
+  for (const { row, storagePartition } of candidates) {
     const id = row.id;
     if (typeof id !== "string") {
       throw new TypeError("Grant migration requires a persisted grant id");
     }
-    const storagePartition = !column ? null : hasOwnProperty.call(row, column) ? row[column] : namespace;
+    const key = { id, storagePartition };
     const region = storedRegion(row, regionField);
     if (region === null) {
-      results.push({ id, outcome: "changed" });
+      results.push({ ...key, outcome: "changed" });
       continue;
     }
     const snapshot = grantSnapshot(row, storagePartition, region);
@@ -251,7 +258,7 @@ export async function classifyLegacyGrantIdentities(
     const status = recipientNs === null ? "quarantined" : "qualified";
     const unchanged = previous === grantIdentity;
     if (dryRun) {
-      results.push({ id, status, outcome: unchanged ? "unchanged" : "planned" });
+      results.push({ ...key, status, outcome: unchanged ? "unchanged" : "planned" });
       continue;
     }
     const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
@@ -264,8 +271,8 @@ export async function classifyLegacyGrantIdentities(
       ? (await db.findMany({ ...guard, limit: 1 })).length === 1
       : (await db.updateMany({ ...guard, data: { grantIdentity } })) === 1;
     results.push(matched
-      ? { id, status, outcome: unchanged ? "unchanged" : "written" }
-      : { id, outcome: "changed" });
+      ? { ...key, status, outcome: unchanged ? "unchanged" : "written" }
+      : { ...key, outcome: "changed" });
   }
   return results;
 }

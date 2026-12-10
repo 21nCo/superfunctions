@@ -155,6 +155,9 @@ Both `classifyLegacyGrantIdentities` and `readLegacyGrantClassification` require
 Pass `false` for a store without a region field. If a row omits the declared field,
 the classifier leaves its marker untouched and the reader returns `unclassified`.
 
+Each classifier result includes the grant `id` and its `storagePartition`, which
+is the stored discriminator or `null` for an unpartitioned store.
+
 ### Indexes
 
 | Index | Columns | Type |

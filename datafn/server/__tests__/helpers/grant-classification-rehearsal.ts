@@ -32,7 +32,10 @@ export async function seedLegacyGrant(
   id: string,
   resourceId: string,
   grantedAt: number,
-  storageFields: Partial<Record<"__ns" | "tenant_key" | "resource_region", RawSqlValue>> = {},
+  storageFields: Partial<Record<
+    "__ns" | "tenant_key" | "resource_id" | "resource_ns" | "resource_region" | "revoked_at",
+    RawSqlValue
+  >> = {},
 ): Promise<void> {
   const row = {
     id, resource_type: "notes", resource_ns: grantNamespace, resource_id: resourceId,
@@ -71,6 +74,7 @@ export async function rehearseInterruptedGrantClassification({
 }): Promise<void> {
   const namespace = grantNamespace;
   const proof = proveGrantRecipient();
+  const storagePartition = rowLevelNamespace === false ? null : namespace;
   const qualified = (resourceId: string) => ({
     status: "qualified",
     identity: { recipient, scope: { resourceNs: namespace, resourceType: "notes", resourceId } },
@@ -91,13 +95,13 @@ export async function rehearseInterruptedGrantClassification({
   expect(await classify(retryDb, proveGrantRecipient(async (row) => {
     if (row.id === "b") await editSecondGrant();
   }))).toEqual([
-    { id: "a", status: "qualified", outcome: "unchanged" },
-    { id: "b", outcome: "changed" },
+    { id: "a", storagePartition, status: "qualified", outcome: "unchanged" },
+    { id: "b", storagePartition, outcome: "changed" },
   ]);
   expect(await loadGrant(db, "b")).toMatchObject({ ...editedFields, grantIdentity: null, grantedAt });
   expect(await classify(retryDb)).toEqual([
-    { id: "a", status: "qualified", outcome: "unchanged" },
-    { id: "b", status: "qualified", outcome: "written" },
+    { id: "a", storagePartition, status: "qualified", outcome: "unchanged" },
+    { id: "b", storagePartition, status: "qualified", outcome: "written" },
   ]);
   expect(await read(db, "b")).toEqual(qualified("note-2"));
 }

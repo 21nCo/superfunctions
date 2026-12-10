@@ -35,6 +35,7 @@ import {
   createTableStatements,
   legacyGrantTable,
   legacyJsonUpgradeSql,
+  partitionedLegacyGrantTable,
   resourceTables,
 } from "./fixture.js";
 
@@ -115,8 +116,9 @@ export function describeDrizzleSqliteConformance(
     async function createLegacyGrantStore(
       rows: [id: string, storageFields?: Parameters<typeof seedLegacyGrant>[4]][],
       rowLevelNamespace = { enabled: true },
+      table: SQLiteTable = legacyGrantTable,
     ) {
-      await harness.exec(createTableStatements([legacyGrantTable]));
+      await harness.exec(createTableStatements([table]));
       const db = drizzleAdapter({ db: harness.db, dialect: "sqlite" });
       for (const [index, [id, storageFields]] of rows.entries()) {
         await seedLegacyGrant(db, id, `note-${index + 1}`, 1, storageFields);
@@ -159,7 +161,7 @@ export function describeDrizzleSqliteConformance(
         projectedDb, { namespace, regionField: "unknownRegion" },
       ])).rejects.toThrow(TypeError);
       expect(await classifyLegacyGrantIdentities(projectedDb, { namespace, verifyRecipients: rejectProof, ...regionPolicy }))
-        .toEqual([{ id: "a", outcome: "changed" }, { id: "b", outcome: "changed" }]);
+        .toEqual([{ id: "a", storagePartition: namespace, outcome: "changed" }, { id: "b", storagePartition: namespace, outcome: "changed" }]);
       expect(await loadGrant(db, "a")).toMatchObject({ grantIdentity: null });
       await rehearseInterruptedGrantClassification({
         db,
@@ -187,8 +189,8 @@ export function describeDrizzleSqliteConformance(
           await harness.exec([`UPDATE ${model} SET resource_region = 'region:later' WHERE id = 'b'`]);
         }
       }))).toEqual([
-        { id: "a", outcome: "changed" },
-        { id: "b", outcome: "changed" },
+        { id: "a", storagePartition: namespace, outcome: "changed" },
+        { id: "b", storagePartition: namespace, outcome: "changed" },
       ]);
       const { revokedAt, ...projected } = await loadGrant(db, "a");
       expect(revokedAt).toBe(2);
@@ -212,13 +214,13 @@ export function describeDrizzleSqliteConformance(
         readLegacyGrantClassification(row, readNamespace, { rowLevelNamespace, wrappedRow, ...regionPolicy });
       const move = (partition: string) => moveGrantPartition(db, "tenant_key", "a", partition);
 
-      expect(await classify(db, namespace)).toEqual([{ id: "a", status: "qualified", outcome: "written" }]);
+      expect(await classify(db, namespace)).toEqual([{ id: "a", storagePartition: namespace, status: "qualified", outcome: "written" }]);
       const wrappedGrant = await loadGrant(wrapped, "a");
       expect(wrappedGrant).not.toHaveProperty("tenantPartition");
       expect(read(wrappedGrant, namespace, true)).toMatchObject({ status: "qualified" });
       expect(read(wrappedGrant, namespace)).toEqual({ status: "unclassified" });
       expect(await classify(db, namespace, proveGrantRecipient(() => move(other))))
-        .toEqual([{ id: "a", outcome: "changed" }]);
+        .toEqual([{ id: "a", storagePartition: namespace, outcome: "changed" }]);
 
       const misplaced = await loadGrant(db, "a");
       expect(read(misplaced, namespace)).toEqual({ status: "unclassified" });
@@ -227,17 +229,17 @@ export function describeDrizzleSqliteConformance(
       const rejectProof = rejectGrantProof("Mismatched partition");
       expect(await classify(db, namespace, rejectProof)).toEqual([]);
       expect(await classify(wrapped, other, rejectProof))
-        .toEqual([{ id: "a", status: "quarantined", outcome: "written" }]);
+        .toEqual([{ id: "a", storagePartition: other, status: "quarantined", outcome: "written" }]);
       const { grantIdentity, ...unchangedGrant } = await loadGrant(db, "a");
       expect({ ...unchangedGrant, grantIdentity: misplaced.grantIdentity }).toEqual(misplaced);
       expect(read({ ...unchangedGrant, grantIdentity }, other)).toEqual({ status: "quarantined" });
       for (const adapter of [db, wrapped]) {
         expect(await classify(adapter, other, rejectProof))
-          .toEqual([{ id: "a", status: "quarantined", outcome: "unchanged" }]);
+          .toEqual([{ id: "a", storagePartition: other, status: "quarantined", outcome: "unchanged" }]);
       }
       await move(namespace);
       expect(read(await loadGrant(db, "a"), namespace)).toEqual({ status: "unclassified" });
-      expect(await classify(wrapped, namespace)).toEqual([{ id: "a", status: "qualified", outcome: "written" }]);
+      expect(await classify(wrapped, namespace)).toEqual([{ id: "a", storagePartition: namespace, status: "qualified", outcome: "written" }]);
       expect(read(await loadGrant(db, "a"), namespace)).toMatchObject({ status: "qualified" });
     });
 
@@ -249,8 +251,8 @@ export function describeDrizzleSqliteConformance(
         ...policy,
         verifyRecipients: proveGrantRecipient((row) => expect(row.id).toBe("a")),
       })).toEqual([
-        { id: "", status: "quarantined", outcome: "written" },
-        { id: "a", status: "qualified", outcome: "written" },
+        { id: "", storagePartition: null, status: "quarantined", outcome: "written" },
+        { id: "a", storagePartition: null, status: "qualified", outcome: "written" },
       ]);
       const valid = await loadGrant(db, "a");
       expect(valid.__ns).toBeNull();
@@ -276,16 +278,18 @@ export function describeDrizzleSqliteConformance(
       const read = (row: Record<string, unknown>, readNamespace = namespace) =>
         readLegacyGrantClassification(row, readNamespace, regionPolicy);
       const originals = await Promise.all(malformedIds.map((id) => loadGrant(db, id)));
-      const stableGrant = { id: "a", status: "qualified", outcome: "unchanged" };
-      const quarantine = (id: string, outcome: string) => ({ id, status: "quarantined", outcome });
+      const stableGrant = { id: "a", storagePartition: namespace, status: "qualified", outcome: "unchanged" };
+      const quarantine = (id: string, outcome: string) => ({
+        id, storagePartition: originals[malformedIds.indexOf(id)].__ns, status: "quarantined", outcome,
+      });
       const move = (id: string, partition: string | null) => moveGrantPartition(db, "__ns", id, partition);
 
       expect(await classifyLegacyGrantIdentities(db, { namespace: "org:unrelated", ...regionPolicy })).toEqual([]);
-      expect(await classify(wrapped)).toEqual([{ id: "a", status: "qualified", outcome: "written" }]);
+      expect(await classify(wrapped)).toEqual([{ id: "a", storagePartition: namespace, status: "qualified", outcome: "written" }]);
       expect(await Promise.all(malformedIds.map((id) => loadGrant(db, id)))).toEqual(originals);
       expect(await classify(db, proveGrantRecipient(() => move("b", namespace)))).toEqual([
         stableGrant,
-        { id: "b", outcome: "changed" },
+        { id: "b", storagePartition: null, outcome: "changed" },
         ...malformedIds.slice(1).map((id) => quarantine(id, "written")),
       ]);
       await move("b", null);
@@ -303,6 +307,86 @@ export function describeDrizzleSqliteConformance(
         expect(read(await loadGrant(db, id))).toEqual({ status: "unclassified" });
       }
       expect((await loadGrant(db, "f")).grantIdentity).toBeNull();
+    });
+
+    it("classifies each active stored grant key even when different partitions share an id", async () => {
+      const namespace = grantNamespace;
+      const other = "org:other";
+      const partitions = [
+        { value: namespace, eligible: "partition" },
+        { value: other, eligible: "neither" },
+        ...[null, "", ` ${namespace}`, `${namespace}\tother`].map((value) => ({ value, eligible: "resource" })),
+      ];
+      const rows = [namespace, other].flatMap((resourceNs, resourceIndex) =>
+        partitions.flatMap(({ value, eligible }, partitionIndex) =>
+          [`shared-${resourceIndex}`, `unique-${resourceIndex}-${partitionIndex}`].map((id) => ({
+            id,
+            storagePartition: value,
+            resourceNs,
+            candidate: eligible === "partition" || (eligible === "resource" && resourceNs === namespace),
+            status: eligible === "partition" && resourceNs === namespace ? "qualified" : "quarantined",
+          })),
+        ),
+      );
+      const seed: Parameters<typeof createLegacyGrantStore>[0] = rows.map(({ id, storagePartition, resourceNs }) =>
+        [id, { __ns: storagePartition, resource_id: `note-${id}`, resource_ns: resourceNs, resource_region: "region:test" }],
+      );
+      seed.push(["revoked", { __ns: namespace, revoked_at: 2 }]);
+      const { db, wrapped } = await createLegacyGrantStore(seed, undefined, partitionedLegacyGrantTable);
+      const candidates = rows.filter(({ candidate }) => candidate);
+      const partitionCandidates = candidates.filter(({ storagePartition }) => storagePartition === namespace);
+      const proof = proveGrantRecipient((row) => {
+        expect(row.storagePartition).toBe(namespace);
+        expect(row.resourceNs).toBe(namespace);
+      });
+      const classify = (adapter: Adapter, dryRun = false) =>
+        classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients: proof, dryRun, ...regionPolicy });
+      const expected = (selected: typeof rows, outcome: (row: typeof rows[number]) => string) =>
+        selected.map((row) => ({
+          id: row.id, storagePartition: row.storagePartition, status: row.status, outcome: outcome(row),
+        }));
+      const check = (results: Awaited<ReturnType<typeof classify>>, entries: ReturnType<typeof expected>) => {
+        expect(results.map(({ id }) => id).sort()).toEqual(entries.map(({ id }) => id).sort());
+        expect(results).toEqual(expect.arrayContaining(entries));
+      };
+      const readAll = () => db.findMany({
+        model: GLOBAL_PERMISSIONS_TABLE, namespace,
+        orderBy: [{ field: "id", direction: "asc" }, { field: "__ns", direction: "asc" }],
+      });
+      const originals = await readAll();
+      check(await classify(db, true), expected(candidates, () => "planned"));
+      expect(await readAll()).toEqual(originals);
+
+      const interrupted: Adapter = {
+        ...db,
+        updateMany(params) {
+          if (params.where?.find(({ field }) => field === "__ns")?.value !== namespace) {
+            throw new Error("interrupted before supplementary classification");
+          }
+          return db.updateMany(params);
+        },
+      };
+      await expect(classify(interrupted)).rejects.toThrow("interrupted before supplementary classification");
+      const stablePartition = expected(partitionCandidates, () => "unchanged");
+      check(await classify(wrapped), stablePartition);
+      check(await classify(db), expected(candidates, ({ storagePartition }) =>
+        storagePartition === namespace ? "unchanged" : "written",
+      ));
+
+      const persisted = await readAll();
+      expect(persisted.map((row) => ({ ...row, grantIdentity: null }))).toEqual(originals);
+      for (const row of persisted) {
+        const fixture = candidates.find(({ id, storagePartition }) => id === row.id && storagePartition === row.__ns);
+        if (!fixture) expect(row.grantIdentity).toBeNull();
+        expect(readLegacyGrantClassification(row, namespace, regionPolicy))
+          .toMatchObject({ status: fixture?.status ?? "unclassified" });
+      }
+      check(await classify(db), expected(candidates, () => "unchanged"));
+      check(await classify(wrapped), stablePartition);
+      expect(await readAll()).toEqual(persisted);
+      await moveGrantPartition(db, "__ns", "unique-0-3", namespace);
+      expect(readLegacyGrantClassification(await loadGrant(db, "unique-0-3"), namespace, regionPolicy))
+        .toEqual({ status: "unclassified" });
     });
 
     function insertTask(id: string, title: string, priority: number, extra: Json = {}) {

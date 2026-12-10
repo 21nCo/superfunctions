@@ -154,7 +154,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     });
     const status = fixture.status ?? "quarantined";
     const result = await classify();
-    expect(result).toEqual([{ id: row.id, status, outcome: "written" }]);
+    expect(result).toEqual([{ id: row.id, storagePartition: null, status, outcome: "written" }]);
     const target = {
       model, namespace: NAMESPACE, where: [{ field: "id", operator: "eq" as const, value: row.id }],
     };

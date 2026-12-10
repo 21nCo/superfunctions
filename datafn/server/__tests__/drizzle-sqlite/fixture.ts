@@ -176,18 +176,23 @@ function legacyGrantColumns() {
     }));
 }
 
-export const legacyGrantTable = sqliteTable(grantTableName, {
+const legacyGrantStorageColumns = () => ({
   ...legacyGrantColumns(),
-  id: text("id").primaryKey(),
   resource_region: text("resource_region"),
   tenantPartition: text("tenant_key"),
 });
+export const legacyGrantTable = sqliteTable(grantTableName, {
+  ...legacyGrantStorageColumns(),
+  id: text("id").primaryKey(),
+});
+export const partitionedLegacyGrantTable = sqliteTable(grantTableName, {
+  ...legacyGrantStorageColumns(),
+  id: text("id").notNull(),
+}, (table) => [primaryKey({ columns: [table.id, table.__ns] })]);
 export const drizzleSchema = {
   ...schema,
   [grantTableName]: sqliteTable(grantTableName, {
-    ...legacyGrantColumns(),
-    resource_region: text("resource_region"),
-    tenantPartition: text("tenant_key"),
+    ...legacyGrantStorageColumns(),
     grantIdentity: text("grant_identity"),
   }),
 };
