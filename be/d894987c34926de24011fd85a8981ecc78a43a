@@ -1,0 +1,29 @@
+mcpfn/core/src/client-profiles.ts
+  s_32d7ce7202af46::t_d39aeb3c096113 173-179,181,279,281,482,490,495,641-649
+mcpfn/core/tests/client-profiles.test.ts
+  s_528d6dcdad306a::t_843c4139392868 1,351-363,365-371,375,563-571,606,608-610,614,640,659-662,667-672
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bed894987c34926de24011fd85a8981ecc78a43a",
+  "prompts": {},
+  "sessions": {
+    "s_32d7ce7202af46": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c0f3b7a1-184f-44b4-84e5-41df234aa09b",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_528d6dcdad306a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25d50-2f19-7cf0-94c8-b6fd4d847b11",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
