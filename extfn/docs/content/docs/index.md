@@ -10,7 +10,7 @@ The [getting-started guide](/docs/getting-started) walks through a config and th
 **Status:** pre-1.0. `@extfn/core` 0.1.1, `@extfn/vite` 0.1.3, `@extfn/cli` 0.1.1 and `@extfn/svelte` 0.1.1 are on npm; minor releases can change the API. The CLI installs as `@extfn/cli`; there is no unscoped `extfn` package yet.
 
 ```sh
-npm install @extfn/core @extfn/vite @extfn/cli vite
+npm install @extfn/core @extfn/vite @extfn/cli vite@^7
 ```
 
 For DataFn sync in an extension, add `@datafn/extfn`; see [integrations](/docs/integrations).

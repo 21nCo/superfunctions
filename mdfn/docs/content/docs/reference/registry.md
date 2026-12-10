@@ -4,7 +4,7 @@ description: "Register extensions once and pick named editor profiles from them.
 ---
 
 ```sh
-npm install @mdfn/registry
+npm install @mdfn/registry @mdfn/extensions @mdfn/facade
 ```
 
 A registry holds the extensions your host allows and named profiles that pick from them. Use it when different documents or tenants need different syntax, so every service resolves the same profile the same way.

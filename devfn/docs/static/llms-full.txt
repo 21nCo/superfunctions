@@ -119,7 +119,7 @@ To roll back, run `down` (and `down --runtime <name>` for each runtime `runtimes
 | `@devfn/proxy` | Shared Caddy route control for `.localhost` and registered development-domain names. |
 | `@devfn/testing` | Fixture manifests, temporary projects and fake listeners for testing DevFn integrations. |
 
-The packages expose separate public entry points. Use the CLI for the supported end-to-end workflow; lower-level packages are for integrations that preserve DevFn's identity, trust, and ownership contracts. Each package has a guide under [reference](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/index.md).
+The packages expose separate public entry points. Use the CLI for the supported end-to-end workflow; lower-level packages are for integrations that preserve DevFn's identity, trust, and ownership contracts. The CLI, core, ports, processes, Compose and proxy packages have guides under [reference](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/index.md); `@devfn/config` follows the [configuration](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/configuration.md) contract.
 
 ---
 

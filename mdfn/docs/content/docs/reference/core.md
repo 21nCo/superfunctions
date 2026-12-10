@@ -4,7 +4,7 @@ description: "Editor state, transactions, undo history, snapshots and review sid
 ---
 
 ```sh
-npm install @mdfn/core
+npm install @mdfn/core @mdfn/markdown
 ```
 
 Core holds the document state and everything that changes it. It has no DOM, framework, storage or network code, so it runs the same in a browser, a server or a test. Most apps use it through [`@mdfn/facade`](/docs/reference/facade), which supplies the Markdown projector.
@@ -69,7 +69,7 @@ The controller:
 
 ## Review helpers
 
-`createCommentThread`, `replyToComment`, `setCommentResolved`, `createSuggestion` and `transitionReview` return a new sidecar with an audit entry; put it on the controller with `setSidecar`. `decideSuggestion({ controller, suggestionId, decision, actor })` dispatches the decision itself, and for an accepted suggestion also replaces the source. `canTransitionReview(from, to)` checks a review move. States are `draft`, `in-review`, `changes-requested` and `approved`. See [review and sidecar](/docs/review-and-sidecar).
+`replyToComment`, `setCommentResolved` and `transitionReview` return a new sidecar with an audit entry; put it on the controller with `setSidecar`. `createCommentThread` returns `{ sidecar, thread }` and `createSuggestion` returns `{ sidecar, suggestion }`: pass the `sidecar` field to `setSidecar`. `decideSuggestion({ controller, suggestionId, decision, actor })` dispatches the decision itself, and for an accepted suggestion also replaces the source. `canTransitionReview(from, to)` checks a review move. States are `draft`, `in-review`, `changes-requested` and `approved`. See [review and sidecar](/docs/review-and-sidecar).
 
 ## Other exports
 

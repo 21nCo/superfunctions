@@ -30,7 +30,9 @@ first transaction:
   transaction back.
 - If it has been `pending` for 5 minutes or more, the outcome is unknown: the provider may or
   may not have sent it. With a provider that supports idempotency keys (Resend), SendFn retries
-  with the same key and the provider drops the duplicate. With one that doesn't (AWS SES, a
+  with the same key and the provider drops the duplicate. Resend keeps a key for 24 hours, so
+  this only protects a retry inside that window: before retrying a send that has been pending
+  for longer, check Resend for the message yourself. With a provider that doesn't (AWS SES, a
   connected mailbox), SendFn marks the transaction `failed` with
   `metadata.failureCode: "SENDFN_AMBIGUOUS_PENDING"` instead of risking a second send. Check
   the provider's records before sending it again under a new key.

@@ -6,7 +6,7 @@ description: Install ExtFn, define an extension, then develop, build, scan and p
 Install the packages, with Vite 5, 6 or 7:
 
 ```sh
-npm install @extfn/core @extfn/vite @extfn/cli vite
+npm install @extfn/core @extfn/vite @extfn/cli vite@^7
 ```
 
 Create `extfn.config.ts` and default-export `defineExtension(...)`. Configure one or more targets and a background service worker. Add page surfaces and content scripts as needed:

@@ -4,7 +4,7 @@ description: "Render a parsed document to safe HTML, and pull out text, headings
 ---
 
 ```sh
-npm install @mdfn/render
+npm install @mdfn/render @mdfn/markdown
 ```
 
 ```ts

@@ -4,7 +4,7 @@ description: "The built-in CommonMark, GFM, callout and diagram extensions, and 
 ---
 
 ```sh
-npm install @mdfn/extensions
+npm install @mdfn/extensions @mdfn/facade
 ```
 
 | Export | Contents |

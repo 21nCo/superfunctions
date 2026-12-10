@@ -19,6 +19,7 @@ import { MdfnEditorShell } from "@mdfn/components-react";
 
 export default function DocumentEditor({ userId }: { userId: string }) {
   const [controller, setController] = useState<EditorController | null>(null);
+  const [mode, setMode] = useState<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   useEffect(() => {
     const editor = createMdfn({ markdown: "# New document\n" });
     setController(editor);
@@ -29,7 +30,8 @@ export default function DocumentEditor({ userId }: { userId: string }) {
   return (
     <MdfnEditorShell
       controller={controller}
-      mode="visual"
+      mode={mode}
+      onModeChange={setMode}
       ariaLabel="Document editor"
       actor={{ id: userId }}
       onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`}

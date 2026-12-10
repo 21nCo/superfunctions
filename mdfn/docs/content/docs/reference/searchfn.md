@@ -4,7 +4,7 @@ description: "Turn a document into search records: one for the whole document an
 ---
 
 ```sh
-npm install @mdfn/searchfn
+npm install @mdfn/searchfn @mdfn/markdown
 ```
 
 ```ts
