@@ -170,10 +170,15 @@ function isValidOwnershipMapping(ownership: unknown): boolean {
 }
 
 function isValidOwnershipNames(names: unknown): boolean {
-  if (!Array.isArray(names) || Object.getPrototypeOf(names) !== Array.prototype) return false;
+  if (!Array.isArray(names)) return false;
+  // Array.prototype is itself an array in every realm. Its parent is that
+  // realm's Object.prototype. A subclass prototype is an ordinary object.
+  const prototype: unknown = Object.getPrototypeOf(names);
+  if (!Array.isArray(prototype)) return false;
+  const parent: object | null = Object.getPrototypeOf(prototype);
+  if (parent === null || Object.getPrototypeOf(parent) !== null) return false;
   const { length } = names;
-  // The only own keys may be length and the dense indices. Iteration and
-  // indexed reads must agree without invoking any custom accessors.
+  // The only own keys may be length and the dense data indices.
   if (Reflect.ownKeys(names).length !== length + 1) return false;
   const seen = new Set<string>();
   for (let index = 0; index < length; index++) {
@@ -271,8 +276,9 @@ export function compileMcpFnServerOwnedArgumentPolicy<TContext>(input: {
   const canonical = new Map(input.canonicalTools.map(tool => [tool.name, tool]));
   const owners = new Map<string, Set<string>>();
   for (const profile of profiles) {
-    for (const [name, declared] of Object.entries(profile.serverOwnedArguments ?? {})) {
+    for (const name of Object.keys(profile.serverOwnedArguments ?? {})) {
       if (!canonical.has(name)) throw unknownOwnershipTool(profile.id, name);
+      const declared = ownedArguments(profile, name);
       if (!declared.length) continue;
       const owned = owners.get(name) ?? new Set<string>();
       for (const property of declared) owned.add(property);
@@ -473,9 +479,7 @@ function assertProjectedCatalog(
     seen.add(tool.name);
   }
 
-  for (const [toolName, ownedNames] of Object.entries(
-    profile.serverOwnedArguments ?? {},
-  )) {
+  for (const toolName of Object.keys(profile.serverOwnedArguments ?? {})) {
     const canonicalTool = known.get(toolName);
     if (!canonicalTool) {
       throw unknownOwnershipTool(profile.id, toolName);
@@ -483,12 +487,12 @@ function assertProjectedCatalog(
     if (!canonical.has(toolName)) continue;
     const visibleTool = projectedTools.find((tool) => tool.name === toolName);
     if (!visibleTool) continue;
-    const ownedFields = new Set(ownedArguments(profile, visibleTool.name));
+    const ownedFields = new Set(ownedArguments(profile, toolName));
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
     const canonicalShape = rootShape(canonicalTool.inputSchema, ownedFields, schemaResources, previous);
     // Preserve the ownership checks before general projected schema validation.
     const visibleShape = projectedRootShape(canonicalTool, visibleTool, ownedFields, schemaResources, false);
-    for (const name of ownedNames) {
+    for (const name of ownedFields) {
       assertCanonicalOwnedProperty(toolName, name, canonicalShape);
       assertOwnedPropertyHidden(toolName, name, visibleShape);
     }
@@ -634,7 +638,15 @@ function unmatchedServerOwned<T>(profiles: readonly McpFnClientProfile<T>[], nam
 
 function ownedArguments<T>(profile: McpFnClientProfile<T>, name: string): readonly string[] {
   const mapping = profile.serverOwnedArguments;
-  return mapping && Object.hasOwn(mapping, name) ? mapping[name] : [];
+  if (!mapping || !Object.hasOwn(mapping, name)) return [];
+  const declared = mapping[name];
+  // Read the validated indices into a local array. An inherited iterator in
+  // the declaration's realm cannot change which arguments the server owns.
+  const names: string[] = [];
+  for (let index = 0; index < declared.length; index++) {
+    names.push(declared[index]);
+  }
+  return names;
 }
 
 function validateDefinitionContainers(schema: unknown, ajv: Ajv | Ajv2019 | Ajv2020): void {
