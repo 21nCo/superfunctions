@@ -30,7 +30,10 @@ export default createMailFnCloudflareHandlers();
 ```
 
 Set `"main": "src/index.ts"` in `wrangler.jsonc`, and `MAILFN_DOMAIN` to the domain that will
-receive mail, for example `inbound.example.com`.
+receive mail, for example `example.com`. Use a zone apex: Cloudflare Email Routing only
+offers a catch-all rule there. A subdomain such as `inbound.example.com` needs its own Email
+Routing setup in Cloudflare and supports exact-address rules only, so generated inbox addresses
+won't reach the Worker.
 
 Create the storage the Worker uses. The names match the example config:
 
@@ -53,10 +56,12 @@ project.
 
 ```sh
 openssl rand -hex 32 | npx wrangler secret put MAILFN_SECRET_KEY
-openssl rand -hex 32 | npx wrangler secret put MAILFN_ADMIN_TOKEN
+export MAILFN_ADMIN_TOKEN="$(openssl rand -hex 32)"
+printf '%s' "$MAILFN_ADMIN_TOKEN" | npx wrangler secret put MAILFN_ADMIN_TOKEN
 ```
 
-Keep a copy of the admin token somewhere safe; you need it in step 2. Then deploy:
+Step 2 uses `$MAILFN_ADMIN_TOKEN` from this shell; store the value in your secret manager too.
+Then deploy:
 
 ```sh
 npx wrangler deploy

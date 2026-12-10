@@ -6,7 +6,7 @@ description: "Install UIFn, import the stylesheet and render a first component i
 ## Requirements
 
 - Svelte 5.20 or later (below 6), or React 18.3 or 19 with `react-dom`.
-- Node.js 20 to 24 for builds and server rendering.
+- Node.js 20 to 22 for builds and server rendering with the styled packages (`@uifn/components-svelte` and `@uifn/components-react` declare `>=20 <23`). The headless packages also run on Node.js 23 and 24.
 
 ## Install the styled components
 

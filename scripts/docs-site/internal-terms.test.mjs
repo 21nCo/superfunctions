@@ -35,6 +35,9 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("Run `npm run gate:mailfn-release` first."), ["release-gate"]);
   assert.deepEqual(ids("npx turbo run build --filter=@logfn/core..."), ["turbo"]);
   assert.deepEqual(ids("npm pack --workspace @watchfn/core"), ["workspace-flag"]);
+  assert.deepEqual(ids("npm -w @watchfn/core pack"), ["workspace-flag"]);
+  assert.deepEqual(ids("npm run build --workspaces"), ["workspace-flag"]);
+  assert.deepEqual(ids("npm run gate:plugfn-provider-github"), ["release-gate"]);
   assert.deepEqual(ids("Ported from 21nCo/super-functions.next at abc."), ["next-repo"]);
   assert.deepEqual(ids("See https://github.com/21nCo/super-functions/tree/dev"), ["old-repo"]);
   assert.deepEqual(ids("Open https://mailfn.21n.co/docs"), ["old-domain"]);
@@ -50,6 +53,8 @@ test("leaves ordinary product wording alone", () => {
     "See https://github.com/21nCo/superfunctions/tree/dev/logfn",
     "Open https://mailfn.com/docs",
     "The value runs to the next `&`.",
+    "The next build starts automatically.",
+    "Run wrangler dev -w to watch files.",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
   ]) {

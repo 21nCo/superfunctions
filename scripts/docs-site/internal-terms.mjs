@@ -19,10 +19,10 @@ const ISSUE_PREFIXES = [
 
 /** @type {{ id: string, pattern: RegExp, hint: string }[]} */
 export const INTERNAL_TERMS = [
-  { id: "release-gate", pattern: /\bgate:[a-z0-9-]+-release\b|\brelease[- ]gates?\b/i, hint: "release gates are for maintainers; say what users can rely on instead" },
+  { id: "release-gate", pattern: /\bnpm run gate:[a-z0-9:-]+|\bgate:[a-z0-9-]+-release\b|\brelease[- ]gates?\b/i, hint: "release gates are for maintainers; say what users can rely on instead" },
   { id: "verify-script", pattern: /\bnpm run verify:[a-z0-9:-]+/i, hint: "repository verification commands belong in the repo README" },
   { id: "turbo", pattern: /\bturbo run\b/i, hint: "monorepo build commands belong in the repo README" },
-  { id: "workspace-flag", pattern: /--workspace[= ]/, hint: "monorepo workspace commands belong in the repo README" },
+  { id: "workspace-flag", pattern: /--workspaces?\b|\bnpm\b[^\n\x60]*\s-w\s/, hint: "monorepo workspace commands belong in the repo README" },
   { id: "keep-aligned", pattern: /keep (?:the )?source and site copies aligned/i, hint: "maintainer note; remove it" },
   { id: "source-aligned", pattern: /\bsource-aligned\b/i, hint: "say what the page covers" },
   { id: "origin-dev", pattern: /\borigin\/dev\b/, hint: "document the published version, not a branch" },
@@ -32,7 +32,7 @@ export const INTERNAL_TERMS = [
   { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed\b/i, hint: "internal release wording; say what is supported" },
   { id: "super-console", pattern: /\bSuper ?Console\b/i, hint: "internal product; remove it or say what the package does" },
   { id: "internal-product", pattern: /\b(?:Nucleus|Nucleum|Memotron|Pointron|ContentFn)\b/, hint: "internal product name; use a neutral example" },
-  { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:package|build|repository|repo)\b|\bnext's\b/i, hint: "private repository; remove the reference" },
+  { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:repository|repo)\b/i, hint: "private repository; remove the reference" },
   { id: "old-repo", pattern: /21nCo\/super-functions(?![\w.])/i, hint: "the repository is 21nCo/superfunctions" },
   { id: "old-domain", pattern: /\b[a-z]+fn\.21n\.co\b/i, hint: "use the product's own domain, for example datafn.dev" },
   { id: "linear", pattern: /linear\.app\/21n/i, hint: "private issue tracker; link a public issue or describe the limit" },

@@ -10,8 +10,9 @@ users, the database and the authorization rules; `@plugfn/client` is a small bro
 the routes you mount.
 
 **Status:** `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4 on npm. Pre-1.0, so the API can change
-between minor releases. GitHub, Linear, ClickUp and Gmail are the supported providers today;
-others are beta or experimental. See [Provider status](/docs/provider-readiness).
+between minor releases. In TypeScript, GitHub, Linear, ClickUp, Gmail and Notion are supported;
+Outlook, Yahoo, iCloud and IMAP read inbound mail only; the rest are beta or experimental. The
+Python package is experimental. See [Provider status](/docs/provider-readiness).
 
 ## Start here
 

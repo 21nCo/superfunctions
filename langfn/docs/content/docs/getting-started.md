@@ -33,7 +33,9 @@ console.log(response.content); // "Hello Ada"
 ## Call a real model
 
 Swap the mock for a provider. Keep the API key on the server, read it from the environment, and
-set a timeout: `timeout` is the total time allowed for the response, in milliseconds.
+set a timeout: `timeout` is the time allowed for each attempt, in milliseconds. Failed attempts
+are retried, so see [Operations and limits](/docs/operations-and-limits) for a deadline across
+retries.
 
 ```ts
 import { langfn } from "langfn";

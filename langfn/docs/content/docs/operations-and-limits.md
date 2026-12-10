@@ -11,10 +11,13 @@ other untrusted input before acting on it.
 
 ## Timeouts and cancellation
 
-A provider's `timeout` is the total time for a response in milliseconds, including a streamed
-body. The default is 60 seconds; raise it for long generations, or set `0` to turn it off.
-Cancellation through an `AbortSignal` works independently of the timeout. Retry settings stay in
-effect unless a per-call cancellation token overrides them.
+A provider's `timeout` is the time allowed for one attempt, in milliseconds, including a
+streamed body. The default is 60 seconds; raise it for long generations, or set `0` to turn it
+off. `client.complete()` and `client.chat()` retry failed attempts (three attempts by default,
+with a wait between them), so a call can take several times the timeout. For a deadline across
+retries, pass a `cancelToken` and cancel it when the deadline passes. A per-call `cancelToken`
+replaces only the retry's configured `signal`; the number of attempts and the backoff still
+apply.
 
 ## Network access from tools
 

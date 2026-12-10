@@ -11,8 +11,11 @@ description: What to monitor, how retention and recovery work, and the settings 
   recovers webhook deliveries that were never sent.
 - Point webhooks at a DNS name that resolves straight to your origin. Cloudflare-proxied hosts are
   rejected, because a Worker can't open a TCP connection to Cloudflare's own IP ranges.
-- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live. One deployment
-  serves one region; run a separate Worker, database and bucket per region.
+- Set `MAILFN_STORAGE_REGION` to where your D1 database and R2 bucket live (`global`, `eu`, `us`
+  or `in`), and set `MAILFN_ALLOWED_DATA_REGIONS` to the same value: the Worker refuses to start
+  with `MAILFN_REGION_BINDING_MISMATCH` when they differ. Projects default to `global`, so pass
+  the same region as `"dataRegion"` when you create a project. One deployment serves one region;
+  run a separate Worker, database and bucket per region.
 
 ## Monitor
 
@@ -26,9 +29,11 @@ don't capture `Authorization` headers or message bodies.
 
 - **Queue outage:** messages that arrived stay in `queue_failed` with their raw MIME. Call
   `POST /v1/admin/reconcile` once the queue is back.
-- **Before a change:** export D1 with `wrangler d1 export`, check that R2 object versioning lets
-  you recover the bucket, and keep the previous Worker version and Email Routing rule so you can
-  roll back.
+- **Before a change:** export D1 with `wrangler d1 export`, and keep the previous Worker version
+  and Email Routing rule so you can roll back.
+- **Raw messages and attachments** live in R2, not D1, so the D1 export doesn't include them. R2
+  has no object versioning: if you need to recover them, copy the bucket to a second bucket on a
+  schedule and test restoring from it.
 
 ## Off by default
 

@@ -58,14 +58,16 @@ on `:root` to follow the operating system, or set the tokens yourself per theme:
 
 ## Density
 
-Put `data-uifn-density` on any element to change control height, gaps and padding for
-everything inside it. The values are `compact`, `comfortable` and `spacious`:
+Pass `density` to a styled part to change its control height, gaps and padding. The values are
+`compact`, `comfortable` and `spacious`:
 
-```html
-<section data-uifn-density="compact">…</section>
+```svelte
+<Button density="compact">Save</Button>
 ```
 
-A single part can take the `density` prop instead.
+Setting `data-uifn-density` on a wrapper element, so that every control inside it follows, needs
+a `@uifn/components` stylesheet newer than 0.0.1, which is not published yet. With 0.0.1, set
+`density` on each part.
 
 ## Per-part classes and variants
 

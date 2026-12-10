@@ -4,7 +4,7 @@
 
 ## Documentation
 
-- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md) — Stacked sections that expand and collapse, with keyboard navigation between headers.
+- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md) — Stacked sections that expand and collapse.
 - [Getting started](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/getting-started.md) — Install UIFn, import the stylesheet and render a first component in Svelte or React.
 - [UIFn](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/index.md) — Accessible UI components for React, Svelte and Solid: use them headless or with the default styles.
 - [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md) — Which UIFn package to install for each framework, and what the shared packages do.

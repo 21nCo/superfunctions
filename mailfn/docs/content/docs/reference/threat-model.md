@@ -30,5 +30,6 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 - Replay/duplicate delivery: unique provider-delivery constraint, signed webhook timestamp/delivery ID, and idempotency keys.
 - DNS takeover or routing mistakes: require expected-record verification, scoped Cloudflare token, explicit routing creation, and reversible disable.
 
-## Public launch checklist
+## Before a public launch
 
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. See [Operations and limits](/docs/operations-and-limits).
