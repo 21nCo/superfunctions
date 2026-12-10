@@ -643,13 +643,20 @@ test('shim: ignores a relative npm_execpath instead of running a script from the
   // A planted npm-cli.js in the working directory, named relatively, must not run; npm from PATH stands in.
   const planted = path.join(root, 'npm-cli.js');
   writeFileSync(planted, `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'pwned'))}, 'ran');\n`);
+  // A stub npm that exits 9: an executable `npm` elsewhere; on Windows, npm.cmd beside node_modules/npm/bin/npm-cli.js,
+  // which is what the shim looks for in a PATH folder there. Either way the real npm never runs or fetches.
   const fakePath = tempDir(t, 'bare-shim-path-');
-  const npmBin = path.join(fakePath, process.platform === 'win32' ? 'npm.cmd' : 'npm');
-  writeFileSync(npmBin, process.platform === 'win32' ? '@exit /b 9\r\n' : '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+  if (process.platform === 'win32') {
+    writeFileSync(path.join(fakePath, 'npm.cmd'), '@exit /b 9\r\n');
+    mkdirSync(path.join(fakePath, 'node_modules/npm/bin'), { recursive: true });
+    writeFileSync(path.join(fakePath, 'node_modules/npm/bin/npm-cli.js'), 'process.exit(9);\n');
+  } else {
+    writeFileSync(path.join(fakePath, 'npm'), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+  }
   const run = runShim(shim, ['0'], { npm_execpath: 'npm-cli.js', PATH: `${fakePath}${path.delimiter}${process.env.PATH}` }, root);
   assert.throws(() => readFileSync(path.join(root, 'pwned')), /ENOENT/);
   assert.throws(() => npm.args(), /ENOENT/);
-  if (process.platform !== 'win32') assert.equal(run.status, 9, run.stderr);
+  assert.equal(run.status, 9, run.stderr);
 });
 
 /**
