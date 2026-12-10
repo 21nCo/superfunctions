@@ -611,7 +611,7 @@ export async function generateMigrations(
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
             required?.indexes?.map((index) => index.name) ?? [], {
               adapter: config.adapter, namespace: lib.namespace, required: Boolean(required),
-              creationSchema: required ? undefined : schema, recordedSchema: batch?.schema, visibleSchema: visibleSchemas.get(name),
+              creationSchema: schema, recordedSchema: batch?.schema, visibleSchema: visibleSchemas.get(name),
               candidates: ambiguousTables.get(name),
             });
           if (marker.schema !== schema) {

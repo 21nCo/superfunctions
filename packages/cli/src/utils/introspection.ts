@@ -716,15 +716,21 @@ export async function introspectPostgresMarker(
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = $2 AND NOT a.attisdropped
   `, [name, marker, options?.recordedSchema ?? null]);
-  const schema = relation?.schema ?? options?.recordedSchema ?? options?.creationSchema ?? relation?.creation_schema;
-  if (!schema) throw new Error(`Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`);
-  const target = `${schema}.${name}`;
+  const unresolvedSchema = `Cannot resolve a PostgreSQL schema for AuthFn token table ${name}.`;
+  let schema = relation?.schema ?? options?.recordedSchema ?? options?.creationSchema ?? relation?.creation_schema;
+  if (!schema) throw new Error(unresolvedSchema);
   const { oid, attnum, encoding, identifier_limit } = relation;
   if (options) {
-    await assertPostgresModelTarget(options.adapter, { name, namespace: options.namespace, model: 'oauth_provider_tokens' },
+    const qualified = await assertPostgresModelTarget(options.adapter, { name, namespace: options.namespace, model: 'oauth_provider_tokens' },
       schema, { required: Boolean(oid) || options.required, visibleSchema: options.visibleSchema,
         missing: options.recordedSchema ? !oid : undefined }, options.candidates);
+    // A new declared table needs a qualified mapping to override the current schema.
+    if (!oid && options.required && !options.recordedSchema && !qualified) {
+      if (!relation.creation_schema) throw new Error(unresolvedSchema);
+      schema = relation.creation_schema;
+    }
   }
+  const target = `${schema}.${name}`;
   if (oid && (relation.relkind !== 'r' || !['p', 'u'].includes(relation.relpersistence) || relation.inherits)) {
     throw new Error(`Cannot verify AuthFn marker on ${target}: expected a persistent ordinary table without inheritance.`);
   }

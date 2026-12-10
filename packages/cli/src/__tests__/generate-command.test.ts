@@ -1583,6 +1583,29 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(relation.rows[0]).toEqual({ app: expect.any(String), sibling: null });
       }), 60_000);
 
+    it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL).each([true, false])('creates a qualified pending token table with sibling schema first = %s', (siblingFirst) =>
+      withPostgresFixture(async ({ client, schema, schemaName, sibling, versions }) => {
+        plugFnCliTables = [siblingSchema];
+        const app = pgSchema(schemaName);
+        const mapping = { [plugTable]: app.table(plugTable, {}) };
+        postgresAdapter!.drizzle!.schema = { ...mapping, oauth_provider_tokens: pgTable(tokenTable, {}) };
+        await client.query(`SET LOCAL search_path TO ${siblingFirst ? `${sibling}, ${schema}` : `${schema}, ${sibling}`}`);
+        if (siblingFirst) {
+          await expectPostgresRefusal(new RegExp(`PostgreSQL .*token table .*\\.${tokenTable}`), {
+            versions: { read: versions, expected: [3, 1] },
+          });
+        }
+        postgresAdapter!.drizzle!.schema = { ...mapping, oauth_provider_tokens: app.table(tokenTable, {}) };
+        const files = await generateMixedFiles(siblingFirst);
+        expect(files).toHaveLength(2);
+        for (const file of files) await client.query(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+        expect(await versions()).toEqual([4, 2]);
+        const checks = await client.query(`SELECT to_regclass($1) AS app, to_regclass($2) AS sibling`, [
+          `${schema}.${tokenTable}`, `${sibling}.${tokenTable}`,
+        ]);
+        expect(checks.rows[0]).toEqual({ app: expect.any(String), sibling: null });
+      }), 60_000);
+
     it.skipIf(!process.env.AUTHFN_TEST_POSTGRES_URL)('names the tracker column for an unsupported sibling version', () =>
       withPostgresFixture(async ({ client, schema, versions }) => {
         const tracker = `${schema}.${trackerName}`;
