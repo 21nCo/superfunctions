@@ -1,0 +1,27 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/probefn/apps/cli/src/**",
+        "$TURBO_ROOT$/probefn/packages/*/src/**",
+        "$TURBO_ROOT$/probefn/tsconfig.base.json"
+      ]
+    },
+    "test": {
+      "dependsOn": [
+        "build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/probefn/apps/cli/src/**",
+        "$TURBO_ROOT$/probefn/packages/*/src/**",
+        "$TURBO_ROOT$/probefn/tsconfig.base.json"
+      ]
+    }
+  }
+}

@@ -10,6 +10,7 @@ import {
 import { runMcpCli, ProbefnRuntime } from '@probefn/mcp-server';
 
 import { runAuthCommand } from './commands/auth.js';
+import { runBrowsersCommand } from './commands/browsers.js';
 import { runBaselineCommand } from './commands/baseline.js';
 import { runCheckpointCommand } from './commands/checkpoint.js';
 import { runDesignCommand } from './commands/design.js';
@@ -35,11 +36,16 @@ Commands:
   report      export session reports
   auth        save auth profiles
   run         run flow files
+  browsers    install the browser ProbeFn drives (probefn browsers install [--with-deps] [--dry-run])
   mcp         serve the MCP tools (probefn mcp serve --stdio)
 
 Options:
-  --json      emit the canonical JSON envelope
+  --json      emit the canonical JSON envelope (not for browsers install, which prints the installer's text)
   --help      show this help
+
+Browsers are not downloaded when probefn is installed. Run
+  probefn browsers install
+once before starting a browser session.
 `;
 
 export interface CliIo {
@@ -76,6 +82,10 @@ export async function executeCli(
     if (args[0] === 'help' || args.includes('--help')) {
       await writeHumanOutput(io.stdout, HELP_TEXT.trimEnd());
       return 0;
+    }
+
+    if (args[0] === 'browsers') {
+      return await runBrowsersCommand(args.slice(1));
     }
 
     if (args[0] === 'mcp') {
