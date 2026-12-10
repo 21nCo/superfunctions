@@ -472,12 +472,22 @@ describe("McpFn client profiles", () => {
     });
   });
 
+  function withOptionDefaults<T extends object>(options: T): T {
+    return new Proxy(options, {
+      get(target, key, receiver) {
+        if (typeof key === "symbol" && !Reflect.has(target, key)) return new Map();
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  }
+
   it.each([
     {
-      invalid: "a conflicting profile",
+      invalid: "a conflicting profile through options with defaults",
       prepare: (registration: ReturnType<typeof ownershipRegistration>) => {
         registration.second.serverOwnedArguments = undefined;
       },
+      wrapOptions: withOptionDefaults,
       code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
       details: { profile: "consumer/other", tool: "lookup", property: "tenantId" },
     },
@@ -489,16 +499,17 @@ describe("McpFn client profiles", () => {
       code: "MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN",
       details: { tool: "lookup" },
     },
-  ])("rejects $invalid at server construction without running profile hooks", ({ prepare, code, details }) => {
+  ])("rejects $invalid at server construction without running profile hooks", ({ prepare, wrapOptions, code, details }) => {
     const registration = ownershipRegistration();
     prepare(registration);
     const { registry, profiles } = registration;
     const resolveVerifiedIdentity = vi.fn(() => undefined);
-    expect(() => createMcpFnServer({
+    const options = {
       info: { name: "ownership-server", version: "1.0.0" },
       registry,
       clientProfiles: { profiles, resolveVerifiedIdentity },
-    })).toThrow(expect.objectContaining({ code, details }));
+    };
+    expect(() => createMcpFnServer(wrapOptions?.(options) ?? options)).toThrow(expect.objectContaining({ code, details }));
     expectRegistrationHooksNotCalled(registration, resolveVerifiedIdentity);
   });
 
@@ -507,6 +518,8 @@ describe("McpFn client profiles", () => {
     ["inherited constructor options", "stateless HTTP"],
     ["inherited constructor options", "session HTTP"],
     ["proxied constructor options", "direct"],
+    ["constructor options with defaults", "direct"],
+    ["constructor options with defaults", "stateless HTTP"],
     ["inherited declaration runtime options", "direct"],
     ["inherited declaration runtime options", "stateless HTTP"],
   ] as const)("enforces ownership and visibility from %s over %s", async (source, mode) => {
@@ -528,9 +541,13 @@ describe("McpFn client profiles", () => {
         return defineMcpFnServer(options).createServer(runtime);
       }
       const serverOptions = Object.assign(runtime, options);
-      return createMcpFnServer(source === "proxied constructor options"
-        ? new Proxy(serverOptions, { has: () => false })
-        : serverOptions);
+      if (source === "proxied constructor options") {
+        return createMcpFnServer(new Proxy(serverOptions, { has: () => false }));
+      }
+      if (source === "constructor options with defaults") {
+        return createMcpFnServer(withOptionDefaults(serverOptions));
+      }
+      return createMcpFnServer(serverOptions);
     })();
     expect(readOwnership).toHaveBeenCalled();
     readOwnership.mockClear();

@@ -1,9 +1,9 @@
 import { createManifest, type CreateManifestOptions } from "./manifest.js";
 import { McpFnRegistry } from "./registry.js";
 import { registryInternals } from "./registry-internals.js";
+import { readMcpFnServerOptions } from "./server-options.js";
 import {
   createMcpFnServer,
-  readMcpFnServerOptions,
   resolveMcpFnServerCapabilities,
   type McpFnServer,
   type McpFnServerOptions,

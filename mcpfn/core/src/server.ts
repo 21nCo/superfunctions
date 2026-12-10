@@ -54,6 +54,7 @@ import { errorResult, isMcpFnClientSafeError, jsonSafe, McpFnError, McpFnClientP
 import { assertMcpAppContracts } from "./apps.js";
 import { createManifest, type CreateManifestOptions } from "./manifest.js";
 import type { McpFnRegistry } from "./registry.js";
+import { readMcpFnServerOptions } from "./server-options.js";
 import type {
   McpFnClientRequestOptions,
   McpFnElicitationParams,
@@ -515,46 +516,11 @@ async function releaseAfterResponse(
   });
 }
 
-// Share the registration's policy with isolated HTTP request/session servers.
-const SERVER_OWNED_ARGUMENTS = Symbol("McpFn server-owned arguments");
-type RegisteredServerOptions<TContext> = McpFnServerOptions<TContext> & {
-  [SERVER_OWNED_ARGUMENTS]?: ReturnType<typeof compileMcpFnServerOwnedArgumentPolicy>;
-};
+type ServerOwnedArgumentPolicy = ReturnType<typeof compileMcpFnServerOwnedArgumentPolicy>;
 
-const optionalServerOptions = {
-  context: true,
-  toolVisibility: true,
-  clientProfiles: true,
-  pageSize: true,
-  onError: true,
-  exposeErrors: true,
-  maxResourceSubscriptions: true,
-  additionalCapabilities: true,
-  taskStore: true,
-  taskMessageQueue: true,
-  defaultTaskPollInterval: true,
-  maxTaskQueueSize: true,
-  enforceStrictCapabilities: true,
-  protocolVersions: true,
-  transports: true,
-  capabilities: true,
-  clientRequirements: true,
-  extensions: true,
-} satisfies Record<Exclude<keyof McpFnServerOptions<unknown>, "info" | "registry">, true>;
-const optionalServerOptionKeys = Object.keys(optionalServerOptions) as Array<keyof typeof optionalServerOptions>;
-
-/** Read host options consistently across declarations and HTTP children. */
-export function readMcpFnServerOptions<TContext>(
-  input: Omit<McpFnServerOptions<TContext>, "info" | "registry">,
-): Omit<McpFnServerOptions<TContext>, "info" | "registry"> {
-  const snapshot: Omit<McpFnServerOptions<TContext>, "info" | "registry"> = {};
-  function copyOption<K extends (typeof optionalServerOptionKeys)[number]>(key: K): void {
-    const value = input[key];
-    if (value !== undefined) snapshot[key] = value;
-  }
-  optionalServerOptionKeys.forEach(copyOption);
-  return snapshot;
-}
+// Only the private snapshots used to construct HTTP request/session servers
+// are registered here. Host options always go through registration.
+const registeredPolicies = new WeakMap<object, ServerOwnedArgumentPolicy>();
 
 export class McpFnServer<TContext = undefined> {
   readonly registry: McpFnRegistry<TContext>;
@@ -569,7 +535,8 @@ export class McpFnServer<TContext = undefined> {
   private readonly manifestOptions: CreateManifestOptions;
   private readonly pageSize: number;
   private readonly maxResourceSubscriptions: number;
-  private readonly serverOptions: RegisteredServerOptions<TContext>;
+  readonly #serverOptions: McpFnServerOptions<TContext>;
+  readonly #serverOwnedArguments?: ServerOwnedArgumentPolicy;
   private readonly requestServers = new Set<McpFnServer<TContext>>();
   private readonly httpSessionClosers = new Map<McpFnServer<TContext>, () => Promise<void>>();
   // Resource URIs this server's client subscribed to through a successful
@@ -588,28 +555,30 @@ export class McpFnServer<TContext = undefined> {
   private closeGeneration = 0;
 
   constructor(input: McpFnServerOptions<TContext>) {
-    const options: RegisteredServerOptions<TContext> = {
+    const options: McpFnServerOptions<TContext> = {
       info: input.info,
       registry: input.registry,
       ...readMcpFnServerOptions(input),
-      [SERVER_OWNED_ARGUMENTS]: (input as RegisteredServerOptions<TContext>)[SERVER_OWNED_ARGUMENTS],
     };
-    this.serverOptions = options;
+    this.#serverOptions = options;
     this.info = options.info;
     this.registry = options.registry;
     assertMcpAppContracts(this.registry);
     this.contextFactory = options.context ?? (() => undefined as TContext);
     this.toolVisibility = options.toolVisibility;
     this.clientProfiles = options.clientProfiles;
-    if (this.clientProfiles && !this.serverOptions[SERVER_OWNED_ARGUMENTS]) {
+    let policy = registeredPolicies.get(input);
+    if (this.clientProfiles && policy === undefined) {
       validateMcpFnClientProfiles(this.clientProfiles);
-      this.serverOptions[SERVER_OWNED_ARGUMENTS] = compileMcpFnServerOwnedArgumentPolicy({
+      policy = compileMcpFnServerOwnedArgumentPolicy({
         canonicalTools: this.registry.listTools(),
         profiles: this.clientProfiles.profiles,
         exposures: [], // Request-dependent projections are checked at runtime.
         schemaResources: this.registry.schemaDefinitions(),
       });
     }
+    this.#serverOwnedArguments = policy;
+    if (policy !== undefined) registeredPolicies.set(options, policy);
     this.pageSize = options.pageSize ?? 100;
     if (!Number.isInteger(this.pageSize) || this.pageSize < 1) {
       throw new Error("McpFn pageSize must be a positive integer");
@@ -763,7 +732,7 @@ export class McpFnServer<TContext = undefined> {
               tool: listedTool,
               arguments: request.params.arguments,
               clientProfiles: this.clientProfiles,
-            }, this.serverOptions[SERVER_OWNED_ARGUMENTS]);
+            }, this.#serverOwnedArguments);
             await this.emitProfileEvidence({
               stage: currentStage,
               outcome: "succeeded",
@@ -1140,13 +1109,13 @@ export class McpFnServer<TContext = undefined> {
   ): Promise<string | undefined> {
     let safe = false;
     try {
-      safe = this.serverOptions.exposeErrors === true || isMcpFnClientSafeError(error, options);
+      safe = this.#serverOptions.exposeErrors === true || isMcpFnClientSafeError(error, options);
     } catch {
       // An error the classifier cannot inspect is withheld.
     }
     if (safe) return undefined;
     const errorId = randomUUID();
-    const sink = this.serverOptions.onError;
+    const sink = this.#serverOptions.onError;
     // Observational: not awaited, so a slow sink cannot hold up the response,
     // and its failure cannot change it.
     if (sink) {
@@ -1246,7 +1215,7 @@ export class McpFnServer<TContext = undefined> {
         schemaResources: this.registry.schemaDefinitions(),
         resolved,
         clientProfiles: this.clientProfiles,
-      }, this.serverOptions[SERVER_OWNED_ARGUMENTS]);
+      }, this.#serverOwnedArguments);
       await this.emitProfileEvidence({
         stage: "catalog-projection",
         outcome: "succeeded",
@@ -1361,7 +1330,7 @@ export class McpFnServer<TContext = undefined> {
       return async (request: Request, handleOptions?: HandleRequestOptions) => {
         const refused = rejectOrigin(request);
         if (refused) return refused;
-        const requestServer = new McpFnServer(this.serverOptions);
+        const requestServer = new McpFnServer(this.#serverOptions);
         const transport = new WebStandardStreamableHTTPServerTransport(
           statelessTransportOptions,
         );
@@ -1444,7 +1413,7 @@ export class McpFnServer<TContext = undefined> {
       }
 
       // Reserve before any initialization work can yield.
-      const requestServer = new McpFnServer(this.serverOptions);
+      const requestServer = new McpFnServer(this.#serverOptions);
       const stopResponses = new Set<() => void>();
       const stopBody = new AbortController();
       let claimedId: string | undefined;
