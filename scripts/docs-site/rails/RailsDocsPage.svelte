@@ -8,7 +8,7 @@
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
   import { afterNavigate } from "$app/navigation";
-  import { selectTabFromHash, tabKeydown } from "./tab-keys";
+  import { selectTabFromHash } from "./tab-hash";
 
   interface Props {
     site: RailsSite;
@@ -49,7 +49,6 @@
   });
 </script>
 
-<svelte:document onkeydown={tabKeydown} />
 <svelte:window onhashchange={() => selectTabFromHash(location.hash)} />
 
 <svelte:head>

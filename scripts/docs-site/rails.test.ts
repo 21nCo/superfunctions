@@ -7,7 +7,6 @@ import { createDocsSiteRuntime } from "./runtime";
 import { dropFallbackTitle, railsDocsHandle } from "./rails/hooks";
 import { loadRailsDocsPage } from "./rails/page";
 import { wrapTables } from "./rails/scroll-tables";
-import { highlightCode, resolveLang } from "./rails/highlight";
 import { withSiteRoutes } from "./rails/source";
 import {
   absoluteLinks,
@@ -162,51 +161,21 @@ describe("Rails docs helpers", () => {
     expect(wrapTables(plain)).toBe(plain);
   });
 
-  it("highlights code blocks, including inside tabs, with light and dark token colours", async () => {
-    const compiled = {
-      blocks: [
-        { type: "code", lang: "ts", code: "const a = 1;\n" },
-        { type: "code", lang: "not-a-language", code: "<b>&</b>" },
-        {
-          type: "tabs",
-          items: ["TypeScript", "Python"],
-          tabs: [
-            { value: "TypeScript", nodes: [{ type: "code", lang: "typescript", code: "let x = 'y'" }] },
-            { value: "Python", nodes: [{ type: "code", lang: "py", code: "x = 1" }, { type: "paragraph", html: "p" }] },
-          ],
-        },
-        { type: "paragraph", html: "Text." },
-      ],
-    };
-    const out = await highlightCode(compiled);
-    const [ts, unknown, tabs, paragraph] = out.blocks as any[];
-    expect(ts.type).toBe("list");
-    expect(ts.html).toMatch(/^<pre data-docsfn-code="true" class="rails-code shiki /);
-    expect(ts.html).toContain('<code data-lang="ts">');
-    expect(ts.html).toMatch(/--shiki-light:#[0-9A-Fa-f]{6};--shiki-dark:#[0-9A-Fa-f]{6}">const</);
-    expect(ts.html).toMatch(/^<pre [^>]*tabindex="0"/);
-    expect(unknown.html).toBe('<pre data-docsfn-code="true" class="rails-code"><code data-lang="not-a-language">&lt;b&gt;&amp;&lt;/b&gt;</code></pre>');
-    expect(tabs.tabs[0].nodes[0].html).toContain('<code data-lang="typescript">');
-    expect(tabs.tabs[1].nodes[0].html).toContain("--shiki-dark");
-    expect(tabs.tabs[1].nodes[1]).toBe((compiled.blocks[2] as any).tabs[1].nodes[1]);
-    expect(paragraph).toBe(compiled.blocks[3]);
-    expect(compiled.blocks[0].type).toBe("code");
-    const plain = { blocks: [{ type: "paragraph", html: "x" }] };
-    expect(await highlightCode(plain)).toBe(plain);
-  });
-
-  it("resolves fence languages through the loaded grammars and their aliases", () => {
-    // The highlighter reports grammar names and their own aliases (ts, sh, py, ...).
-    const loaded = ["typescript", "ts", "shellscript", "bash", "sh", "python", "py", "dotenv", "javascript"];
-    expect(resolveLang("TypeScript", loaded)).toBe("typescript");
-    expect(resolveLang("ts", loaded)).toBe("ts");
-    expect(resolveLang(" sh ", loaded)).toBe("sh");
-    expect(resolveLang("console", loaded)).toBe("shellscript");
-    expect(resolveLang("env", loaded)).toBe("dotenv");
-    expect(resolveLang("js", loaded)).toBe("javascript");
-    expect(resolveLang("", loaded)).toBeNull();
-    expect(resolveLang(undefined, loaded)).toBeNull();
-    expect(resolveLang("cobol", loaded)).toBeNull();
+  it("serves code blocks with light and dark token colours from @docsfn/core", async () => {
+    const docs = runtime();
+    const source = await docs.loadDocsSiteSource();
+    const guides = await loadRailsDocsPage({
+      slug: "guides",
+      source,
+      getCompiledDocsPage: docs.getCompiledDocsPage,
+      resolveMarkdownRelativeLinks,
+      options: { fallbackSidebarId: "docs" },
+    });
+    const code = guides.compiled?.blocks.find((block) => block.type === "code");
+    expect(code).toMatchObject({ type: "code", lang: "md" });
+    const tokens = (code as { highlightedTokens?: Array<{ text: string; light?: string; dark?: string }> }).highlightedTokens ?? [];
+    expect(tokens.map((token) => token.text).join("")).toBe("[fenced](./fenced)");
+    expect(tokens.some((token) => /^#[0-9a-f]{6}$/i.test(token.light ?? "") && /^#[0-9a-f]{6}$/i.test(token.dark ?? ""))).toBe(true);
   });
 });
 

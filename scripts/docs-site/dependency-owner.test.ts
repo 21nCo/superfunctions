@@ -20,7 +20,7 @@ it("uses actual consumer-owned provider-fs and Vitest subpath exports through re
   const plugin = docsSiteCorePlugin(pathToFileURL(consumerPackage).href);
   const server = await createServer({ configFile: false, plugins: [plugin], server: { middlewareMode: true }, logLevel: "silent" });
   try {
-    for (const [source, name, version] of [["@docsfn/provider-fs", "@docsfn/provider-fs", "0.0.2"], ["vitest/config", "vitest", nativeVitest.version]]) {
+    for (const [source, name, version] of [["@docsfn/provider-fs", "@docsfn/provider-fs", "0.0.4"], ["vitest/config", "vitest", nativeVitest.version]]) {
       const entry = await server.pluginContainer.resolveId(source, resolve(process.cwd(), "../../scripts/docs-site/runtime.ts"), { ssr: true });
       expect(entry).toBeTruthy();
       if (!entry) throw new Error("Actual Vite resolver must find the declared consumer package");

@@ -369,10 +369,6 @@ body {
 }
 /* The published theme hides this column on mobile; an open drawer must override it. */
 @media (max-width: 1023px) {
-  /* docsfn's tablet rule for pages with both columns outranks its phone rule (DOC-22); keep one column. */
-  .rails-docs .docsfn-container:has(.docsfn-sidebar-col):has(.docsfn-toc-col) {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .rails-docs .docsfn-sidebar-col.docsfn-sidebar-col--open {
     display: block;
     top: var(--docsfn-sticky-top-offset);
@@ -580,40 +576,12 @@ body {
   overscroll-behavior: none;
 }
 
-/* Syntax colours (stand-in until @docsfn/svelte highlights code itself). highlight.ts
-   renders each token with --shiki-light and --shiki-dark; pick the one for the theme. */
-pre.rails-code.shiki,
-pre.rails-code.shiki span {
-  color: var(--shiki-light, var(--text));
-}
-:root[data-theme="dark"] pre.rails-code.shiki,
-:root[data-theme="dark"] pre.rails-code.shiki span {
-  color: var(--shiki-dark, var(--text));
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) pre.rails-code.shiki,
-  :root:not([data-theme="light"]) pre.rails-code.shiki span {
-    color: var(--shiki-dark, var(--text));
-  }
-}
-:is(.docsfn-main, .rails-home-body) pre.rails-code {
+/* Code blocks use the Rails monospace type. @docsfn/svelte colours each token for the page theme. */
+:is(.docsfn-main, .rails-home-body) pre[data-docsfn-code="true"] {
   background: var(--code-bg);
   font-family: var(--rails-mono);
   font-size: 13px;
   line-height: 1.6;
-}
-
-/* Footer pager: Next sits on the right and mirrors Previous (stand-in until
-   @docsfn/svelte aligns it itself). */
-.docsfn-pagination-next {
-  justify-content: flex-end;
-  text-align: right;
-}
-/* On the first page there is no Previous card, so keep Next in the right-hand column. */
-@media (min-width: 641px) {
-  .docsfn-pagination-next {
-    grid-column: 2;
-  }
 }
 
 /* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab). */
