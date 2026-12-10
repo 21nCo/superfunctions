@@ -96,6 +96,9 @@ describe("page lede", () => {
     expect(repeatsDescription(coded("Every event has a <code>seq</code> number. The format is closed."), "Every event has a seq number.")).toBe(true);
     expect(repeatsDescription(coded("Run <code>echo ready. Then wait</code> as one command."), "Run echo ready.")).toBe(false);
     expect(repeatsDescription(coded("Match <code>a  b</code> here."), "Match a b here.")).toBe(true);
+    // Leading space inside the first code span doesn't shift the punctuation check.
+    expect(repeatsDescription(coded("<code> configure</code>. Then reload."), "configure.")).toBe(true);
+    expect(repeatsDescription(coded("<code> run it. Now</code> and wait."), "run it.")).toBe(false);
   });
 
   it("is kept when the page says something else first", () => {

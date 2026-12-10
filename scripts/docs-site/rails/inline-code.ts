@@ -222,7 +222,7 @@ function repeatsPlainDescription(opening: string, lede: string): boolean {
     }
     // Whitespace collapses as in the description, so positions line up with the lede's.
     const space = /\s/.test(char);
-    if (space && visible.endsWith(" ")) continue;
+    if (space && (visible === "" || visible.endsWith(" "))) continue;
     visible += space ? " " : char;
     if (visible.length === lede.length) codeAtLedeEnd = inCode;
   }
