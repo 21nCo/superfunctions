@@ -97,7 +97,9 @@ const failureCases = [
   ["archive setup timeout", { setup: { "--git-dir": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "--git-dir"],
   ["clone setup crash", { setup: { clone: { exitCode: null, signal: "SIGKILL" } } }, { status: "not-run", reason: "setup" }, "clone"],
   ["setup cancellation", { setup: { create: { canceled: true } } }, { status: "canceled" }],
-  ["timeout before launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "", timedOut: true } }, { status: "not-run", reason: "setup" }],
+  ["timeout before launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "", timedOut: true } }, { status: "timed-out" }],
+  ["attach signal before launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "", exitCode: null, signal: "SIGKILL" } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["incomplete attach before launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "", incompleteCapture: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["missing Docker client", { execution: new Error("fixture spawn error") }, { status: "not-run", reason: "setup" }],
   ["missing command after a creation warning", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:ENOENT\n" } }, { status: "not-run", reason: "missing-command" }],
   ["non-executable command", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:EACCES\n" } }, { status: "not-run", reason: "launch-failed" }],
@@ -125,7 +127,7 @@ const failureCases = [
   ["timeout", { execution: { timedOut: true } }, { status: "timed-out" }],
   ["runner overflow", { execution: { outputLimited: true } }, { status: "output-limited" }],
   ["stdout overflow before the launch record arrives", { stdoutEnded: false, execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
-  ["stderr-only overflow with no launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "not-run", reason: "setup" }],
+  ["stderr-only overflow with no launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
   ["cancellation after command overflow", { maxOutputBytes: 59, execution: { ...overBudgetCapture, canceled: true } }, { status: "canceled" }],
 ];
@@ -170,8 +172,8 @@ for (const [name, execution, stdoutEnded = false, terminal = { status: "output-l
   ["at exit with stdout end record but without the launch record", { stdout: "x", stderr: "" }, true, { status: "crashed", reason: "interrupted-capture" }],
   ["at timeout with a partial launch record", { stdout: "", stderr: "reviewfn:ex", timedOut: true }, false, { status: "timed-out" }],
   ["with runner overflow and a partial launch record", { stdout: "", stderr: "reviewfn:ex", outputLimited: true }],
-  ["from stderr alone before launch", { stdout: "", stderr: "x".repeat(70), timedOut: true }, false, { status: "not-run", reason: "setup" }],
-  ["from incomplete Docker diagnostics before launch", { stdout: "", stderr: "docker setup failed", incompleteCapture: true }, false, { status: "not-run", reason: "setup" }],
+  ["at timeout with only Docker diagnostics", { stdout: "", stderr: "x".repeat(70), timedOut: true }, false, { status: "timed-out" }],
+  ["from incomplete Docker diagnostics", { stdout: "", stderr: "docker setup failed", incompleteCapture: true }, false, { status: "crashed", reason: "interrupted-capture" }],
 ]) {
   test(`classifies capture near the output budget ${name}`, async () => {
     const fixture = isolatedFixture({ maxOutputBytes: 59, execution, stdoutEnded });

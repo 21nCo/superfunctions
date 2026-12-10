@@ -135,8 +135,10 @@ function classifyGateCapture(result: ProcessResult, budget: number): GateCapture
   if ((result.outputLimited && launchEvidence) || commandBytes > budget) {
     return { status: "output-limited" };
   }
-  if (!launchEvidence) return { status: "not-run", reason: "setup" };
+  // Stderr-only attach overflow can come from Docker diagnostics. It leaves launch unknown.
+  if (interrupted?.status === "output-limited") return { status: "crashed", reason: "interrupted-capture" };
   if (interrupted) return interrupted;
+  if (!launchEvidence) return { status: "not-run", reason: "setup" };
   if (!result.daemonConfirmed || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
