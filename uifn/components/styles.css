@@ -3443,6 +3443,8 @@
   ) {
     position: relative;
     display: flex;
+    /* Triggers that cannot fit even at their padding wrap onto another row, so every trigger stays in view. */
+    flex-wrap: wrap;
     align-items: stretch;
     inline-size: fit-content;
     max-inline-size: 100%;
@@ -3452,7 +3454,7 @@
     padding: calc(var(--uifn-selection-inset) - var(--uifn-component-border-width));
   }
 
-  /* In a track narrower than its labels, triggers shrink and truncate rather than overlap, so a focused trigger and its ring stay in view. */
+  /* A trigger wider than the whole track shrinks and truncates rather than overflowing, so a focused trigger and its ring stay in view. */
   :where(
     [data-uifn-component="tabs"][data-uifn-part="trigger"],
     [data-uifn-component="toggle-group"][data-uifn-part="item"]

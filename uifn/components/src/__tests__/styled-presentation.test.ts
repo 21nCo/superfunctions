@@ -191,8 +191,10 @@ describe('styled presentation contract', () => {
     expect(sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'))).not.toContain('selection-size-override');
   });
 
-  it('truncates tab and toggle labels in a narrow track instead of scrolling them out of view', () => {
-    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="list"],\n    [data-uifn-component="toggle-group"][data-uifn-part="root"]\n  )')).not.toMatch(/overflow/);
+  it('wraps and truncates tab and toggle labels in a narrow track instead of scrolling them out of view', () => {
+    const track = declarationsFor('[data-uifn-component="tabs"][data-uifn-part="list"],\n    [data-uifn-component="toggle-group"][data-uifn-part="root"]\n  )');
+    expect(track).not.toMatch(/overflow/);
+    expect(track).toContain('flex-wrap: wrap;');
     const triggers = declarationsFor('[data-uifn-component="tabs"][data-uifn-part="trigger"],\n    [data-uifn-component="toggle-group"][data-uifn-part="item"]\n  )');
     expect(triggers).toContain('flex: 0 1 auto;');
     expect(triggers).toContain('min-inline-size: 0;');
