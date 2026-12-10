@@ -4,7 +4,7 @@ description: "A styled Solid editor shell: the editor plus toolbar, mode switch,
 ---
 
 ```sh
-npm install @mdfn/facade @mdfn/components-solid @uifn/components
+npm install @mdfn/facade @mdfn/components @mdfn/components-solid @uifn/components
 ```
 
 Peer dependency: `solid-js` 1.8 or later, below 2. The controls are [UIFn](https://uifn.dev) components. ESM and CommonJS builds are published for the browser and for SSR.

@@ -102,7 +102,7 @@ console.log(await runtime.get("DATABASE_URL"));
 
 Set `SECFN_MASTER_KEY` to a long random string before you run it. Token scopes are `secret:<key>`, `set:<name>`, `secret:*`, `set:*` or `*`.
 
-This example has no admin access: without an `authorize` callback every admin route is denied. Add `authorize` and a real session check before you expose admin routes; see [server setup](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md).
+This example has no admin access: without an `authorize` callback every admin route is denied. Before you expose admin routes, add `authorize` and a real session check, and take the admin tenant, namespace and allowed actions from the verified session in `context`. Keep the `x-secfn-*` headers for runtime calls only: callers control them, and only runtime routes check them against a service token. See [server setup](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md).
 
 ## Before production
 

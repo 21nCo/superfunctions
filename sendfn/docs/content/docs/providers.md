@@ -76,7 +76,8 @@ const client = sendfn({
       production: false, // true for App Store and TestFlight builds
     }),
     android: fcmAdapter({
-      serviceAccountKey: process.env.FCM_SERVICE_ACCOUNT_JSON!, // JSON string or parsed object
+      // A parsed service-account object; a string is read as a path to the JSON file.
+      serviceAccountKey: JSON.parse(process.env.FCM_SERVICE_ACCOUNT_JSON!),
     }),
   },
 });

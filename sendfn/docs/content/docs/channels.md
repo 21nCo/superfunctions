@@ -26,8 +26,10 @@ from a template, register it once with `client.registerTemplate({ id, name, subj
 pass `templateId` and `templateData` instead of `subject` and `html`.
 `client.bulkEmail([...])` sends several.
 
-Unless you turn it off with `options.suppressionEnabled: false`, a recipient on the suppression
-list is not sent to.
+Unless you turn it off with `options.suppressionEnabled: false`, SendFn checks every `to`, `cc`
+and `bcc` address against the suppression list. If any one is suppressed, the whole call fails
+with `SENDFN_SUPPRESSED` (the error's `details.recipient` names the address) and nothing is sent
+or stored.
 
 ## SMS (development only)
 

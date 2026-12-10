@@ -4,7 +4,7 @@ description: "A styled React editor shell: the editor plus toolbar, mode switch,
 ---
 
 ```sh
-npm install @mdfn/facade @mdfn/components-react @uifn/components
+npm install @mdfn/facade @mdfn/components @mdfn/components-react @uifn/components
 ```
 
 Peer dependencies: `react` and `react-dom` 18.2 or later, below 20. The controls are [UIFn](https://uifn.dev) components.

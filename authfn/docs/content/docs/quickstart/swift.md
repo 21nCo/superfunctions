@@ -110,7 +110,7 @@ When users sign in inside a web view, exchange the handoff code for a native bea
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
     accountBaseURL: accountBaseURL,
-    device: ["model": UIDevice.current.model]
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
 ```
 

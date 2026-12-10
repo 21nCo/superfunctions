@@ -304,7 +304,7 @@ keeps the original incremental rows and flushes them independently.
 
 
 ```sh
-npm install @mdfn/facade @mdfn/components-react @uifn/components
+npm install @mdfn/facade @mdfn/components @mdfn/components-react @uifn/components
 ```
 
 Peer dependencies: `react` and `react-dom` 18.2 or later, below 20. The controls are [UIFn](https://uifn.dev) components.
@@ -364,7 +364,7 @@ Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, `MdfnOutline`, `MdfnDiagnos
 
 
 ```sh
-npm install @mdfn/facade @mdfn/components-solid @uifn/components
+npm install @mdfn/facade @mdfn/components @mdfn/components-solid @uifn/components
 ```
 
 Peer dependency: `solid-js` 1.8 or later, below 2. The controls are [UIFn](https://uifn.dev) components. ESM and CommonJS builds are published for the browser and for SSR.
@@ -400,7 +400,7 @@ Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, and `MdfnEditor` re-exporte
 
 
 ```sh
-npm install @mdfn/facade @mdfn/components-svelte @uifn/components
+npm install @mdfn/facade @mdfn/components @mdfn/components-svelte @uifn/components
 ```
 
 Peer dependency: `svelte` 5. The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.
@@ -753,7 +753,7 @@ Extensions come from `markdownOptions.extensions` when set. Otherwise `dialect: 
 
 
 ```sh
-npm install @mdfn/filefn
+npm install @mdfn/filefn @filefn/client
 ```
 
 Markdown stores a durable `mdfn-asset:<provider>/<id>?document=<id>` link, never a delivery URL. When the page renders, resolve the link through `createAssetGateway(provider).resolve(reference, context)`: the gateway checks that the reference belongs to `context.documentId` and runs your `authorize` callback before the provider returns a URL. Calling `provider.resolve()` directly skips both checks. The URL must pass the same URL policy as any other link.

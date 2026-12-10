@@ -62,7 +62,7 @@ if (handoff.ok) {
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
     accountBaseURL: URL(string: "https://api.example.com")!,
-    device: ["model": UIDevice.current.model]
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
 // credential.session, credential.token
 ```

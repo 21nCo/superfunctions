@@ -95,7 +95,7 @@ When your app hosts an `ASWebAuthenticationSession` for sign-in, configure your 
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
     accountBaseURL: accountBaseURL,
-    device: ["model": UIDevice.current.model]
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
 ```
 

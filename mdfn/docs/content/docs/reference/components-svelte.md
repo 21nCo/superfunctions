@@ -4,7 +4,7 @@ description: "A styled Svelte 5 editor shell: the editor plus toolbar, mode swit
 ---
 
 ```sh
-npm install @mdfn/facade @mdfn/components-svelte @uifn/components
+npm install @mdfn/facade @mdfn/components @mdfn/components-svelte @uifn/components
 ```
 
 Peer dependency: `svelte` 5. The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.

@@ -4,7 +4,7 @@ description: "Upload, reference and render files in Markdown through FileFn or y
 ---
 
 ```sh
-npm install @mdfn/filefn
+npm install @mdfn/filefn @filefn/client
 ```
 
 Markdown stores a durable `mdfn-asset:<provider>/<id>?document=<id>` link, never a delivery URL. When the page renders, resolve the link through `createAssetGateway(provider).resolve(reference, context)`: the gateway checks that the reference belongs to `context.documentId` and runs your `authorize` callback before the provider returns a URL. Calling `provider.resolve()` directly skips both checks. The URL must pass the same URL policy as any other link.
