@@ -34,7 +34,7 @@ Protocol version: **1** (`ping` reports it).
 | `maxDepth` | integer 0–64 | `tree` (default 8) |
 | `path` | string | `screenshot`: write the PNG here instead of returning it |
 
-Unknown fields are ignored. A missing or empty required field, an empty `type` or `identifier`, or a field with the wrong JSON type is `invalid_request`; the response still carries the request's string `id`. A non-string `id` is treated as absent.
+Unknown fields are ignored. A missing or empty required field, an empty `type` or `identifier`, or a field with the wrong JSON type is `invalid_request`; the response still carries the request's string `id`. An explicit `null` for any field except `id` counts as the wrong type. A non-string `id` is treated as absent.
 
 ## Response
 
@@ -77,7 +77,7 @@ Errors: `permission_denied`, `app_not_running`.
 
 ### `tree`
 
-The accessibility tree below the element with `identifier`, or below the application when `identifier` is absent. Each node has `role`, `enabled`, `children`, and when present `identifier`, `title`, `value` (string, number or boolean) and `frame` (`x`, `y`, `width`, `height`, screen points). The walk stops at `maxDepth` levels and at 20,000 nodes.
+The accessibility tree below the element with `identifier`, or below the application when `identifier` is absent. Each node has `role`, `enabled`, `children`, and when present `identifier`, `title`, `value` (string, integer, number or boolean) and `frame` (`x`, `y`, `width`, `height`, screen points). The walk stops at `maxDepth` levels and at 20,000 nodes. Identifier lookups search at most 20,000 nodes and 64 levels; a search cut off by either limit, or by an application that does not answer, is `action_failed`, never `element_not_found`.
 
 Request: `{"id":"1","type":"tree","maxDepth":2}`
 Response: `{"id":"1","ok":true,"result":{"tree":{"role":"AXApplication","enabled":true,"children":[{"role":"AXWindow","enabled":true,"children":[]}]}}}`
@@ -86,6 +86,8 @@ Errors: `no_session`, `element_not_found`, `app_terminated`, `invalid_request`.
 ### `click`
 
 Presses the element (`AXPress`); when the element has no press action, clicks the center of its frame with mouse events.
+
+A press that opens a modal can make the target unresponsive for a few seconds; the helper then reports success, because the press was delivered.
 
 Request: `{"id":"1","type":"click","identifier":"greet-button"}`
 Response: `{"id":"1","ok":true,"result":{}}`

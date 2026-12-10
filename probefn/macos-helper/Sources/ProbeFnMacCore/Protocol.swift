@@ -63,7 +63,6 @@ extension Request: Decodable {
         var bad: [String] = []
         func field<T: Decodable>(_ name: String, _ kind: T.Type) -> T? {
             guard container.contains(Key(name)) else { return nil }
-            if (try? container.decodeNil(forKey: Key(name))) == true { return nil }
             if let value = try? container.decode(kind, forKey: Key(name)) { return value }
             bad.append(name)
             return nil

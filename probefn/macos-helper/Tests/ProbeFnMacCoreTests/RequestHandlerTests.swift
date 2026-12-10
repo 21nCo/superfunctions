@@ -286,6 +286,28 @@ final class RequestHandlerTests: XCTestCase {
         }
     }
 
+    func testExplicitNullInATypedFieldIsInvalid() {
+        launch()
+        assertError(send(#"{"id":"1","type":"screenshot","path":null}"#), .invalidRequest)
+    }
+
+    func testWaitAbsentDoesNotSucceedWhileLookupsFailOnARunningApp() {
+        launch()
+        let flaky = FlakyBackend(inner: backend, failures: 1000)
+        handler = RequestHandler(backend: flaky, scheduler: scheduler)
+        _ = handler.handle(line: #"{"id":"0","type":"launch","bundleId":"dev.probefn.fixture"}"#)
+        assertError(handler.handle(line: #"{"id":"1","type":"wait","identifier":"spinner","condition":"absent","timeoutMs":300}"#), .actionFailed)
+    }
+
+    func testReadThatRacesAQuitIsAppTerminated() {
+        launch()
+        let quitting = QuitOnReadBackend(inner: backend)
+        handler = RequestHandler(backend: quitting, scheduler: scheduler)
+        _ = handler.handle(line: #"{"id":"0","type":"launch","bundleId":"dev.probefn.fixture"}"#)
+        assertError(handler.handle(line: #"{"id":"1","type":"tree"}"#), .appTerminated)
+        assertError(handler.handle(line: #"{"id":"2","type":"tree"}"#), .noSession)
+    }
+
     func testEmptyOptionalIdentifierIsRejected() {
         launch()
         assertError(send(#"{"id":"1","type":"tree","identifier":""}"#), .invalidRequest)
@@ -370,6 +392,26 @@ final class FlakyBackend: AccessibilityBackend {
         }
         return try inner.element(app: app, identifier: identifier)
     }
+    func click(app: AppInfo, identifier: String) throws { try inner.click(app: app, identifier: identifier) }
+    func type(app: AppInfo, identifier: String?, text: String) throws { try inner.type(app: app, identifier: identifier, text: text) }
+    func press(app: AppInfo, keyCode: UInt16, modifiers: Set<Modifier>) throws { try inner.press(app: app, keyCode: keyCode, modifiers: modifiers) }
+    func screenshot(app: AppInfo) throws -> Screenshot { try inner.screenshot(app: app) }
+}
+
+/// Reports the app as gone once a tree has been read.
+final class QuitOnReadBackend: AccessibilityBackend {
+    let inner: FakeBackend
+    var quit = false
+    init(inner: FakeBackend) { self.inner = inner }
+    func launch(bundleId: String, arguments: [String]) throws -> AppInfo { try inner.launch(bundleId: bundleId, arguments: arguments) }
+    func attach(bundleId: String) throws -> AppInfo { try inner.attach(bundleId: bundleId) }
+    func isRunning(_ app: AppInfo) -> Bool { !quit && inner.isRunning(app) }
+    func terminate(_ app: AppInfo) throws { try inner.terminate(app) }
+    func tree(app: AppInfo, rootIdentifier: String?, maxDepth: Int) throws -> ElementNode? {
+        quit = true
+        return ElementNode(role: "AXUnknown")
+    }
+    func element(app: AppInfo, identifier: String) throws -> ElementNode? { try inner.element(app: app, identifier: identifier) }
     func click(app: AppInfo, identifier: String) throws { try inner.click(app: app, identifier: identifier) }
     func type(app: AppInfo, identifier: String?, text: String) throws { try inner.type(app: app, identifier: identifier, text: text) }
     func press(app: AppInfo, keyCode: UInt16, modifiers: Set<Modifier>) throws { try inner.press(app: app, keyCode: keyCode, modifiers: modifiers) }

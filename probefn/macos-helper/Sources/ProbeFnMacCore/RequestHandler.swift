@@ -68,7 +68,7 @@ public final class RequestHandler {
         case "tree":
             let current = try session()
             let depth = try boundedDepth(request.maxDepth)
-            return try guarded(current) {
+            return try guarded(current, verifyAlive: true) {
                 guard let node = try backend.tree(app: current, rootIdentifier: request.identifier, maxDepth: depth) else {
                     throw notFound(request.identifier)
                 }
@@ -104,7 +104,7 @@ public final class RequestHandler {
         case "read":
             let current = try session()
             let identifier = try required(request.identifier, "identifier")
-            return try guarded(current) {
+            return try guarded(current, verifyAlive: true) {
                 let element = try requireElement(current, identifier)
                 return .object(["value": element.value ?? .null])
             }
@@ -207,13 +207,19 @@ public final class RequestHandler {
     }
 
     /// Runs `body`; an application that is gone turns any failure into `app_terminated`.
-    private func guarded<T>(_ current: AppInfo, _ body: () throws -> T) throws -> T {
+    private func guarded<T>(_ current: AppInfo, verifyAlive: Bool = false, _ body: () throws -> T) throws -> T {
         guard backend.isRunning(current) else {
             app = nil
             throw HelperError(.appTerminated, "application \(current.bundleId) is no longer running")
         }
         do {
-            return try body()
+            let result = try body()
+            // A tree or value read that raced a quit must not come back as a result.
+            if verifyAlive && !backend.isRunning(current) {
+                app = nil
+                throw HelperError(.appTerminated, "application \(current.bundleId) quit during the request")
+            }
+            return result
         } catch let error as HelperError {
             if error.code != .appTerminated && !backend.isRunning(current) {
                 app = nil

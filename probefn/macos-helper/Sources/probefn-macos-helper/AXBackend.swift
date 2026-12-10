@@ -65,8 +65,8 @@ final class AXBackend: AccessibilityBackend {
             throw HelperError(.actionFailed, "application \(app.bundleId) refused to quit")
         }
         // Wait for the process to go, so a following launch cannot pick up the dying instance.
-        let deadline = Date().addingTimeInterval(5)
-        while isRunning(app) && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        let deadline = DispatchTime.now() + 5
+        while isRunning(app) && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     }
 
     // MARK: tree and lookup
@@ -97,7 +97,9 @@ final class AXBackend: AccessibilityBackend {
 
     private func search(_ element: AXUIElement, identifier: String, depth: Int, visited: inout Int) throws -> AXUIElement? {
         visited += 1
-        if visited > Self.maxNodes || depth > Self.maxSearchDepth { return nil }
+        if visited > Self.maxNodes || depth > Self.maxSearchDepth {
+            throw HelperError(.actionFailed, "search limit reached before finding '\(identifier)'")
+        }
         if try stringAttribute(element, "AXIdentifier") == identifier { return element }
         for child in try children(element) {
             if let match = try search(child, identifier: identifier, depth: depth + 1, visited: &visited) {
@@ -116,12 +118,12 @@ final class AXBackend: AccessibilityBackend {
             }
         }
         return ElementNode(
-            role: try stringAttribute(element, kAXRoleAttribute) ?? "AXUnknown",
-            identifier: try stringAttribute(element, "AXIdentifier"),
-            title: try stringAttribute(element, kAXTitleAttribute),
-            value: try valueAttribute(element),
-            enabled: try boolAttribute(element, kAXEnabledAttribute) ?? true,
-            frame: try frame(of: element),
+            role: lenient { try stringAttribute(element, kAXRoleAttribute) } ?? "AXUnknown",
+            identifier: lenient { try stringAttribute(element, "AXIdentifier") },
+            title: lenient { try stringAttribute(element, kAXTitleAttribute) },
+            value: lenient { try valueAttribute(element) },
+            enabled: lenient { try boolAttribute(element, kAXEnabledAttribute) } ?? true,
+            frame: lenient { try frame(of: element) },
             children: kids
         )
     }
@@ -134,6 +136,9 @@ final class AXBackend: AccessibilityBackend {
         }
         let status = AXUIElementPerformAction(target, kAXPressAction as CFString)
         if status == .success { return }
+        // A press that opens a modal blocks the target's main thread, so AX times out
+        // although the press was delivered. Report it as done, not as a failure.
+        if status == .cannotComplete { return }
         guard status == .actionUnsupported || status == .attributeUnsupported, let rect = try frame(of: target) else {
             throw try mapped(status, app: app, doing: "press '\(identifier)'")
         }
@@ -254,7 +259,9 @@ final class AXBackend: AccessibilityBackend {
         case .success: return value
         // An element that vanished or is busy mid-walk reads as having no value; the
         // caller decides whether the application is gone.
-        case .noValue, .attributeUnsupported, .notImplemented, .invalidUIElement, .cannotComplete: return nil
+        case .noValue, .attributeUnsupported, .notImplemented, .invalidUIElement: return nil
+        // A busy application is not an absent element: report it so callers retry.
+        case .cannotComplete: throw HelperError(.actionFailed, "application did not answer reading \(name)")
         default: throw try mapped(status, app: nil, doing: "read \(name)")
         }
     }
@@ -267,6 +274,11 @@ final class AXBackend: AccessibilityBackend {
         try attribute(element, name) as? Bool
     }
 
+    /// A node's descriptive attributes may fail on a busy element without failing the walk.
+    private func lenient<T>(_ body: () throws -> T?) -> T? {
+        (try? body()) ?? nil
+    }
+
     private func children(_ element: AXUIElement) throws -> [AXUIElement] {
         (try attribute(element, kAXChildrenAttribute) as? [AXUIElement]) ?? []
     }
@@ -277,6 +289,7 @@ final class AXBackend: AccessibilityBackend {
         case let ref? where CFGetTypeID(ref) == CFBooleanGetTypeID():
             return .bool(CFBooleanGetValue((ref as! CFBoolean)))
         case let number as NSNumber:
+            if !CFNumberIsFloatType(number) { return .int(number.intValue) }
             return number.doubleValue.isFinite ? .double(number.doubleValue) : nil
         default: return nil
         }
