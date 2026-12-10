@@ -1,0 +1,120 @@
+apifn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+authfn/docs/docsfn.config.ts
+  h_2d4740d904158b 15,32,35,47
+authfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+authfn/docs/src/routes/docs/blog/+page.server.ts
+  h_2d4740d904158b 2,5
+authfn/docs/src/routes/docs/blog/+page.svelte
+  h_2d4740d904158b 2
+authfn/docs/src/routes/docs/blog/[...slug]/+page.svelte
+  h_2d4740d904158b 2
+botfn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,24-25,31
+catchfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+clifn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,24-25,31
+clifn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+devfn/docs/docsfn.config.ts
+  h_2d4740d904158b 14,29-30,36
+devfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+extfn/docs/docsfn.config.ts
+  h_2d4740d904158b 13,28-29,35
+extfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+filefn/docs/docsfn.config.ts
+  h_2d4740d904158b 15,32,35,47
+filefn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+filefn/docs/src/routes/docs/blog/+page.server.ts
+  h_2d4740d904158b 2,5
+filefn/docs/src/routes/docs/blog/+page.svelte
+  h_2d4740d904158b 2
+filefn/docs/src/routes/docs/blog/[...slug]/+page.svelte
+  h_2d4740d904158b 2
+iconfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+langfn/docs/docsfn.config.ts
+  h_2d4740d904158b 13,28-29,35
+langfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+logfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+mailfn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,24-25,31
+mailfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+mcpfn/docs/docsfn.config.ts
+  h_2d4740d904158b 14,29-30,36
+mcpfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+mdfn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,24-25,31
+mdfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+memoryfn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,24-25,31
+memoryfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+plugfn/docs/docsfn.config.ts
+  h_2d4740d904158b 15,30-31,37
+plugfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+reviewfn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,25,31
+scripts/docs-site/BlogIndex.svelte
+  h_2d4740d904158b 2-5,18
+scripts/docs-site/BlogPost.svelte
+  h_2d4740d904158b 3-5,21
+scripts/docs-site/blog.test.ts
+  h_2d4740d904158b 48-56
+scripts/docs-site/blog.ts
+  h_2d4740d904158b 29-32,36-37
+scripts/docs-site/inline-code.test.ts
+  h_2d4740d904158b 1-113
+scripts/docs-site/rails.test.ts
+  h_2d4740d904158b 136
+scripts/docs-site/rails/RailsDocsPage.svelte
+  h_2d4740d904158b 15,61-63,80,86,96,98-100,131,135,141,220-223
+scripts/docs-site/rails/RailsShell.svelte
+  h_2d4740d904158b 14,33-34,60,66-74,77-78,96-103
+scripts/docs-site/rails/docs-config.mjs
+  h_2d4740d904158b 39
+scripts/docs-site/rails/inline-code.ts
+  h_2d4740d904158b 1-232
+scripts/docs-site/rails/page.ts
+  h_2d4740d904158b 5,19-20,40
+scripts/docs-site/rails/rails.css
+  h_2d4740d904158b 102-103,109,205,233-238,241-244,262,560,581-583
+scripts/docs-site/tab-hash.test.ts
+  h_2d4740d904158b 99-113
+scripts/docs-site/vitest.config.ts
+  h_2d4740d904158b 29
+secfn/docs/docsfn.config.ts
+  h_2d4740d904158b 14,29-30,36
+secfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+sendfn/docs/docsfn.config.ts
+  h_2d4740d904158b 9,24-25,31
+sendfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+uifn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+watchfn/docs/src/routes/+error.svelte
+  h_2d4740d904158b 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26db9cbaa29928acd7fb3188d8ad9af76245114c",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
