@@ -1,0 +1,145 @@
+botfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,24-25,31
+scripts/docs-site/blog.test.ts
+  s_3e39240d168de3::t_1f65940ff7bd59 48-56
+sendfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+mcpfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+mcpfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 14,29-30,36
+extfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+clifn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,24-25,31
+scripts/docs-site/rails/inline-code.ts
+  s_3e39240d168de3::t_c887421cf9fd84 1-47
+scripts/docs-site/rails/RailsShell.svelte
+  s_3e39240d168de3::t_c25a83dfcd718d 34
+  s_3e39240d168de3::t_692f096f91faaa 60
+  s_3e39240d168de3::t_60437fb99da6c0 68,70-74
+  s_3e39240d168de3::t_d2b2ab053138bf 96-98,100-103
+  s_3e39240d168de3::t_f8a720ecdeda96 33
+  s_3e39240d168de3::t_2d520aa71e2e04 66-67,69,77-78,99
+  s_3e39240d168de3::t_268ee67c1489c2 14
+scripts/docs-site/rails/rails.css
+  s_3e39240d168de3::t_692f096f91faaa 202,557
+  s_3e39240d168de3::t_f59339ea219f24 259
+  s_3e39240d168de3::t_e932e5f5b5606f 230-235,238-241
+  s_3e39240d168de3::t_b89c8f57bfe558 578-580
+uifn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+langfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 13,28-29,35
+sendfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,24-25,31
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_3e39240d168de3::t_2d2a9343f2476c 217-219
+  s_3e39240d168de3::t_7c63bca2e2998e 15
+  s_3e39240d168de3::t_ff6b656277f213 93,95,97
+  s_3e39240d168de3::t_692f096f91faaa 77,128,138
+  s_3e39240d168de3::t_291d945e62bfcf 132
+  s_3f786cfb314f20::t_e031edff0611c3 220
+scripts/docs-site/vitest.config.ts
+  s_3e39240d168de3::t_f290f007ccef9d 29
+memoryfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+apifn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+filefn/docs/src/routes/docs/blog/+page.server.ts
+  s_3e39240d168de3::t_d3f948444a99c9 2,5
+logfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+mdfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+scripts/docs-site/inline-code.test.ts
+  s_3e39240d168de3::t_4471aac2735e50 1-38
+iconfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+filefn/docs/src/routes/blog/+page.svelte
+  s_3e39240d168de3::t_692f096f91faaa 15
+filefn/docs/src/routes/blog/[slug]/+page.svelte
+  s_3e39240d168de3::t_692f096f91faaa 19
+langfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+filefn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 15,35,47
+  s_3e39240d168de3::t_f0463739d58a2f 32
+mdfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,24-25,31
+filefn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+reviewfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,25,31
+scripts/docs-site/rails/docs-config.mjs
+  s_3e39240d168de3::t_944205d59ef989 39
+extfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 13,28-29,35
+scripts/docs-site/rails.test.ts
+  s_3e39240d168de3::t_f290f007ccef9d 136
+clifn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+memoryfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,24-25,31
+authfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+devfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 14,29-30,36
+secfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 14,29-30,36
+scripts/docs-site/blog.ts
+  s_3e39240d168de3::t_a13d4f317fd6c1 29-32,36-37
+scripts/docs-site/rails/page.ts
+  s_3e39240d168de3::t_962be330e9b548 19-20
+  s_3e39240d168de3::t_4ef96b9a6936dd 40
+  s_3e39240d168de3::t_7b0f5f718d9f86 5
+authfn/docs/src/routes/docs/blog/+page.server.ts
+  s_3e39240d168de3::t_d3f948444a99c9 2,5
+plugfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 15,30-31,37
+mailfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_944205d59ef989 9,24-25,31
+devfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+secfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+catchfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+plugfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+mailfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+authfn/docs/src/routes/blog/[slug]/+page.svelte
+  s_3e39240d168de3::t_692f096f91faaa 19
+authfn/docs/src/routes/blog/+page.svelte
+  s_3e39240d168de3::t_692f096f91faaa 15
+authfn/docs/docsfn.config.ts
+  s_3e39240d168de3::t_f0463739d58a2f 32
+  s_3e39240d168de3::t_944205d59ef989 15,35,47
+watchfn/docs/src/routes/+error.svelte
+  s_3e39240d168de3::t_692f096f91faaa 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77d33fb9b11117b9e2cb352d7913b7d5d11e534a",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3f786cfb314f20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7443c57d-b472-4790-986d-1a283f814318",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
