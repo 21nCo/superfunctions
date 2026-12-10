@@ -96,6 +96,12 @@ describe("content tab anchors", () => {
     expect(compiled.blocks).toHaveLength(2);
   });
 
+  it("never takes the skip link's target id", async () => {
+    const { addTabAnchors } = await import("./rails/tab-anchors");
+    const tabs = { type: "tabs", tabs: [{ label: "Main content", nodes: [] }] };
+    expect(addTabAnchors({ blocks: [tabs] }).blocks).toEqual([tabs]);
+  });
+
   it("leaves pages without tabs untouched", async () => {
     const { addTabAnchors } = await import("./rails/tab-anchors");
     const compiled = { blocks: [{ type: "paragraph" }] };

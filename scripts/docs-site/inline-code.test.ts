@@ -18,6 +18,13 @@ describe("card titles with inline code", () => {
     expect(inlineCode("A ` stray")).toEqual([{ text: "A ` stray", code: false }]);
   });
 
+  it("treats an escaped backtick as text", () => {
+    expect(inlineCode("Use \\` and `foo`")).toEqual([
+      { text: "Use ` and ", code: false },
+      { text: "foo", code: true },
+    ]);
+  });
+
   it("matches backtick runs of the same length", () => {
     expect(inlineCode("Quote `` a`b `` here")).toEqual([
       { text: "Quote ", code: false },
@@ -51,6 +58,8 @@ describe("page lede", () => {
   it("keeps identifier spelling and needs a sentence boundary", () => {
     expect(bodyRepeatsDescription("Run with FOOBAR.", "Run with FOO_BAR.")).toBe(false);
     expect(bodyRepeatsDescription("Run with _FOO_BAR_.", "Run with FOO_BAR.")).toBe(true);
+    expect(bodyRepeatsDescription("Use `_count`.", "Use count.")).toBe(false);
+    expect(bodyRepeatsDescription("Use `_count`.", "Use `_count`.")).toBe(true);
     expect(bodyRepeatsDescription("Installation takes two steps.", "Install")).toBe(false);
     expect(bodyRepeatsDescription("Install the package first.", "Install")).toBe(false);
   });
