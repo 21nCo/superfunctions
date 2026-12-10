@@ -5,6 +5,8 @@ const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'ut
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
 const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
+// Transition lists name the animated properties and their easing keyword.
+const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
 function declarationBlocksFor(selector: string): string[] {
   return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
@@ -23,7 +25,8 @@ function expectTokenPaint(blocks: string[], selector: string): void {
     if (property === '--uifn-component-scrim-fallback' && value.trim() === 'CanvasText') continue;
     const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
     const unexpected = terms.filter(term => !(
-      term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
+      term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term) ||
+      (property.endsWith('-transition') && (allowedTransitionTerm.test(term) || /^\d+ms$/.test(term)))
     ));
     expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
   }
@@ -42,7 +45,9 @@ describe('styled presentation contract', () => {
 
   it('makes switch direction and unavailable state explicit', () => {
     expect(sourceStyles).toContain('[dir="rtl"] [data-uifn-component="switch"]');
-    expect(sourceStyles).toContain('transform: translateX(-1.25rem)');
+    expect(sourceStyles).toContain('transform: translateX(calc(var(--uifn-switch-travel) * -1))');
+    expect(declarationsFor('[data-uifn-component="switch"][data-uifn-part="control"]'))
+      .toContain('--uifn-switch-travel: calc(var(--uifn-switch-inline-size) - var(--uifn-switch-block-size));');
     expect(sourceStyles).toContain('saturate(.45)');
   });
 
@@ -111,6 +116,74 @@ describe('styled presentation contract', () => {
     expectTokenPaint(declarationBlocksFor(selector), selector);
   });
 
+  const selectionComponents = [
+    'select', 'combobox', 'listbox', 'command', 'tabs', 'segment-group',
+    'toggle-group', 'switch', 'checkbox', 'checkbox-group', 'radio-group',
+  ];
+
+  // Removes every balanced :where(...) group and pseudo-element, leaving what adds specificity.
+  function specificSelectorText(selector: string): string {
+    let rest = '';
+    for (let index = 0; index < selector.length;) {
+      if (selector.startsWith(':where(', index)) {
+        let depth = 0;
+        let end = index + ':where'.length;
+        do {
+          if (selector[end] === '(') depth += 1;
+          else if (selector[end] === ')') depth -= 1;
+          end += 1;
+        } while (depth > 0 && end < selector.length);
+        index = end;
+      } else {
+        rest += selector[index];
+        index += 1;
+      }
+    }
+    return rest.replace(/::?(?:before|after|placeholder)/g, '').replace(/[\s,]/g, '');
+  }
+
+  it.each(selectionComponents)('styles %s with public tokens and zero-specificity selectors', (component) => {
+    const selector = `[data-uifn-component="${component}"]`;
+    const blocks = declarationBlocksFor(selector);
+    expect(blocks.length).toBeGreaterThan(0);
+    expectTokenPaint(blocks, selector);
+    const selectors = [...sourceStyles.matchAll(/([^{}]+)\{[^{}]+\}/g)]
+      .map(([, text]) => text.replace(/\/\*[\s\S]*?\*\//g, '').trim())
+      .filter(text => text.includes(selector));
+    for (const text of selectors) expect(specificSelectorText(text), text).toBe('');
+  });
+
+  it('sizes selection controls from the nearest density', () => {
+    const shared = declarationsFor('[data-uifn-component="radio-group"]\n  )');
+    expect(shared).toContain('--uifn-selection-size: var(--uifn-styled-controls-size, var(--uifn-control-block-size));');
+    expect(shared).toContain('--uifn-selection-padding-inline: var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));');
+    expect(declarationsFor('[data-uifn-component="command"][data-uifn-part="item"]')).toContain('min-block-size: var(--uifn-selection-size);');
+    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="trigger"]'))
+      .toContain('min-block-size: calc(var(--uifn-selection-size) - var(--uifn-selection-inset) * 2);');
+    expect(declarationsFor('[data-uifn-component="checkbox"][data-uifn-part="control"]')).toContain('inline-size: var(--uifn-selection-box);');
+  });
+
+  it('marks the keyboard-active popup option and the selected option differently', () => {
+    expect(sourceStyles).toMatch(/\[data-uifn-component="command"\]\[data-uifn-part="item"\]\n  \):where\(:hover, \[tabindex="0"\]/);
+    expect(sourceStyles).toMatch(/\[data-uifn-component="listbox"\]\[data-uifn-part="item"\]\):where\(:hover, :focus-visible/);
+    const selected = sourceStyles.match(/\):where\(\[aria-selected="true"\], \[data-state="checked"\]\) \{([^}]+)\}/)?.[1];
+    expect(selected).toContain('background: var(--uifn-selection-selected-bg);');
+    expect(sourceStyles).toContain('--uifn-selection-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));');
+  });
+
+  it('keeps radios round and bounds checkbox corners in every shape', () => {
+    expect(declarationsFor('[data-uifn-component="radio-group"][data-uifn-part="itemControl"]'))
+      .toContain('border-radius: var(--uifn-radius-full, 999px);');
+    expect(declarationsFor('[data-uifn-component="checkbox"][data-uifn-part="control"]'))
+      .toContain('border-radius: min(var(--uifn-shape-control-radius, .375rem), calc(var(--uifn-selection-box) / 4));');
+  });
+
+  it('draws option and group check indicators without a font glyph', () => {
+    for (const component of ['select', 'combobox', 'listbox', 'command', 'checkbox-group']) {
+      expect(sourceStyles).toContain(`[data-uifn-component="${component}"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img))`);
+    }
+  });
+
   it('keeps the default alert-dialog action text at 4.5:1 on the danger fill when only accent tokens are set', () => {
     const action = declarationsFor('[data-uifn-component="alert-dialog"][data-uifn-part="action"]');
     expect(action).toContain('background: var(--uifn-component-danger);');
@@ -162,7 +235,6 @@ describe('styled presentation contract', () => {
     ['[data-uifn-component][data-uifn-part="input"]', 'control', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component="number-input"][data-uifn-part="increment"]', 'control', 'var(--uifn-component-radius-md)'],
     ['[data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"]', 'control', 'var(--uifn-component-radius-md)'],
-    ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
     ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
     ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
     ['[data-uifn-component="tabs"][data-uifn-part="trigger"]', 'tab', 'var(--uifn-component-radius-md)'],

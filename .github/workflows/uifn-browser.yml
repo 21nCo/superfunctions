@@ -149,6 +149,10 @@ jobs:
         if: ${{ !cancelled() && steps.build_workbench.outcome == 'success' }}
         run: npm run verify:uifn-browser -- --overlays-only
 
+      - name: Verify styled selection and navigation controls on desktop and mobile
+        if: ${{ !cancelled() && steps.build_workbench.outcome == 'success' }}
+        run: npm run verify:uifn-browser -- --selection-only
+
       - name: Upload mismatched snapshots
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

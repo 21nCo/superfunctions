@@ -26,14 +26,19 @@ const styledOverlays = new Set([
   "menu", "menubar", "popover", "toast", "tooltip",
 ]);
 
+const styledSelection = new Set([
+  "checkbox", "checkbox-group", "combobox", "command", "listbox", "radio-group",
+  "segment-group", "select", "switch", "tabs", "toggle-group",
+]);
+
 function visualMatrixOptions(shared, filters) {
-  const styledMatrix = filters.controlsOnly || filters.overlaysOnly;
+  const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly;
   const themes = filters.shapeOnly || styledMatrix ? shapeThemes : shared.workbenchThemes;
   return {
     themes: filters.theme ? [filters.theme] : themes,
     viewportIds: filters.viewport ? [filters.viewport] : styledMatrix ? ["desktop", "mobile"] : Object.keys(viewports),
     shapes: styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
-    captureSelector: filters.controlsOnly ? ".fixture-grid" : undefined,
+    captureSelector: filters.controlsOnly || filters.selectionOnly ? ".fixture-grid" : undefined,
     openOverlay: filters.overlaysOnly,
   };
 }
@@ -1428,9 +1433,10 @@ export async function runBrowserQa({ command, argv }) {
     filters.shapeOnly && "--shape-only",
     filters.controlsOnly && "--controls-only",
     filters.overlaysOnly && "--overlays-only",
+    filters.selectionOnly && "--selection-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
-  if (filters.controlsOnly || filters.overlaysOnly) {
+  if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly) {
     const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
       if (filters[name] && filters[name] !== value) throw new Error(`${flag} requires --${name} ${value}`);
@@ -1454,8 +1460,9 @@ export async function runBrowserQa({ command, argv }) {
   let routes = shared.workbenchRoutes.filter((route) =>
     routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
       && (!filters.overlaysOnly || styledOverlays.has(route.slug))
+      && (!filters.selectionOnly || styledSelection.has(route.slug))
   );
-  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly) {
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;
