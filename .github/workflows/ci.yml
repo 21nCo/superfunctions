@@ -204,7 +204,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          # Depot's and Jog's Actions caches are shared across branches.
+          # Pull requests skip the shared npm cache: Depot's (fork pull requests) is shared across branches. Kept on Jog as pilot policy.
           cache: ${{ github.event_name != 'pull_request' && 'npm' || '' }}
 
       - name: Verify offline ReviewFn contracts
