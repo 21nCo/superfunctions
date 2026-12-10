@@ -34,7 +34,7 @@ Protocol version: **1** (`ping` reports it).
 | `maxDepth` | integer 0–64 | `tree` (default 8) |
 | `path` | string | `screenshot`: write the PNG here instead of returning it |
 
-Unknown fields are ignored. A missing or empty required field, an empty `type` or `identifier`, or a field with the wrong JSON type is `invalid_request`; the response still carries the request's string `id`. An explicit `null` for any field except `id` counts as the wrong type. A non-string `id` is treated as absent.
+Unknown fields are ignored. A missing or empty required field, an empty `type` or `identifier`, or a field with the wrong JSON type is `invalid_request`; the response still carries the request's string `id`. An explicit `null` for any request argument counts as the wrong type (`type` itself must be a string, or the line is `malformed_json`). A non-string `id` is treated as absent.
 
 ## Response
 
@@ -77,7 +77,7 @@ Errors: `permission_denied`, `app_not_running`.
 
 ### `tree`
 
-The accessibility tree below the element with `identifier`, or below the application when `identifier` is absent. Each node has `role`, `enabled`, `children`, and when present `identifier`, `title`, `value` (string, integer, number or boolean) and `frame` (`x`, `y`, `width`, `height`, screen points). The walk stops at `maxDepth` levels and at 20,000 nodes. Identifier lookups search at most 20,000 nodes and 64 levels; a search cut off by either limit, or by an application that does not answer, is `action_failed`, never `element_not_found`.
+The accessibility tree below the element with `identifier`, or below the application when `identifier` is absent. Each node has `role`, `enabled`, `children`, and when present `identifier`, `title`, `value` (string, integer, number or boolean) and `frame` (`x`, `y`, `width`, `height`, screen points). The walk stops at `maxDepth` levels and at 20,000 nodes. Identifier lookups search at most 20,000 nodes and 64 levels; a search that finds nothing because a limit skipped part of the tree, or because the application did not answer, is `action_failed`, never `element_not_found`. `read` and `wait` report a failed `AXValue` or `AXEnabled` read as `action_failed` rather than a default.
 
 Request: `{"id":"1","type":"tree","maxDepth":2}`
 Response: `{"id":"1","ok":true,"result":{"tree":{"role":"AXApplication","enabled":true,"children":[{"role":"AXWindow","enabled":true,"children":[]}]}}}`

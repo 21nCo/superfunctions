@@ -80,50 +80,64 @@ final class AXBackend: AccessibilityBackend {
         } else {
             root = AXUIElementCreateApplication(app.pid)
         }
-        return try node(root, depth: maxDepth, budget: &budget, includeChildren: true)
+        return try node(root, depth: maxDepth, budget: &budget, includeChildren: true, strict: false)
     }
 
     func element(app: AppInfo, identifier: String) throws -> ElementNode? {
         guard let found = try find(app: app, identifier: identifier) else { return nil }
         var budget = 1
-        return try node(found, depth: 0, budget: &budget, includeChildren: false)
+        return try node(found, depth: 0, budget: &budget, includeChildren: false, strict: true)
     }
 
     private func find(app: AppInfo, identifier: String) throws -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.pid)
         var visited = 0
-        return try search(root, identifier: identifier, depth: 0, visited: &visited)
-    }
-
-    private func search(_ element: AXUIElement, identifier: String, depth: Int, visited: inout Int) throws -> AXUIElement? {
-        visited += 1
-        if visited > Self.maxNodes || depth > Self.maxSearchDepth {
-            throw HelperError(.actionFailed, "search limit reached before finding '\(identifier)'")
+        var truncated = false
+        if let match = try search(root, identifier: identifier, depth: 0, visited: &visited, truncated: &truncated) {
+            return match
         }
-        if try stringAttribute(element, "AXIdentifier") == identifier { return element }
-        for child in try children(element) {
-            if let match = try search(child, identifier: identifier, depth: depth + 1, visited: &visited) {
-                return match
-            }
+        if truncated {
+            throw HelperError(.actionFailed, "search limit reached before finding '\(identifier)'")
         }
         return nil
     }
 
-    private func node(_ element: AXUIElement, depth: Int, budget: inout Int, includeChildren: Bool) throws -> ElementNode {
+    private func search(_ element: AXUIElement, identifier: String, depth: Int, visited: inout Int, truncated: inout Bool) throws -> AXUIElement? {
+        visited += 1
+        if visited > Self.maxNodes {
+            truncated = true
+            return nil
+        }
+        if depth > Self.maxSearchDepth {
+            // Skip the deep branch but keep searching its siblings.
+            truncated = true
+            return nil
+        }
+        if try stringAttribute(element, "AXIdentifier") == identifier { return element }
+        for child in try children(element) {
+            if let match = try search(child, identifier: identifier, depth: depth + 1, visited: &visited, truncated: &truncated) {
+                return match
+            }
+            if visited > Self.maxNodes { return nil }
+        }
+        return nil
+    }
+
+    private func node(_ element: AXUIElement, depth: Int, budget: inout Int, includeChildren: Bool, strict: Bool) throws -> ElementNode {
         budget -= 1
         var kids: [ElementNode] = []
         if includeChildren && depth > 0 && budget > 0 {
             for child in try children(element) where budget > 0 {
-                kids.append(try node(child, depth: depth - 1, budget: &budget, includeChildren: true))
+                kids.append(try node(child, depth: depth - 1, budget: &budget, includeChildren: true, strict: strict))
             }
         }
         return ElementNode(
-            role: lenient { try stringAttribute(element, kAXRoleAttribute) } ?? "AXUnknown",
-            identifier: lenient { try stringAttribute(element, "AXIdentifier") },
-            title: lenient { try stringAttribute(element, kAXTitleAttribute) },
-            value: lenient { try valueAttribute(element) },
-            enabled: lenient { try boolAttribute(element, kAXEnabledAttribute) } ?? true,
-            frame: lenient { try frame(of: element) },
+            role: try attr(strict) { try stringAttribute(element, kAXRoleAttribute) } ?? "AXUnknown",
+            identifier: try attr(strict) { try stringAttribute(element, "AXIdentifier") },
+            title: try attr(strict) { try stringAttribute(element, kAXTitleAttribute) },
+            value: try attr(strict) { try valueAttribute(element) },
+            enabled: try attr(strict) { try boolAttribute(element, kAXEnabledAttribute) } ?? true,
+            frame: try attr(strict) { try frame(of: element) },
             children: kids
         )
     }
@@ -138,7 +152,10 @@ final class AXBackend: AccessibilityBackend {
         if status == .success { return }
         // A press that opens a modal blocks the target's main thread, so AX times out
         // although the press was delivered. Report it as done, not as a failure.
-        if status == .cannotComplete { return }
+        if status == .cannotComplete {
+            if !isRunning(app) { throw HelperError(.appTerminated, "application \(app.bundleId) quit while pressing '\(identifier)'") }
+            return
+        }
         guard status == .actionUnsupported || status == .attributeUnsupported, let rect = try frame(of: target) else {
             throw try mapped(status, app: app, doing: "press '\(identifier)'")
         }
@@ -275,8 +292,9 @@ final class AXBackend: AccessibilityBackend {
     }
 
     /// A node's descriptive attributes may fail on a busy element without failing the walk.
-    private func lenient<T>(_ body: () throws -> T?) -> T? {
-        (try? body()) ?? nil
+    private func attr<T>(_ strict: Bool, _ body: () throws -> T?) throws -> T? {
+        // `element` (read, wait) is strict: a failed read is an error, never a default.
+        strict ? try body() : ((try? body()) ?? nil)
     }
 
     private func children(_ element: AXUIElement) throws -> [AXUIElement] {

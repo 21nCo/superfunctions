@@ -299,6 +299,15 @@ final class RequestHandlerTests: XCTestCase {
         assertError(handler.handle(line: #"{"id":"1","type":"wait","identifier":"spinner","condition":"absent","timeoutMs":300}"#), .actionFailed)
     }
 
+    func testWaitEnabledDoesNotSucceedWhileLookupsFail() {
+        launch()
+        let flaky = FlakyBackend(inner: backend, failures: 1000)
+        handler = RequestHandler(backend: flaky, scheduler: scheduler)
+        _ = handler.handle(line: #"{"id":"0","type":"launch","bundleId":"dev.probefn.fixture"}"#)
+        assertError(handler.handle(line: #"{"id":"1","type":"wait","identifier":"greet-button","condition":"enabled","timeoutMs":200}"#), .actionFailed)
+        assertError(handler.handle(line: #"{"id":"2","type":"read","identifier":"greet-button"}"#), .actionFailed)
+    }
+
     func testReadThatRacesAQuitIsAppTerminated() {
         launch()
         let quitting = QuitOnReadBackend(inner: backend)
