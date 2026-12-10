@@ -61,7 +61,7 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-variant="outline"]');
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-density="spacious"]');
     expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="root"])::before');
-    expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="input"]::placeholder');
+    expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="input"])::placeholder');
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {
@@ -169,6 +169,33 @@ describe('styled presentation contract', () => {
     const selected = sourceStyles.match(/\):where\(\[aria-selected="true"\], \[data-state="checked"\]\) \{([^}]+)\}/)?.[1];
     expect(selected).toContain('background: var(--uifn-selection-selected-bg);');
     expect(sourceStyles).toContain('--uifn-selection-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));');
+    const activeSelected = sourceStyles.match(
+      /\):where\(\[aria-selected="true"\], \[data-state="checked"\]\):where\(\[tabindex="0"\][^{]*\{([^}]+)\}/,
+    )?.[1];
+    expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
+  });
+
+  it('lets an explicit size prop win over the page density for selection roots', () => {
+    const sized = declarationsFor(':is([data-uifn-size="sm"], [data-uifn-size="md"], [data-uifn-size="lg"])');
+    expect(sized).toContain('--uifn-styled-controls-size: var(--uifn-control-block-size);');
+    expect(sized).toContain('--uifn-styled-controls-padding-inline: var(--uifn-control-padding-inline);');
+    expect(sourceStyles).toMatch(/\[data-uifn-component="radio-group"\]\n    \)\[data-uifn-part="root"\]:is\(\[data-uifn-size="sm"\]/);
+  });
+
+  it('removes the native trigger outline only where the control draws the focus ring', () => {
+    const removed = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .filter(([selectors, , body]) => /component="(?:select|combobox)"/.test(selectors) && /outline:\s*0/.test(body))
+      .map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim());
+    expect(removed).toEqual([
+      ':where(\n    [data-uifn-component="select"][data-uifn-part="control"] > [data-uifn-part="trigger"]:focus-visible,\n' +
+        '    [data-uifn-component="combobox"][data-uifn-part="control"] > [data-uifn-part="input"]:focus-visible\n  )',
+    ]);
+  });
+
+  it('keeps placeholder pseudo-elements outside :where() so they match', () => {
+    expect(sourceStyles).toContain(':where([data-uifn-component="combobox"][data-uifn-part="input"])::placeholder');
+    expect(sourceStyles).toContain(':where([data-uifn-component="command"][data-uifn-part="input"])::placeholder');
+    expect(sourceStyles).not.toMatch(/::placeholder\)/);
   });
 
   it('keeps radios round and bounds checkbox corners in every shape', () => {

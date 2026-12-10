@@ -2912,6 +2912,21 @@
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
+  /* An explicit size prop wins over the page density for the root and every part inside it. */
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"]:is([data-uifn-size="sm"], [data-uifn-size="md"], [data-uifn-size="lg"])
+  ) {
+    --uifn-styled-controls-size: var(--uifn-control-block-size);
+    --uifn-styled-controls-gap: var(--uifn-control-gap);
+    --uifn-styled-controls-padding-block: var(--uifn-control-padding-block);
+    --uifn-styled-controls-padding-inline: var(--uifn-control-padding-inline);
+  }
+
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
   :where(
     [data-uifn-component="select"][data-uifn-part="root"],
@@ -3008,10 +3023,17 @@
   ):where(:hover, :focus-visible) {
     border-color: transparent;
     background: transparent;
+  }
+
+  /* Control draws the focus ring for a trigger or input placed directly inside it. */
+  :where(
+    [data-uifn-component="select"][data-uifn-part="control"] > [data-uifn-part="trigger"]:focus-visible,
+    [data-uifn-component="combobox"][data-uifn-part="control"] > [data-uifn-part="input"]:focus-visible
+  ) {
     outline: 0;
   }
 
-  :where([data-uifn-component="combobox"][data-uifn-part="input"]::placeholder) {
+  :where([data-uifn-component="combobox"][data-uifn-part="input"])::placeholder {
     color: var(--uifn-component-fg-muted);
   }
 
@@ -3140,6 +3162,15 @@
     background: var(--uifn-selection-selected-bg);
     color: var(--uifn-selection-selected-fg);
     font-weight: var(--uifn-typography-weight-medium, 500);
+  }
+
+  /* Focus stays on the trigger or input, so a selected row that is also keyboard-active gets its own marker. */
+  :where(
+    [data-uifn-component="select"][data-uifn-part="item"],
+    [data-uifn-component="combobox"][data-uifn-part="item"],
+    [data-uifn-component="command"][data-uifn-part="item"]
+  ):where([aria-selected="true"], [data-state="checked"]):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])) {
+    box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));
   }
 
   :where([data-uifn-component="listbox"][data-uifn-part="item"]:focus-visible) {
@@ -3285,7 +3316,7 @@
       calc(var(--uifn-space-4, 1rem) * 2 + var(--uifn-command-glyph-size));
   }
 
-  :where([data-uifn-component="command"][data-uifn-part="input"]::placeholder) {
+  :where([data-uifn-component="command"][data-uifn-part="input"])::placeholder {
     color: var(--uifn-component-fg-muted);
   }
 
@@ -3353,8 +3384,7 @@
   }
 
   :where(
-    [data-uifn-component="tabs"][data-uifn-part="list"][data-orientation="vertical"],
-    [data-uifn-component="toggle-group"][data-uifn-part="root"][data-orientation="vertical"]
+    [data-uifn-component="tabs"][data-uifn-part="list"][data-orientation="vertical"]
   ) {
     flex-direction: column;
   }
@@ -3429,8 +3459,7 @@
   }
 
   :where(
-    [data-uifn-component="tabs"][data-uifn-part="list"][data-orientation="vertical"] [data-uifn-part="trigger"],
-    [data-uifn-component="toggle-group"][data-uifn-part="root"][data-orientation="vertical"] [data-uifn-part="item"]
+    [data-uifn-component="tabs"][data-uifn-part="list"][data-orientation="vertical"] [data-uifn-part="trigger"]
   ) {
     justify-content: flex-start;
   }
@@ -3535,7 +3564,7 @@
   :where(
     :is([data-uifn-component="checkbox"][data-uifn-part="root"]:hover [data-uifn-part="control"], [data-uifn-component="checkbox-group"][data-uifn-part="item"]:hover [data-uifn-part="itemControl"], [data-uifn-component="radio-group"][data-uifn-part="item"]:hover [data-uifn-part="itemControl"]):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))
   ) {
-    border-color: var(--uifn-color-accent-border, var(--uifn-component-accent));
+    border-color: var(--uifn-component-accent);
   }
 
   :where(

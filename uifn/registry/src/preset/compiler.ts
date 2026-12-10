@@ -282,7 +282,7 @@ function frameworkPackages(preset: UIFnPresetV1): Array<{ name: string; version:
   if (preset.framework === 'svelte') {
     return [
       { name: '@uifn/components-svelte', version: '0.0.24', relationship: 'runtime' },
-      { name: '@uifn/svelte', version: '0.0.25', relationship: 'runtime' },
+      { name: '@uifn/svelte', version: '0.0.26', relationship: 'runtime' },
       { name: '@uifn/recipes', version: '0.0.15', relationship: 'runtime' },
       { name: '@uifn/theme', version: '0.0.14', relationship: 'runtime' },
       { name: 'svelte', version: '5.46.4', relationship: 'peer' },
@@ -291,7 +291,7 @@ function frameworkPackages(preset: UIFnPresetV1): Array<{ name: string; version:
   if (preset.framework === 'solid') {
     return [
       { name: '@uifn/components-solid', version: '0.0.24', relationship: 'runtime' },
-      { name: '@uifn/solid', version: '0.0.23', relationship: 'runtime' },
+      { name: '@uifn/solid', version: '0.0.24', relationship: 'runtime' },
       { name: '@uifn/recipes', version: '0.0.15', relationship: 'runtime' },
       { name: '@uifn/theme', version: '0.0.14', relationship: 'runtime' },
       { name: 'solid-js', version: '1.9.13', relationship: 'peer' },
@@ -300,7 +300,7 @@ function frameworkPackages(preset: UIFnPresetV1): Array<{ name: string; version:
   return [
     ...(preset.installMode === 'package' ? [{ name: '@uifn/components-react', version: '0.0.24', relationship: 'runtime' as const }] : []),
     { name: '@uifn/components', version: '0.0.19', relationship: 'runtime' },
-    { name: '@uifn/react', version: '0.0.25', relationship: 'runtime' },
+    { name: '@uifn/react', version: '0.0.26', relationship: 'runtime' },
     { name: '@uifn/recipes', version: '0.0.15', relationship: 'runtime' },
     { name: '@uifn/theme', version: '0.0.14', relationship: 'runtime' },
     { name: 'react', version: '18.3.1', relationship: 'peer' },

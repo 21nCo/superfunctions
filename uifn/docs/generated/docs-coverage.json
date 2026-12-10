@@ -7,7 +7,7 @@
   "requiredSectionCount": 897,
   "mappedFieldCount": 12379,
   "sampleCount": 414,
-  "definitionSha256": "c377066fe77a80067cbdce6d460cafdc5cd3162c7a1d883265966fc0d91a4893",
+  "definitionSha256": "31c40c5f00b5c38420ef1ac19d6e8c05cf54db2fe28f5a063cb700457c72b2c2",
   "generatorSha256": "17fbc15ea8bb9955f6a63e2d2fef3be8d4cdda0ad03047e86fd8b58979955a95",
   "pages": [
     {
@@ -5911,8 +5911,8 @@
         "checkbox-solid-package",
         "checkbox-solid-source"
       ],
-      "markdownSha256": "796d2c1760f0249d7eab063336fdf899c3851de925a9ac66da460afbe1208dc6",
-      "htmlSha256": "46eb7194dce27996dd97e4d725a4f0f5a6577eea9d5391a5840f750e1516526d"
+      "markdownSha256": "3da47b8f8252545a7f8b07b3a3a9c02b5fe0dc3d32a6d24c165226971e3d6954",
+      "htmlSha256": "3bc9d172da5445d61f0b962ef04347cf67acb1866e4788310f03670a1685f4bc"
     },
     {
       "primitive": "checkbox-group",

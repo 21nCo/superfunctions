@@ -1807,10 +1807,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-color-accent-border",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },

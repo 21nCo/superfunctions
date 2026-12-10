@@ -28,6 +28,6 @@
     "@uifn/components": "0.0.19",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "@uifn/react": "0.0.25"
+    "@uifn/react": "0.0.26"
   }
 }

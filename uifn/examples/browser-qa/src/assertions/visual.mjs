@@ -47,6 +47,12 @@ function reportedBaselinePath() {
   return path.relative(process.cwd(), baselinePath);
 }
 
+// The full-viewport shape run owns the plain tabs keys and `<theme>-<shape>.png` references,
+// so a fixture-grid capture of tabs is keyed and stored separately.
+function isFixtureCaptureOfShapeReference(key) {
+  return key.slug === "tabs" && Boolean(key.captureSelector);
+}
+
 function visualBaselineKey(key = {}) {
   return [
     key.framework,
@@ -57,6 +63,7 @@ function visualBaselineKey(key = {}) {
     key.theme,
     key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
     key.shape,
+    isFixtureCaptureOfShapeReference(key) ? "fixture-grid" : undefined,
   ].filter(Boolean).join("|");
 }
 
@@ -75,7 +82,7 @@ function createRobustHashes(image) {
 function shapeReferencePath(key) {
   if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
   if (key.framework !== "svelte" || key.family !== "component" || key.state !== "themes") return;
-  if (key.slug !== "tabs") {
+  if (key.slug !== "tabs" || isFixtureCaptureOfShapeReference(key)) {
     if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape !== "soft") return;
     const size = `${key.viewport?.width}x${key.viewport?.height}`;
     if (size !== "1280x900" && size !== "390x844") return;
