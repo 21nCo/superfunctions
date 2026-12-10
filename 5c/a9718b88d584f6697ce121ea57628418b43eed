@@ -1,0 +1,53 @@
+packages/db/src/adapters/drizzle/index.ts
+  s_36056bb7641cda::t_5dd089beb5140c 166-168,197,213
+packages/db/src/adapters/internal-utils.ts
+  s_8ef2df454558b1::t_8d509b4221810c 6,127-130
+packages/db/src/adapters/kysely/index.ts
+  s_36056bb7641cda::t_75cae5c8b6e032 8-10,144-168,195-196,211-214,224
+packages/db/src/adapters/sqlite-inspection.ts
+  s_8ef2df454558b1::t_fce5f276d15b1a 13
+packages/db/src/testing/sqlite-inspection.acceptance.test.mjs
+  s_36056bb7641cda::t_061ba1a8114535 10,160-164,201,206-207,214-215,221,235-241
+packages/db/README.md
+  s_97f66bbe5ec91d::t_a840b8ec98e287 265-267,294-298,301-303
+packages/db/src/adapter/types.ts
+  s_97f66bbe5ec91d::t_442655a4aa547f 78
+packages/db/src/adapters/raw-sql.test.ts
+  s_97f66bbe5ec91d::t_a33ce9373eb6bf 62-63
+packages/db/src/adapters/sqlite-metadata.ts
+  s_97f66bbe5ec91d::t_239b4ef72c970f 19,82,108-109,124-156,198-199,221-253,255-302
+packages/db/src/testing/sqlite-inspection.test.ts
+  s_97f66bbe5ec91d::t_53213be259469e 4,7,60,63,189-203,270-301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5ca9718b88d584f6697ce121ea57628418b43eed",
+  "prompts": {},
+  "sessions": {
+    "s_36056bb7641cda": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ca71095b-f58f-4986-88b3-13328dd7b253",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_8ef2df454558b1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4cef2ac8-6c52-4f20-b5ac-3fe1f6edfaf3",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_97f66bbe5ec91d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b8d-937f-7b53-8da7-e80f631a68ff",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

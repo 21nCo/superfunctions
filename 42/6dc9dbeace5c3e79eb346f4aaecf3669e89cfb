@@ -1,0 +1,22 @@
+clifn/core/src/auth/index.ts
+  h_a39f9495f9ec1d 111-117,119,457-462,491
+clifn/core/src/auth/oauth.ts
+  h_a39f9495f9ec1d 169,231-232
+clifn/core/src/auth/session-store.ts
+  h_a39f9495f9ec1d 34,93,126,133,144
+clifn/core/tests/auth.test.ts
+  h_a39f9495f9ec1d 1178-1199,1298-1299,1301-1302,1307-1310,1312-1315,1319-1324
+clifn/core/tests/fixtures/auth-provider.ts
+  h_a39f9495f9ec1d 44,59-61,89-90,211-213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "426dc9dbeace5c3e79eb346f4aaecf3669e89cfb",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

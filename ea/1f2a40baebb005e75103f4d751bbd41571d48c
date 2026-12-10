@@ -1,0 +1,19 @@
+clifn/core/tests/auth.test.ts
+  s_b86144c2f225a2::t_f3a45cb146088e 146-169,741,766,770,791,810,813,989,994,996,1189-1191,1193,1201,1205,1207
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea1f2a40baebb005e75103f4d751bbd41571d48c",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

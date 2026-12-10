@@ -1,0 +1,25 @@
+hostfn/cli/scripts/prepack.mjs
+  s_0890321016fd24::t_54f640e08770d5 22
+hostfn/cli/src/__tests__/routes.test.ts
+  s_0890321016fd24::t_d2d0241e7873b9 120-131
+  s_0890321016fd24::t_7bf0a2371ed7eb 32
+  s_0890321016fd24::t_720fe91ba27832 132
+hostfn/cli/src/commands/routes.ts
+  s_0890321016fd24::t_d2d0241e7873b9 52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b920fc4b91900861e8967f1cae31fc1cabd31e8c",
+  "prompts": {},
+  "sessions": {
+    "s_0890321016fd24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25bcb-f851-7170-ac88-e8f62ffca755",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

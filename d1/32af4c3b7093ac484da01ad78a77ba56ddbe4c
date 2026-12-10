@@ -1,0 +1,19 @@
+mcpfn/core/package.json
+  s_add3a8b72b11fd::t_74e0ffeb9cf420 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d132af4c3b7093ac484da01ad78a77ba56ddbe4c",
+  "prompts": {},
+  "sessions": {
+    "s_add3a8b72b11fd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a258d2-eadf-7d52-a49d-e0c8f9776b84",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

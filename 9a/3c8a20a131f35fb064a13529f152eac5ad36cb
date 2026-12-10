@@ -1,0 +1,21 @@
+packages/db/package.json
+  s_4d83c486b636d6::t_7efef29b57d0e9 66
+packages/db/scripts/run-sqlite-inspection-tests.mjs
+  s_4d83c486b636d6::t_7ec7d77db13cd6 1-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9a3c8a20a131f35fb064a13529f152eac5ad36cb",
+  "prompts": {},
+  "sessions": {
+    "s_4d83c486b636d6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25ab6-638a-7893-bf7d-5ae30486544f",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
