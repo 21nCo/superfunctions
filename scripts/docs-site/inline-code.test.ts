@@ -66,13 +66,13 @@ describe("page lede", () => {
     // A link in the paragraph reads as its text.
     const linked = [{ type: "paragraph", text: "Runnable examples for each package.", html: 'Runnable <a href="/docs/examples">examples</a> for each package.' }];
     expect(repeatsDescription(openingParagraph(linked), "Runnable examples for each package.")).toBe(true);
-    const coded = (html: string) => openingParagraph([{ type: "paragraph", text: html.replace(/<[^>]*>/g, ""), html }]);
+    const coded = (html: string) => openingParagraph([{ type: "paragraph", text: "", html }]);
     expect(repeatsDescription(coded("Use <code>_count</code>."), "Use `_count`.")).toBe(true);
     expect(repeatsDescription(coded('Set <code class="x">a &amp;&amp; b</code> first.'), "Set `a && b` first.")).toBe(true);
   });
 
   it("only matches text when its code spans line up", () => {
-    const coded = (html: string) => openingParagraph([{ type: "paragraph", text: html.replace(/<[^>]*>/g, ""), html }]);
+    const coded = (html: string) => openingParagraph([{ type: "paragraph", text: "", html }]);
     expect(repeatsDescription(coded("Run <code>echo ready: failed</code> to report a failure."), "Run `echo ready:`")).toBe(false);
     expect(repeatsDescription(coded("Run <code>echo ready. Then wait</code> as a single command."), "Run `echo ready`.")).toBe(false);
     expect(repeatsDescription(coded("Run <code>echo ready:</code> now. Then wait."), "Run `echo ready:` now.")).toBe(true);
