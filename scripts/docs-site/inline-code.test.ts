@@ -66,12 +66,18 @@ describe("page lede", () => {
     // A link in the paragraph reads as its text.
     const linked = [{ type: "paragraph", text: "Runnable examples for each package.", html: 'Runnable <a href="/docs/examples">examples</a> for each package.' }];
     expect(repeatsDescription(openingParagraph(linked), "Runnable examples for each package.")).toBe(true);
-    expect(repeatsDescription("Use _count.", "Use `_count`.")).toBe(true);
+    const coded = (html: string) => openingParagraph([{ type: "paragraph", text: html.replace(/<[^>]*>/g, ""), html }]);
+    expect(repeatsDescription(coded("Use <code>_count</code>."), "Use `_count`.")).toBe(true);
+    expect(repeatsDescription(coded('Set <code class="x">a &amp;&amp; b</code> first.'), "Set `a && b` first.")).toBe(true);
   });
 
-  it("is kept when the description ends inside code that the paragraph continues", () => {
-    expect(repeatsDescription("Run echo ready: failed to report a failure.", "Run `echo ready:`")).toBe(false);
-    expect(repeatsDescription("Run echo ready: now. Then wait.", "Run `echo ready:` now.")).toBe(true);
+  it("only matches text when its code spans line up", () => {
+    const coded = (html: string) => openingParagraph([{ type: "paragraph", text: html.replace(/<[^>]*>/g, ""), html }]);
+    expect(repeatsDescription(coded("Run <code>echo ready: failed</code> to report a failure."), "Run `echo ready:`")).toBe(false);
+    expect(repeatsDescription(coded("Run <code>echo ready. Then wait</code> as a single command."), "Run `echo ready`.")).toBe(false);
+    expect(repeatsDescription(coded("Run <code>echo ready:</code> now. Then wait."), "Run `echo ready:` now.")).toBe(true);
+    expect(repeatsDescription(coded("Use _count."), "Use `_count`.")).toBe(false);
+    expect(openingParagraph([{ type: "paragraph", text: "x", html: "Bad &#x110000; and &#65;" }])).toBe("Bad &#x110000; and A");
   });
 
   it("is kept when the page says something else first", () => {

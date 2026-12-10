@@ -71,30 +71,56 @@ export function visibleText(label: string): string {
   return inlineCode(label).map((part) => part.text).join("").replace(/\s+/g, " ").trim();
 }
 
+/** Code spans in compared text are wrapped in these markers, so text never matches across a code boundary. */
+const CODE_OPEN = "\u0001";
+const CODE_CLOSE = "\u0002";
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+function decodeEntities(html: string): string {
+  return html.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (entity, name: string) => {
+    if (name[0] === "#") {
+      const code = name[1] === "x" || name[1] === "X" ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+    }
+    return ENTITIES[name.toLowerCase()] ?? entity;
+  });
+}
+
+const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** A short Markdown label as compared text: visible text with its code spans marked. */
+function markedText(label: string): string {
+  return squash(inlineCode(label).map((part) => (part.code ? CODE_OPEN + part.text + CODE_CLOSE : part.text)).join(""));
+}
+
 /**
- * The first block of compiled page content as visible text, when it is a paragraph. A paragraph
- * with an image has none: its text includes alt text the reader doesn't see as text.
+ * The first block of compiled page content as compared text (visible text, code spans marked),
+ * when it is a paragraph. A paragraph with an image has none: its text includes alt text the
+ * reader doesn't see as text.
  */
 export function openingParagraph(blocks: ReadonlyArray<{ type: string; text?: string; html?: string; level?: number }> | undefined): string | undefined {
   const first = blocks?.find((block) => !(block.type === "heading" && block.level === 1));
   if (first?.type !== "paragraph" || typeof first.text !== "string") return undefined;
-  if (typeof first.html === "string" && /<img\b/i.test(first.html)) return undefined;
-  return first.text.replace(/\s+/g, " ").trim();
+  if (typeof first.html !== "string") return squash(first.text);
+  if (/<img\b/i.test(first.html)) return undefined;
+  const marked = first.html
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_match, inner: string) => CODE_OPEN + inner.replace(/<[^>]*>/g, "") + CODE_CLOSE)
+    .replace(/<[^>]*>/g, "");
+  return squash(decodeEntities(marked));
 }
 
 /**
  * Whether a page opens by repeating its own description, so a lede above it would say the same
- * thing twice. `opening` is the visible text of the page's first paragraph (from the compiled
- * page, so links and emphasis read as they render). The description has to be that whole
- * paragraph, or its first full sentence: ending in sentence punctuation followed by a space.
+ * thing twice. `opening` is the page's first paragraph from `openingParagraph` (links and
+ * emphasis read as they render; code spans stay marked). The description has to be that whole
+ * paragraph, or its first full sentence: ending in sentence punctuation outside code, followed by
+ * a space. Code spans must line up, so text inside a different code span never counts as a match.
  */
 export function repeatsDescription(opening: string | undefined, description: string | undefined): boolean {
   if (!opening || !description) return false;
-  const lede = visibleText(description);
+  const lede = markedText(description);
   if (lede.length === 0) return false;
   if (opening === lede) return true;
-  // A full first sentence ends in punctuation outside code: "Run `echo ready:`" is not one.
-  const last = inlineCode(description).filter((part) => part.text.trim() !== "").at(-1);
-  if (!last || last.code) return false;
   return /[.!?:]$/.test(lede) && opening.startsWith(`${lede} `);
 }
