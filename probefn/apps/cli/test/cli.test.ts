@@ -50,6 +50,14 @@ describe.sequential('cli', () => {
     expect(result.stderr).toBe('');
   });
 
+  it('prints usage instead of running a command that is followed by --help', async () => {
+    const result = await runCli(['session', 'stop', '--session', 'sess_missing', '--help']);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('Usage: probefn <command>');
+    expect(result.stderr).toBe('');
+  });
+
   it('exports complete artifacts with an opt-in metadata-only CLI response', async () => {
     const result = await runCli(['report', 'export', '--session', 'sess_healthy', '--format', 'json', '--artifact-only', '--json']);
     expect(result.exitCode).toBe(0);

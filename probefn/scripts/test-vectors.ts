@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import {
   createSuccessEnvelope,
@@ -64,7 +65,7 @@ interface CommandResult {
   exitCode: number;
 }
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureFilter = getFixtureFilter(process.argv.slice(2));
 const knownFixtures = new Set<FixtureName>([
   'vite-healthy',

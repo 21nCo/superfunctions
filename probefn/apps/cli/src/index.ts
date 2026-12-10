@@ -73,7 +73,7 @@ export async function executeCli(
   const json = args.includes('--json');
 
   try {
-    if (args[0] === '--help' || args[0] === '-h' || args[0] === 'help') {
+    if (args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
       await writeHumanOutput(io.stdout, HELP_TEXT.trimEnd());
       return 0;
     }
