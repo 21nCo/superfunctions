@@ -9,6 +9,7 @@ import ScreenCaptureKit
 final class AXBackend: AccessibilityBackend {
     private static let maxNodes = 20_000
     private static let maxSearchDepth = 64
+    private var failOnStale = false
     private static let launchTimeout: TimeInterval = 30
 
     // MARK: application lifecycle
@@ -86,6 +87,9 @@ final class AXBackend: AccessibilityBackend {
     func element(app: AppInfo, identifier: String) throws -> ElementNode? {
         guard let found = try find(app: app, identifier: identifier) else { return nil }
         var budget = 1
+        // While reading the matched element's own state, a stale element is a failed read.
+        failOnStale = true
+        defer { failOnStale = false }
         return try node(found, depth: 0, budget: &budget, includeChildren: false, strict: true)
     }
 
@@ -283,7 +287,10 @@ final class AXBackend: AccessibilityBackend {
         case .success: return value
         // An element that vanished or is busy mid-walk reads as having no value; the
         // caller decides whether the application is gone.
-        case .noValue, .attributeUnsupported, .notImplemented, .invalidUIElement: return nil
+        case .noValue, .attributeUnsupported, .notImplemented: return nil
+        case .invalidUIElement:
+            if failOnStale { throw HelperError(.actionFailed, "element changed while reading \(name)") }
+            return nil
         // A busy application is not an absent element: report it so callers retry.
         case .cannotComplete: throw HelperError(.actionFailed, "application did not answer reading \(name)")
         default: throw try mapped(status, app: nil, doing: "read \(name)")

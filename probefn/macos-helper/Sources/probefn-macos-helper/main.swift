@@ -25,7 +25,7 @@ func readBoundedLine() -> String? {
     }
     if oversized { return String(repeating: "x", count: LineServer.maxLineBytes + 1) }
     if bytes.last == 0x0D { bytes.removeLast() }
-    return String(validatingUTF8: bytes.map { CChar(bitPattern: $0) } + [0]) ?? "\u{1}"
+    return String(bytes: bytes, encoding: .utf8) ?? "\u{1}"
 }
 
 setvbuf(stdout, nil, _IOLBF, 0)
