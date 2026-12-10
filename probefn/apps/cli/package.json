@@ -10,6 +10,7 @@
     }
   },
   "dependencies": {
+    "@probefn/browser-runner": "0.0.0",
     "@probefn/contracts": "0.0.0",
     "@probefn/dev-server": "0.0.0",
     "@probefn/mcp-server": "0.0.0",

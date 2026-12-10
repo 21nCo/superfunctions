@@ -4,6 +4,7 @@ export * from './actions.js';
 export * from './browser-runner.js';
 export * from './confirmation.js';
 export * from './event-capture.js';
+export * from './install.js';
 export * from './page-model.js';
 export * from './semantic-find.js';
 export * from './trace.js';

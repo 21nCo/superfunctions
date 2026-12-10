@@ -35,6 +35,7 @@
     "datafn/swift-bridge",
     "mcpfn/*",
     "probefn",
+    "probefn/bare",
     "reviewfn/*",
     "mailfn/*",
     "mdfn/*",
