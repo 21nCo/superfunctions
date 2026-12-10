@@ -13,7 +13,6 @@ import {
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
 } from "../grant-identity.js";
-import { proveGrantRecipient } from "../../../../__tests__/helpers/grant-classification-rehearsal.js";
 
 const NAMESPACE = "user:alice";
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
@@ -133,7 +132,9 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     }));
     await db.createMany({ ...target, data: grants });
     const classify = () => classifyLegacyGrantIdentities(db, {
-      namespace: NAMESPACE, regionField: false, verifyRecipients: proveGrantRecipient(),
+      namespace: NAMESPACE,
+      regionField: false,
+      verifyRecipients: async () => [{ namespace: "org:east", principalId: "user:sam" }],
     });
     const expected = grants.map(({ id, __ns }) => ({
       id, storagePartition: __ns, status: __ns === NAMESPACE ? "qualified" : "quarantined",
@@ -142,7 +143,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     for (const outcome of ["written", "unchanged"]) {
       expect(await classify()).toEqual(expected.map((entry) => ({ ...entry, outcome })));
     }
-    const persisted = await db.findMany<(typeof grants)[number]>(target);
+    const persisted = await db.findMany<(typeof grants)[number]>({ ...target, where: [] });
     expect(persisted.map((row) => ({ ...row, grantIdentity: null }))).toEqual(grants);
   });
 
