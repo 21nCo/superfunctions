@@ -91,6 +91,7 @@ function commandRank<Context>(
 export function createCommands<Context = void>(options: CommandOptions = {}): CommandRegistry<Context> {
   const matcher = createLocaleMatcher(options.locale);
   const words = new Intl.Segmenter(matcher.locale, { granularity: 'word' });
+  const labels = new Intl.Collator(matcher.locale, { usage: 'sort', numeric: true });
   const groups = new Map([...new Set(options.groupOrder)].map((group, index) => [group, index]));
   const commands = new Map<string, CommandRegistration<Context>>();
   const resultCommands = new WeakMap<CommandResult<Context>, CommandRegistration<Context>>();
@@ -160,7 +161,7 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       return left.rank - right.rank
         || (recent.get(b.id) ?? 0) - (recent.get(a.id) ?? 0)
         || (groups.get(a.group ?? '') ?? groups.size) - (groups.get(b.group ?? '') ?? groups.size)
-        || matcher.compare(a.label, b.label);
+        || labels.compare(a.label, b.label);
     });
     return current.map(({ registration }) => {
       const result = Object.freeze({ kind: 'command', item: registration.command } as const);

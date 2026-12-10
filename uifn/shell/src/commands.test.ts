@@ -52,6 +52,15 @@ describe('createCommands', () => {
     expect(resultIds(await registry.search('', undefined))).toEqual(['second', 'first-a', 'first-b', 'unlisted']);
   });
 
+  it('breaks label ties with the locale sort order', async () => {
+    const registry = createCommands({ locale: 'de' });
+    registry.register(command('change', 'Ändern'));
+    registry.register(command('actions', 'Aktionen'));
+    registry.register(command('item-10', 'Item 10'));
+    registry.register(command('item-2', 'Item 2'));
+    expect(resultIds(await registry.search('', undefined))).toEqual(['actions', 'change', 'item-2', 'item-10']);
+  });
+
   it('keeps commands before external results and skips external sources in command mode', async () => {
     const registry = createCommands();
     const search = vi.fn(() => Promise.resolve([command('document', 'Known document')]));
