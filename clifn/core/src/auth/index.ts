@@ -154,11 +154,15 @@ async function revokeGrant(
   const isProtected = (bearer: CleanupBearer) => protectedBearers.some((saved) => sameBearer(saved, bearer)) ||
     (protectedGrant?.retained ?? []).some((saved) => saved.issuer === bearer.issuer && saved.clientId === bearer.clientId &&
       saved.hash === tokenHash(bearer.accessToken));
-  /** Protected bearers that only a retained record or copy holds: the caller records them before dropping this copy. */
+  /** Protected bearers this copy may outlive the other holders of: the caller records them before dropping it. */
   const retain: CleanupBearer[] = [];
   const skip = (bearer: CleanupBearer) => {
     if (!isProtected(bearer)) return false;
-    if (protectedGrant?.accessToken === undefined || !sameBearer(bearer, { ...protectedGrant, accessToken: protectedGrant.accessToken })) {
+    const installed = protectedGrant?.accessToken !== undefined &&
+      sameBearer(bearer, { ...protectedGrant, accessToken: protectedGrant.accessToken });
+    // The installed session keeps its bearer only until its own deadline.
+    const deadline = protectedGrant?.accessExpiryTick;
+    if (!installed || (deadline !== undefined && (bearer.accessExpiryTick === undefined || bearer.accessExpiryTick > deadline))) {
       retain.push(bearer);
     }
     return true;
@@ -592,7 +596,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           let storeFailed = false;
           let released: string[] = [];
           try {
-            released = store.retainedBearers().map(({ id }) => id);
+            const records = store.retainedBearers();
+            // Other journaled copies of the ending grant's retained bearers end with it.
+            released = store.retainedBearers({ all: true }).filter((entry) => records.some((saved) => saved.hash === entry.hash &&
+              saved.issuer === entry.issuer && saved.clientId === entry.clientId)).map(({ id }) => id);
             await store.releaseRetained();
           } catch {
             storeFailed = true;
