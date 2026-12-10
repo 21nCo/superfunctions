@@ -21,7 +21,20 @@ const workspaces = {
   '@probefn/visual-baselines': 'packages/visual-baselines',
 };
 
+// Every other package an import names must be one of this package's own dependencies: the release installs only those,
+// so an import that resolves here from another workspace's node_modules would build in the monorepo and fail at release.
+const declared = new Set(Object.keys(manifest.dependencies));
+const packageName = specifier => (specifier.startsWith('@') ? specifier.split('/').slice(0, 2) : specifier.split('/').slice(0, 1)).join('/');
+
 const bundled = { name: 'probefn-workspaces', setup(b) {
+  b.onResolve({ filter: /^[^./]/ }, args => {
+    if (args.path.startsWith('@probefn/') || args.path.startsWith('node:') || args.kind === 'entry-point') return undefined;
+    if (args.path.startsWith('/') || /^[A-Za-z]:/.test(args.path)) return undefined;
+    if (!declared.has(packageName(args.path))) {
+      return { errors: [{ text: `${args.path} is imported by ${args.importer} but ${packageName(args.path)} is not a dependency of probefn/bare` }] };
+    }
+    return { path: args.path, external: true };
+  });
   b.onResolve({ filter: /^@probefn\// }, args => {
     // A subpath export such as @probefn/contracts/config is the file of that name under the package's src.
     const [scope, name, ...subpath] = args.path.split('/');
