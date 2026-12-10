@@ -1232,14 +1232,14 @@ Create a controller per document/view. In SvelteKit, browser editor dependencies
 
 
 ```sh
-npm install --save-dev @mdfn/testing
+npm install --save-dev @mdfn/testing @mdfn/extensions
 ```
 
 Use these in your own test runner to check that your documents, extensions and render policy behave. Each check returns a `ConformanceResult`: `{ ok, passed, failed, findings }`, where each finding has a `code`, the `fixture` id and a `message`.
 
 ```ts
 import { runPreservationCorpus, representativeCorpus, deterministicFuzzCorpus, certifyExtension } from "@mdfn/testing";
-import { createDirectiveExtension } from "@mdfn/extensions";
+import { commonmarkExtension, createDirectiveExtension } from "@mdfn/extensions";
 import { expect, test } from "vitest";
 
 test("our documents round-trip unchanged", () => {
@@ -1250,9 +1250,9 @@ test("our documents round-trip unchanged", () => {
 
 const warningExtension = createDirectiveExtension({ name: "warning", label: "Warning" });
 
-// A directive extension certifies the fixture id `directive-<name>`.
+// A directive extension certifies the fixture id `directive-<name>` and needs CommonMark loaded.
 test("the warning directive keeps its source", () => {
-  expect(certifyExtension(warningExtension, { id: "directive-warning", source: ":::warning\nCareful.\n:::\n" }).ok).toBe(true);
+  expect(certifyExtension(warningExtension, { id: "directive-warning", source: ":::warning\nCareful.\n:::\n", options: { extensions: [commonmarkExtension] } }).ok).toBe(true);
 });
 ```
 
