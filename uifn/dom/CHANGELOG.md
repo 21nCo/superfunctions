@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.23
+
+- Align exact UIfn dependencies with the styled overlay update.
+- Keep styled context menus within the viewport when the binding owns their complete flyout list.
+
 ## 0.0.22
 
 - Update exact UIfn package versions for the styled controls.

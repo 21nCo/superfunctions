@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.15
+
+- Align exact UIfn dependencies with the styled overlay update.
+
 ## 0.2.0-experimental.14
 
 - Update exact UIfn package versions for the styled controls.

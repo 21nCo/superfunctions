@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Use the current overlay packages in generated presets.
+
 ## 0.0.23
 
 - Regenerate the catalog for the updated styled controls.
