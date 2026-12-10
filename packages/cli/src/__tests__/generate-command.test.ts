@@ -1513,6 +1513,15 @@ describe('generate-migration AuthFn v4 preflight', () => {
         }
         const pending = files.find((file) => file !== applied)!;
         fs.renameSync(path.join(migrationsDir, pending), path.join(testDir, pending));
+        if (!authFirst) {
+          // Model a recorded batch with AuthFn's DDL already present and its version still pending.
+          await client.query(`SAVEPOINT authfn_ddl;
+            ALTER TABLE ${schema}.${tokenTable} ADD COLUMN ${markerColumn} text;
+            CREATE INDEX ${tokenIndex} ON ${schema}.${tokenTable} (grant_id)`);
+          const diagnostic = /Cannot verify PostgreSQL tracker AuthFn Fixture .*\._superfunctions_schema_versions for the version-only AuthFn upgrade of tenant_auth: tracker provenance is unavailable\. Keep the current schema and tracker versions until tracker verification is supported \(AUTH-83\)\./;
+          await expectPostgresRefusal(diagnostic, { versions: { read: versions, expected: [3, 2] } });
+          await client.query('ROLLBACK TO authfn_ddl; RELEASE authfn_ddl');
+        }
         const replay = await runCli({ mixed: true });
         expect(replay.stderr).toBe('');
         const replayFile = fs.readdirSync(migrationsDir).find((file) => !files.includes(file))!;
