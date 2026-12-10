@@ -182,11 +182,12 @@ describe("CLI OAuth authentication", () => {
     };
   }
 
+  /** A bearer issued in the installed grant (shared) stays live for logout: revoking it can revoke the grant. */
   async function expectIssuedGrantRevoked(
     { newBearer, newRefresh }: { newBearer: string; newRefresh: string },
-    { refreshActive = false } = {},
+    { refreshActive = false, shared = false } = {},
   ) {
-    expect(await provider.tokenStatus(newBearer)).toBe(401);
+    expect(await provider.tokenStatus(newBearer)).toBe(shared ? 204 : 401);
     expect(provider.hasActiveRefreshToken(newRefresh)).toBe(refreshActive);
   }
 
@@ -222,7 +223,9 @@ describe("CLI OAuth authentication", () => {
   function failProfileWrite(
     operation: "setProfile" | "removeProfile",
     calls: number | number[],
-    { afterCommit = false, keychain = options.keychain, onRevocationWarning }: Pick<CliAuthOptions, "keychain" | "onRevocationWarning"> & {
+    { afterCommit = false, keychain = options.keychain, onRevocationWarning, resolveAccount }: Pick<
+      CliAuthOptions, "keychain" | "onRevocationWarning" | "resolveAccount"
+    > & {
       afterCommit?: boolean;
     } = {},
   ) {
@@ -237,7 +240,7 @@ describe("CLI OAuth authentication", () => {
       else fresh.removeProfile(name);
       if (failing) throw new Error("test-credential-unlock-failure");
     });
-    return createAuthWithStore(file, { keychain, onRevocationWarning });
+    return createAuthWithStore(file, { keychain, onRevocationWarning, resolveAccount });
   }
 
   async function expectRenewalClearsSession(auth: CliAuth) {
@@ -846,7 +849,7 @@ describe("CLI OAuth authentication", () => {
 
     await expect(start(auth, { signal: abort.signal })).rejects.toMatchObject({ code });
     expect(candidateVanished).toBe(true);
-    await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: variant === "retry" });
+    await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: variant === "retry", shared: variant === "shared" });
     await expectPriorSessionKept(reader, renewing);
 
     if (variant === "retry") {
@@ -855,11 +858,13 @@ describe("CLI OAuth authentication", () => {
       provider.state.failRevocation = false;
     } else {
       expect(onRevocationWarning).not.toHaveBeenCalled();
-      expect(entries.size).toBe(1);
-      expect(credentials().getProfile("clifn-oauth").backend).toBe("clifn-oauth-keychain-v1");
+      // A shared bearer is kept in its keyed record.
+      expect(entries.size).toBe(variant === "shared" ? 2 : 1);
+      expect(credentials().getProfile("clifn-oauth").backend).toBe(`clifn-oauth-keychain${variant === "shared" ? "-cleanup" : ""}-v1`);
     }
     await reader.logout();
     expect(provider.hasActiveRefreshToken(newRefresh)).toBe(false);
+    expect(await provider.tokenStatus(newBearer)).toBe(401);
     expectNativeAndLocalStoresEmpty(entries);
     expectNoStdout();
   });
@@ -955,7 +960,7 @@ describe("CLI OAuth authentication", () => {
       expect(await provider.tokenStatus(newBearer)).toBe(204);
       expect(provider.hasActiveRefreshToken(newRefresh)).toBe(true);
     } else {
-      await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: shared || retryRevocation });
+      await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: shared || retryRevocation, shared });
     }
 
     if (lockedBeforeExchange || retryRevocation) {
@@ -964,7 +969,9 @@ describe("CLI OAuth authentication", () => {
       expect(credentials().getProfile("clifn-oauth").backend).toBe("clifn-oauth-keychain-cleanup-v1");
     } else {
       expect(onRevocationWarning).not.toHaveBeenCalled();
-      expect(credentials().getProfile("clifn-oauth")).toEqual(previousProfile);
+      // A shared bearer is kept in its keyed record.
+      if (shared) expect(credentials().getProfile("clifn-oauth").backend).toBe("clifn-oauth-keychain-cleanup-v1");
+      else expect(credentials().getProfile("clifn-oauth")).toEqual(previousProfile);
     }
     native?.keychain.get.mockReset();
     await expectPriorSessionKept(reader, false);
@@ -1155,7 +1162,7 @@ describe("CLI OAuth authentication", () => {
     const auth = failProfileWrite("setProfile", renewing ? [2, 3] : [1, 2], { onRevocationWarning });
 
     await expect(start(auth)).rejects.toMatchObject({ code: "credential_store_error" });
-    await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: retry });
+    await expectIssuedGrantRevoked({ newBearer, newRefresh }, { refreshActive: retry, shared: shared && !renewing });
     await expectPriorSessionKept(reader, renewing, !renewing || shared);
     if (!renewing) await expect(reader.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe(rotatedAccessToken);
     if (retry) {
@@ -1319,6 +1326,40 @@ describe("CLI OAuth authentication", () => {
     await expectLoggedOutAndRevoked(auth, initialAccessToken, current);
   });
 
+  it.each([
+    { failure: "cancellation after staging", code: "cancelled", writes: [] },
+    { failure: "account lookup failure", code: "account_lookup_failed", writes: [] },
+    { failure: "install write failure", code: undefined, writes: [3] },
+    { failure: "record write failure", code: "account_lookup_failed", writes: [2, 3] },
+  ])("keeps a bearer issued in the installed grant for logout after $failure", async ({ failure, code, writes }) => {
+    const issuedBearer = "test-login-access-token-1";
+    provider.state.cascadeAccessRevocation = true;
+    const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
+    provider.state.reuseLoginRefreshToken = true;
+    const controller = new AbortController();
+    const onRevocationWarning = vi.fn();
+    const resolveAccount = failure === "install write failure" ? undefined : async () => {
+      if (code === "cancelled") controller.abort();
+      else throw new Error("test-account-lookup-failure");
+      return null;
+    };
+    const replacement = failProfileWrite("setProfile", writes, { onRevocationWarning, resolveAccount });
+    await expect(replacement.login({ ...login, signal: controller.signal })).rejects.toMatchObject(code ? { code } : {});
+    expect(provider.state.revocationAttempts).not.toContain(issuedBearer);
+    expect(await provider.tokenStatus(issuedBearer)).toBe(204);
+    // Without a committed record the staged copy stays for logout and the warning is reported.
+    expect(retainedBearers().includes(issuedBearer)).toBe(failure !== "record write failure");
+    if (failure === "record write failure") {
+      expect(onRevocationWarning).toHaveBeenCalledWith(expect.objectContaining({ code: "revocation_unavailable" }));
+    }
+    vi.restoreAllMocks();
+    await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toEqual(expect.any(String));
+    await auth.logout();
+    expect(provider.state.revocationAttempts).toContain(issuedBearer);
+    expect(await provider.tokenStatus(issuedBearer)).toBe(401);
+    expect(credentials().listProfiles()).toEqual([]);
+  });
+
   it("cancels re-login during the pending grant scan before resolving the account", async () => {
     provider.state.independentRevocation = true;
     const { keychain } = await loggedInWithKeychain();
@@ -1452,10 +1493,12 @@ describe("CLI OAuth authentication", () => {
       expect(provider.state.codeExchanges).toBe(2);
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
       await expect(auth.getAccessToken()).resolves.toBe(initialAccessToken);
-      expect(await provider.tokenStatus(replacementAccessToken)).toBe(401);
+      const shared = checkpoint === "shared refresh token";
+      expect(await provider.tokenStatus(replacementAccessToken)).toBe(shared ? 204 : 401);
       expect(provider.hasActiveRefreshToken(initialRefreshToken)).toBe(true);
-      if (checkpoint === "shared refresh token") {
+      if (shared) {
         await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe(rotatedAccessToken);
+        await expectLoggedOutAndRevoked(auth, replacementAccessToken);
       }
     },
   );

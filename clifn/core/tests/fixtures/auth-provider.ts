@@ -37,6 +37,8 @@ export async function startAuthProvider() {
     loginResponseOverrides: {} as Record<string, unknown>,
     refreshResponseOverrides: {} as Record<string, unknown>,
     independentRevocation: false,
+    /** Revoking an access token also revokes its refresh grant, as RFC 7009 permits. */
+    cascadeAccessRevocation: false,
     rotateRefreshToken: true,
     revocationAttempts: [] as string[],
     revocations: [] as string[],
@@ -134,7 +136,13 @@ export async function startAuthProvider() {
       const grant = refreshGrants.get(token);
       if (grant && state.independentRevocation) refreshGrants.delete(token);
       else if (grant) grant.revoked = true;
-      else accessGrants.delete(token);
+      else {
+        if (state.cascadeAccessRevocation) {
+          const access = accessGrants.get(token);
+          if (access) access.grant.revoked = true;
+        }
+        accessGrants.delete(token);
+      }
       response.writeHead(200).end();
       return;
     }

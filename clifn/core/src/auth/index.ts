@@ -80,7 +80,9 @@ function writeDevicePrompt({ verificationUri, userCode }: DevicePrompt): void {
   process.stderr.write(`Open ${verificationUri} and enter the code ${userCode}.\n`);
 }
 
-function sameGrant(previous: Session, next: Session): boolean {
+type GrantIdentity = Pick<CleanupGrant, "issuer" | "clientId" | "accessToken" | "refreshToken">;
+
+function sameGrant(previous: GrantIdentity, next: GrantIdentity): boolean {
   if (previous.issuer !== next.issuer || previous.clientId !== next.clientId) return false;
   return previous.refreshToken !== undefined
     ? previous.refreshToken === next.refreshToken
@@ -496,6 +498,13 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
             let warning: RevocationWarning | undefined;
             let remaining: CleanupGrant | undefined;
             const protectedGrant = protect(previousSession, scannedRetained, retainedRecords);
+            // A bearer issued in the installed grant gets a keyed record, not revocation, which
+            // can revoke the grant (RFC 7009). Decided here: the login may fail before `shared` is set.
+            const issued = staged?.grant ?? unstaged;
+            if (protectedGrant && issued?.accessToken && sameGrant(protectedGrant, issued)) {
+              const { issuer, clientId, accessToken } = issued;
+              protectedGrant.cleanupBearers = [...protectedGrant.cleanupBearers ?? [], { issuer, clientId, accessToken }];
+            }
             if (protectionUnreadable) {
               warning = "revocation_unavailable";
               remaining = unstaged;
