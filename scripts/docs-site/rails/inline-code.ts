@@ -8,7 +8,7 @@ export interface InlinePart {
 const ASCII_PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 
 function isEscapable(char: string | undefined): char is string {
-  return char !== undefined && char.length === 1 && ASCII_PUNCTUATION.includes(char);
+  return char?.length === 1 && ASCII_PUNCTUATION.includes(char);
 }
 
 /** End of the backtick run that starts at `from`. */
