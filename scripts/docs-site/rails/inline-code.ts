@@ -87,7 +87,14 @@ function decodeEntities(html: string): string {
   });
 }
 
-const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Collapses whitespace in prose but keeps each marked code span's text exactly as written. */
+function squash(text: string): string {
+  return text
+    .split(/(\u0001[^\u0002]*\u0002)/)
+    .map((piece) => (piece.startsWith(CODE_OPEN) ? piece.replace(/\r?\n/g, " ") : piece.replace(/\s+/g, " ")))
+    .join("")
+    .trim();
+}
 
 /** A short Markdown label as compared text: visible text with its code spans marked. */
 function markedText(label: string): string {
