@@ -1,0 +1,27 @@
+plugfn/docs/README.md
+  s_3e39240d168de3::t_a86b8e9f0ae360 27
+plugfn/docs/operations/release-gates.md
+  s_3e39240d168de3::t_901e9b863a697a 18
+uifn/docs/content/docs/index.md
+  s_3e39240d168de3::t_8a44a0e845524d 23
+uifn/docs/content/docs/versioning.md
+  s_3e39240d168de3::t_7fc7242bc4d8d9 7,12
+uifn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_76e4658c724c7a 310,462,467
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bf1c07661b5e5a130d0b87f1af5bd93f6af4b5e3",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
