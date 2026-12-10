@@ -1708,6 +1708,14 @@ describe("CLI OAuth authentication", () => {
       return { failing, restore: () => restore?.() };
     }
 
+    /** reissueInFailedLogin with a process that stops right after staging the reissue. */
+    async function crashedReissue(options?: Parameters<typeof reissueInFailedLogin>[1]) {
+      const crash = crashAfterStaging();
+      const result = await reissueInFailedLogin(crash.failing, options);
+      crash.restore();
+      return result;
+    }
+
     it("keeps a reissued bearer for logout until the deadline a failed same-grant login renewed", async () => {
       const { auth, rotated } = await reissueInFailedLogin(failingLogin);
       const current = await auth.getAccessToken({ rejectedToken: rotated });
@@ -1743,9 +1751,7 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("records a crashed same-grant reissue's later deadline before a later login drops it", async () => {
-      const crash = crashAfterStaging();
-      const { auth } = await reissueInFailedLogin(crash.failing);
-      crash.restore();
+      const { auth } = await crashedReissue();
       await expect(auth.login(login)).resolves.toEqual({ account: null, scopes: ["memotron:read"] });
       expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
@@ -1755,9 +1761,7 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("revokes a crashed same-grant reissue with the grant's retained bearers when the grant ends", async () => {
-      const crash = crashAfterStaging();
-      const { auth, rotated } = await reissueInFailedLogin(crash.failing);
-      crash.restore();
+      const { auth, rotated } = await crashedReissue();
       // The original retained record can no longer be read.
       const profile = credentials().getProfile("clifn-oauth");
       const state = JSON.parse(Buffer.from(profile.key, "base64url").toString("utf8"));
@@ -1770,9 +1774,7 @@ describe("CLI OAuth authentication", () => {
     });
 
     it("revokes a crashed same-grant reissue of the installed bearer when the grant ends", async () => {
-      const crash = crashAfterStaging();
-      const { auth } = await reissueInFailedLogin(crash.failing, { rotate: false });
-      crash.restore();
+      const { auth } = await crashedReissue({ rotate: false });
       // The installed copy's deadline has passed, so this refresh retains no record of the reissued bearer.
       const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
       provider.state.refreshError = "expired";
@@ -1780,18 +1782,20 @@ describe("CLI OAuth authentication", () => {
       expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
     });
 
-    it("keeps one unknown-deadline record when failed same-grant logins keep reissuing a retained bearer", async () => {
+    it.each(["later", "unknown"] as const)("keeps one record when failed same-grant logins keep reissuing a retained bearer with a %s deadline", async (deadline) => {
+      const at = steppedClock();
       provider.state.independentRevocation = true;
       provider.state.rotateRefreshToken = false;
       const auth = await loggedInAuth({ onRevocationWarning: vi.fn() });
       const rotated = await auth.getAccessToken({ rejectedToken: initialAccessToken });
       provider.state.reuseLoginRefreshToken = true;
-      provider.state.loginResponseOverrides = { access_token: initialAccessToken, expires_in: "not-a-number" };
-      const next = createCliAuth({ ...options, onRevocationWarning: vi.fn() });
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await expect(next.login(login)).rejects.toMatchObject({ code: "invalid_response" });
+      provider.state.loginResponseOverrides = { access_token: initialAccessToken, ...deadline === "unknown" && { expires_in: "not-a-number" } };
+      const next = createCliAuth({ ...options, onRevocationWarning: vi.fn(), resolveAccount: failAccountLookup });
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        at(10 * attempt);
+        await expect(next.login(login)).rejects.toMatchObject({ code: deadline === "unknown" ? "invalid_response" : "account_lookup_failed" });
       }
-      expect(retainedBearers().filter((token) => token === initialAccessToken)).toHaveLength(2);
+      expect(retainedBearers().filter((token) => token === initialAccessToken)).toHaveLength(1);
       await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
     });
 

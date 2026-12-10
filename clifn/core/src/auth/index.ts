@@ -307,7 +307,21 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
   /** Commit a revocable record that lasts until the bearer's deadline (unknown: until logout),
    * unless a readable record already covers it. Returns the new record's ID. */
   async function recordBearer(bearer: CleanupBearer, preserveBackend = false) {
-    if (!await coveringRecord(bearer)) return stageRetained(bearer, preserveBackend);
+    const hash = tokenHash(bearer.accessToken);
+    const deadline = bearer.accessExpiryTick;
+    const shorter: string[] = [];
+    for (const saved of store.retainedBearers()) {
+      if (saved.issuer !== bearer.issuer || saved.clientId !== bearer.clientId || saved.hash !== hash) continue;
+      // Only a record whose copy logout can still revoke counts.
+      const copy = await store.readStaged(saved.id).catch(() => undefined);
+      if (!copy?.cleanupBearers?.some((entry) => sameBearer(entry, bearer))) continue;
+      if (saved.expiryTick === undefined || (deadline !== undefined && saved.expiryTick >= deadline)) return;
+      shorter.push(saved.id);
+    }
+    const id = await stageRetained(bearer, preserveBackend);
+    // The committed record replaces the readable shorter ones; if this write fails they only duplicate it.
+    if (shorter.length) await store.dropRecords(shorter).catch(() => undefined);
+    return id;
   }
 
   /** Record protected bearers before a cleanup drops their copy. False leaves the copy in place. */
@@ -317,18 +331,6 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
       return true;
     } catch {
       return false;
-    }
-  }
-
-  /** A retained record of the bearer that lasts until its deadline and whose native copy logout can still revoke. */
-  async function coveringRecord(bearer: CleanupBearer) {
-    const hash = tokenHash(bearer.accessToken);
-    const deadline = bearer.accessExpiryTick;
-    for (const saved of store.retainedBearers()) {
-      if (saved.issuer !== bearer.issuer || saved.clientId !== bearer.clientId || saved.hash !== hash) continue;
-      if (saved.expiryTick !== undefined && (deadline === undefined || saved.expiryTick < deadline)) continue;
-      const copy = await store.readStaged(saved.id).catch(() => undefined);
-      if (copy?.cleanupBearers?.some((entry) => sameBearer(entry, bearer))) return saved;
     }
   }
 

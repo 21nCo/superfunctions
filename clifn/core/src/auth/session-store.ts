@@ -443,6 +443,15 @@ export function createSessionStore(
     retainedBearers({ all = false } = {}) {
       return readState().pending.flatMap(({ id, retained, bearer }) => bearer && (all || retained) ? [{ id, ...bearer }] : []);
     },
+    /** One write drops retained records that a committed later record replaces. */
+    async dropRecords(ids: readonly string[]) {
+      const state = readState();
+      const superseded = state.pending.filter(({ id, retained }) => retained && ids.includes(id));
+      if (!superseded.length) return;
+      for (const { profile } of superseded) retire(state, profile);
+      state.pending = state.pending.filter((candidate) => !superseded.includes(candidate));
+      await writeState(state);
+    },
     /** The grant has ended: one write turns its retained bearers into ordinary cleanup. */
     async releaseRetained() {
       const state = readState();
