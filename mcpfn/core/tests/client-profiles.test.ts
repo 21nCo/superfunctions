@@ -360,12 +360,20 @@ describe("McpFn client profiles", () => {
     },
   ];
 
-  it.each(ownershipNamesCases)("compiles matching ownership for aliased exposures with names from $realm", ({ names }) => {
-    const registration = ownershipRegistration();
+  function setOwnershipNames<TContext>(
+    names: (readName: () => string) => string[],
+    ...profiles: McpFnClientProfile<TContext>[]
+  ) {
     const readName = vi.fn(() => "query");
-    for (const profile of registration.profiles) {
+    for (const profile of profiles) {
       profile.serverOwnedArguments = { lookup: names(readName) };
     }
+    return readName;
+  }
+
+  it.each(ownershipNamesCases)("compiles matching ownership for aliased exposures with names from $realm", ({ names }) => {
+    const registration = ownershipRegistration();
+    const readName = setOwnershipNames(names, ...registration.profiles);
     expect(() => validateMcpFnClientProfiles({
       profiles: registration.profiles, resolveVerifiedIdentity: () => undefined,
     })).not.toThrow();
@@ -605,9 +613,8 @@ describe("McpFn client profiles", () => {
 
   it.each(ownershipNamesCases)("projects and enriches an authenticated lifecycle with names from $realm", async ({ names }) => {
     const reported = vi.fn();
-    const readName = vi.fn(() => "query");
     const profile = tenantProfile(reported);
-    profile.serverOwnedArguments = { lookup: names(readName) };
+    const readName = setOwnershipNames(names, profile);
     const { registry, handler } = lookupRegistry();
     const { client } = await connect(
       { subject: "authenticated-client", tenantId: "trusted-tenant" },
@@ -657,9 +664,8 @@ describe("McpFn client profiles", () => {
   });
 
   it.each(ownershipNamesCases)("rejects unmatched calls to enrichment with ownership names from $realm", async ({ names }) => {
-    const readName = vi.fn(() => "query");
     const profile = tenantProfile() as McpFnClientProfile<undefined>;
-    profile.serverOwnedArguments = { lookup: names(readName) };
+    const readName = setOwnershipNames(names, profile);
     await expect(enrichMcpFnClientProfileCall({
       resolved: { context: undefined, extra: {} as McpFnRequestExtra, reportedClient: {} },
       tool: { name: "lookup", description: "Lookup", inputSchema: { type: "object" } },
