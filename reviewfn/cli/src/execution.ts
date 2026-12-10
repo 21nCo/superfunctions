@@ -10,6 +10,8 @@ import { isolatedGitEnvironment, sha256, redactText, type ArtifactStore, type Ex
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const STARTED = "reviewfn:exec:1\n";
+// End the final stdout line before Docker's local log driver can add its own LF.
+const STDOUT_END = "\nreviewfn:stdout-end\n";
 const SIGNAL_EXIT = 124;
 // Leave room for the longest supervisor record independently of the command's output budget.
 const MAX_TERMINAL_RECORD_BYTES = 56;
@@ -19,6 +21,7 @@ const { statSync, writeSync } = require("node:fs");
 const { spawn } = require("node:child_process");
 const [command, ...args] = process.argv.slice(1);
 function finish(record, code) {
+  writeSync(1, ${JSON.stringify(STDOUT_END)});
   writeSync(2, "reviewfn:" + record + "\\n");
   process.exit(code);
 }
@@ -115,15 +118,16 @@ function classifyGateCapture(result: ProcessResult, budget: number, signal?: Abo
   const stderr = result.stderr.slice(STARTED.length);
   const match = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
   const record = match && match.index + match[0].length === stderr.length && match[0].length <= MAX_TERMINAL_RECORD_BYTES ? match : undefined;
+  const stdoutEnded = result.stdout.endsWith(STDOUT_END);
   // The capture limit reserves protocol bytes even when the supervisor never writes a terminal record.
-  const commandBytes = result.outputBytes - STARTED.length - (record?.[0].length ?? 0);
+  const commandBytes = result.outputBytes - STARTED.length - (record?.[0].length ?? 0) - (stdoutEnded ? STDOUT_END.length : 0);
   if (commandBytes > budget) return { status: "output-limited" };
   if (interrupted) return interrupted;
-  if (!record) return { status: "crashed", reason: "interrupted-capture" };
+  if (!record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
   const exitCode = result.exitCode!;
-  if (normalExit === String(exitCode)) return { status: "completed", exitCode, stdout: result.stdout, stderr: stderr.slice(0, record.index) };
+  if (normalExit === String(exitCode)) return { status: "completed", exitCode, stdout: result.stdout.slice(0, -STDOUT_END.length), stderr: stderr.slice(0, record.index) };
   if (childSignal && exitCode === SIGNAL_EXIT) return { status: "crashed", reason: "signal" };
   if (launchError && exitCode === 127) return { status: "not-run", reason: launchError === "ENOENT" ? "missing-command" : "launch-failed" };
   return { status: "crashed", reason: "interrupted-capture" };
@@ -211,7 +215,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       // Creation warnings are host diagnostics and must stay off the gate's captured streams.
       const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
       requireSetup(created, "Unable to create isolated gate container.", signal);
-      const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES;
+      const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length;
       const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
       if (!interruption(result, signal) && result.stderr.startsWith(STARTED)) {
         const exitCode = result.exitCode!;

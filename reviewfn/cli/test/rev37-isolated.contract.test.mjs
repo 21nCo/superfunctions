@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { verifyLiveGateReceipt } from "../../core/src/panel/gate-proof.ts";
-import { createWarning, gateOutput, isolatedFixture } from "./fixtures/rev37-isolated.mjs";
+import { createWarning, gateOutput, isolatedFixture, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 
 register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
 const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../src/execution.ts");
@@ -33,7 +33,7 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.ok(create.budget > Buffer.byteLength(createWarning));
   assert.deepEqual(attach.args, ["start", "--attach", name]);
   assert.equal(attach.timeout, policy.limits.testTimeoutMs);
-  assert.ok(attach.budget >= policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\nreviewfn:exit:255\n"));
+  assert.ok(attach.budget >= policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\nreviewfn:exit:255\n" + stdoutEnd));
   assert.ok(attach.budget <= policy.limits.maxOutputBytes + 128);
   assert.deepEqual(inspect.args, ["inspect", "--type=container", "--format", "{{json .State}}", name]);
   assert.deepEqual(logs.args, ["logs", name]);
@@ -69,12 +69,19 @@ for (const [exitCode, childRecord] of [[124, "reviewfn:signal:SIGKILL\n"], [127,
   });
 }
 
-test("retains output at the exact byte budget with a supervisor terminal record", async () => {
-  const fixture = isolatedFixture({ maxOutputBytes: 59, execution: {
-    stdout: "x".repeat(59), stderr: "reviewfn:exec:1\nreviewfn:exit:0\n",
-  } });
-  await assertCompleted(fixture, 0);
-});
+for (const [name, stdout] of [
+  ["unterminated", "abc"],
+  ["newline-terminated", "abc\n"],
+  ["empty", ""],
+  ["containing a child diagnostic identical to the end record", stdoutEnd],
+  ["at the byte budget", "é".repeat(29) + "x"],
+]) {
+  test(`retains exact stdout (${name}) after daemon log confirmation`, async () => {
+    const fixture = isolatedFixture({ maxOutputBytes: 59, execution: { stdout, stderr: "reviewfn:exec:1\nreviewfn:exit:0\n" } });
+    await assertCompleted(fixture, 0);
+    assert.deepEqual([...fixture.retained.values()], [Buffer.from(stdout), Buffer.from("")]);
+  });
+}
 
 const overBudgetCapture = { stdout: "x".repeat(60), stderr: "reviewfn:exec:1\n" };
 const failureCases = [
@@ -89,7 +96,7 @@ const failureCases = [
   ["archive setup timeout", { setup: { "--git-dir": { timedOut: true } } }, { status: "not-run", reason: "setup" }, "--git-dir"],
   ["clone setup crash", { setup: { clone: { exitCode: null, signal: "SIGKILL" } } }, { status: "not-run", reason: "setup" }, "clone"],
   ["setup cancellation", { setup: { create: { canceled: true } } }, { status: "canceled" }],
-  ["timeout before launch record", { execution: { stderr: "", timedOut: true } }, { status: "not-run", reason: "setup" }],
+  ["timeout before launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "", timedOut: true } }, { status: "not-run", reason: "setup" }],
   ["missing Docker client", { execution: new Error("fixture spawn error") }, { status: "not-run", reason: "setup" }],
   ["missing command after a creation warning", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:ENOENT\n" } }, { status: "not-run", reason: "missing-command" }],
   ["non-executable command", { execution: { exitCode: 127, stdout: "", stderr: "reviewfn:exec:1\nreviewfn:exec:0:EACCES\n" } }, { status: "not-run", reason: "launch-failed" }],
@@ -104,7 +111,9 @@ const failureCases = [
   ["attach exit disagrees with the daemon", { execution: { exitCode: 1 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["high attach exit disagrees with the daemon", { execution: { exitCode: 137 }, containerState: { ExitCode: 0 } }, { status: "crashed", reason: "interrupted-capture" }],
   ["matching exit 1 with an attach error", { execution: { exitCode: 1 }, setup: { logs: { stderr: "reviewfn:exec:1\n" } } }, { status: "crashed", reason: "interrupted-capture" }],
-  ["matching exit 0 with truncated stdout", { setup: { logs: { stdout: `${gateOutput.stdout}more diagnostics\n` } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["matching end records with divergent stdout", { setup: { logs: { stdout: `different diagnostics\n${stdoutEnd}` } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["matching logs without a stdout end record", { stdoutEnded: false }, { status: "crashed", reason: "interrupted-capture" }],
+  ["matching logs with stdout after the end record", { stdoutEnded: false, execution: { stdout: `${stdoutEnd}late log\n` } }, { status: "crashed", reason: "interrupted-capture" }],
   ["matching exit 1 with unavailable daemon logs", { execution: { exitCode: 1 }, setup: { logs: { exitCode: 1 } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["inspect unavailable", { setup: { inspect: new Error("fixture inspect unavailable") } }, { status: "crashed", reason: "interrupted-capture" }],
   ["inspect timeout", { setup: { inspect: { timedOut: true } } }, { status: "crashed", reason: "interrupted-capture" }],
@@ -114,22 +123,23 @@ const failureCases = [
   ["container OOM kill", { containerState: { OOMKilled: true } }, { status: "crashed", reason: "interrupted-capture" }],
   ["timeout", { execution: { timedOut: true } }, { status: "timed-out" }],
   ["runner overflow", { execution: { outputLimited: true } }, { status: "output-limited" }],
-  ["stdout overflow before the launch record arrives", { execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
-  ["stderr-only overflow with no launch record", { execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "not-run", reason: "setup" }],
+  ["stdout overflow before the launch record arrives", { stdoutEnded: false, execution: { stdout: "", stderr: "", stdoutBytes: 128, outputLimited: true } }, { status: "output-limited" }],
+  ["stderr-only overflow with no launch record", { stdoutEnded: false, execution: { stdout: "", stderr: "docker setup failed", outputBytes: 128, outputLimited: true } }, { status: "not-run", reason: "setup" }],
   ["command overflow within wrapper allowance", { execution: { stdout: "é".repeat(25) } }, { status: "output-limited" }],
-  ["command overflow followed by timeout", { execution: { ...overBudgetCapture, timedOut: true } }, { status: "output-limited" }],
-  ["command overflow with no terminal record", { execution: { ...overBudgetCapture, exitCode: 137 } }, { status: "output-limited" }],
-  ["command overflow with incomplete capture", { execution: { ...overBudgetCapture, stdout: `${"x".repeat(59)}\uFFFD`, stdoutBytes: 60, incompleteCapture: true } }, { status: "output-limited" }],
+  ["command overflow followed by timeout", { stdoutEnded: false, execution: { ...overBudgetCapture, timedOut: true } }, { status: "output-limited" }],
+  ["command overflow with no terminal record", { stdoutEnded: false, execution: { ...overBudgetCapture, exitCode: 137 } }, { status: "output-limited" }],
+  ["command overflow with incomplete capture", { stdoutEnded: false, execution: { ...overBudgetCapture, stdout: `${"x".repeat(59)}\uFFFD`, stdoutBytes: 60, incompleteCapture: true } }, { status: "output-limited" }],
   ["cancellation", { execution: { canceled: true } }, { status: "canceled" }],
   ["cancellation after command overflow", { execution: { ...overBudgetCapture, canceled: true } }, { status: "canceled" }],
 ];
-async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm", cleanup) {
+async function assertNoProof(fixture, artifactStore, terminal, { lastStep = "rm", cleanup, retainedCount = 0 } = {}) {
   const { request, host, store, cleaned, owned, calls } = fixture;
   const receipt = await new LocalIsolatedExecutionAdapter(artifactStore, host).runGate(request);
   assert.deepEqual(receipt.terminal, terminal);
   assert.deepEqual(receipt.cleanup, cleanup);
   assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: terminal.status });
   assert.equal("stdout" in receipt || "stderr" in receipt, false);
+  assert.equal(fixture.retained.size, retainedCount);
   assert.deepEqual(cleaned, [owned]);
   assert.equal(calls.at(-1).step, lastStep);
   if (lastStep === "rm") assert.equal(calls.at(-1).args[1], "--force");
@@ -138,8 +148,7 @@ async function assertNoProof(fixture, artifactStore, terminal, lastStep = "rm", 
 for (const [name, options, terminal, lastStep = "rm"] of failureCases) {
   test(`${name} cannot furnish execution proof`, async () => {
     const fixture = isolatedFixture({ maxOutputBytes: 59, ...options });
-    await assertNoProof(fixture, fixture.store, terminal, lastStep);
-    assert.equal(fixture.retained.size, 0);
+    await assertNoProof(fixture, fixture.store, terminal, { lastStep });
     if (lastStep === "rev-parse") assert.equal(fixture.calls.length, 1);
     if (terminal.reason === "setup" && options.setup) assert.ok(!fixture.calls.some(({ args }) => args[0] === "start"));
   });
@@ -194,8 +203,7 @@ for (const [name, options, terminal, removal = { timedOut: true, exitCode: null 
       ...options,
       setup: { ...options.setup, rm: removal },
     });
-    await assertNoProof(fixture, fixture.store, terminal, "rm", { container: "unconfirmed" });
-    assert.equal(fixture.retained.size, 0);
+    await assertNoProof(fixture, fixture.store, terminal, { cleanup: { container: "unconfirmed" } });
     const name = assertCleanupAttempts(fixture, 3);
     assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [[`ReviewFn could not remove isolated gate container ${name}.`]]);
   });
@@ -205,15 +213,14 @@ for (const timedOut of [true, false]) {
   test(`flags archive cleanup failure without proof (timeout=${timedOut})`, async () => {
     const fixture = isolatedFixture({ execution: { timedOut, exitCode: timedOut ? 0 : 7 }, archiveCleanupError: new Error("fixture archive cleanup error") });
     const terminal = timedOut ? { status: "timed-out" } : { status: "crashed", reason: "cleanup", exitCode: 7 };
-    await assertNoProof(fixture, fixture.store, terminal, "rm", { archive: "failed" });
-    assert.equal(fixture.retained.size, 0);
+    await assertNoProof(fixture, fixture.store, terminal, { cleanup: { archive: "failed" } });
   });
 }
 
 for (const failure of ["write", "id", "digest", "missing store"]) {
   test(`artifact ${failure} failure cannot furnish execution proof`, async () => {
     const fixture = isolatedFixture();
-    const { store, retained } = fixture;
+    const { store } = fixture;
     const put = store.put;
     store.put = async (kind, content) => {
       if (kind === "test-stdout") return put(kind, content);
@@ -221,8 +228,8 @@ for (const failure of ["write", "id", "digest", "missing store"]) {
       return { ...await put(kind, content), [failure]: "fixture-mismatched-reference" };
     };
     const missingStore = failure === "missing store";
-    await assertNoProof(fixture, missingStore ? undefined : store, { status: "crashed", reason: "log-retention" });
-    assert.equal(retained.size > 0, !missingStore);
+    const retainedCount = missingStore ? 0 : failure === "write" ? 1 : 2;
+    await assertNoProof(fixture, missingStore ? undefined : store, { status: "crashed", reason: "log-retention" }, { retainedCount });
   });
 }
 

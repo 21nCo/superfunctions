@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sha256, DEFAULT_POLICY, FileArtifactStore } from "@superfunctions/reviewfn-core";
 import { initializeConfiguration, loadConfig } from "../src/config.js";
 import { LocalIsolatedExecutionAdapter, runProcess } from "../src/execution.js";
-import { isolatedFixture } from "./fixtures/rev37-isolated.mjs";
+import { isolatedFixture, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 const exec = promisify(execFile);
 const roots: string[] = [];
 async function fixture() {
@@ -69,16 +69,16 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
     { name: "normal exit", args: ["true"], code: 0 },
     { name: "child exit 126", args: ["sh", "-c", "exit 126"], code: 126 },
     { name: "child exit 137", args: ["sh", "-c", "exit 137"], code: 137 },
-    { name: "missing command", args: ["reviewfn-fixture-missing-tool"], code: 127, record: "reviewfn:exec:0:ENOENT\n" },
     { name: "non-executable path", args: [], candidate: "absolute", mode: 0o644, code: 127, record: "reviewfn:exec:0:EACCES\n" },
     { name: "non-executable PATH match", args: [], candidate: "search", mode: 0o644, code: 127, record: "reviewfn:exec:0:EACCES\n" },
     { name: "missing interpreter by path", args: [], candidate: "absolute", interpreter: "/reviewfn-missing-interpreter", code: 127, record: "reviewfn:exec:0:ENOEXEC\n" },
     { name: "missing interpreter via PATH", args: [], candidate: "search", interpreter: "/reviewfn-missing-interpreter", code: 127, record: "reviewfn:exec:0:ENOEXEC\n" },
     { name: "later PATH candidate", args: [], candidate: "search", interpreter: "/reviewfn-missing-interpreter", fallback: true, code: 0 },
-    { name: "child killed by a signal", args: [process.execPath, "-e", "process.kill(process.pid, 'SIGKILL')"], code: 124, record: "reviewfn:signal:SIGKILL\n" },
     { name: "archive setup failure", args: ["true"], code: 125, tarStatus: 1 },
     ...["/bin/sh", "/bin/dash"].filter(shell => existsSync(shell)).flatMap(shell => [
       { name: `literal arguments under ${shell}`, shell, args: ["printf", "%s", "two words $(echo literal)"], code: 0, stdout: "two words $(echo literal)" },
+      { name: `missing command under ${shell}`, shell, args: ["reviewfn-fixture-missing-tool"], code: 127, record: "reviewfn:exec:0:ENOENT\n" },
+      { name: `child killed by a signal under ${shell}`, shell, args: [process.execPath, "-e", "require('node:fs').writeSync(1, 'before signal'); process.kill(process.pid, 'SIGKILL')"], code: 124, record: "reviewfn:signal:SIGKILL\n", stdout: "before signal" },
       ...[{ code: 124, diagnostic: "reviewfn:signal:SIGKILL\n" }, { code: 127, diagnostic: "reviewfn:exec:0:ENOENT\n" }].map(({ code, diagnostic }) => ({
         name: `child exit ${code} with a matching diagnostic under ${shell}`, shell,
         args: ["sh", "-c", 'printf "%s" "$1" >&2; exit "$2"', "fixture-child", diagnostic, String(code)],
@@ -109,9 +109,9 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
       command = [candidate === "absolute" ? executable : filename];
     }
     const wrapper = exec(shell, [mode, `tar() { return ${tarStatus}; }\n${script}`, wrapperName, supervisor, ...command], { timeout: 5_000, env: { PATH: searchPath } });
-    const stderr = tarStatus ? "" : started + diagnostic + record;
-    if (code === 0) await expect(wrapper).resolves.toEqual({ stdout, stderr });
-    else await expect(wrapper).rejects.toMatchObject({ code, stdout, stderr });
+    const streams = { stdout: tarStatus ? "" : stdout + stdoutEnd, stderr: tarStatus ? "" : started + diagnostic + record };
+    if (code === 0) await expect(wrapper).resolves.toEqual(streams);
+    else await expect(wrapper).rejects.toMatchObject({ code, ...streams });
   });
 });
 describe("process capture overflow", () => {

@@ -6,10 +6,11 @@ import { added } from "../../../core/test/fixtures/rev37-gates.mjs";
 const reviewedBlob = "a".repeat(40);
 const image = `sha256:${"a".repeat(64)}`;
 const launch = "reviewfn:exec:1\n";
+export const stdoutEnd = "\nreviewfn:stdout-end\n";
 export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n" };
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
 
-export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
+export function isolatedFixture({ execution, setup, beforeExecution, containerState, archiveCleanupError, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };
   const root = path.resolve("fixture-worktree");
   const owned = path.resolve("fixture-tmp", "reviewfn-execution");
@@ -20,9 +21,9 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
   const fileWrites = [];
   const cleaned = [];
   const attached = {
-    ...gateOutput,
     stderr: launch + gateOutput.stderr + `reviewfn:exit:${execution?.exitCode ?? 0}\n`,
     ...execution,
+    stdout: (execution?.stdout ?? gateOutput.stdout) + (stdoutEnded ? stdoutEnd : ""),
   };
   const host = {
     mkdtemp: async () => owned,
@@ -51,7 +52,8 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
         result.stdout = JSON.stringify({ Status: "exited", ExitCode: execution?.exitCode ?? 0, OOMKilled: false, Error: "", ...containerState });
       }
       if (args[0] === "logs") {
-        result.stdout = attached.stdout;
+        // Docker's local log driver ends a final unterminated fragment with LF.
+        result.stdout = attached.stdout && !attached.stdout.endsWith("\n") ? attached.stdout + "\n" : attached.stdout;
         result.stderr = attached.stderr;
       }
       const override = setup?.[step];
