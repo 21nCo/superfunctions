@@ -1,0 +1,29 @@
+devfn/test-support/leak-guard.mjs
+  s_838602df4a176a::t_5ec1144e22f619 594-596,600-608,610-615
+devfn/test-support/leak-guard-ownership.test.mjs
+  s_c29760a1567720::t_c6b79cd3972ba0 222-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aa67c816cb6993eb46b9af25429b01019de91436",
+  "prompts": {},
+  "sessions": {
+    "s_838602df4a176a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd2ab7fd-29c7-40d9-ab37-3c73f777a130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c29760a1567720": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25954-976b-7b63-b1c1-4306e8f16bbd",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
