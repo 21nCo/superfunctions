@@ -1,0 +1,23 @@
+probefn/bare/package.json
+  s_73871ba289a809::t_ce5386139d6825 21
+probefn/packages/mcp-server/package.json
+  s_73871ba289a809::t_ce5386139d6825 13
+package-lock.json
+  s_73871ba289a809::t_fdde1c7162ac89 69119,69137-69139,69744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "13b5fcd8eed9cc0f66ea582803227669d647a248",
+  "prompts": {},
+  "sessions": {
+    "s_73871ba289a809": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "427711aa-b1f4-48a6-9da4-0dc175bf0f63",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
