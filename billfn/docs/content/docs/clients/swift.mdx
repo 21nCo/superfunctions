@@ -16,7 +16,7 @@ BillFn Phase 2 adds a native Apple surface instead of forcing embedded apps to p
 
 ## Add the package
 
-The three Swift products come from the `super-functions` repository's root package (`SuperfunctionsSwift`, iOS 16 and macOS 13), the package Xcode resolves when you add the repository. Pin it to the exact commit of a BillFn Swift release. Each release is marked by a `billfn-swift-v<version>` tag, which SwiftPM cannot resolve as a version (it only resolves plain `v<semver>` tags), so look the commit up and pin that:
+The three Swift products come from the `superfunctions` repository's root package (`SuperfunctionsSwift`, iOS 16 and macOS 13), the package Xcode resolves when you add the repository. Pin it to the exact commit of a BillFn Swift release. Each release is marked by a `billfn-swift-v<version>` tag, which SwiftPM cannot resolve as a version (it only resolves plain `v<semver>` tags), so look the commit up and pin that:
 
 ```sh
 git ls-remote --tags https://github.com/21nCo/superfunctions.git 'billfn-swift-v*'
@@ -36,9 +36,9 @@ targets: [
     .target(
         name: "App",
         dependencies: [
-            .product(name: "BillFnClient", package: "super-functions"),
-            .product(name: "BillFnStoreKit", package: "super-functions"),
-            .product(name: "BillFnWebViewBridgeHost", package: "super-functions"), // embedded web apps only
+            .product(name: "BillFnClient", package: "superfunctions"),
+            .product(name: "BillFnStoreKit", package: "superfunctions"),
+            .product(name: "BillFnWebViewBridgeHost", package: "superfunctions"), // embedded web apps only
         ]
     ),
 ]

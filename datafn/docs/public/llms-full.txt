@@ -1183,7 +1183,7 @@ The repository ships three reference apps. They're not toys — they're how the 
 | [Sharing app](/docs/examples/sharing-app) | Multi-actor, multi-workspace sharing semantics with deterministic E2E tests. |
 | [Apple WebView host](/docs/examples/apple-webview-host) | The Swift host that demonstrates the native-backed and CloudKit topologies. |
 
-All three examples live in `datafn/examples/` in the [super-functions repo](https://github.com/21nCo/superfunctions). Each has its own `README.md` with the canonical run instructions.
+All three examples live in `datafn/examples/` in the [superfunctions repo](https://github.com/21nCo/superfunctions). Each has its own `README.md` with the canonical run instructions.
 
 ## Running them locally
 
@@ -1191,7 +1191,7 @@ Clone the repo and pick an example:
 
 ```bash
 git clone https://github.com/21nCo/superfunctions
-cd super-functions
+cd superfunctions
 npm install
 ```
 
@@ -1367,7 +1367,7 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     ```swift
     .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
     // then depend on the product:
-    .product(name: "DatafnAppleRuntime", package: "super-functions"),
+    .product(name: "DatafnAppleRuntime", package: "superfunctions"),
     ```
 
     The Swift runtime is the equivalent of `createDatafnClient`: it owns a CoreData store for local persistence and talks to your DataFn server over HTTP and WebSocket. Pass it the same schema you defined in step 2 (exported as JSON — typically generated from your TS schema and bundled with the app):
@@ -7953,7 +7953,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
-.product(name: "DatafnAppleRuntime", package: "super-functions"),
+.product(name: "DatafnAppleRuntime", package: "superfunctions"),
 ```
 
 Or see [Quickstart: Swift](/docs/quickstart/swift) for the full bootstrapping flow.
@@ -8318,7 +8318,7 @@ targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "super-functions"),
+            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
         ]
     ),
 ]
@@ -20039,7 +20039,7 @@ CI should run `datafn type-codegen --check` to fail builds with stale types.
 
 ## Still stuck?
 
-- Open an issue: [super-functions/issues](https://github.com/21nCo/superfunctions/issues)
+- Open an issue: [superfunctions/issues](https://github.com/21nCo/superfunctions/issues)
 - Discord: [21n.co/discord](https://21n.co/discord)
 - Stack Overflow: tag `datafn`
 
@@ -21454,7 +21454,7 @@ targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "super-functions"),
+            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
         ]
     ),
 ]

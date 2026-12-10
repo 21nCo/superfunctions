@@ -2017,15 +2017,15 @@ Description: Add SearchFn to a Swift project.
 
 ```swift
 .package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
-.product(name: "SearchFnConvenience", package: "super-functions"),
+.product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
 `SearchFnConvenience` re-exports the adapter types and provides the one-liner constructors. For lower-level control, import the products you need directly:
 
 ```swift
-.product(name: "SearchFnClient", package: "super-functions"),
-.product(name: "SearchFnSQLiteAdapter", package: "super-functions"),
-.product(name: "SearchFnAdapterContracts", package: "super-functions"),
+.product(name: "SearchFnClient", package: "superfunctions"),
+.product(name: "SearchFnSQLiteAdapter", package: "superfunctions"),
+.product(name: "SearchFnAdapterContracts", package: "superfunctions"),
 ```
 
 ## In Xcode
@@ -7235,7 +7235,7 @@ In `Package.swift`:
 
 ```swift
 .package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
-.product(name: "SearchFnConvenience", package: "super-functions"),
+.product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
 Or in Xcode → File → Add Packages → `https://github.com/21nCo/superfunctions`.

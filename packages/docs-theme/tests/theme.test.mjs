@@ -31,7 +31,7 @@ test('the published tokens carry the light and dark Superfunctions palette', () 
   assert.match(css, /--radius-lg:\s*0px;/);
 });
 
-const gitConfig = { user: '21nCo', repo: 'super-functions', branch: 'dev' };
+const gitConfig = { user: '21nCo', repo: 'superfunctions', branch: 'dev' };
 
 
 test('custom navigation and reserved branch characters preserve the public URL contract', () => {
