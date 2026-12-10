@@ -142,6 +142,10 @@ export function createSnapshotPathMapper(prefixes, pathApi = nodePath, aliases =
  */
 function resolveCollections(root, content) {
   return COLLECTION_DIRECTORIES.flatMap(([collection, key, defaults]) => {
+    // @docsfn/core also accepts a list of directories; the docs sites read one per collection.
+    if (Array.isArray(content[key])) {
+      throw new Error(`Docs sites read one ${collection} directory; got a list: ${content[key].join(", ")}`);
+    }
     const configured = typeof content[key] === "string" && content[key] ? /** @type {string} */ (content[key]) : undefined;
     const sourceDirectory = configured !== undefined
       ? resolve(root, configured)

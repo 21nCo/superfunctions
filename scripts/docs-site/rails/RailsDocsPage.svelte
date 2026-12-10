@@ -9,6 +9,7 @@
   import type { RailsPageMeta } from "./page";
   import { afterNavigate } from "$app/navigation";
   import { selectTabFromHash } from "./tab-hash";
+  import { watchCodeFocus } from "./code-focus";
 
   interface Props {
     site: RailsSite;
@@ -47,6 +48,8 @@
   afterNavigate(() => {
     selectTabFromHash(location.hash);
   });
+  // Code blocks that scroll sideways must be reachable from the keyboard (see code-focus.ts).
+  $effect(() => watchCodeFocus(document.body));
 </script>
 
 <svelte:window onhashchange={() => selectTabFromHash(location.hash)} />

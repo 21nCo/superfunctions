@@ -336,13 +336,11 @@ function collectEntriesForCollection(
   modules: Record<string, string>,
   config: DocsConfig,
 ): DocsSourceEntry[] {
-  const directories = collectionDirectories(collection, config);
+  const directory = collectionDirectory(collection, config);
   const entries: DocsSourceEntry[] = [];
 
   for (const [modulePath, source] of Object.entries(modules)) {
-    // A collection may read several directories; a file belongs to the first one it is under.
-    const directory = directories.find((dir) => modulePath === dir || modulePath.startsWith(`${dir}/`));
-    if (directory === undefined) {
+    if (modulePath !== directory && !modulePath.startsWith(`${directory}/`)) {
       continue;
     }
 
@@ -400,10 +398,10 @@ function createEntryForModule(
   }
 }
 
-function collectionDirectories(
+function collectionDirectory(
   collection: DocsCollection,
   config: DocsConfig,
-): string[] {
+): string {
   const configured = collection === "docs" ? config.content.docsDir ?? "content/docs"
     : collection === "pages" ? config.content.pagesDir ?? "content/pages"
     : collection === "blog" ? config.content.blogDir ?? "content/blog"
@@ -413,9 +411,12 @@ function collectionDirectories(
   const normalizedRoot = normalizeProviderPath(config.content.root ?? ".");
   let root = normalizedRoot === "." ? "" : normalizedRoot.replace(/^\.\//, "");
   while (root.endsWith("/")) root = root.slice(0, -1);
-  // @docsfn/core accepts one directory or a list of them per collection.
-  return (Array.isArray(configured) ? configured : [configured])
-    .map((directory) => normalizeProviderPath(root ? `${root}/${directory}` : directory));
+  // @docsfn/core also accepts a list of directories per collection. The bundled runtime and the
+  // llms prebuild read one directory each, so refuse a list rather than read only part of it.
+  if (Array.isArray(configured)) {
+    throw new Error(`Docs sites read one ${collection} directory; got a list: ${configured.join(", ")}`);
+  }
+  return normalizeProviderPath(root ? `${root}/${configured}` : configured);
 }
 
 function createMarkdownEntry(
