@@ -200,6 +200,17 @@ describe('styled presentation contract', () => {
     expect(field).toContain('background: var(--uifn-component-bg);');
   });
 
+  it('keeps invalid and disabled field states on a trigger or input at any depth', () => {
+    const invalid = declarationsFor('[data-uifn-component="combobox"][data-uifn-part="input"][aria-invalid="true"]\n  )');
+    expect(invalid).toContain('border-color: var(--uifn-component-danger);');
+    const invalidRule = sourceStyles.slice(0, sourceStyles.indexOf('[data-uifn-component="combobox"][data-uifn-part="input"][aria-invalid="true"]\n  )'));
+    const hoverRule = invalidRule.lastIndexOf('[data-uifn-component="combobox"][data-uifn-part="input"]:is(:hover, [aria-expanded="true"])');
+    expect(hoverRule).toBeGreaterThan(0);
+    expect(sourceStyles).not.toMatch(/\[data-uifn-part="root"\][^,{]*> :is\(\[data-uifn-part="trigger"\], \[data-uifn-part="input"\]\)/);
+    expect(declarationsFor('[data-uifn-component="select"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="trigger"]'))
+      .toContain('background: var(--uifn-component-bg-muted);');
+  });
+
   it('skips pseudo-element decorations on unstyled parts', () => {
     const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'));
     const pseudo = [...section.matchAll(/([^{}]+)::(?:before|after) \{/g)].map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, ''));

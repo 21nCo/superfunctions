@@ -2990,8 +2990,10 @@
     [data-uifn-component="select"][data-uifn-part="root"]:has([data-uifn-part="native"][aria-invalid="true"]) [data-uifn-part="control"],
     [data-uifn-component="combobox"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-part="control"],
     [data-uifn-component="combobox"][data-uifn-part="control"]:has([aria-invalid="true"]),
-    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) > :is([data-uifn-part="trigger"], [data-uifn-part="input"]),
-    [data-uifn-component="combobox"][data-uifn-part="root"] > [data-uifn-part="input"][aria-invalid="true"]
+    [data-uifn-component="select"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-part="input"],
+    [data-uifn-component="select"][data-uifn-part="trigger"][aria-invalid="true"],
+    [data-uifn-component="combobox"][data-uifn-part="input"][aria-invalid="true"]
   ) {
     border-color: var(--uifn-component-danger);
   }
@@ -3000,8 +3002,10 @@
     [data-uifn-component="select"][data-uifn-part="control"]:has(> [data-uifn-part="trigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
     [data-uifn-component="combobox"][data-uifn-part="control"]:has(> [data-uifn-part="input"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
     :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="control"],
-    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"] > :is([data-uifn-part="trigger"], [data-uifn-part="input"]):is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])),
-    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) > :is([data-uifn-part="trigger"], [data-uifn-part="input"])
+    [data-uifn-component="select"][data-uifn-part="trigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])),
+    [data-uifn-component="combobox"][data-uifn-part="input"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])),
+    [data-uifn-component="select"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="input"]
   ) {
     border-color: var(--uifn-component-border);
     background: var(--uifn-component-bg-muted);
