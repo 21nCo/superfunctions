@@ -1773,8 +1773,9 @@ describe("CLI OAuth authentication", () => {
       expect(await provider.tokenStatus(initialAccessToken)).toBe(401);
     });
 
-    it("revokes a crashed same-grant reissue of the installed bearer when the grant ends", async () => {
+    it.each([false, true])("revokes a crashed same-grant reissue of the installed bearer when the grant ends (rotating: %s)", async (rotating) => {
       const { auth } = await crashedReissue({ rotate: false });
+      provider.state.rotateRefreshToken = rotating;
       // The installed copy's deadline has passed, so this refresh retains no record of the reissued bearer.
       const current = await auth.getAccessToken({ rejectedToken: initialAccessToken });
       provider.state.refreshError = "expired";

@@ -400,10 +400,12 @@ export function createSessionStore(
       return id;
     },
     /** One write installs the grant and updates retained bearers: expired records are pruned and
-     * release turns the replaced grant's records into ordinary cleanup. */
-    async install(id: string, { retainPrevious = false, release = false, signal }: {
+     * release turns the replaced grant's records into ordinary cleanup. A rotation moves staged
+     * exchanges of the grant to its new refresh token identity. */
+    async install(id: string, { retainPrevious = false, release = false, rotation, signal }: {
       retainPrevious?: boolean;
       release?: boolean;
+      rotation?: { from: string; to: string };
       signal?: AbortSignal;
     } = {}) {
       const state = readState();
@@ -422,7 +424,10 @@ export function createSessionStore(
         else if (candidate !== entry) return true;
         return false;
       });
-      if (release) for (const candidate of state.pending) delete candidate.retained;
+      for (const candidate of state.pending) {
+        if (release) delete candidate.retained;
+        if (rotation && candidate.bearer?.grant === rotation.from) candidate.bearer.grant = rotation.to;
+      }
       if (previous) state.pending.push(previous);
       else retire(state, state.active);
       state.active = entry.profile;

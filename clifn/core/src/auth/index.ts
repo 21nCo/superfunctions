@@ -663,7 +663,10 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
         try {
           if (error || !staged || !replacement) throw error;
           retainedId = await retainSupersededBearer(session, replacement.accessToken, true);
-          await store.install(staged.id);
+          // Staged exchanges of this grant follow it to the rotated refresh token.
+          const next = replacement.refreshToken;
+          const rotation = next && next !== session.refreshToken ? { from: tokenHash(session.refreshToken), to: tokenHash(next) } : undefined;
+          await store.install(staged.id, { rotation });
         } catch (refreshError) {
           // The saved session still holds the superseded bearer, so drop its entry without revoking it.
           if (retainedId) await store.saveStaged(retainedId, undefined).catch(() => undefined);
