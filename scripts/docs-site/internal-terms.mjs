@@ -23,24 +23,33 @@ export const INTERNAL_TERMS = [
   { id: "verify-script", pattern: /\bnpm run verify:[a-z0-9:-]+/i, hint: "repository verification commands belong in the repo README" },
   { id: "turbo", pattern: /\bturbo run\b/i, hint: "monorepo build commands belong in the repo README" },
   { id: "workspace-flag", pattern: /--workspaces?\b|\bnpm\b[^\n\x60]*\s-w\s/, hint: "monorepo workspace commands belong in the repo README" },
-  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+(?:\.\.\/)*(?:[a-z]+fn|packages)\//, hint: "commands run inside the repository belong in the repo README" },
+  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+[\"']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)\//, hint: "commands run inside the repository belong in the repo README" },
   { id: "keep-aligned", pattern: /keep (?:the )?source and site copies aligned/i, hint: "maintainer note; remove it" },
   { id: "source-aligned", pattern: /\bsource-aligned\b/i, hint: "say what the page covers" },
   { id: "origin-dev", pattern: /\borigin\/dev\b/, hint: "document the published version, not a branch" },
   { id: "dev-branch", pattern: /\bon the dev branch\b|\bthe dev branch\b/i, hint: "document the published version, not a branch" },
   { id: "release-lane", pattern: /\brelease lanes?\b|\bstable lane\b/i, hint: "maintainer process; describe stability for users" },
   { id: "clean-room", pattern: /\bclean-room\b/i, hint: "internal framing; remove it" },
-  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed\b/i, hint: "internal release wording; say what is supported" },
+  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:until|for now|pending)\b/i, hint: "internal release wording; say what is supported" },
   { id: "super-console", pattern: /\bSuper ?Console\b/i, hint: "internal product; remove it or say what the package does" },
   { id: "internal-product", pattern: /\b(?:Nucleus|Nucleum|Memotron|Pointron|ContentFn)\b/, hint: "internal product name; use a neutral example" },
   { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:repository|repo)\b/i, hint: "private repository; remove the reference" },
-  { id: "old-repo", pattern: /21nCo\/super-functions(?![\w.])/i, hint: "the repository is 21nCo/superfunctions" },
+  { id: "old-repo", pattern: /21nCo\/super-functions(?![\w-]|\.next\b)/i, hint: "the repository is 21nCo/superfunctions" },
   { id: "old-domain", pattern: /\b[a-z]+fn\.21n\.co\b/i, hint: "use the product's own domain, for example datafn.dev" },
   { id: "linear", pattern: /linear\.app\/21n/i, hint: "private issue tracker; link a public issue or describe the limit" },
   { id: "issue-key", pattern: new RegExp(`\\b(?:${ISSUE_PREFIXES.join("|")})-\\d+\\b`), hint: "private issue key; describe the limit instead" },
   { id: "unpublished-candidate", pattern: /\bunpublished candidate\b/i, hint: "document the published release" },
   { id: "phase", pattern: /\bPhase [0-9]+\b/, hint: "internal project phase; say what ships in which version" },
 ];
+
+/**
+ * Sites whose docs still carry internal text. Each one comes off this list in the change that cleans
+ * it; internal-terms.test.mjs fails when a listed site is already clean, and the deploy check skips listed sites, so the list only shrinks.
+ */
+export const PENDING_SITES = new Set([
+  "apifn", "authfn", "billfn", "botfn", "clifn", "datafn", "devfn", "extfn", "filefn", "hostfn", "iconfn",
+  "mcpfn", "mdfn", "memoryfn", "reviewfn", "searchfn", "secfn", "sendfn",
+]);
 
 const MARKDOWN = /\.(?:md|mdx)$/;
 
@@ -102,9 +111,22 @@ export async function assertNoInternalTerms(dirs, { cwd = process.cwd() } = {}) 
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const dirs = process.argv.slice(2);
+  let dirs = process.argv.slice(2);
+  // --site <name> checks one product's docs, skipping a site that is still on PENDING_SITES.
+  if (dirs[0] === "--site") {
+    const site = dirs[1] ?? "";
+    if (!/^[a-z0-9-]+$/.test(site)) {
+      console.error("usage: internal-terms.mjs --site <product>");
+      process.exit(2);
+    }
+    if (PENDING_SITES.has(site)) {
+      console.log(`${site}: not checked yet (listed in PENDING_SITES)`);
+      process.exit(0);
+    }
+    dirs = [join(fileURLToPath(new URL("../..", import.meta.url)), site, "docs", "content")];
+  }
   if (dirs.length === 0) {
-    console.error("usage: internal-terms.mjs <content-dir> [...]");
+    console.error("usage: internal-terms.mjs <content-dir> [...] | --site <product>");
     process.exit(2);
   }
   try {

@@ -111,8 +111,10 @@ npm install @uifn/react @uifn/core @uifn/dom @uifn/adapter-kit
 ## Server rendering
 
 Components render plain semantic HTML on the server and take over in the browser without
-changing their IDs, so they work with SvelteKit and Next.js server rendering. Popups and other
-portal parts render in place on the server and move to their container after the page loads.
+changing their IDs, so they work with SvelteKit and Next.js server rendering. Portal parts differ
+by framework: in Svelte they render in place on the server and move to their container after the
+page loads; in React they render nothing on the server and mount after hydration, so popup
+markup isn't in the initial HTML.
 
 ## Next steps
 

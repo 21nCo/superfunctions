@@ -110,7 +110,7 @@ yourself.
 | `Item` | `div` | One section. `value` names it. |
 | `Header` | `h2` | The heading that wraps the trigger. Change the level with the `render` snippet (Svelte) or composition props (React). |
 | `Trigger` | `button` | Opens and closes its section. |
-| `Content` | `div` | The section's panel. It stays in the DOM while closed, with the `hidden` attribute. `forceMount` drops `hidden`, so a closed panel shows unless you hide it yourself (for example to animate it). |
+| `Content` | `div` | The section's panel. It stays in the DOM while closed, with the `hidden` attribute. With the headless parts, `forceMount` drops `hidden`, so a closed panel shows unless you hide it yourself (for example to animate it). The styled stylesheet still hides closed content (`display: none !important`), so a styled panel also needs your own CSS override to show it. |
 | `Indicator` | `span` | Optional chevron or icon that follows the open state. |
 
 Every part except `Root` takes the `value` of the item it belongs to.
@@ -134,11 +134,12 @@ The styled parts also take `class` (`className` in React), `variant`, `size`, `d
 
 | Key | Action |
 | --- | --- |
-| Tab, Shift+Tab | Move focus between headers. |
+| Tab, Shift+Tab | Move focus to the accordion's header that is in the Tab order. |
 | Enter, Space | Open or close the focused section. |
 
-Arrow-key, Home and End movement between headers isn't wired to the rendered triggers in the
-current release.
+Keyboard movement between headers is incomplete in the current release: only one header is in
+the Tab order, and arrow keys, Home and End aren't wired to the rendered triggers. Keyboard users
+can't reach the other headers yet, so don't rely on the accordion for content they must reach.
 
 ## Styling hooks
 

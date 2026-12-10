@@ -3,18 +3,10 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findInternalTerms, scanInternalTerms } from "./internal-terms.mjs";
+import { findInternalTerms, PENDING_SITES as PENDING, scanInternalTerms } from "./internal-terms.mjs";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
-/**
- * Sites whose docs still carry internal text. Each one comes off this list in the change that cleans
- * it; the last test fails when a listed site is already clean, so the list only shrinks.
- */
-const PENDING = new Set([
-  "apifn", "authfn", "billfn", "botfn", "clifn", "datafn", "devfn", "extfn", "filefn", "hostfn", "iconfn",
-  "mcpfn", "mdfn", "memoryfn", "reviewfn", "searchfn", "secfn", "sendfn",
-]);
 
 /** Every product directory with a docs content tree. */
 function docsSites() {
@@ -39,6 +31,9 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("npm run build --workspaces"), ["workspace-flag"]);
   assert.deepEqual(ids("npm run gate:plugfn-provider-github"), ["release-gate"]);
   assert.deepEqual(ids("npm --prefix langfn/typescript test"), ["repo-prefix"]);
+  assert.deepEqual(ids("npm --prefix ./langfn/typescript test"), ["repo-prefix"]);
+  assert.deepEqual(ids('npm --prefix "langfn/typescript" test'), ["repo-prefix"]);
+  assert.deepEqual(ids("git clone https://github.com/21nCo/super-functions.git"), ["old-repo"]);
   assert.deepEqual(ids("Ported from 21nCo/super-functions.next at abc."), ["next-repo"]);
   assert.deepEqual(ids("See https://github.com/21nCo/super-functions/tree/dev"), ["old-repo"]);
   assert.deepEqual(ids("Open https://mailfn.21n.co/docs"), ["old-domain"]);
@@ -57,6 +52,7 @@ test("leaves ordinary product wording alone", () => {
     "The next build starts automatically.",
     "Run wrangler dev -w to watch files.",
     "npm --prefix ./my-app install",
+    "The service remains fail-closed when the authorization store is unavailable.",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
   ]) {
@@ -76,7 +72,7 @@ test("cleaned docs sites carry no internal text", async () => {
   for (const site of sites) {
     const findings = await scanInternalTerms([join(repoRoot, site, "docs", "content")]);
     if (PENDING.has(site)) {
-      assert.ok(findings.length > 0, `${site} is clean now: remove it from PENDING in internal-terms.test.mjs`);
+      assert.ok(findings.length > 0, `${site} is clean now: remove it from PENDING_SITES in internal-terms.mjs`);
       continue;
     }
     const lines = findings.map((f) => `${f.file.slice(repoRoot.length)}:${f.line} [${f.id}] "${f.match}": ${f.hint}`);

@@ -27,5 +27,7 @@ npm install @uifn/patterns@experimental
 
 ## Where to find changes
 
-Each package ships a `CHANGELOG.md`, which npm shows on the package page. Release notes are also
-on [GitHub releases](https://github.com/21nCo/superfunctions/releases).
+Each package keeps a `CHANGELOG.md` in its folder in the
+[repository](https://github.com/21nCo/superfunctions/tree/dev/uifn); not every published package
+includes it. Release notes are also on
+[GitHub releases](https://github.com/21nCo/superfunctions/releases).
