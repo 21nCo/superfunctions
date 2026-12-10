@@ -11935,7 +11935,7 @@ let result = try await client.completeNativeAppleSignIn(
 )
 ```
 
-When the result has a `session`, the client stores it with `result.token`. `AuthFnNativeAppleSignInCoordinator` (in `AuthFnClient`) runs the `ASAuthorizationController` part for you.
+When the result has a `session`, the client stores it with `result.token`. On iOS and iPadOS, `AuthFnNativeAppleSignInCoordinator` (in `AuthFnClient`) runs the `ASAuthorizationController` part for you. It isn't built for macOS; there, run `ASAuthorizationController` yourself and pass the credential to the client as above.
 
 ## Web → native handoff
 

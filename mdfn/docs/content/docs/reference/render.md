@@ -47,5 +47,5 @@ Extensions return structured nodes, not HTML strings, so an extension can't inje
 | `extractLinks(document)` | `{ url, text, nodeId? }[]` |
 | `extractChunks(document, maxCharacters = 2000)` | `{ text, heading? }[]` |
 | `extractDocument(document, { maxChunkLength? })` | `{ plainText, headings, links, chunks }`, where each chunk has `text`, `headingPath` and `links`. `maxChunkLength` defaults to 2000 (minimum 64). |
-| `renderTree(document)` | A plain tree for custom renderers. |
+| `renderTree(document)` | A plain tree for custom renderers. It is not filtered: URLs, raw HTML and nesting depth are passed through unchecked, so validate URLs, sanitize content and limit traversal before you render a tree built from untrusted Markdown. |
 | `escapeHtml(value)` | Escaped string. |

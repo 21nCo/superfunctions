@@ -96,7 +96,7 @@ Next, [mount a framework editor](https://github.com/21nCo/superfunctions/blob/de
 > Edit Markdown and keep the source: a Markdown editor for React, Svelte, Solid or plain DOM.
 
 
-MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. You store plain Markdown; the editor state is rebuilt from it.
+MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit usually rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. A structural change MdFn can't map back to the original blocks rewrites the whole document and reports `MDFN_DOCUMENT_NORMALIZED`. You store plain Markdown; the editor state is rebuilt from it.
 
 **Status:** pre-1.0. Every `@mdfn/*` package is on npm at 0.1.1. The API can change between minor versions until 1.0. MdFn is JavaScript only, and there is no Python or Swift package.
 
@@ -731,7 +731,7 @@ editor.dispatch(new Transaction().replaceSource(7, 7, " for Monday")); // "# Not
 const { html } = renderHtml(editor.getState().document);
 ```
 
-`input` takes every [`createEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md#createeditor-input) option except `projector` and `extensions`, plus:
+`input` takes every [`createEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md) option except `projector` and `extensions`, plus:
 
 | Option | Default | Notes |
 | --- | --- | --- |
@@ -819,7 +819,7 @@ All packages are at 0.1.1. Start with the [overview](https://github.com/21nCo/su
 npm install @mdfn/markdown
 ```
 
-The parser records a source span for every node and keeps syntax it doesn't model as opaque nodes with their raw text. Serializing an unchanged document returns the original source byte for byte; after an edit, only the changed top-level blocks are rewritten.
+The parser records a source span for every node and keeps syntax it doesn't model as opaque nodes with their raw text. Serializing an unchanged document returns the original source byte for byte; after an edit, only the changed top-level blocks are rewritten. If a structural change leaves blocks that can't be mapped back to their source spans, the whole document is serialized again and the result includes an `MDFN_DOCUMENT_NORMALIZED` diagnostic.
 
 ```ts
 import { parseMarkdown, serializeMarkdown } from "@mdfn/markdown";
@@ -1041,7 +1041,7 @@ Extensions return structured nodes, not HTML strings, so an extension can't inje
 | `extractLinks(document)` | `{ url, text, nodeId? }[]` |
 | `extractChunks(document, maxCharacters = 2000)` | `{ text, heading? }[]` |
 | `extractDocument(document, { maxChunkLength? })` | `{ plainText, headings, links, chunks }`, where each chunk has `text`, `headingPath` and `links`. `maxChunkLength` defaults to 2000 (minimum 64). |
-| `renderTree(document)` | A plain tree for custom renderers. |
+| `renderTree(document)` | A plain tree for custom renderers. It is not filtered: URLs, raw HTML and nesting depth are passed through unchecked, so validate URLs, sanitize content and limit traversal before you render a tree built from untrusted Markdown. |
 | `escapeHtml(value)` | Escaped string. |
 
 ---
@@ -1239,6 +1239,7 @@ Use these in your own test runner to check that your documents, extensions and r
 
 ```ts
 import { runPreservationCorpus, representativeCorpus, deterministicFuzzCorpus, certifyExtension } from "@mdfn/testing";
+import { createDirectiveExtension } from "@mdfn/extensions";
 import { expect, test } from "vitest";
 
 test("our documents round-trip unchanged", () => {
@@ -1247,8 +1248,11 @@ test("our documents round-trip unchanged", () => {
   expect(result.findings).toEqual([]);
 });
 
+const warningExtension = createDirectiveExtension({ name: "warning", label: "Warning" });
+
+// A directive extension certifies the fixture id `directive-<name>`.
 test("the warning directive keeps its source", () => {
-  expect(certifyExtension(warningExtension, { id: "warning", source: ":::warning\nCareful.\n:::\n" }).ok).toBe(true);
+  expect(certifyExtension(warningExtension, { id: "directive-warning", source: ":::warning\nCareful.\n:::\n" }).ok).toBe(true);
 });
 ```
 

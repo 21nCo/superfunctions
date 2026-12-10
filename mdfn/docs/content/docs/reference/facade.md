@@ -21,7 +21,7 @@ editor.dispatch(new Transaction().replaceSource(7, 7, " for Monday")); // "# Not
 const { html } = renderHtml(editor.getState().document);
 ```
 
-`input` takes every [`createEditor`](/docs/reference/core#createeditor-input) option except `projector` and `extensions`, plus:
+`input` takes every [`createEditor`](/docs/reference/core) option except `projector` and `extensions`, plus:
 
 | Option | Default | Notes |
 | --- | --- | --- |

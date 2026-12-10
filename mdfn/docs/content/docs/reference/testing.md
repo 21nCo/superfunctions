@@ -11,6 +11,7 @@ Use these in your own test runner to check that your documents, extensions and r
 
 ```ts
 import { runPreservationCorpus, representativeCorpus, deterministicFuzzCorpus, certifyExtension } from "@mdfn/testing";
+import { createDirectiveExtension } from "@mdfn/extensions";
 import { expect, test } from "vitest";
 
 test("our documents round-trip unchanged", () => {
@@ -19,8 +20,11 @@ test("our documents round-trip unchanged", () => {
   expect(result.findings).toEqual([]);
 });
 
+const warningExtension = createDirectiveExtension({ name: "warning", label: "Warning" });
+
+// A directive extension certifies the fixture id `directive-<name>`.
 test("the warning directive keeps its source", () => {
-  expect(certifyExtension(warningExtension, { id: "warning", source: ":::warning\nCareful.\n:::\n" }).ok).toBe(true);
+  expect(certifyExtension(warningExtension, { id: "directive-warning", source: ":::warning\nCareful.\n:::\n" }).ok).toBe(true);
 });
 ```
 

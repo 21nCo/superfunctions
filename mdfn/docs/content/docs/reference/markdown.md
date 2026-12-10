@@ -7,7 +7,7 @@ description: "Parse and serialize CommonMark and GFM while keeping the original 
 npm install @mdfn/markdown
 ```
 
-The parser records a source span for every node and keeps syntax it doesn't model as opaque nodes with their raw text. Serializing an unchanged document returns the original source byte for byte; after an edit, only the changed top-level blocks are rewritten.
+The parser records a source span for every node and keeps syntax it doesn't model as opaque nodes with their raw text. Serializing an unchanged document returns the original source byte for byte; after an edit, only the changed top-level blocks are rewritten. If a structural change leaves blocks that can't be mapped back to their source spans, the whole document is serialized again and the result includes an `MDFN_DOCUMENT_NORMALIZED` diagnostic.
 
 ```ts
 import { parseMarkdown, serializeMarkdown } from "@mdfn/markdown";
