@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
-const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText)$/i;
 // Transition lists name the animated properties and their easing keyword.
 const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
@@ -224,6 +224,15 @@ describe('styled presentation contract', () => {
   it('the unscoped part check also rejects an unqualified direct child', () => {
     const sample = ':where([data-uifn-component="select"][data-uifn-part="control"] > [data-uifn-part="trigger"])';
     expect([...sample.matchAll(/(?<![\])"\w])\[data-uifn-part="[\w-]+"\]/g)].filter(match => sample[match.index - 1] !== ')')).toHaveLength(1);
+  });
+
+  it('keeps fill-drawn selection state visible in forced colors', () => {
+    const forced = sourceStyles.slice(sourceStyles.indexOf('Forced colors replace ordinary fills'), sourceStyles.indexOf('public escape hatch'));
+    expect(forced).toContain('[data-uifn-component="radio-group"][data-uifn-part="itemIndicator"]');
+    expect(forced).toContain('background: CanvasText;');
+    expect(forced).toContain('[data-uifn-component="tabs"][data-uifn-part="trigger"][aria-selected="true"]');
+    expect(forced).toContain('background: Highlight;');
+    expect(forced).toContain('outline: var(--uifn-border-width-strong, 2px) solid Highlight;');
   });
 
   it('skips pseudo-element decorations on unstyled parts', () => {

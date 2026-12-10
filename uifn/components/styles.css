@@ -3786,6 +3786,38 @@
     pointer-events: none;
   }
 
+  /* Forced colors replace ordinary fills, so state drawn with a fill uses system colors there. */
+  @media (forced-colors: active) {
+    :where([data-uifn-component="radio-group"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]))::before,
+    :where([data-uifn-component="checkbox"][data-uifn-part="indicator"][data-state="indeterminate"]:not(:has(svg, img)):not([data-uifn-unstyled="true"]))::before,
+    :where([data-uifn-component="switch"][data-uifn-part="thumb"]) {
+      background: CanvasText;
+    }
+
+    :where(
+      [data-uifn-component="select"][data-uifn-part="item"]:is([aria-selected="true"], [data-state="checked"]),
+      [data-uifn-component="combobox"][data-uifn-part="item"]:is([aria-selected="true"], [data-state="checked"]),
+      [data-uifn-component="listbox"][data-uifn-part="item"]:is([aria-selected="true"], [data-state="checked"]),
+      [data-uifn-component="command"][data-uifn-part="item"]:is([aria-selected="true"], [data-state="checked"]),
+      [data-uifn-component="tabs"][data-uifn-part="trigger"][aria-selected="true"],
+      [data-uifn-component="segment-group"][data-uifn-part="item"]:is([aria-checked="true"], [data-state="checked"]),
+      [data-uifn-component="toggle-group"][data-uifn-part="item"]:is([aria-pressed="true"], [data-state="on"]),
+      [data-uifn-component="switch"][data-uifn-part="control"]:is([aria-checked="true"], [data-state="checked"])
+    ):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    :where(
+      [data-uifn-component="select"][data-uifn-part="item"],
+      [data-uifn-component="combobox"][data-uifn-part="item"],
+      [data-uifn-component="command"][data-uifn-part="item"]
+    ):where([tabindex="0"], [data-highlighted]:not([data-highlighted="false"])):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+      outline: var(--uifn-border-width-strong, 2px) solid Highlight;
+      outline-offset: calc(var(--uifn-border-width-strong, 2px) * -1);
+    }
+  }
+
   /* The public escape hatch keeps anatomy/data hooks while removing this layer. */
   :where([data-uifn-component][data-uifn-unstyled="true"]) {
     all: revert-layer;
