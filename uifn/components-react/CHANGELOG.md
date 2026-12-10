@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
 ## 0.0.23
 
 - Align exact UIfn dependencies with the styled overlay update.
