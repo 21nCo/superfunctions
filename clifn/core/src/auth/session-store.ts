@@ -406,6 +406,12 @@ export function createSessionStore(
     });
   }
 
+  /** A value that stays in the private file. An oversized one is still reported when a keychain is available. */
+  async function keptFileProfile(value: string): Promise<CredentialProfile> {
+    if (await resolveKeychain()) nativeEntries(value);
+    return fileProfile(value);
+  }
+
   /** Store a value under a fresh native key, journaled for cleanup until the caller's state write
    * switches to it, or in the private file when the keychain cannot hold it. A key whose write
    * failed stays in the state's retired keys. */
@@ -437,7 +443,7 @@ export function createSessionStore(
   /** Write an entry's value under a fresh key, then commit the state that switches to it. */
   async function writeEntry(state: StoredProfile, entry: StagedGrant, value: CleanupGrant): Promise<void> {
     const encoded = JSON.stringify(value);
-    const profile = keepsFile(entry.profile) ? fileProfile(encoded) : await freshProfile(state, encoded);
+    const profile = keepsFile(entry.profile) ? await keptFileProfile(encoded) : await freshProfile(state, encoded);
     // The previous value stays readable until the new one commits.
     retire(state, entry.profile);
     entry.profile = profile;
@@ -464,8 +470,9 @@ export function createSessionStore(
     const state = readState();
     const value = JSON.stringify(grant);
     const useFile = preserveBackend && keepsFile(state.active);
-    const backend = useFile ? undefined : await resolveKeychain();
-    const entries = backend && nativeEntries(value);
+    const available = await resolveKeychain();
+    const entries = available && nativeEntries(value);
+    const backend = useFile ? undefined : available;
     const id = randomUUID();
     const bearer = retained ?? payloadIdentity(grant);
     const flags = { ...retained && { retained: true as const }, ...bearer && { bearer } };
@@ -603,7 +610,7 @@ export function createSessionStore(
     async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
       const state = readState();
-      const next = keepsFile(profile) ? fileProfile(value) : await freshProfile(state, value);
+      const next = keepsFile(profile) ? await keptFileProfile(value) : await freshProfile(state, value);
       retire(state, state.active);
       await writeState({ ...state, active: next });
       return next;

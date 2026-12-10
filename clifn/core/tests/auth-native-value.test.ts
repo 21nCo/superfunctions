@@ -259,6 +259,22 @@ describe("OAuth sessions larger than one native credential value", () => {
     expect(journal().pending.find((entry) => entry.id === id)?.profile.backend).toBe("clifn-oauth-keychain-v1");
   });
 
+  it("warns once when an oversized replacement stays with a file-backed session", async () => {
+    const { keychain } = limitedKeychain();
+    keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
+    await login({ keychain });
+    expect(journal().active?.backend).toBe("clifn-oauth-file-base64-v1");
+    const { stderr } = captureOutput();
+    const sessions = store(keychain);
+    const { profile, session } = (await sessions.load())!;
+    const oversized = { ...session, accessToken: largeToken("huge-access-token", shardLimit * shardLength) };
+    const stored = await sessions.update(profile, oversized);
+    expect(stored.backend).toBe("clifn-oauth-file-base64-v1");
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk))).toEqual([tooLargeWarning]);
+    await sessions.update(stored, { ...oversized, refreshPending: true });
+    expect(stderr).toHaveBeenCalledTimes(1);
+  });
+
   it("reads a header-less CLI-18 entry longer than one shard", async () => {
     const { entries, keychain, id } = memoryKeychain();
     await login({ keychain });
