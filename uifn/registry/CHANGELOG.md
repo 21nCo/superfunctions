@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.24
+
+- Use the current overlay packages in generated presets.
+
+## 0.0.23
+
+- Regenerate the catalog for the updated styled controls.
+
+## 0.0.22
+
+- Regenerate the catalog for the new theme color roles.
+
 ## 0.0.21
 
 - Update exact UIfn package versions for the Toast button fix.

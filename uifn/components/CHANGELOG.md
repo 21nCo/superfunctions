@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.18
+
+- Unify overlay surfaces, menu rows, and reduced-motion styles using UIfn tokens.
+
+## 0.0.17
+
+- Refine styled controls with tokenized surfaces, sizes, and interaction states.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the new theme color roles.
+
 ## 0.0.15
 
 - Add `Select.Native`, a native `<select>` part for system pickers.

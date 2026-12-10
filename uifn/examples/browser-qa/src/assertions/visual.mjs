@@ -74,6 +74,13 @@ function createRobustHashes(image) {
 
 function shapeReferencePath(key) {
   if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
+  if (key.framework !== "svelte" || key.family !== "component" || key.state !== "themes") return;
+  if (key.slug !== "tabs") {
+    if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape !== "soft") return;
+    const size = `${key.viewport?.width}x${key.viewport?.height}`;
+    if (size !== "1280x900" && size !== "390x844") return;
+    return path.join(shapeReferenceDirectory, `${key.slug}-${key.theme}-${size}-soft.png`);
+  }
   return path.join(shapeReferenceDirectory, `${key.theme}-${key.shape}.png`);
 }
 
@@ -84,23 +91,46 @@ function readShapeReference(key, actual, expectedHash) {
   const buffer = readFileSync(imagePath);
   if (createHash("sha256").update(buffer).digest("hex") !== expectedHash) return;
   const expected = PNG.sync.read(buffer);
-  if (expected.width !== key.viewport?.width || expected.height !== key.viewport?.height) return;
+  if (!key.captureSelector && (expected.width !== key.viewport?.width || expected.height !== key.viewport?.height)) return;
   if (actual.width !== expected.width || actual.height !== expected.height) return;
   return expected;
 }
 
-function matchesShapePixels(actual, expected) {
-  // Repeat captures on the pinned renderer differed by up to 4 channel values
-  // on 31 pixels. Keep the allowance small enough to catch changes in shape.
+function maxChannelDelta(first, firstOffset, second, secondOffset) {
+  let delta = 0;
+  for (let channel = 0; channel < 4; channel += 1) {
+    delta = Math.max(delta, Math.abs(first[firstOffset + channel] - second[secondOffset + channel]));
+  }
+  return delta;
+}
+
+function hasReferenceEdge(image, offset) {
+  const stride = image.width * 4;
+  const column = offset % stride;
+  const adjacent = [
+    column > 0 ? offset - 4 : offset,
+    column < stride - 4 ? offset + 4 : offset,
+    offset >= stride ? offset - stride : offset,
+    offset + stride < image.data.length ? offset + stride : offset,
+  ];
+  return adjacent.some((neighbor) => maxChannelDelta(image.data, offset, image.data, neighbor) > 20);
+}
+
+function matchesShapePixels(actual, expected, isFixtureCapture) {
+  // The full-viewport Chromium captures showed up to 70 changed pixels, all
+  // within four channel values. Allow eight extra one-step differences there.
   let changedPixels = 0;
+  let roundingPixels = 0;
+  let edgePixels = 0;
   for (let offset = 0; offset < expected.data.length; offset += 4) {
-    let maxDelta = 0;
-    for (let channel = 0; channel < 4; channel += 1) {
-      const index = offset + channel;
-      maxDelta = Math.max(maxDelta, Math.abs(actual.data[index] - expected.data[index]));
+    const maxDelta = maxChannelDelta(actual.data, offset, expected.data, offset);
+    // Cropped fixtures can rasterize a handful of edge pixels differently.
+    if (maxDelta > 4) {
+      edgePixels += 1;
+      if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
     }
-    if (maxDelta > 4) return false;
-    if (maxDelta) changedPixels += 1;
+    if (!isFixtureCapture && maxDelta === 1 && roundingPixels < 8) roundingPixels += 1;
+    else if (maxDelta) changedPixels += 1;
     if (changedPixels > 64) return false;
   }
   return true;
@@ -156,7 +186,7 @@ function recordBaseline(key, baselineKey, hash, robustHashes, buffer) {
 
 function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBaseline) {
   const baselineKey = visualBaselineKey(key);
-  const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
+  const updateAllowed = key.allowBaselineUpdate !== false && process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
   const manifest = updateAllowed
     ? recordBaseline(key, baselineKey, hash, robustHashes, buffer)
     : (baselineManifest ??= readBaselineManifest());
@@ -200,7 +230,7 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   const reference = key.shape ? readShapeReference(key, screenshot, expectedHash) : undefined;
   const validReference = !key.shape || Boolean(reference);
   const exactMatch = validReference && expectedHash === hash;
-  const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference);
+  const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference, Boolean(key.captureSelector));
   return {
     ok: !requireBaseline || exactMatch || robustMatch || pixelMatch,
     mode: "threshold-hash-manifest",
@@ -217,8 +247,8 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   };
 }
 
-async function inspectVisualDom(page) {
-  return await page.evaluate(() => {
+async function inspectVisualDom(page, foregroundSelector) {
+  return await page.evaluate((foreground) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -263,8 +293,8 @@ async function inspectVisualDom(page) {
       .map((node, index) => {
         const element = node;
         const rect = element.getBoundingClientRect();
-        const ownTextNodes = Array.from(element.childNodes)
-          .filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
+        const textChildren = foreground && !element.closest(foreground) ? [] : Array.from(element.childNodes);
+        const ownTextNodes = textChildren.filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
         const ownText = ownTextNodes.map((child) => child.textContent ?? "").join("").trim();
         const ownTextBoxes = ownTextNodes.flatMap((child) => {
           const range = document.createRange();
@@ -363,18 +393,22 @@ async function inspectVisualDom(page) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  });
+  }, foregroundSelector);
 }
 
 export async function assertVisual(page, key = {}) {
-  const buffer = await page.screenshot({ animations: "disabled" });
-  const dom = await inspectVisualDom(page);
+  const target = key.captureSelector ? page.locator(key.captureSelector) : page;
+  const buffer = await target.screenshot({ animations: "disabled" });
+  const dom = await inspectVisualDom(page, key.foregroundSelector);
   const hash = createHash("sha256").update(buffer).digest("hex");
   const screenshot = PNG.sync.read(buffer);
   const robustHashes = createRobustHashes(screenshot);
-  const baseline = resolveBaseline(key, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
+  const nonblank = buffer.length > 1200;
+  const allowBaselineUpdate = key.allowBaselineUpdate === undefined ||
+    (key.allowBaselineUpdate && nonblank && dom.clipping.ok && dom.textOverlap.ok && dom.themeTokens.ok);
+  const baseline = resolveBaseline({ ...key, allowBaselineUpdate }, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
   const referencePath = key.shape && shapeReferencePath(key);
-  if (referencePath && !baseline.ok && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
+  if (referencePath && (!baseline.ok || !allowBaselineUpdate) && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
     const directory = path.resolve("uifn/.conduct/evidence/browser-qa/svelte-shape-failures");
     mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(directory, path.basename(referencePath)), buffer);
@@ -392,8 +426,8 @@ export async function assertVisual(page, key = {}) {
     },
     screenshotBytes: buffer.length,
     screenshotHash: hash,
-    dimensions: key.viewport ? { width: key.viewport.width, height: key.viewport.height } : undefined,
-    nonblank: buffer.length > 1200,
+    dimensions: { width: screenshot.width, height: screenshot.height },
+    nonblank,
     clipping: dom.clipping,
     textOverlap: dom.textOverlap,
     themeTokens: dom.themeTokens,

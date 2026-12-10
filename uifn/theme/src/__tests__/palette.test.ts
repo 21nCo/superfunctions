@@ -1,4 +1,4 @@
-import { generateSwiftTokens, measureContrastRatio, parseColorToOklch, parseDtcgTokens, validateTokenTheme, type DesignToken } from '@uifn/tokens';
+import { generateSwiftTokens, measureContrastRatio, measureDisplayContrastRatio, parseColorToOklch, parseDtcgTokens, validateTokenTheme, type DesignToken } from '@uifn/tokens';
 import { describe, expect, it } from 'vitest';
 import { mountTheme } from '../index';
 import { createThemeFromPalette, type ThemePalette } from '../palette';
@@ -94,7 +94,7 @@ describe('brand palettes', () => {
       expect(vars['--uifn-color-text-disabled']).not.toBe(vars['--uifn-color-text-muted']);
       expect(vars['--uifn-color-danger-subtle']).not.toBe(vars['--uifn-color-danger-solid']);
       expect(vars['--uifn-color-accent-hover']).toBeUndefined();
-      expect(vars['--uifn-color-text-subtle']).toBeUndefined();
+      expect(measureDisplayContrastRatio(vars['--uifn-color-text-subtle'], options[appearance].canvas)).toBeGreaterThanOrEqual(4.5);
       expect(vars['--uifn-radius-sm']).toBe('4px');
       expect(vars['--uifn-radius-md']).toBe('7px');
       expect(vars['--uifn-typography-family-sans']).toBe('Example Sans, sans-serif');
@@ -108,6 +108,17 @@ describe('brand palettes', () => {
     expect(vars['--uifn-color-surface-raised']).toBe(
       mountTheme(createThemeFromPalette(options).light).vars['--uifn-color-surface-raised'],
     );
+  });
+
+  it('derives distinct decorative steps when the supplied tone colors differ only in hue', () => {
+    const accent = 'oklch(80% 0.1 250)';
+    const accentSoft = 'oklch(80% 0.1 30)';
+    const { light: theme } = createThemeFromPalette({ ...options, light: { ...light, accent, accentSoft } });
+    const vars = mountTheme(theme).vars;
+    expect(vars['--uifn-color-accent-solid']).toBe(accent);
+    expect(vars['--uifn-color-accent-subtle']).toBe(accentSoft);
+    expect(parseColorToOklch(vars['--uifn-color-accent-emphasis']).h).toBe(306);
+    expect(parseColorToOklch(vars['--uifn-color-accent-border']).h).toBe(355);
   });
 
   it.each([

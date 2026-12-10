@@ -10,10 +10,10 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 <!-- page:docs:experimental-products.md path:/docs/experimental-products -->
 # Experimental products
 
-> @uifn/patterns and @uifn/sf are independently versioned experimental products.
+> @uifn/patterns, @uifn/sf, and @uifn/shell are independently versioned experimental products.
 
 
-`@uifn/patterns` and `@uifn/sf` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
+`@uifn/patterns`, `@uifn/sf`, and `@uifn/shell` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
 
 ---
 

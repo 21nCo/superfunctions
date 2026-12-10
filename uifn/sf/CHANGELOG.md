@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0-experimental.14
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.1.0-experimental.13
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.1.0-experimental.12
+
+- Update exact UIfn package versions for the new theme color roles.
+
 ## 0.1.0-experimental.11
 
 - Update exact UIfn package versions for the coarse-pointer control size tokens.

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
 ## 0.0.22
 
 - Update exact UIfn package versions for the Toast button fix.

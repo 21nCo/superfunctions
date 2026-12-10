@@ -34,7 +34,7 @@ as `"$lib/icons"`. The check compares that specifier as written in the app.
 By default, the check scans `src/**/*.{ts,tsx,js,jsx,svelte}`. Use project-relative
 `check.include` globs with forward slashes to select other files. For Svelte
 sources, use the Svelte compiler installed in the project. The check recognises
-named index imports and named re-exports, direct named CommonJS accesses and destructuring,
+named index imports and named re-exports, direct named CommonJS accesses and destructuring for static string specifiers,
 and sprite `Icon` names such as `name="lucide-house"`
 or `name={'lucide-house'}`, and references such as `icon="lucide:house"`
 when their prop names are in `check.stringProps`. When `name` is a configured
@@ -50,7 +50,8 @@ ignores an `Icon` imported from another module, and reports a usage in a
 shadowing scope as unknown. Comments and strings outside the
 supported usages are ignored. A dynamic import of a configured specifier is
 unknown, including a specifier formed from string literals. A TypeScript
-`import icons = require(...)` is also unknown for a configured specifier.
+`import icons = require(...)` is unknown for a configured specifier in executable TypeScript.
+Imports in ambient declarations are ignored.
 A spread can
 be unknown when another tag using the same component binding in the same file
 explicitly supplies one of the configured icon props.
@@ -119,9 +120,14 @@ These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fal
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
-Stroke tokens consider artwork visible by default, including standalone references
-to host-provided shapes. A `display="none"` element does not enable a stroke token
-when host styles or animations reveal it later.
+Single-artwork React and Svelte icons whose visible artwork has no `currentColor`
+stroke also support stroke tokens on direct `currentColor` geometry and simple
+local `use` instances revealed by host CSS or display animations, as long as the
+icon has no `style` prop. In that scoped mode, fixed-colour siblings and inherited
+width expressions keep their widths. Icons whose visible strokes already enable
+the token, icons given a `style` prop, icons with style variants, sprites and
+complex reference graphs use artwork visible by default to determine token
+eligibility.
 
 ---
 
@@ -295,9 +301,14 @@ directory. Use a separate folder for generated output. Icon names come from
 filenames such as `wordmark.svg` and `small-mark.svg`. IconFn lowercases names.
 An invalid SVG filename stops generation and reports a suggested name. It skips symlinks,
 subdirectories and other file types. Use inline styles on the SVG elements.
-If a file contains an embedded stylesheet, generation stops before writing
-output and names the file. Inline its styles directly on the SVG elements
-before importing. IconFn accepts declarations that the importer can preserve
+A root-level `<style>` can set `fill` and `stroke` using a single type, class,
+or ID selector or a compound such as `path.mark.highlight`. Rules honor
+specificity and source order. Inline declarations take precedence. Use
+named colors, hex colors, `currentColor`, `inherit`, or `none`. Inline any
+stylesheet using combinators, attribute selectors, selector lists, at-rules,
+or other unsupported CSS before importing.
+Comments inside an overlapping inline paint declaration are unsupported.
+IconFn accepts declarations that the importer can preserve
 as supported SVG attributes on that element, such as `fill`,
 `stroke` and `opacity`. For properties such as `paint-order`, use the SVG
 attribute directly. CSS escapes, `all` resets and `!important` declarations

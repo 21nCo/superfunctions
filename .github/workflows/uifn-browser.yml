@@ -131,16 +131,25 @@ jobs:
           node-version: "22"
 
       - name: Install and build the Svelte workbench dependencies
+        id: build_workbench
         run: |
           npm ci --ignore-scripts
           npm rebuild esbuild
           node scripts/ci-install-rollup-native.mjs
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
-      - name: Verify the six shape baselines
+      - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only
 
-      - name: Upload mismatched shape snapshots
+      - name: Verify styled controls on desktop and mobile
+        if: ${{ !cancelled() && steps.build_workbench.outcome == 'success' }}
+        run: npm run verify:uifn-browser -- --controls-only
+
+      - name: Verify open styled overlays on desktop and mobile
+        if: ${{ !cancelled() && steps.build_workbench.outcome == 'success' }}
+        run: npm run verify:uifn-browser -- --overlays-only
+
+      - name: Upload mismatched snapshots
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

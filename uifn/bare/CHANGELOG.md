@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.24
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.23
+
+- Align the front-door package with the core and registry versions.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the new theme color roles.
+
 ## 0.0.21
 
 - Track `@uifn/core` and `@uifn/registry` 0.0.21 for the Toast button fix.

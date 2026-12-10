@@ -479,7 +479,9 @@ function activateOverlayFixture(
     trigger.removeAttribute('aria-expanded');
   } else {
     trigger.setAttribute('aria-controls', contentId);
-    trigger.setAttribute('aria-expanded', String(!content.hidden));
+    if (root.getAttribute('data-uifn-component') !== 'context-menu') {
+      trigger.setAttribute('aria-expanded', String(!content.hidden));
+    }
   }
   content.setAttribute('data-uifn-overlay-content', 'true');
   if (options.qaStressFixture) {
@@ -579,7 +581,9 @@ function enhanceBox(box: HTMLElement, route: WorkbenchRoute): void {
     activateDataRichFixture(box, root, route.slug ?? root.dataset.uifnComponent ?? 'component');
   }
   if (profile === 'overlay') {
-    activateOverlayFixture(box, root, fixtureId, { qaStressFixture: isQaRoute });
+    const isOverlayPresentation = fixtureId === 'themes' &&
+      new URLSearchParams(window.location.search).get('qa-mode') === 'overlay-presentation';
+    activateOverlayFixture(box, root, fixtureId, { qaStressFixture: isQaRoute && !isOverlayPresentation });
   }
 }
 
