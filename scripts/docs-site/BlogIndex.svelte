@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { loadBlogIndex } from "./blog";
 
-  type PageData = ReturnType<typeof loadBlogIndex>;
+  // The page also gets the docs layout's data, of which this reads the site title.
+  type PageData = ReturnType<typeof loadBlogIndex> & { source: { siteTitle: string } };
 
   interface Props {
     data: PageData;
