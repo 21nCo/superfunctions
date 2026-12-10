@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -39,6 +40,8 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("Open https://mailfn.21n.co/docs"), ["old-domain"]);
   assert.deepEqual(ids("Tracked in LANG-12."), ["issue-key"]);
   assert.deepEqual(ids("Python remains fail-closed until then."), ["fail-closed"]);
+  assert.deepEqual(ids("Python stays fail-closed until the provider is released."), ["fail-closed"]);
+  assert.deepEqual(ids("Check the release\ngates before you deploy."), ["release-gate"]);
   assert.deepEqual(ids("Phase 2 currently ships:"), ["phase"]);
   assert.deepEqual(ids("Manage it from the Super Console."), ["super-console"]);
 });
@@ -53,6 +56,8 @@ test("leaves ordinary product wording alone", () => {
     "Run wrangler dev -w to watch files.",
     "npm --prefix ./my-app install",
     "The service remains fail-closed when the authorization store is unavailable.",
+    "The service remains fail-closed until the authorization store recovers.",
+    "Cut a release\n\ngates are not mentioned here.",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
   ]) {
@@ -64,6 +69,14 @@ test("reports the line of each finding", () => {
   assert.deepEqual(findInternalTerms("fine\nnpx turbo run build"), [
     { line: 2, id: "turbo", match: "turbo run", hint: "monorepo build commands belong in the repo README" },
   ]);
+  // A phrase split over two lines is reported once, on the line where it starts.
+  assert.deepEqual(findInternalTerms("npx turbo\nrun build").map((f) => f.line), [1]);
+});
+
+test("--site refuses a product with no docs content", () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./internal-terms.mjs", import.meta.url)), "--site", "no-such-product"], { encoding: "utf8" });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /no docs content/);
 });
 
 test("cleaned docs sites carry no internal text", async () => {

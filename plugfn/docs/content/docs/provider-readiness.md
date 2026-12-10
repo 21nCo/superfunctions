@@ -38,4 +38,5 @@ They have no status yet; treat them as experimental.
 ## Python
 
 The Python `plugfn` package is experimental. PyPI has 0.0.1, which is behind the TypeScript
-package; its providers are GitHub, Linear, ClickUp and Gmail. See [Python runtime](/docs/python).
+package and ships GitHub and Slack providers. Linear, ClickUp and Gmail are in the repository
+source but not in a PyPI release yet. See [Python runtime](/docs/python).

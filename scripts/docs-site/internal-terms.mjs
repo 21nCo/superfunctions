@@ -7,6 +7,7 @@
 //
 // Each rule names what it catches and what to write instead, so a failing build says how to fix
 // the page. Code that documents a term on purpose (this file and its test) is not scanned.
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +31,7 @@ export const INTERNAL_TERMS = [
   { id: "dev-branch", pattern: /\bon the dev branch\b|\bthe dev branch\b/i, hint: "document the published version, not a branch" },
   { id: "release-lane", pattern: /\brelease lanes?\b|\bstable lane\b/i, hint: "maintainer process; describe stability for users" },
   { id: "clean-room", pattern: /\bclean-room\b/i, hint: "internal framing; remove it" },
-  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:until|for now|pending)\b/i, hint: "internal release wording; say what is supported" },
+  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:for now\b|until then\b|(?:until|pending)\b[^.\n]*\b(?:release|publish|ship)\w*)/i, hint: "internal release wording; say what is supported" },
   { id: "super-console", pattern: /\bSuper ?Console\b/i, hint: "internal product; remove it or say what the package does" },
   { id: "internal-product", pattern: /\b(?:Nucleus|Nucleum|Memotron|Pointron|ContentFn)\b/, hint: "internal product name; use a neutral example" },
   { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:repository|repo)\b/i, hint: "private repository; remove the reference" },
@@ -79,12 +80,27 @@ export function findInternalTerms(text) {
   const findings = [];
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index++) {
+    // A Markdown soft line break renders as a space, so a phrase may run onto the next line. Each
+    // line is read with the next one joined on, and a match counts on the line where it starts.
+    const line = lines[index];
+    const next = lines[index + 1]?.trim();
+    const joined = next ? `${line} ${next}` : line;
     for (const rule of INTERNAL_TERMS) {
-      const match = rule.pattern.exec(lines[index]);
-      if (match) findings.push({ line: index + 1, id: rule.id, match: match[0], hint: rule.hint });
+      const match = firstMatchFrom(rule.pattern, joined, line.length);
+      if (match !== undefined) findings.push({ line: index + 1, id: rule.id, match, hint: rule.hint });
     }
   }
   return findings;
+}
+
+/** The first match of `pattern` in `text` that starts before `limit`, or undefined. */
+function firstMatchFrom(pattern, text, limit) {
+  const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+  for (const match of text.matchAll(global)) {
+    if (match.index >= limit) return undefined;
+    return match[0];
+  }
+  return undefined;
 }
 
 /**
@@ -123,7 +139,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       console.log(`${site}: not checked yet (listed in PENDING_SITES)`);
       process.exit(0);
     }
-    dirs = [join(fileURLToPath(new URL("../..", import.meta.url)), site, "docs", "content")];
+    const dir = join(fileURLToPath(new URL("../..", import.meta.url)), site, "docs", "content");
+    if (!existsSync(dir)) {
+      console.error(`${site}: no docs content at ${dir}`);
+      process.exit(2);
+    }
+    dirs = [dir];
   }
   if (dirs.length === 0) {
     console.error("usage: internal-terms.mjs <content-dir> [...] | --site <product>");

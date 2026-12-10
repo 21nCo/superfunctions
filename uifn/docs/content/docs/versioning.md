@@ -3,7 +3,7 @@ title: "Versions and status"
 description: "How mature UIFn is, what can change between releases, and how to upgrade."
 ---
 
-UIFn is early. Every package is at 0.0.x on npm, and the headless and styled packages are
+UIFn is early. The headless and styled packages are at 0.0.x on npm, and they are
 released separately (for example `@uifn/svelte` 0.0.5 and `@uifn/components-svelte` 0.0.3 today).
 
 What that means for you:
