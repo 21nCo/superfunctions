@@ -40,3 +40,22 @@ const layoutState = readable(layout.state, (set) => layout.subscribe(set));
 ```
 
 Use a distinct `storageKey` for each independently persisted layout. The adapter exposes separate reads and writes, so simultaneous writes to the same key from different contexts can overwrite one another.
+
+## Shortcuts
+
+Create one registry for the app's keyboard target and call `destroy()` when its owner unmounts.
+
+```ts
+import { createShortcuts } from '@uifn/shell';
+
+const shortcuts = createShortcuts(window);
+const unregister = shortcuts.register({ id: 'palette', keys: 'Mod+K', run: openPalette });
+const popDialog = shortcuts.pushScope('dialog');
+const label = shortcuts.describeShortcut('palette');
+```
+
+Register dialog shortcuts with `scope: 'dialog'` and call `popDialog()` on close. A higher scope takes precedence for matching chords and keys. `getSnapshot()` reports conflicts and the pending chord. Call `unregister()` when removing an individual shortcut.
+
+Use `Mod`, `Ctrl`, `Alt` (or `Option`), `Shift`, and `Meta` as modifiers. `Mod` uses Meta on Apple platforms and Control elsewhere. Printable keys match the character in `KeyboardEvent.key`, including the keyboard layout's Option and Shift mappings. Named keys include Enter, Escape, Tab, Space, Backspace, Delete, the arrows, Home, End, PageUp, PageDown, and F1–F12.
+
+Join up to three steps with `then`. Each step has 1,000 ms by default. A shortcut needs `allowInInput: true` to run in a text field. A bare printable key cannot start a shortcut there.

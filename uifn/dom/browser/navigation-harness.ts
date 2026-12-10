@@ -117,19 +117,166 @@ async function exerciseMenu(
   binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
 }
 
-async function exerciseContextMenu(touch: string[], resources: number[]): Promise<void> {
+async function exerciseContextMenu(touch: string[], resources: number[], styled = false): Promise<void> {
   const root = fixture('ContextMenu'); const platform = createUIFnDomPlatform({ root: document });
-  const controller = createContextMenuController({ items: [{ id: 'copy' }] });
-  const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div'); const copy = button('Copy');
-  content.append(copy); positioner.append(content); root.append(trigger, positioner);
-  const releaseParts = reactiveParts(controller, () => [[root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()], [positioner, controller.parts.positioner.getProps()], [content, controller.parts.content.getProps()], [copy, controller.parts.item.getProps('copy')]]);
-  const binding = createUIFnMenuDomBinding({ platform, controller, trigger, content, positioner, longPressDelay: 30 });
+  const items = Array.from({ length: 8 }, (_, index) => ({ id: `action-${index + 1}`, textValue: `Action ${index + 1}` }));
+  const controller: ReturnType<typeof createContextMenuController> = createContextMenuController({
+    items,
+    ...(styled && {
+      open: false,
+      onOpenChange(open: boolean) {
+        platform.scope.setTimeout(() => controller.actions.syncOpen(open), 0);
+      },
+    }),
+  });
+  const trigger = button('Context target'); const positioner = document.createElement('div'); const content = document.createElement('div');
+  const actions = items.map(({ textValue }) => {
+    const action = button(textValue);
+    if (!styled) action.style.cssText = 'display:block;min-block-size:40px;';
+    return action;
+  });
+  if (styled) {
+    const parts: Array<[HTMLElement, string]> = [
+      [root, 'root'], [trigger, 'trigger'], [positioner, 'positioner'], [content, 'content'],
+    ];
+    actions.forEach((action) => parts.push([action, 'item']));
+    for (const [node, part] of parts) {
+      node.dataset.uifnComponent = 'context-menu';
+      node.dataset.uifnPart = part;
+    }
+  } else {
+    content.style.cssText = 'max-block-size:96px;overflow-y:auto;';
+  }
+  content.append(...actions); positioner.append(content); root.append(trigger, positioner);
+  const releaseParts = reactiveParts(controller, () => [
+    [root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()],
+    [positioner, controller.parts.positioner.getProps()], [content, controller.parts.content.getProps()],
+    ...actions.map((action, index): [HTMLElement, ReturnType<typeof controller.parts.item.getProps>] => [
+      action, controller.parts.item.getProps(items[index]!.id),
+    ]),
+  ]);
+  const binding = createUIFnMenuDomBinding({ platform, controller, trigger, content, positioner, submenus: [], longPressDelay: 30 });
   trigger.dispatchEvent(pointer('pointerdown', { pointerType: 'touch', clientX: 80, clientY: 90 }));
   invariant(await waitUntil(() => controller.state.open && controller.state.contextPoint?.x === 80), 'ContextMenu long press did not open at touch point');
   touch.push('long-press-open');
   trigger.dispatchEvent(pointer('pointerup', { pointerType: 'touch', clientX: 80, clientY: 90 }));
+  invariant(await waitUntil(() => content.scrollHeight > content.clientHeight && content.clientHeight > 0), 'ContextMenu fixture did not overflow');
+  if (styled) {
+    invariant(await waitUntil(() => content.getBoundingClientRect().bottom <= innerHeight + 1), 'ContextMenu escaped the short viewport');
+  }
+  content.dispatchEvent(keyboard('End'));
+  const lastAction = actions.at(-1)!;
+  invariant(await waitUntil(() => document.activeElement === lastAction && content.scrollTop > 0), 'ContextMenu End did not reveal the last action');
+  invariant(lastAction.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1, 'ContextMenu last action was still clipped');
+  if (styled) {
+    const row = lastAction.getBoundingClientRect();
+    invariant(lastAction.contains(document.elementFromPoint((row.left + row.right) / 2, (row.top + row.bottom) / 2)), 'ContextMenu last action did not receive pointer input');
+  }
+  content.dispatchEvent(keyboard('Home'));
+  invariant(await waitUntil(() => document.activeElement === actions[0] && content.scrollTop === 0), 'ContextMenu Home did not reveal the first action');
+  if (styled) {
+    const viewportBottom = content.getBoundingClientRect().top + content.clientTop + content.clientHeight;
+    const clipped = actions.find((action) => {
+      const { top, bottom } = action.getBoundingClientRect();
+      return top < viewportBottom - 2 && bottom > viewportBottom;
+    });
+    invariant(clipped, 'ContextMenu fixture did not have a partly visible action');
+    const { left, right } = clipped.getBoundingClientRect();
+    const x = (left + right) / 2;
+    const y = viewportBottom - 2;
+    clipped.dispatchEvent(pointer('pointermove', { clientX: x, clientY: y }));
+    invariant(await waitUntil(() => document.activeElement === clipped), 'ContextMenu hover did not focus the partly visible action');
+    invariant(content.scrollTop === 0, 'ContextMenu scrolled under a stationary pointer');
+    const hit = document.elementFromPoint(x, y);
+    invariant(hit instanceof HTMLElement && clipped.contains(hit), 'ContextMenu hover moved the action away from the pointer');
+    hit.click();
+    invariant(controller.state.selectedItem === clipped.dataset.value, 'ContextMenu click did not select the hovered action');
+    invariant(await waitUntil(() => !controller.state.open), 'ContextMenu did not close after selection');
+
+    controller.actions.setItems(items.map((item) => ({ ...item, disabled: item.id !== lastAction.dataset.value })));
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true, key: 'F10', shiftKey: true }));
+    const keyboardActionVisible = await waitUntil(() => (
+      controller.state.open && document.activeElement === lastAction && content.scrollTop > 0
+        && lastAction.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1
+    ));
+    invariant(keyboardActionVisible, `ContextMenu keyboard open did not reveal the first enabled action: ${JSON.stringify({
+      open: controller.state.open,
+      active: controller.state.activeItem,
+      focused: (document.activeElement as HTMLElement | null)?.id,
+      scrollTop: content.scrollTop,
+      scrollHeight: content.scrollHeight,
+      clientHeight: content.clientHeight,
+      menuBottom: content.getBoundingClientRect().bottom,
+      itemBottom: lastAction.getBoundingClientRect().bottom,
+    })}`);
+  }
   controller.actions.close();
-  binding.destroy(); releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
+  binding.destroy();
+  invariant(!content.hasAttribute('data-uifn-context-menu-scroll'), 'ContextMenu viewport marker remained after cleanup');
+  releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
+}
+
+// Without a Positioner, Content doubles as the positioner. With a separate Positioner,
+// a positioned Content still makes the nested flyout's containing block the scrollport.
+// A transformed Content also contains fixed flyouts, so the binding must not scroll it.
+async function exerciseContextMenuFlyout(layout: 'content' | 'nested' | 'transformed' = 'content'): Promise<void> {
+  const separatePositioner = layout !== 'content';
+  const root = fixture(`ContextMenu flyout: ${layout}`);
+  const platform = createUIFnDomPlatform({ root: document });
+  const controller = createContextMenuController({ defaultOpen: true, items: [{ id: 'more' }, { id: 'child', parentId: 'more' }] });
+  const trigger = button('Context target');
+  const content = document.createElement('div');
+  const more = button('More actions');
+  const submenu = document.createElement('div');
+  const child = button('Nested action');
+  const positioner = separatePositioner ? document.createElement('div') : undefined;
+  content.style.cssText = `inline-size:160px;max-block-size:96px;${separatePositioner ? 'position:relative;' : ''}${layout === 'transformed' ? 'transform:translateZ(0);' : ''}`;
+  more.style.cssText = 'block-size:40px;inline-size:100%;';
+  submenu.style.inlineSize = '140px';
+  submenu.append(child);
+  content.append(more, submenu);
+  if (positioner) positioner.append(content);
+  root.append(trigger, positioner ?? content);
+  const release = reactiveParts(controller, () => [
+    [root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()],
+    ...(positioner ? [[positioner, controller.parts.positioner.getProps()] as [HTMLElement, unknown]] : []),
+    [content, controller.parts.content.getProps()], [more, controller.parts.submenuTrigger.getProps('more')],
+    [submenu, controller.parts.submenuContent.getProps('more')], [child, controller.parts.item.getProps('child')],
+  ]);
+  const binding = createUIFnMenuDomBinding({
+    platform, controller, trigger, content, positioner,
+    submenus: [{ id: 'more', trigger: more, content: submenu }],
+  });
+  try {
+    const scrolls = content.hasAttribute('data-uifn-context-menu-scroll');
+    invariant(scrolls === (layout !== 'transformed'), `ContextMenu viewport scrolling was ${scrolls ? 'enabled' : 'disabled'} for ${layout} content`);
+    // Mirror the styled sheet, which makes Content a scrollport only behind the marker.
+    if (scrolls) content.style.overflowY = 'auto';
+    invariant(await waitUntil(() => (positioner ?? content).dataset.uifnPositioned === 'true'), 'ContextMenu root was not positioned');
+    controller.actions.openSubmenu('more');
+    function flyoutGeometry() {
+      const row = child.getBoundingClientRect();
+      const x = (row.left + row.right) / 2;
+      const y = (row.top + row.bottom) / 2;
+      return { x, rootEdge: content.getBoundingClientRect().right, hit: child.contains(document.elementFromPoint(x, y)) };
+    }
+    // The first position can precede the observer update for the root anchor.
+    const visible = await waitUntil(() => {
+      const { x, rootEdge, hit } = flyoutGeometry();
+      return submenu.dataset.uifnPositioned === 'true' && x > rootEdge && hit;
+    });
+    invariant(visible, `ContextMenu submenu did not open beside the root: ${JSON.stringify({
+      ...flyoutGeometry(), submenuX: submenu.getBoundingClientRect().left, anchorX: more.getBoundingClientRect().right,
+      strategy: submenu.style.position, side: submenu.dataset.side,
+    })}`);
+  } finally {
+    binding.destroy();
+    release();
+    controller.destroy();
+    root.remove();
+    platform.destroy();
+  }
 }
 
 async function exerciseMenubar(keyboardState: Record<string, unknown>, focus: Record<string, string>, dynamic: Record<string, string>, resources: number[]): Promise<void> {
@@ -235,5 +382,18 @@ export async function runNavigationVectors(): Promise<NavigationBrowserResult> {
   return result;
 }
 
-declare global { interface Window { __UIFN_NAVIGATION_HARNESS__: { run(): Promise<NavigationBrowserResult> }; } }
-window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({ run: runNavigationVectors });
+declare global {
+  interface Window {
+    __UIFN_NAVIGATION_HARNESS__: {
+      run(): Promise<NavigationBrowserResult>;
+      runShortContextMenu(): Promise<void>;
+    };
+  }
+}
+window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({
+  run: runNavigationVectors,
+  async runShortContextMenu() {
+    await exerciseContextMenu([], [], true);
+    for (const layout of ['content', 'nested', 'transformed'] as const) await exerciseContextMenuFlyout(layout);
+  },
+});

@@ -16,6 +16,19 @@ function declarationsFor(selector: string): string {
   return declarationBlocksFor(selector).join('\n');
 }
 
+function expectTokenPaint(blocks: string[], selector: string): void {
+  const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
+  for (const [, property, value] of declarations) {
+    if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
+    if (property === '--uifn-component-scrim-fallback' && value.trim() === 'CanvasText') continue;
+    const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
+    const unexpected = terms.filter(term => !(
+      term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
+    ));
+    expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
+  }
+}
+
 describe('styled presentation contract', () => {
   it('publishes the exact source stylesheet', () => {
     expect(publicStyles).toBe(sourceStyles);
@@ -47,15 +60,15 @@ describe('styled presentation contract', () => {
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {
-    const prefixed = sourceStyles.indexOf('-webkit-backdrop-filter: blur(4px)');
-    const standard = sourceStyles.indexOf('\n    backdrop-filter: blur(4px)');
+    const prefixed = sourceStyles.indexOf('-webkit-backdrop-filter: blur(var(--uifn-space-1');
+    const standard = sourceStyles.indexOf('\n    backdrop-filter: blur(var(--uifn-space-1');
 
     expect(prefixed).toBeGreaterThanOrEqual(0);
     expect(standard).toBeGreaterThan(prefixed);
   });
 
   it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
-    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent))');
+    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, var(--uifn-component-scrim-fallback) 56%, transparent))');
     expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
     expect(sourceStyles).toContain('outline-width: max(2px, var(--uifn-border-width-strong, 2px))');
     expect(sourceStyles).toContain('outline-color: var(--uifn-color-focus-ring, var(--uifn-component-accent))');
@@ -85,15 +98,46 @@ describe('styled presentation contract', () => {
     const selector = `[data-uifn-component="${component}"][data-uifn-part="${part}"]`;
     const blocks = declarationBlocksFor(selector);
     expect(blocks.join('\n')).toContain(`var(${token}`);
-    const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
-    for (const [, property, value] of declarations) {
-      if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
-      const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
-      const unexpected = terms.filter(term => !(
-        term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
-      ));
-      expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
-    }
+    expectTokenPaint(blocks, selector);
+  });
+
+  it.each([
+    'alert-dialog', 'context-menu', 'dialog', 'drawer', 'hover-card',
+    'menu', 'menubar', 'popover', 'toast', 'tooltip',
+  ])('styles the %s overlay with public surface tokens', (component) => {
+    const selector = `[data-uifn-component="${component}"]`;
+    const part = component === 'toast' ? 'root' : 'content';
+    expect(declarationsFor(`${selector}[data-uifn-part="${part}"]`)).toContain('var(--uifn-color-surface-overlay');
+    expectTokenPaint(declarationBlocksFor(selector), selector);
+  });
+
+  it('keeps the default alert-dialog action text at 4.5:1 on the danger fill when only accent tokens are set', () => {
+    const action = declarationsFor('[data-uifn-component="alert-dialog"][data-uifn-part="action"]');
+    expect(action).toContain('background: var(--uifn-component-danger);');
+    expect(action).toContain('color: var(--uifn-component-danger-contrast);');
+    expect(action).not.toContain('accent-contrast');
+    const fallback = (token: string) =>
+      sourceStyles.match(new RegExp(`${token}: var\\(--uifn-color-[\\w-]+, (#[0-9a-f]{3,6})\\);`, 'i'))?.[1];
+    const luminance = (hex: string) => {
+      const digits = hex.length === 4 ? [...hex.slice(1)].map(digit => digit + digit) : hex.slice(1).match(/../g)!;
+      const [r, g, b] = digits.map(pair => {
+        const channel = parseInt(pair, 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const fill = fallback('--uifn-component-danger');
+    const text = fallback('--uifn-component-danger-contrast');
+    expect(fill).toBeDefined();
+    expect(text).toBeDefined();
+    const [light, dark] = [luminance(text!), luminance(fill!)].sort((a, b) => b - a);
+    expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('wraps long unbroken tooltip labels inside the capped panel', () => {
+    const tooltip = declarationsFor('[data-uifn-component="tooltip"][data-uifn-part="content"]');
+    expect(tooltip).toMatch(/max-inline-size: min\(calc\(var\(--uifn-space-4, 1rem\) \* 18\)/);
+    expect(tooltip).toContain('overflow-wrap: anywhere;');
   });
 
   it('keeps the validated accent text and subtle surface together on hover', () => {
@@ -109,8 +153,8 @@ describe('styled presentation contract', () => {
     }
     expect(sourceStyles).toMatch(/part="positioner"\]\[data-side="left"\][\s\S]*?justify-content: flex-start/);
     expect(sourceStyles).toMatch(/part="positioner"\]\[data-side="bottom"\][\s\S]*?align-items: flex-end/);
-    expect(sourceStyles).toMatch(/part="content"\]\[data-side="top"\][\s\S]*?border-block-end: 1px/);
-    expect(sourceStyles).toMatch(/part="content"\]\[data-side="bottom"\][\s\S]*?border-block-start: 1px/);
+    expect(sourceStyles).toMatch(/part="content"\]\[data-side="top"\][\s\S]*?border-block-end: var/);
+    expect(sourceStyles).toMatch(/part="content"\]\[data-side="bottom"\][\s\S]*?border-block-start: var/);
   });
 
   it.each([

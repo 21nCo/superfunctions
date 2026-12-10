@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Keep the scoped and bare UIfn front doors aligned.
+
 ## 0.0.23
 
 - Align the core version with the registry and the UIfn front-door package.

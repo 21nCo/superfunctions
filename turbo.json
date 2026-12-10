@@ -135,6 +135,36 @@
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json"
       ]
     },
+    "@uifn/dom#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
+    "@uifn/dom#typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
+    "@uifn/dom#test": {
+      "dependsOn": ["^build"],
+      "outputs": ["coverage/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
+    "@uifn/dom#lint": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
     "@uifn/react#build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],

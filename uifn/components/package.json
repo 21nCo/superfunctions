@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components",
-  "version": "0.0.17",
+  "version": "0.0.18",
   "description": "Framework-neutral styled component contracts, CSS, recipes, and catalog metadata for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

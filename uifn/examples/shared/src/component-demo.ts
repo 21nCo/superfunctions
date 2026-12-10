@@ -816,7 +816,10 @@ export function catalogDemoPartProps(
   if (typeof value === 'number') value += instanceIndex;
   else if (slug === 'menubar' && part.id === 'item') {
     value = `item-${instanceIndex + 1}-action`;
-  } else if (slug === 'menubar' && (part.id === 'submenuTrigger' || part.id === 'submenuContent')) {
+  } else if (
+    (slug === 'menu' || slug === 'context-menu' || slug === 'menubar')
+    && (part.id === 'submenuTrigger' || part.id === 'submenuContent')
+  ) {
     value = `item-${instanceIndex + 1}-submenu`;
   } else if ((slug === 'date-input' || slug === 'date-picker') && part.id === 'segment') {
     value = ['month', 'day', 'year'][instanceIndex] ?? 'year';

@@ -186,7 +186,7 @@ function recordBaseline(key, baselineKey, hash, robustHashes, buffer) {
 
 function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBaseline) {
   const baselineKey = visualBaselineKey(key);
-  const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
+  const updateAllowed = key.allowBaselineUpdate !== false && process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
   const manifest = updateAllowed
     ? recordBaseline(key, baselineKey, hash, robustHashes, buffer)
     : (baselineManifest ??= readBaselineManifest());
@@ -247,8 +247,8 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   };
 }
 
-async function inspectVisualDom(page) {
-  return await page.evaluate(() => {
+async function inspectVisualDom(page, foregroundSelector) {
+  return await page.evaluate((foreground) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -293,8 +293,8 @@ async function inspectVisualDom(page) {
       .map((node, index) => {
         const element = node;
         const rect = element.getBoundingClientRect();
-        const ownTextNodes = Array.from(element.childNodes)
-          .filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
+        const textChildren = foreground && !element.closest(foreground) ? [] : Array.from(element.childNodes);
+        const ownTextNodes = textChildren.filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
         const ownText = ownTextNodes.map((child) => child.textContent ?? "").join("").trim();
         const ownTextBoxes = ownTextNodes.flatMap((child) => {
           const range = document.createRange();
@@ -393,19 +393,22 @@ async function inspectVisualDom(page) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  });
+  }, foregroundSelector);
 }
 
 export async function assertVisual(page, key = {}) {
   const target = key.captureSelector ? page.locator(key.captureSelector) : page;
   const buffer = await target.screenshot({ animations: "disabled" });
-  const dom = await inspectVisualDom(page);
+  const dom = await inspectVisualDom(page, key.foregroundSelector);
   const hash = createHash("sha256").update(buffer).digest("hex");
   const screenshot = PNG.sync.read(buffer);
   const robustHashes = createRobustHashes(screenshot);
-  const baseline = resolveBaseline(key, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
+  const nonblank = buffer.length > 1200;
+  const allowBaselineUpdate = key.allowBaselineUpdate === undefined ||
+    (key.allowBaselineUpdate && nonblank && dom.clipping.ok && dom.textOverlap.ok && dom.themeTokens.ok);
+  const baseline = resolveBaseline({ ...key, allowBaselineUpdate }, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
   const referencePath = key.shape && shapeReferencePath(key);
-  if (referencePath && !baseline.ok && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
+  if (referencePath && (!baseline.ok || !allowBaselineUpdate) && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
     const directory = path.resolve("uifn/.conduct/evidence/browser-qa/svelte-shape-failures");
     mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(directory, path.basename(referencePath)), buffer);
@@ -424,7 +427,7 @@ export async function assertVisual(page, key = {}) {
     screenshotBytes: buffer.length,
     screenshotHash: hash,
     dimensions: { width: screenshot.width, height: screenshot.height },
-    nonblank: buffer.length > 1200,
+    nonblank,
     clipping: dom.clipping,
     textOverlap: dom.textOverlap,
     themeTokens: dom.themeTokens,
