@@ -521,6 +521,41 @@ type RegisteredServerOptions<TContext> = McpFnServerOptions<TContext> & {
   [SERVER_OWNED_ARGUMENTS]?: ReturnType<typeof compileMcpFnServerOwnedArgumentPolicy>;
 };
 
+const optionalServerOptions = {
+  context: true,
+  toolVisibility: true,
+  clientProfiles: true,
+  pageSize: true,
+  onError: true,
+  exposeErrors: true,
+  maxResourceSubscriptions: true,
+  additionalCapabilities: true,
+  taskStore: true,
+  taskMessageQueue: true,
+  defaultTaskPollInterval: true,
+  maxTaskQueueSize: true,
+  enforceStrictCapabilities: true,
+  protocolVersions: true,
+  transports: true,
+  capabilities: true,
+  clientRequirements: true,
+  extensions: true,
+  [SERVER_OWNED_ARGUMENTS]: true,
+} satisfies Record<Exclude<keyof RegisteredServerOptions<unknown>, "info" | "registry">, true>;
+const optionalServerOptionKeys = Reflect.ownKeys(optionalServerOptions) as Array<keyof typeof optionalServerOptions>;
+
+function snapshotServerOptions<TContext>(
+  input: RegisteredServerOptions<TContext>,
+): RegisteredServerOptions<TContext> {
+  const snapshot: RegisteredServerOptions<TContext> = { info: input.info, registry: input.registry };
+  // HTTP children must inherit the same host options even when supplied by a getter.
+  function copyOption<K extends (typeof optionalServerOptionKeys)[number]>(key: K): void {
+    if (key in input) snapshot[key] = input[key];
+  }
+  optionalServerOptionKeys.forEach(copyOption);
+  return snapshot;
+}
+
 export class McpFnServer<TContext = undefined> {
   readonly registry: McpFnRegistry<TContext>;
   readonly info: McpFnServerInfo;
@@ -552,15 +587,15 @@ export class McpFnServer<TContext = undefined> {
   // cannot create a session after it.
   private closeGeneration = 0;
 
-  constructor(options: McpFnServerOptions<TContext>) {
-    const { registry, clientProfiles, ...serverOptions } = options;
-    this.serverOptions = { ...serverOptions, registry, clientProfiles };
+  constructor(input: McpFnServerOptions<TContext>) {
+    const options = snapshotServerOptions(input);
+    this.serverOptions = options;
     this.info = options.info;
-    this.registry = registry;
+    this.registry = options.registry;
     assertMcpAppContracts(this.registry);
     this.contextFactory = options.context ?? (() => undefined as TContext);
     this.toolVisibility = options.toolVisibility;
-    this.clientProfiles = clientProfiles;
+    this.clientProfiles = options.clientProfiles;
     if (this.clientProfiles && !this.serverOptions[SERVER_OWNED_ARGUMENTS]) {
       validateMcpFnClientProfiles(this.clientProfiles);
       this.serverOptions[SERVER_OWNED_ARGUMENTS] = compileMcpFnServerOwnedArgumentPolicy({

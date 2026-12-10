@@ -253,6 +253,23 @@ describe("McpFn client profiles", () => {
     };
   }
 
+  async function connectInMemory(
+    server: ReturnType<typeof createMcpFnServer<RequestContext>>,
+    client: Client,
+  ) {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+  }
+
+  async function expectLookupHidden(client: Client, args: Record<string, unknown>) {
+    expect((await client.listTools()).tools).toEqual([]);
+    await expect(client.callTool({ name: "lookup", arguments: args })).rejects.toMatchObject({
+      code: ErrorCode.MethodNotFound,
+      message: expect.stringContaining("Tool lookup not found"),
+    });
+  }
+
   async function connect(
     context: RequestContext,
     profile: McpFnClientProfile<RequestContext>,
@@ -268,11 +285,8 @@ describe("McpFn client profiles", () => {
       { name: clientName, version: "9.9.9" },
       { capabilities: { roots: { listChanged: true } } },
     );
-    const [clientTransport, serverTransport] =
-      InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
     closeables.push(client, server);
+    await connectInMemory(server, client);
     return { client, server };
   }
 
@@ -487,16 +501,19 @@ describe("McpFn client profiles", () => {
     expectRegistrationHooksNotCalled(registration, resolveVerifiedIdentity);
   });
 
-  it.each(["direct", "stateless HTTP", "session HTTP"] as const)("applies ownership from inherited profile options over %s", async mode => {
+  it.each(["direct", "stateless HTTP", "session HTTP"] as const)("enforces ownership and visibility from inherited server options over %s", async mode => {
     const { registry, handler, profiles, second, enrichArguments } = ownershipRegistration();
     for (const profile of profiles) profile.requiresReportedClient = false;
     const declaration = second.serverOwnedArguments;
     const readOwnership = vi.fn(() => declaration);
     Object.defineProperty(second, "serverOwnedArguments", { get: readOwnership });
     const context = { subject: "authenticated-client", tenantId: "trusted-tenant" };
-    const { clientProfiles, ...options } = profileServerOptions(context, profiles, registry);
+    const { clientProfiles, context: contextFactory, ...options } = profileServerOptions(context, profiles, registry);
+    let allowLookup = true;
     const inheritedOptions = Object.assign(new class {
       get clientProfiles() { return clientProfiles; }
+      get context() { return contextFactory; }
+      get toolVisibility() { return () => allowLookup; }
     }(), options);
     const server = createMcpFnServer(inheritedOptions);
     expect(readOwnership).toHaveBeenCalled();
@@ -504,9 +521,7 @@ describe("McpFn client profiles", () => {
     const client = new Client({ name: "reported-client", version: "1" });
     closeables.push(client, server);
     if (mode === "direct") {
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      await server.connect(serverTransport);
-      await client.connect(clientTransport);
+      await connectInMemory(server, client);
     } else {
       const request = await server.createWebStandardHandler({
         enableJsonResponse: true,
@@ -533,11 +548,11 @@ describe("McpFn client profiles", () => {
       });
     }
 
+    allowLookup = false;
+    await expectLookupHidden(client, { query: "safe" });
+    allowLookup = true;
     context.subject = "generic-client";
-    expect((await client.listTools()).tools).toEqual([]);
-    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } })).rejects.toMatchObject({
-      code: ErrorCode.MethodNotFound,
-    });
+    await expectLookupHidden(client, { query: "safe", tenantId: "model-value" });
     expect(handler.mock.calls.map(([args]) => args)).toEqual(
       Array(2).fill({ query: "safe", tenantId: "trusted-tenant" }),
     );
@@ -762,11 +777,7 @@ describe("McpFn client profiles", () => {
   ])("hides and refuses tools with server-owned arguments for a client with %s", async (_label, context) => {
     const { registry, handler } = lookupRegistry();
     const { client } = await connect(context, tenantProfile(), registry);
-    expect((await client.listTools()).tools).toEqual([]);
-    await expect(client.callTool({
-      name: "lookup",
-      arguments: { query: "safe", tenantId: "model-value" },
-    })).rejects.toThrow(/Tool lookup not found/);
+    await expectLookupHidden(client, { query: "safe", tenantId: "model-value" });
     expect(handler).not.toHaveBeenCalled();
   });
 
