@@ -199,7 +199,7 @@ body {
 
 /* Anchored headings land below the sticky header (its measured height). */
 .rails-docs :is(h1, h2, h3, h4, h5, h6)[id],
-#content {
+#main-content {
   scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
 }
 
@@ -554,7 +554,7 @@ body {
 }
 
 /* The skip link's target takes focus without drawing a ring around the article. */
-#content:focus {
+#main-content:focus {
   outline: none;
 }
 

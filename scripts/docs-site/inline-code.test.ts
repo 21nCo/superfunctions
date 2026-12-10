@@ -17,6 +17,18 @@ describe("card titles with inline code", () => {
     expect(inlineCode("Quick start")).toEqual([{ text: "Quick start", code: false }]);
     expect(inlineCode("A ` stray")).toEqual([{ text: "A ` stray", code: false }]);
   });
+
+  it("matches backtick runs of the same length", () => {
+    expect(inlineCode("Quote `` a`b `` here")).toEqual([
+      { text: "Quote ", code: false },
+      { text: "a`b", code: true },
+      { text: " here", code: false },
+    ]);
+    expect(inlineCode("``open `x`")).toEqual([
+      { text: "``open ", code: false },
+      { text: "x", code: true },
+    ]);
+  });
 });
 
 describe("page lede", () => {
@@ -34,5 +46,12 @@ describe("page lede", () => {
     expect(bodyRepeatsDescription("## Install\n\nRun it.", "Install and run.")).toBe(false);
     expect(bodyRepeatsDescription("Anything.", undefined)).toBe(false);
     expect(bodyRepeatsDescription("Anything.", "")).toBe(false);
+  });
+
+  it("keeps identifier spelling and needs a sentence boundary", () => {
+    expect(bodyRepeatsDescription("Run with FOOBAR.", "Run with FOO_BAR.")).toBe(false);
+    expect(bodyRepeatsDescription("Run with _FOO_BAR_.", "Run with FOO_BAR.")).toBe(true);
+    expect(bodyRepeatsDescription("Installation takes two steps.", "Install")).toBe(false);
+    expect(bodyRepeatsDescription("Install the package first.", "Install")).toBe(false);
   });
 });
