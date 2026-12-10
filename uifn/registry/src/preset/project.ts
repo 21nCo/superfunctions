@@ -1,9 +1,9 @@
-import { minimatch } from "minimatch";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync } from 'node:fs';
 import path from 'node:path';
 import { planInstall } from '../plan';
 import { checksumContent, readLockFile, selectedFromLock, serializeLockFile, serializeSelectedComponents } from '../lockfile';
 import { buildRegistry } from '../build-registry';
+import { findNpmWorkspace } from '../npm-workspaces';
 import { assertContainedPath, commitTransaction, type TransactionChange } from '../transaction';
 import { decodePreset, encodePreset, normalizePreset } from './codec';
 import { assertApprovedInit, compilePreset, type PresetCompilePlan } from './compiler';
@@ -116,7 +116,7 @@ function tsconfig(): string {
 
 function mergePackageDependencies(
   source: string,
-  dependencies: Array<{ name: string; resolvedVersion: string; operation: 'add' | 'present' }>,
+  dependencies: Array<{ name: string; resolvedVersion: string }>,
 ): string {
   const parsed = JSON.parse(source) as { dependencies?: Record<string, string> };
   const next = { ...parsed.dependencies };
@@ -214,7 +214,15 @@ export function readProjectPreset(rootDir: string): { ok: true; state: PresetPro
   const pathname = path.join(rootDir, PRESET_STATE_PATH);
   if (!existsSync(pathname)) return presetFailure('UIFN_PRESET_PROJECT_MISSING', 'No .uifn/preset.json was found in this project.');
   try {
-    const parsed = JSON.parse(readFileSync(pathname, 'utf8')) as PresetProjectState;
+    return parseProjectPreset(readFileSync(pathname, 'utf8'));
+  } catch {
+    return presetFailure('UIFN_PRESET_INVALID_JSON', 'Project preset state could not be read.');
+  }
+}
+
+function parseProjectPreset(source: string): ReturnType<typeof readProjectPreset> {
+  try {
+    const parsed = JSON.parse(source) as PresetProjectState;
     if (parsed?.schemaVersion !== 1 || !parsed.preset ||
         !APPROVED_SUPPORT_MATRIX.templates.includes(parsed.template) ||
         !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files) ||
@@ -231,6 +239,19 @@ export function readProjectPreset(rootDir: string): { ok: true; state: PresetPro
     if (cause instanceof UIFnPresetError) return presetFailure(cause.code, cause.message, cause.details);
     return presetFailure('UIFN_PRESET_INVALID_JSON', 'Project preset state could not be parsed.');
   }
+}
+
+export function planPresetManifestTracking(rootDir: string, previousSha256: string, nextSha256: string): TransactionChange | undefined {
+  const pathname = assertContainedPath(rootDir, PRESET_STATE_PATH);
+  if (!existsSync(pathname)) return undefined;
+  const source = readFileSync(pathname, 'utf8');
+  const parsed = parseProjectPreset(source);
+  if (!parsed.ok) throw Object.assign(new Error(parsed.error.message), { code: parsed.error.code });
+  if (parsed.state.files['package.json'] !== previousSha256) return undefined;
+
+  const state = JSON.parse(source) as PresetProjectState;
+  state.files['package.json'] = nextSha256;
+  return { path: PRESET_STATE_PATH, operation: 'update', contents: `${JSON.stringify(state, null, 2)}\n`, expectedSha256: checksumContent(source) };
 }
 
 export function resolveProjectPreset(rootDir: string) {
@@ -286,40 +307,18 @@ function lockMatchesManifest(lock: NpmLockfile | null, manifest: Record<string, 
 
 // Read ancestor metadata only. Never add an ancestor lockfile to the write transaction.
 function governingLockfile(rootDir: string): { pathname: string; packageKey: string } | undefined {
-  let directory = rootDir;
-  let localLock: { pathname: string; packageKey: string } | undefined;
-  while (true) {
-    const pathname = directory === rootDir ? assertContainedPath(rootDir, 'package-lock.json') : path.join(directory, 'package-lock.json');
-    if (existsSync(pathname)) {
-      if (directory === rootDir) localLock = { pathname, packageKey: '' };
-      else if (hasWorkspaceMetadata(directory, rootDir)) {
-        return { pathname, packageKey: path.relative(directory, rootDir).split(path.sep).join('/') };
-      }
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return localLock;
-    directory = parent;
+  const localPath = assertContainedPath(rootDir, 'package-lock.json');
+  const workspace = findNpmWorkspace(rootDir, {
+    eligible: directory => existsSync(path.join(directory, 'package-lock.json')),
+    includePlannedMember: true,
+  });
+  if (workspace) {
+    return {
+      pathname: path.join(workspace.directory, 'package-lock.json'),
+      packageKey: path.relative(workspace.directory, rootDir).split(path.sep).join('/'),
+    };
   }
-}
-
-function hasWorkspaceMetadata(directory: string, rootDir: string): boolean {
-  try {
-    const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
-    const workspaces = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages;
-    if (Array.isArray(workspaces)) {
-      const relative = path.relative(directory, rootDir).split(path.sep).join('/');
-      const patterns = workspaces.filter((value): value is string => typeof value === 'string');
-      const matches = (pattern: string) => minimatch(relative, pattern.replace(/^(?:\.\/|\/)+/, '').replace(/\/$/, ''));
-      let included = false;
-      for (const pattern of patterns) {
-        const prefix = /^!*/.exec(pattern)![0].length;
-        if (matches(pattern.slice(prefix))) included = prefix % 2 === 0;
-      }
-      return included;
-    }
-    return false;
-  } catch { /* Unreadable workspace metadata cannot establish ownership. */ }
-  return false;
+  return existsSync(localPath) ? { pathname: localPath, packageKey: '' } : undefined;
 }
 
 // Lock resolution belongs to npm. Never guess integrity hashes or run install

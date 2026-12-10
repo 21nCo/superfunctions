@@ -57,6 +57,12 @@ describe.each(targets)('rawSql on %s', (_name, create) => {
     await expect(rawSql!.query('  ')).rejects.toThrow('rawSql: statement must be a non-empty string');
   });
 
+  it('binds SQLite parameters beside quoted question marks and comments', async () => {
+    const { rawSql } = create();
+    const sql = `SELECT 'it''s ?' AS "literal""?", ? AS [bound?] /* ? */ -- ?`;
+    expect(await rawSql!.query(sql, [9])).toEqual([{ 'literal"?': "it's ?", 'bound?': 9 }]);
+  });
+
   it('survives the schema and row-level namespace wrappers', async () => {
     const adapter = create();
     const wrapped = wrapWithRowLevelNamespace(wrapWithSchema(adapter, []), { enabled: true });

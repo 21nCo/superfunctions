@@ -20,6 +20,19 @@ export function parseStorageRef(ref: string): { target: string; key: string } {
   return { target: ref.slice(0, split), key: ref.slice(split + 1) };
 }
 
+/**
+ * True when a delete failed only because the object is already gone. Only an
+ * object-specific answer counts: a bare HTTP 404 may come from a missing
+ * bucket or a proxy route, with the object still stored. Stricter on
+ * purpose than the not-found checks for reads and imports, since a wrong
+ * answer here drops the only record of a stored object.
+ */
+export function isObjectAlreadyDeleted(error: unknown): boolean {
+  const err = error as { code?: unknown; name?: unknown } | null;
+  if (!err || typeof err !== 'object') return false;
+  return err.code === 'STORAGE_NOT_FOUND' || err.code === 'ENOENT' || err.name === 'NoSuchKey' || err.name === 'NotFound';
+}
+
 export interface StorageReferenceLookup {
   db: Adapter;
   namespace: string;

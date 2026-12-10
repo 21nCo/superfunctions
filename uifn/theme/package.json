@@ -1,6 +1,6 @@
 {
   "name": "@uifn/theme",
-  "version": "0.0.1",
+  "version": "0.0.14",
   "description": "Runtime CSS variable theming for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -10,20 +10,30 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./palette": {
+      "types": "./dist/palette.d.ts",
+      "import": "./dist/palette.mjs",
+      "require": "./dist/palette.js"
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs --dts",
-    "dev": "tsup src/index.ts --format esm,cjs --dts --watch",
+    "build": "tsup src/index.ts src/palette.ts --format esm,cjs --dts",
+    "dev": "tsup src/index.ts src/palette.ts --format esm,cjs --dts --watch",
     "test": "vitest run --config vitest.config.ts",
     "lint": "tsc --noEmit -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/tokens": "0.0.1"
+    "@noble/hashes": "1.8.0",
+    "@uifn/tokens": "0.0.8",
+    "css-tree": "3.2.1",
+    "uuid": "11.1.1"
   },
   "devDependencies": {
+    "@types/node": "^20.0.0",
+    "jsdom": "^27.0.1",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
     "vitest": "^1.0.0"

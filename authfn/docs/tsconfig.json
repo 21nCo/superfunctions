@@ -4,6 +4,11 @@
     "paths": {
       "$lib": ["./src/lib"], "$lib/*": ["./src/lib/*"],
       "@docsfn/core": ["./node_modules/@docsfn/core", "../../node_modules/@docsfn/core"],
+      "@docsfn/core/*": ["./node_modules/@docsfn/core/dist/*", "../../node_modules/@docsfn/core/dist/*"],
+      "@docsfn/svelte/*": [
+        "./node_modules/@docsfn/svelte/src/*",
+        "../../node_modules/@docsfn/svelte/src/*"
+      ],
       "@docsfn/sveltekit": ["./node_modules/@docsfn/sveltekit", "../../node_modules/@docsfn/sveltekit"],
       "@sveltejs/kit": ["./node_modules/@sveltejs/kit", "../../node_modules/@sveltejs/kit"],
       "gray-matter": ["./node_modules/gray-matter", "../../node_modules/gray-matter"],

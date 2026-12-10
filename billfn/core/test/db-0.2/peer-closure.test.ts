@@ -1,8 +1,8 @@
 /**
- * A host on either db line must install @billfn/core with one valid
+ * A host on a supported db line must install @billfn/core with one valid
  * @superfunctions/db copy. npm validates every `@superfunctions/db` peer range
  * (optional or not) declared by a package it installs, so each range reachable
- * through core's hard dependency closure must accept both db 0.2.x and 0.3.x.
+ * through core's hard dependency closure must accept db 0.2.x, 0.3.x and 0.4.x.
  * Optional peers of core itself (e.g. @superfunctions/queue) are not installed
  * on the host's behalf and are excluded from the closure.
  */
@@ -53,19 +53,22 @@ function dbPeerRangesInClosure(): Array<{ from: string; range: string }> {
 }
 
 const db02Version = readManifest(locate('@superfunctions/db-0.2', coreDir)).version;
-const db03Version = readManifest(locate(DB, coreDir)).version;
+const workspaceDbVersion = readManifest(locate(DB, coreDir)).version;
+const supportedDbVersions = [db02Version, '0.3.0', '0.4.0', workspaceDbVersion];
 
 describe('@superfunctions/db peer closure', () => {
-  it('tests one db 0.2.x and one db 0.3.x release', () => {
+  it('uses db 0.2.x for compatibility tests and a newer supported workspace DB', () => {
     expect(semver.satisfies(db02Version, '^0.2.0')).toBe(true);
-    expect(semver.satisfies(db03Version, '^0.3.0')).toBe(true);
+    expect(semver.satisfies(workspaceDbVersion, '^0.3.0 || ^0.4.0')).toBe(true);
   });
 
-  it('accepts db 0.2.x and 0.3.x in every peer range core installs', () => {
+  it('accepts supported DB releases in every peer range core installs', () => {
     const ranges = dbPeerRangesInClosure();
-    expect(ranges.map((entry) => entry.from)).toContain(`@billfn/core@${readManifest(coreDir).version}`);
-    const rejecting = ranges.filter(
-      ({ range }) => !semver.satisfies(db02Version, range) || !semver.satisfies(db03Version, range)
+    const core = readManifest(coreDir);
+    expect(ranges.map((entry) => entry.from)).toContain(`@billfn/core@${core.version}`);
+    expect(core.dependencies?.[DB]).toBeUndefined();
+    const rejecting = ranges.filter(({ range }) =>
+      supportedDbVersions.some((version) => !semver.satisfies(version, range))
     );
     expect(rejecting).toEqual([]);
   });

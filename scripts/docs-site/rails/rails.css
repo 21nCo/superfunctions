@@ -1,0 +1,609 @@
+/*
+ * Rails docs design for Superfunctions docs sites built with @docsfn/svelte.
+ * Import after "@docsfn/svelte/theme.css". Same tokens and frame as the
+ * product sites (white / near-black, hairline borders, square corners, rails
+ * on both sides, a dot field and one green accent), and docsfn's tokens
+ * mapped onto them, so the docs follow the same light/dark toggle
+ * (data-theme on <html>) as the product pages.
+ */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --text: #1a1a1a;
+  --strong: #000000;
+  --muted: #666666;
+  --faint: #707070;
+  --border: #e5e5e5;
+  --soft: #f7f7f7;
+  --code-bg: #fafafa;
+  --accent: #10b981;
+  --accent-text: #047857;
+  --accent-soft: rgba(16, 185, 129, 0.1);
+  --dot: #e3e3e3;
+  --rail: 96px;
+  --rails-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0d0c;
+  --text: #e8e8e8;
+  --strong: #ffffff;
+  --muted: #a3a3a3;
+  --faint: #7a7a7a;
+  --border: #2f2f2f;
+  --soft: #131615;
+  --code-bg: #0f1211;
+  --accent: #38f59b;
+  --accent-text: #38f59b;
+  --accent-soft: rgba(56, 245, 155, 0.08);
+  --dot: #1f2120;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0b0d0c;
+    --text: #e8e8e8;
+    --strong: #ffffff;
+    --muted: #a3a3a3;
+    --faint: #7a7a7a;
+    --border: #2f2f2f;
+    --soft: #131615;
+    --code-bg: #0f1211;
+    --accent: #38f59b;
+    --accent-text: #38f59b;
+    --accent-soft: rgba(56, 245, 155, 0.08);
+    --dot: #1f2120;
+  }
+}
+@media (max-width: 1023px) {
+  :root {
+    --rail: 0px;
+  }
+}
+
+/* docsfn tokens on the product-site tokens. */
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  --docsfn-color-bg: var(--bg);
+  --docsfn-color-surface: var(--bg);
+  --docsfn-color-surface-raised: var(--soft);
+  --docsfn-color-fg: var(--text);
+  --docsfn-color-muted: var(--muted);
+  --docsfn-color-border: var(--border);
+  --docsfn-color-primary: var(--strong);
+  --docsfn-color-primary-hover: var(--accent-text);
+  --docsfn-color-primary-fg: var(--bg);
+  --docsfn-color-accent-soft: var(--accent-soft);
+  --docsfn-color-code-bg: var(--code-bg);
+  --docsfn-color-code-fg: var(--text);
+  --docsfn-color-code-border: var(--border);
+  --docsfn-sidebar-panel-bg: var(--bg);
+  --docsfn-font-sans: "Twenty One Native", Inter, ui-sans-serif, system-ui, sans-serif;
+  --docsfn-font-mono: var(--rails-mono);
+  --font-sans: var(--docsfn-font-sans);
+  --docsfn-sidebar-width: 17rem;
+  --docsfn-toc-width: 14rem;
+  --docsfn-main-padding-inline: 3rem;
+  --docsfn-main-padding-block: 2.5rem;
+  --docsfn-main-column-max-width: 46rem;
+  --docsfn-docs-shell-max-width: 100%;
+  --docsfn-sticky-top-offset: 57px;
+}
+@media (max-width: 680px) {
+  :root,
+  :root[data-theme="light"],
+  :root[data-theme="dark"] {
+    --docsfn-main-padding-inline: 1rem;
+    --docsfn-main-padding-block: 1.5rem;
+  }
+}
+
+html,
+body {
+  font-family: var(--docsfn-font-sans);
+  color: var(--text);
+  background: var(--bg);
+}
+body {
+  margin: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 3px;
+}
+.rails-mono {
+  font-family: var(--rails-mono);
+}
+.rails-skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 100;
+  padding: 12px;
+  background: var(--bg);
+  color: var(--strong);
+  border: 1px solid var(--border);
+}
+.rails-skip-link:focus {
+  top: 12px;
+}
+
+/* Frame: two rails with hairlines, as on the product sites. */
+.sf-frame {
+  position: relative;
+  max-width: 100rem;
+  margin: 0 auto;
+}
+.sf-frame::before,
+.sf-frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+  z-index: 1;
+}
+.sf-frame::before {
+  left: var(--rail);
+}
+.sf-frame::after {
+  right: var(--rail);
+}
+.sf-row {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr) var(--rail);
+}
+.sf-row > .sf-rail {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+.sf-row > .sf-body {
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+.sf-num {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--faint);
+  border: 1px solid var(--border);
+  margin: -1px -1px 0 0;
+  background: var(--bg);
+  position: relative;
+  z-index: 2;
+}
+.sf-dots {
+  background-color: var(--bg);
+  background-image: radial-gradient(circle at 50% 50%, var(--dot) 0.9px, var(--bg) 0.91px);
+  background-size: 6px 6px;
+}
+@media (max-width: 1023px) {
+  .sf-frame::before,
+  .sf-frame::after {
+    display: none;
+  }
+  .sf-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sf-rail {
+    display: none !important;
+  }
+}
+
+/* Anchored headings land below the sticky header (its measured height). */
+.rails-docs :is(h1, h2, h3, h4, h5, h6)[id],
+#rails-content {
+  scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
+}
+
+/* Header */
+.rails-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.rails-header .sf-body {
+  border-bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 12px 24px;
+  min-height: 56px;
+}
+.rails-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--strong);
+  text-decoration: none;
+}
+.rails-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  /* The Superfunctions mark, as on the product sites. */
+  border-radius: 5px;
+  background: #196346;
+  color: #ffffff;
+  font-size: 19px;
+  line-height: 1;
+  font-style: italic;
+  font-family: Georgia, "Times New Roman", serif;
+}
+.rails-brand-family {
+  color: var(--faint);
+  font-weight: 400;
+}
+.rails-header nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  font-size: 13px;
+}
+.rails-header nav a {
+  color: var(--text);
+  text-decoration: none;
+}
+.rails-header nav a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.rails-header nav a[aria-current="page"] {
+  color: var(--strong);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 6px;
+}
+.rails-header .docsfn-search-trigger {
+  border-radius: 0;
+  font-size: 13px;
+  padding: 5px 10px;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.rails-theme {
+  display: flex;
+}
+.rails-theme button {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 0;
+  cursor: pointer;
+}
+.rails-theme button + button {
+  border-left: 0;
+}
+.rails-theme button[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--soft);
+}
+.rails-theme button:hover {
+  background: var(--soft);
+}
+@media (max-width: 680px) {
+  .rails-header .sf-body {
+    padding: 10px 16px;
+    flex-wrap: wrap;
+  }
+  .rails-header nav {
+    gap: 8px 14px;
+  }
+}
+
+/* Install bar */
+.rails-install {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 13px;
+  min-width: 0;
+}
+.rails-install code {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-family: var(--rails-mono);
+  background: transparent;
+  border: 0;
+}
+.rails-install code::before {
+  content: "$ ";
+  color: var(--faint);
+}
+.rails-install button {
+  flex-shrink: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  min-height: 40px;
+  cursor: pointer;
+}
+.rails-install button:hover {
+  background: var(--accent);
+  color: #000;
+}
+.rails-copy-status {
+  min-height: 18px;
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--accent-text);
+}
+
+/* docsfn surfaces as hairline panels. */
+.docsfn-layout *,
+.docsfn-layout *::before,
+.docsfn-layout *::after {
+  border-radius: 0 !important;
+}
+.rails-docs .docsfn-layout {
+  min-height: 0;
+}
+/* The published theme hides this column on mobile; an open drawer must override it. */
+@media (max-width: 1023px) {
+  .rails-docs .docsfn-sidebar-col.docsfn-sidebar-col--open {
+    display: block;
+    top: var(--docsfn-sticky-top-offset);
+    height: calc(100vh - var(--docsfn-sticky-top-offset));
+    height: calc(100dvh - var(--docsfn-sticky-top-offset));
+    background: var(--bg);
+  }
+}
+.docsfn-sidebar-col {
+  border-right: 1px solid var(--border);
+}
+.docsfn-toc-col {
+  border-left: 1px solid var(--border);
+}
+.docsfn-sidebar-link {
+  border-left: 1px solid transparent;
+}
+.docsfn-sidebar-link[aria-current="page"],
+.docsfn-sidebar-link.active {
+  color: var(--strong);
+  background: var(--soft);
+  border-left-color: var(--accent);
+}
+/* Article typography, shared by article pages and the docs home overview. */
+:is(.docsfn-main, .rails-home-body) h1 {
+  font-size: clamp(32px, 3.4vw, 44px);
+  font-weight: 300;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--strong);
+}
+:is(.docsfn-main, .rails-home-body) h2 {
+  font-size: 24px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  padding-top: 8px;
+  color: var(--strong);
+}
+:is(.docsfn-main, .rails-home-body) h3 {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--strong);
+}
+:is(.docsfn-main, .rails-home-body) pre {
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  padding: 18px 20px;
+  overflow: auto;
+}
+:is(.docsfn-main, .rails-home-body) :not(pre) > code {
+  background: var(--soft);
+  border: 1px solid var(--border);
+  padding: 0.05em 0.35em;
+  font-size: 0.88em;
+  /* A long identifier or path breaks inside the column instead of widening the page on phones.
+     break-word (not anywhere) leaves table columns' min-content widths alone, so tables scroll. */
+  overflow-wrap: break-word;
+}
+:is(.docsfn-main, .rails-home-body) table {
+  border-collapse: collapse;
+}
+/* Wide overview tables scroll inside the column instead of widening the page on phones. */
+.rails-home-body {
+  min-width: 0;
+  max-width: 100%;
+}
+/* Each table sits in a focusable region that scrolls (rails/scroll-tables.ts,
+   RailsTableScroll.svelte); the table keeps its native display. DocsFn's own bordered
+   wrapper inside it grows to the table's width, so the focusable region is the one that
+   scrolls and the arrow keys move it. */
+.rails-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.rails-table-scroll .docsfn-table-wrap {
+  width: fit-content;
+  min-width: 100%;
+  max-width: none;
+  overflow-x: visible;
+}
+:is(.docsfn-main, .rails-home-body) th,
+:is(.docsfn-main, .rails-home-body) td {
+  border-bottom: 1px solid var(--border);
+}
+.docsfn-main,
+.docsfn-main article,
+.docsfn-api-reference,
+.docsfn-api-endpoints {
+  min-width: 0;
+  max-width: 100%;
+}
+.docsfn-api-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+}
+.docsfn-api-title {
+  margin: 0;
+}
+.docsfn-api-description {
+  flex-basis: 100%;
+  color: var(--muted);
+  max-width: 46rem;
+}
+.docsfn-api-version {
+  font-family: var(--rails-mono);
+  font-size: 12px;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  color: var(--muted);
+}
+.docsfn-api-method-header {
+  display: grid !important;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 14px;
+  align-items: baseline;
+  text-align: left;
+  width: 100%;
+}
+.docsfn-api-method-route {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--rails-mono);
+  font-size: 12px;
+  color: var(--faint);
+}
+.docsfn-api-code {
+  max-width: 100%;
+  overflow: auto;
+}
+.docsfn-api-method-details [role="tablist"] {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  margin: 8px 0 12px;
+}
+.docsfn-api-method-details [role="tab"] {
+  font: inherit;
+  font-size: 13px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.docsfn-api-method-details [role="tab"][aria-selected="true"] {
+  color: var(--strong);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.docsfn-api-method-badge {
+  font-family: var(--rails-mono);
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg) !important;
+  color: var(--strong) !important;
+}
+.docsfn-api-method-badge[data-method="get"] {
+  border-color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* The skip link's target takes focus without drawing a ring around the article. */
+#rails-content:focus {
+  outline: none;
+}
+
+/* Footer, kept at the bottom of short pages. */
+.rails-docs {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+#rails-main {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+.rails-footer {
+  border-top: 1px solid var(--border);
+}
+.rails-footer .sf-body {
+  padding: 1.25rem 1.5rem;
+}
+.rails-footer p {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.rails-footer a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rails-footer a:hover {
+  color: var(--strong);
+}
+
+/* Touchpad overscroll (rubber-band) stops at the page edge instead of showing the
+   browser's canvas past it; html and body already paint the theme background. */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+/* Code blocks use the Rails monospace type. @docsfn/svelte colours each token for the page theme. */
+:is(.docsfn-main, .rails-home-body) pre[data-docsfn-code="true"] {
+  background: var(--code-bg);
+  font-family: var(--rails-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab; a code
+   block is a bare pre or, from @docsfn/svelte 0.0.6, a .docsfn-code-block). */
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre, .docsfn-code-block) {
+  margin-inline: 1rem;
+}
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre, .docsfn-code-block):first-child {
+  margin-top: 1rem;
+}
+
+/* Anchor targets for content tab labels (tab-anchors.ts): no box, same offset as headings. */
+.rails-tab-anchor {
+  display: block;
+  height: 0;
+  scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
+}

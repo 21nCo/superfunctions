@@ -7,6 +7,7 @@ import {
   validatePanelFinding, validatePanelPolicy, validatePanelReport as validateWithOptions, validateReport, validateSlotIdentity, validateSlotRun,
   type ArtifactStore, type ContextManifest, type LensOutput, type PanelFinding, type PanelPolicy, type PanelReport, type PanelReportValidationOptions, type PanelStructure, type ReviewPolicy, type ReviewReport, type SlotRun, type SourceControlAdapter,
 } from "../src/index.js";
+import { trusted as trustedGates } from "./fixtures/rev37-gates.mjs";
 
 const head = "b".repeat(40);
 const mergeBase = "a".repeat(40);
@@ -51,6 +52,7 @@ const panelPolicy: PanelPolicy = {
   requirementsSlot: "lens-a",
   incremental: "full",
 };
+const gatedPolicy = { ...panelPolicy, gates: trustedGates };
 
 /** Panel policies by digest. A caller validates a report against the panel policy whose digest the report records. */
 const policies = new Map<string, PanelPolicy>();
@@ -149,9 +151,8 @@ describe("panel report v1", () => {
   });
 
   it("covers every validation code with a negative fixture", () => {
-    // REVIEWFN_GLOB_UNSUPPORTED comes only from validatePanelPolicy (a report with an invalid policy is
-    // REVIEWFN_PANEL_SCHEMA); test/code-references.test.ts covers it.
-    const policyOnly = new Set(["REVIEWFN_GLOB_UNSUPPORTED"]);
+    // Policy-only diagnostics have their own fixtures in the policy tests.
+    const policyOnly = new Set(["REVIEWFN_GLOB_UNSUPPORTED", "REVIEWFN_PANEL_GATE_DUPLICATE"]);
     expect(negatives.map(([code]) => code).sort()).toEqual(PANEL_VALIDATION_CODES.filter(code => !policyOnly.has(code)).sort());
   });
 
@@ -630,6 +631,26 @@ describe("panel policy and slot identity", () => {
     expect(() => panelPolicyDigest({ ...panelPolicy, maxConcurrentSlots: 9 })).toThrow(/REVIEWFN_PANEL_SCHEMA/);
   });
 
+  it("validates gate fields in both policy validators and binds the gate list to the policy digest", () => {
+    const [lint, types] = trustedGates;
+    const cases = [
+      [panelPolicy, true], [gatedPolicy, true],
+      [{ ...gatedPolicy, gates: [{ ...types, scope: "changed-lines" }] }, false],
+      [{ ...gatedPolicy, gates: [{ ...lint, argv: ["fixture-lint\0"] }] }, false],
+      [{ ...gatedPolicy, gates: [{ ...lint, commandTemplate: "fixture-lint" }] }, false],
+    ] as const;
+    for (const [value, expected] of cases) {
+      expect(ajvValid("panelPolicy", value)).toBe(expected);
+      expect(validatePanelPolicy(value).valid).toBe(expected);
+    }
+    expect(validatePanelPolicy({ ...gatedPolicy, gates: [lint, lint], requirementsSlot: "ghost" }).issues).toEqual([
+      expect.objectContaining({ code: "REVIEWFN_PANEL_GATE_DUPLICATE", path: "/gates/1/id" }),
+      expect.objectContaining({ code: "REVIEWFN_PANEL_SLOT_UNKNOWN", path: "/requirementsSlot" }),
+    ]);
+    expect(panelPolicyDigest(gatedPolicy)).not.toBe(panelPolicyDigest(panelPolicy));
+    expect(panelPolicyDigest(gatedPolicy)).not.toBe(panelPolicyDigest({ ...gatedPolicy, gates: [types, lint] }));
+  });
+
   it("rejects duplicate slots, unknown requirement slots and malformed slot IDs", () => {
     expect(codes(validatePanelPolicy({ ...panelPolicy, slots: [...panelPolicy.slots, panelPolicy.slots[0]] }).issues)).toEqual(["REVIEWFN_PANEL_SLOT_DUPLICATE"]);
     expect(codes(validatePanelPolicy({ ...panelPolicy, requirementsSlot: "verifier" }).issues)).toEqual(["REVIEWFN_PANEL_SLOT_UNKNOWN"]);
@@ -972,6 +993,7 @@ describe("JSON Schema and TypeScript validator agreement", () => {
     ["panelPolicy", { ...panelPolicy, slots: [...panelPolicy.slots, { ...panelPolicy.slots[0], id: "generic", harness: { adapter: "cli", version: "1.0.0", executable: "agent", profile: "agent" } }], profiles: { agent: { argv: ["--model", "{model}"], promptVia: "file", outputVia: "file", envAllowlist: ["PATH"], modelReport: "stderr-regex:model (\\S+)", capabilities: { structuredOutput: true, sandbox: "enforced-read-only" }, versionArgv: ["--version"] } } }],
     ["slotIdentity", { ...panel.slotRuns[0].identity, harnessExecutable: "agent", harnessProfile: "agent", modelVerified: false }],
     ["slotRun", { ...panel.slotRuns[0], identity: { ...panel.slotRuns[0].identity, modelVerified: false }, limitations: ["model_unverified", "sandbox_tree_verified_only"] }],
+    ["panelPolicy", gatedPolicy],
   ];
 
   it("agrees on every negative fixture", () => {

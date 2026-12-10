@@ -19,4 +19,4 @@ Everything in this section is generated from or kept in sync with the kernel sou
 
 ## See also
 
-- [API explorer](../../api/filefn) — interactive OpenAPI explorer.
+- [API explorer](/docs/api/filefn) — interactive OpenAPI explorer.

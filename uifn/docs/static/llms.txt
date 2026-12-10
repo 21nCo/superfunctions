@@ -1,0 +1,11 @@
+# UIFn
+
+> Headless and styled UI primitives for React, Svelte, and Solid.
+
+## Documentation
+
+- [Experimental products](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/experimental-products.md) — @uifn/patterns, @uifn/sf, and @uifn/shell are independently versioned experimental products.
+- [UIFn](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/index.md) — Headless and styled UI primitives for React, Svelte, and Solid.
+- [Stable package graph](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/stable-package-graph.md) — The stable UIFn packages, their layers and roles, as recorded in uifn/package-graph.json.
+- [Verification](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/verification.md) — The package-surface checks and the version-bump rule for stable UIFn packages.
+- [Versioning](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md) — Breaking cleanup is authorized before 1.0; legacy compatibility scaffolding is removed instead of preserved.

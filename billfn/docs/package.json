@@ -1,10 +1,10 @@
 {
   "name": "@billfn/docs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "scripts": {
     "dev": "next dev -p 6004",
-    "prebuild": "npm --prefix ../../packages/docs-theme run build && node ./scripts/ensure-docs-deps.mjs && node ../node_modules/fumadocs-mdx/dist/bin.js",
+    "prebuild": "npm --prefix ../../packages/docs-theme run build && node ./scripts/ensure-docs-deps.mjs && node ../node_modules/fumadocs-mdx/dist/bin.js && node ../../scripts/fumadocs-static-seo.mjs --name BillFn --origin https://billfn.com --llms",
     "build": "next build",
     "start": "next start",
     "test": "node --test scripts/check-recipe-types.test.mjs scripts/package-files.test.mjs",
@@ -27,8 +27,13 @@
     "styled-jsx": "5.1.6"
   },
   "devDependencies": {
+<<<<<<< ac03c42c201ec789c1b38ce64745afe82c4d4c71
     "@authfn/password": "0.3.2",
     "@billfn/core": "0.9.0",
+=======
+    "@authfn/password": "0.3.1",
+    "@billfn/core": "^0.9.0",
+>>>>>>> c3b84bcf3f4853601b5ca188d893cc86747e9c08
     "@billfn/provider-apple": "0.11.0",
     "@billfn/provider-dodo": "0.10.0",
     "@billfn/swift-bridge": "0.1.1",

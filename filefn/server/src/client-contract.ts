@@ -832,6 +832,7 @@ export const fileFnClientContract = {
       CompletedUpload: {
         type: 'object',
         properties: {
+          uploadSessionId: { type: 'string', description: 'The upload session that published this version. Omitted for legacy completions without a recorded version.' },
           fileId: { type: 'string' },
           versionId: { type: 'string' },
         },

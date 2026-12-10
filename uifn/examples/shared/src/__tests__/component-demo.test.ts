@@ -80,6 +80,18 @@ describe('catalog component demos', () => {
     }
   });
 
+  it.each(['menu', 'context-menu', 'menubar'] as const)('gives %s submenus a distinct value', (slug) => {
+    const { parts } = getCatalogComponentDemo(slug);
+    const item = parts.find((part) => part.id === 'item')!;
+    const trigger = parts.find((part) => part.id === 'submenuTrigger')!;
+    const content = parts.find((part) => part.id === 'submenuContent')!;
+    const submenuValue = catalogDemoPartProps(slug, trigger).value;
+    const itemValues = catalogDemoPartInstances(item).map((index) => catalogDemoPartProps(slug, item, index).value);
+
+    expect(catalogDemoPartProps(slug, content).value).toBe(submenuValue);
+    expect(itemValues).not.toContain(submenuValue);
+  });
+
   it('adds safe native defaults for generated buttons and links', () => {
     for (const component of workbenchComponents) {
       const demo = getCatalogComponentDemo(component.slug);

@@ -1,6 +1,10 @@
 {
   "name": "@authfn/social-oauth",
+<<<<<<< ac03c42c201ec789c1b38ce64745afe82c4d4c71
   "version": "0.2.6",
+=======
+  "version": "0.3.0",
+>>>>>>> c3b84bcf3f4853601b5ca188d893cc86747e9c08
   "description": "Social OAuth plugin for AuthFn",
   "repository": {
     "type": "git",
