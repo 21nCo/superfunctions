@@ -25,7 +25,7 @@
   },
   "devDependencies": {
     "@docsfn/cli": "0.0.4",
-    "@uifn/core": "0.0.1",
+    "@uifn/core": "0.0.2",
     "@sveltejs/adapter-auto": "^3.0.0",
     "@sveltejs/adapter-cloudflare": "^7.0.0",
     "@sveltejs/kit": "^2.0.0",

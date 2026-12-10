@@ -58,6 +58,22 @@ describe("bundled DocsFn provider", () => {
     expect(entries.find(({ collection }) => collection === "assets")?.bytes).toBe(5);
   });
 
+  it("reads every directory of a collection configured with a list", async () => {
+    const listConfig: DocsConfig = { ...config, content: { ...config.content, docsDir: ["guide", "more"] } };
+    const runtime = createDocsSiteRuntime(listConfig, {
+      "../../../guide/index.md": "# Guide",
+      "../../../more/extra.md": "# Extra",
+      "../../../unrelated/skipped.md": "skip",
+    }, {});
+    await runtime.loadDocsSiteSource();
+    const provider = vi.mocked(buildManifest).mock.calls[0][0];
+    const entries = await provider.listEntries({ config: listConfig, collections: ["docs"] });
+    expect(entries.map(({ id, absolutePath }) => [id, absolutePath]).sort()).toEqual([
+      ["docs:extra.md", "more/extra.md"],
+      ["docs:index.md", "guide/index.md"],
+    ]);
+  });
+
   it.each(["txt", "json", "yaml", "yml", "md", "mdx"])("preserves published UTF-8 metadata for %s assets", async (extension) => {
     const runtime = createDocsSiteRuntime(config, {}, { [`../../../static/input.${extension}`]: "café\n" });
     await runtime.loadDocsSiteSource();

@@ -336,11 +336,13 @@ function collectEntriesForCollection(
   modules: Record<string, string>,
   config: DocsConfig,
 ): DocsSourceEntry[] {
-  const directory = collectionDirectory(collection, config);
+  const directories = collectionDirectories(collection, config);
   const entries: DocsSourceEntry[] = [];
 
   for (const [modulePath, source] of Object.entries(modules)) {
-    if (modulePath !== directory && !modulePath.startsWith(`${directory}/`)) {
+    // A collection may read several directories; a file belongs to the first one it is under.
+    const directory = directories.find((dir) => modulePath === dir || modulePath.startsWith(`${dir}/`));
+    if (directory === undefined) {
       continue;
     }
 
@@ -398,11 +400,11 @@ function createEntryForModule(
   }
 }
 
-function collectionDirectory(
+function collectionDirectories(
   collection: DocsCollection,
   config: DocsConfig,
-): string {
-  const directory = collection === "docs" ? config.content.docsDir ?? "content/docs"
+): string[] {
+  const configured = collection === "docs" ? config.content.docsDir ?? "content/docs"
     : collection === "pages" ? config.content.pagesDir ?? "content/pages"
     : collection === "blog" ? config.content.blogDir ?? "content/blog"
     : collection === "api" ? config.content.apiDir ?? "content/api"
@@ -411,7 +413,9 @@ function collectionDirectory(
   const normalizedRoot = normalizeProviderPath(config.content.root ?? ".");
   let root = normalizedRoot === "." ? "" : normalizedRoot.replace(/^\.\//, "");
   while (root.endsWith("/")) root = root.slice(0, -1);
-  return normalizeProviderPath(root ? `${root}/${directory}` : directory);
+  // @docsfn/core accepts one directory or a list of them per collection.
+  return (Array.isArray(configured) ? configured : [configured])
+    .map((directory) => normalizeProviderPath(root ? `${root}/${directory}` : directory));
 }
 
 function createMarkdownEntry(
