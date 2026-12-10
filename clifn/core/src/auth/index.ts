@@ -485,7 +485,7 @@ export function createCliAuth(options: CliAuthOptions): CliAuth {
           const retainPrevious = previousSession ? !shared : previous?.keychainUnreadable;
           // A replaced grant's retained bearers become cleanup in the install write. An unreadable
           // previous session may share the grant, so its retained bearers stay protected.
-          const reissued = previousSession?.accessToken === session.accessToken || retainedRecords.some((saved) =>
+          const reissued = (previousSession !== undefined && sameBearer(previousSession, session)) || retainedRecords.some((saved) =>
             saved.issuer === issuer && saved.clientId === clientId && saved.hash === tokenHash(session.accessToken));
           const release = !shared && !reissued && (previousSession !== undefined || previous === undefined);
           previousId = await store.install(staged.id, { retainPrevious, release, signal });
