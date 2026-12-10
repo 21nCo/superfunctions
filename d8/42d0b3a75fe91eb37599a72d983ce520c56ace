@@ -1,0 +1,21 @@
+packages/db/src/adapters/postgres-delete-returning.test.ts
+  s_c397d8eb379485::t_1d87596b34a943 46-51,58-63,88,106,155-167
+packages/db/src/testing/postgres-delete-returning.acceptance.test.mjs
+  s_c397d8eb379485::t_679052ca7126ff 37,39-41,45-56,98,111-129,133,136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d842d0b3a75fe91eb37599a72d983ce520c56ace",
+  "prompts": {},
+  "sessions": {
+    "s_c397d8eb379485": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "75bb12ce-7151-49fc-90fd-36ea1af5a4cc",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
