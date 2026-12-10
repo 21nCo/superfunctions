@@ -28,6 +28,7 @@
     "memoryfn": "public",
     "packages": "public",
     "plugfn": "public",
+    "probefn": "public",
     "reviewfn": "public",
     "scripts": "public",
     "searchfn": "public",
