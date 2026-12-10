@@ -273,7 +273,13 @@ describe('styled presentation contract', () => {
   });
 
   it('keeps the checked switch track on the solid accent while hovered', () => {
-    expect(sourceStyles).not.toMatch(/\[data-uifn-component="switch"\]\[data-uifn-part="root"\]:hover \[data-uifn-part="control"\]:is\(\[data-state="checked"\]/);
+    const switchRules = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .filter(([, selectors]) => selectors.includes('[data-uifn-component="switch"]'));
+    const checkedFill = switchRules.filter(([, selectors, body]) => /checked/.test(selectors) && /\bbackground(?:-color)?\s*:/.test(body));
+    expect(checkedFill.length).toBeGreaterThan(0);
+    for (const [, selectors] of checkedFill) expect(selectors, selectors.trim()).not.toMatch(/:hover/);
+    expect(declarationsFor('[data-uifn-component="switch"][data-uifn-part="control"]:is([data-state="checked"], [aria-checked="true"])'))
+      .toContain('background: var(--uifn-component-accent);');
   });
 
   it('keeps placeholder pseudo-elements outside :where() so they match', () => {
