@@ -40,7 +40,7 @@ Commands:
   mcp         serve the MCP tools (probefn mcp serve --stdio)
 
 Options:
-  --json      emit the canonical JSON envelope
+  --json      emit the canonical JSON envelope (not for browsers install, which prints the installer's text)
   --help      show this help
 
 Browsers are not downloaded when probefn is installed. Run
