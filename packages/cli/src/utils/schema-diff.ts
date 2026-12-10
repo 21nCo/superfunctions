@@ -200,7 +200,6 @@ export interface MigrationPlan {
   toVersion: number;
   changes: TableDiff[];
   postgresTracker?: PostgresVersionTracker;
-  postgresRequireTrackerRow?: boolean;
   postgresBatch?: PostgresMigrationBatch;
 }
 

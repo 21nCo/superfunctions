@@ -604,7 +604,8 @@ export async function generateMigrations(
         // Only pending members anchor a fresh batch; current tables are checked but never choose its schema.
         const anchors = [...tokenTargets, ...plannedTables].map(({ name }) => name);
         postgresTarget = await resolvePostgresMigrationTarget(db, [...anchors, ...appliedTables.map(({ name }) => name)],
-          batch?.schema, markerUpgrade, freshMixedUpgrade, anchors);
+          { recordedSchema: batch?.schema, verifyCandidates: markerUpgrade, requireBatchAnchor: freshMixedUpgrade,
+            anchors, pendingTables: plannedTables, adapter: config.adapter });
         const { schema, visibleSchemas, ambiguousTables } = postgresTarget;
         for (const { lib, name, required } of tokenTargets) {
           const marker = await introspectPostgresMarker(db, name, OAUTH_MARKER_COLUMN, // NOSONAR S9382: Verify the token targets in planning order.
@@ -673,11 +674,10 @@ export async function generateMigrations(
       if (postgresSchema) {
         const planClaims = postgresPlanClaims(lib, tableDiffs);
         if (tracker && needsPostgresAuthFnMarker(connection.dialect, lib, currentVersion) && !planClaims.length) {
-          plan.postgresRequireTrackerRow = true;
-          if (currentVersion === 0) {
-            assertPostgresSingleLineIdentifiers(postgresSchema, [{ plan, tables: lib.tables }]);
-            await readPostgresTrackedVersion(db, tracker, lib.namespace, true); // NOSONAR S9382: Verify a version-only upgrade before planning the next library.
-          }
+          assertPostgresSingleLineIdentifiers(postgresSchema, [{ plan, tables: lib.tables }]);
+          // A version-only member cannot establish tracker provenance. Refuse before rendering any sibling file.
+          throw new Error(`Cannot verify PostgreSQL tracker ${tracker.schema}.${tracker.table} for the version-only AuthFn upgrade of ${lib.namespace}: ` +
+            'tracker provenance is unavailable. Keep the current schema and tracker versions until tracker verification is supported (AUTH-83).');
         }
         claims.push(...planClaims);
       }

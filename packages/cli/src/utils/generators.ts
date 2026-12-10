@@ -782,28 +782,6 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const timestampUpdate = timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : '';
   const timestampColumn = timestamp ? `, ${timestamp}` : '';
   const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where};`;
-  if (plan.postgresRequireTrackerRow) {
-    const oid = tracker?.oid;
-    if (!oid) throw new Error(`Cannot bind PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation was not resolved.`);
-    // Bind the relation the adapter read and the expected source version so a replaced tracker or stale file refuses.
-    // Recheck after the UPDATE without extra privileges: the written relation stays locked until commit, so a name that
-    // now resolves elsewhere means a concurrent replacement received the write, which the exception rolls back.
-    const identity = `IF pg_catalog.to_regclass(${postgresString(table)})::pg_catalog.oid IS DISTINCT FROM ${postgresString(oid)}::pg_catalog.oid THEN
-    RAISE EXCEPTION USING MESSAGE = ${postgresString(`Cannot update PostgreSQL tracker ${table} for namespace ${plan.namespace}: the tracker relation differs from the one read at generation (oid ${oid}). Restore the original tracker or regenerate the migration against this database.`)};
-  END IF;`;
-    const requireUpdate = (from: number, to: number) => postgresDo(`DECLARE
-  affected pg_catalog.int8;
-BEGIN
-  ${identity}
-  ${update(to).replace(/;$/, ` AND ${version} = ${from};`)}
-  GET DIAGNOSTICS affected = ROW_COUNT;
-  ${identity}
-  IF affected <> 1 THEN
-    RAISE EXCEPTION USING MESSAGE = ${postgresString(`Cannot update PostgreSQL tracker ${table}: expected one row for namespace ${plan.namespace} at version ${from}. Restore the tracker row before retrying.`)};
-  END IF;
-END;`);
-    return { up: [requireUpdate(plan.fromVersion, plan.toVersion)], down: requireUpdate(plan.toVersion, plan.fromVersion) };
-  }
   return {
     up: [update(plan.toVersion),
       `INSERT INTO ${table} (${key}, ${version}${timestampColumn}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],

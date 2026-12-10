@@ -82,8 +82,6 @@ export interface PostgresVersionTracker {
   timestamp?: string;
   versionType?: string;
   exactNamespace?: boolean;
-  /** Catalog OID of the resolved tracker relation, bound into guarded version-only writes. */
-  oid?: string;
 }
 
 export interface PostgresMigrationBatch {
@@ -322,7 +320,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
   }
   const ownBatchPrefix = schema ? postgresBatchComment({ schema, table }) : null;
   const { rows: [resolved] } = await postgresQuery(db, `
-    SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table, c.oid::pg_catalog.text AS oid,
+    SELECT n.nspname::pg_catalog.text AS schema, c.relname::pg_catalog.text AS table,
       ARRAY(SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS tracker_columns,
       (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a
@@ -390,7 +388,7 @@ export async function resolvePostgresVersionTracker(db: any, config: AdapterConf
     throw new Error(unresolved);
   }
   if (required && !resolved.version_type) throw new Error(`Cannot verify PostgreSQL tracker version column ${resolved.schema}.${table}.${version}: expected writable integer or numeric storage.`);
-  return { schema: resolved.schema, table: resolved.table, namespace, version, oid: resolved.oid,
+  return { schema: resolved.schema, table: resolved.table, namespace, version,
     versionType: resolved.version_type, exactNamespace: resolved.exact_namespace,
     timestamp: timestamps.find((name) => resolved.tracker_columns.includes(name)) };
 }
@@ -526,7 +524,14 @@ export interface PostgresMigrationTable {
 }
 
 export async function resolvePostgresMigrationTarget(
-  db: any, names: string[], recordedSchema?: string, verifyCandidates = false, requireBatchAnchor = false, anchors = names,
+  db: any, names: string[], { recordedSchema, verifyCandidates, requireBatchAnchor, anchors, pendingTables, adapter }: {
+    recordedSchema?: string;
+    verifyCandidates: boolean;
+    requireBatchAnchor: boolean;
+    anchors: string[];
+    pendingTables: PostgresMigrationTable[];
+    adapter: AdapterConfig;
+  },
 ) {
   const { rows } = await postgresQuery(db, `
     SELECT target.name, n.nspname::pg_catalog.text AS schema, ${postgresRelationKind} AS kind,
@@ -549,7 +554,19 @@ export async function resolvePostgresMigrationTarget(
     ORDER BY target.position
   `, [[...new Set(names)], recordedSchema ?? null, verifyCandidates && !recordedSchema]);
   const firstTable = rows.find(({ name, kind }) => anchors.includes(name) && (kind === 'table' || kind === 'partitioned table'));
-  const schema: string | undefined = recordedSchema ?? firstTable?.schema ?? rows[0]?.creation_schema;
+  const creationSchema: string | undefined = rows[0]?.creation_schema;
+  let schema: string | undefined = recordedSchema ?? firstTable?.schema;
+  if (!schema && creationSchema) {
+    for (const target of pendingTables) {
+      const resolved = await postgresModelMapping(adapter, target, creationSchema); // NOSONAR S9382: Use the first verified pending mapping in planning order.
+      const mapping = resolved?.mapping;
+      if (mapping?.table === target.name && mapping.schema && rows[0].creation_schemas.includes(mapping.schema)) {
+        schema = mapping.schema;
+        break;
+      }
+    }
+  }
+  schema ??= creationSchema;
   if (recordedSchema && !rows[0]?.recorded_schema_exists) {
     throw new Error(`Cannot resume PostgreSQL migration batch: recorded application schema ${recordedSchema} is missing.`);
   }
@@ -633,6 +650,17 @@ async function drizzlePostgresModel(
   return undefined;
 }
 
+async function postgresModelMapping(adapter: AdapterConfig, target: PostgresMigrationTable, schema: string, token?: { required: boolean }) {
+  if (adapter.type === 'prisma' && adapter.prisma) {
+    const delegate = adapter.prisma.modelMap?.[target.model];
+    if (token?.required || delegate) return { kind: 'Prisma', mapping: prismaPostgresModel(adapter.prisma, delegate) };
+  } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
+    const mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
+    if (mapping) return { kind: 'Drizzle', mapping };
+  }
+  return undefined;
+}
+
 async function assertPostgresModelTarget(
   adapter: AdapterConfig, target: PostgresMigrationTable, schema: string,
   token?: { required: boolean; declared?: boolean; visibleSchema?: string; missing?: boolean },
@@ -649,16 +677,11 @@ async function assertPostgresModelTarget(
     const mapped = `${model?.schema ?? '(unknown schema)'}.${model?.table ?? name}`;
     throw new Error(`Cannot verify PostgreSQL ${label}: ${kind} maps to ${mapped}. PostgreSQL search_path targets ${visible}.${name}. Expected ${schema}.${name}. Verify the mapping and search_path before retrying.`);
   };
-  let mapping: { schema?: string; table: string } | undefined;
-  if (adapter.type === 'prisma' && adapter.prisma) {
-    const delegate = adapter.prisma.modelMap?.[model];
-    if (token?.required || delegate) {
-      mapping = prismaPostgresModel(adapter.prisma, delegate);
-      verify('Prisma', mapping);
-    }
-  } else if (adapter.type === 'drizzle' && adapter.drizzle?.schema) {
-    mapping = await drizzlePostgresModel(adapter.drizzle.schema, target, schema, token?.required ?? false, Boolean(token));
-    if (mapping) verify('Drizzle', { table: mapping.table, schema: mapping.schema ?? schema });
+  const resolved = await postgresModelMapping(adapter, target, schema, token);
+  const mapping = resolved?.mapping;
+  if (resolved) {
+    verify(resolved.kind, resolved.kind === 'Drizzle' && mapping
+      ? { table: mapping.table, schema: mapping.schema ?? schema } : mapping);
   }
   // Without a qualified mapping the runtime resolves the existing token table through search_path.
   if (token?.missing !== undefined && !mapping?.schema && (token.missing ? token.declared || token.visibleSchema : token.visibleSchema !== schema)) {
