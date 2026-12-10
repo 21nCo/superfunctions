@@ -840,7 +840,8 @@ describe("CLI OAuth authentication", () => {
       else provider.state.loginResponseOverrides = overrides;
     }
     const auth = code === "credential_store_error"
-      ? failProfileWrite("setProfile", 2, { keychain, onRevocationWarning })
+      // A refresh first moves the session to a fresh key: a journal write, then the pointer switch.
+      ? failProfileWrite("setProfile", renewing ? 4 : 2, { keychain, onRevocationWarning })
       : createCliAuth({
         ...options, keychain, onRevocationWarning,
         resolveAccount: code === "account_lookup_failed" ? async () => { throw new Error(); } : undefined,
@@ -1055,7 +1056,8 @@ describe("CLI OAuth authentication", () => {
     if (deleteFails) keychain.delete.mockRejectedValue(new Error(initialAccessToken));
 
     await expect(auth.getAccessToken({ rejectedToken: initialAccessToken })).resolves.toBe("test-access-token-1");
-    expect(entries.size).toBe(deleteFails ? 1 : 0);
+    // Once the refresh marker reaches a fresh key, that key and the login's key wait for cleanup.
+    expect(entries.size).toBe(deleteFails ? (stage === "after" ? 2 : 1) : 0);
     expect(provider.state.refreshRequests).toBe(1);
     expectPrivateFile(credentials().path);
     const reader = createCliAuth({ ...options, keychain });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+
+- `@clifn/core/auth` keeps an OAuth session in the system keychain when its JSON is larger than one Windows credential value (CLI-58). The session is split into checked keychain entries of at most 1,200 UTF-16 code units each. A refresh writes a new set of entries before switching to them. A session that would need more than 16 entries is stored in the private credential file, and the CLI prints a warning on stderr.
+
 ## 0.13.0
 
 - Added `@clifn/core/auth` for device-code and loopback PKCE login (CLI-18). The client stores one session per app in the OS keychain or the private CLI credential file, refreshes access tokens, and revokes grants on logout and re-login.
