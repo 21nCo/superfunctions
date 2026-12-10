@@ -28,7 +28,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@mcpfn/core": "0.3.1"
+    "@mcpfn/core": "0.3.2"
   },
   "devDependencies": {
     "typescript": "^5.7.2",
