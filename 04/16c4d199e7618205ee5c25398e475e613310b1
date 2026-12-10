@@ -1,0 +1,87 @@
+scripts/verify-uifn-version-bump.test.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 1154
+uifn/shell/src/index.ts
+  s_b86144c2f225a2::t_a8d4d930ae0908 1
+package.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 123
+uifn/shell/vitest.config.ts
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-8
+uifn/shell/src/layout.test.ts
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-274
+uifn/shell/README.md
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-42
+uifn/docs/static/llms-full.txt
+  s_b86144c2f225a2::t_a8d4d930ae0908 13,16
+scripts/verify-uifn-phase-01.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 9
+scripts/turbo-inputs-guard.test.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 624,668-669
+uifn/package-graph.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 27-28
+uifn/evidence/contracts/ownership.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 40-41,109
+scripts/ci-plan.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 432
+uifn/shell/src/layout.ts
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-252
+uifn/shell/package.json
+  s_b86144c2f225a2::t_2f8eb702ad3036 23
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-22,24-56
+uifn/shell/CHANGELOG.md
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-5
+uifn/package-graph.schema.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 14
+scripts/verify-uifn-stable.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 49-50,59-61
+scripts/verify-uifn-package-graph.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 183
+README.md
+  s_b86144c2f225a2::t_a8d4d930ae0908 131
+scripts/turbo-inputs-guard.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 16,43,47,342-344,348,402,426,455
+uifn/release-lanes.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 13
+  s_b86144c2f225a2::t_2f8eb702ad3036 12
+scripts/verify-uifn-package-graph.test.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 15-16,20
+scripts/verify-uifn-provenance.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 20,37
+scripts/verify-uifn-secrets.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 20
+uifn/dom/browser/navigation-harness.ts
+  s_b86144c2f225a2::t_2f8eb702ad3036 123-131,194
+uifn/dom/src/navigation.ts
+  s_b86144c2f225a2::t_2f8eb702ad3036 254,257,267,275,291-292
+uifn/README.md
+  s_b86144c2f225a2::t_a8d4d930ae0908 34
+uifn/shell/tsconfig.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 1-12
+scripts/verify-uifn-experimental.mjs
+  s_b86144c2f225a2::t_a8d4d930ae0908 9-13,19,59,66
+superfunctions.owners.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 271
+uifn/docs/static/llms.txt
+  s_b86144c2f225a2::t_a8d4d930ae0908 7
+uifn/docs/content/docs/experimental-products.md
+  s_b86144c2f225a2::t_a8d4d930ae0908 3,6
+release-packages.json
+  s_b86144c2f225a2::t_a8d4d930ae0908 214
+package-lock.json
+  s_b86144c2f225a2::t_032049d1f91e6a 42539-42542,76491-76508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0416c4d199e7618205ee5c25398e475e613310b1",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

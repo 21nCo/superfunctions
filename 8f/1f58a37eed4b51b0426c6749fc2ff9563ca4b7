@@ -1,0 +1,22 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  h_2d4740d904158b 207-209
+authfn/docs/static/llms-full.txt
+  h_2d4740d904158b 335-337
+packages/cli/src/__tests__/generate-command.test.ts
+  h_2d4740d904158b 1212-1218,1220-1221,1229,1231,1234-1260,1273,1296
+packages/cli/src/utils/generators.ts
+  h_2d4740d904158b 798,800,817,842,849,861,866-867
+packages/cli/src/utils/introspection.ts
+  h_2d4740d904158b 112-114,117,128-131,134-136,141-142,147-159,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f1f58a37eed4b51b0426c6749fc2ff9563ca4b7",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

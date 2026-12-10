@@ -1,0 +1,56 @@
+iconfn/typescript/src/index.ts
+  s_9083e7dd5824c3::t_bbb43d73b2e906 1
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_9083e7dd5824c3::t_523c5586a736b6 4,8,10,14,19-20,42
+iconfn/typescript/src/targets/family.ts
+  s_9083e7dd5824c3::t_bd7d5a629ea700 1-20
+iconfn/typescript/src/generate/core.ts
+  s_9083e7dd5824c3::t_75ec07c67330fa 2,6-7,33-40,42-48,63,65,69-73,76
+  s_9083e7dd5824c3::t_3f2a1eb5ff1707 74
+  s_9083e7dd5824c3::t_3f6004623b6e91 41,75
+iconfn/typescript/src/targets/sprite-react.ts
+  s_9083e7dd5824c3::t_523c5586a736b6 4,6,8,13,19,22,44
+iconfn/typescript/src/targets/sprite.ts
+  s_9083e7dd5824c3::t_523c5586a736b6 13-17,20-24,42-44,46-56,62-63
+  s_9083e7dd5824c3::t_3f6004623b6e91 18
+iconfn/typescript/schema/iconfn.config.schema.json
+  s_9083e7dd5824c3::t_24afc7c720e330 22-36,95
+iconfn/typescript/src/add.ts
+  s_9083e7dd5824c3::t_24afc7c720e330 4,21
+iconfn/typescript/src/targets/svelte.ts
+  s_9083e7dd5824c3::t_bd7d5a629ea700 3,7-12,21,29,32-33,39-40,46,48,52-54
+iconfn/typescript/src/config.ts
+  s_9083e7dd5824c3::t_24afc7c720e330 7-14,17,51-53,171-175
+iconfn/typescript/src/targets/react.ts
+  s_9083e7dd5824c3::t_bd7d5a629ea700 3,21-25,28,32,34-35,40-41,44,47-48,51,58-59,63-65
+iconfn/typescript/src/check.ts
+  s_9083e7dd5824c3::t_bbb43d73b2e906 6,18,94,142
+iconfn/typescript/README.md
+  s_9083e7dd5824c3::t_ae8cd8183f983e 33,216-240
+  s_9083e7dd5824c3::t_4ec086b051f364 241
+iconfn/typescript/src/targets/index.ts
+  s_9083e7dd5824c3::t_24afc7c720e330 14,21-26
+  s_9083e7dd5824c3::t_b4c2008c4d0d83 27-28
+iconfn/typescript/test/style-families.test.ts
+  s_9083e7dd5824c3::t_3f2a1eb5ff1707 1-52,56-70,73-94,96-104,112-135,137,139-160,162-176
+  s_9083e7dd5824c3::t_9a4e9e32a87786 71-72
+  s_9083e7dd5824c3::t_3f6004623b6e91 53-55,95,105-111,136,138,161
+iconfn/typescript/src/diff.ts
+  s_9083e7dd5824c3::t_24afc7c720e330 2,17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3933fdd65bddcf1c62d857c930891d77873978fa",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+scripts/docs-site/highlight-fallback.test.ts
+  s_baff4645bebecd::t_490f4471355bc9 1-24
+filefn/docs/content/docs/recipes/heic-conversion.md
+  s_baff4645bebecd::t_da9c7c20d3c6d4 12
+filefn/docs/static/llms-full.txt
+  s_baff4645bebecd::t_3821c0e40b7213 7019
+package-lock.json
+  s_baff4645bebecd::t_d88bc716aa89aa 80
+package.json
+  s_baff4645bebecd::t_57023104d6bb29 166
+scripts/docs-site/rails.test.ts
+  s_baff4645bebecd::t_6cc902469b9d48 187
+scripts/docs-site/rails/page.ts
+  s_baff4645bebecd::t_0711fcbb1e11d7 40-42,46-58
+scripts/docs-site/rails/rails.css
+  s_baff4645bebecd::t_2ae039404f4942 631
+scripts/docs-site/rails/tab-anchors.ts
+  s_baff4645bebecd::t_e7fd2da627bcd8 21-22
+scripts/docs-site/rails/tab-keys.ts
+  s_baff4645bebecd::t_6282f368eda8bc 47
+scripts/docs-site/vitest.config.ts
+  s_baff4645bebecd::t_30bc0578271ccb 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6072b8e88cc62b0b3b245d5a4fb93101f1ec124b",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

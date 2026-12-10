@@ -1,0 +1,19 @@
+catchfn/typescript/src/utils/ring-buffer.ts
+  s_2e172c8aaaa04e::t_32c8f66dd1209d 50,62-64,81-82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "253a6baf166a7c37ef7d9d21980a06c421681062",
+  "prompts": {},
+  "sessions": {
+    "s_2e172c8aaaa04e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2feb116-af9f-4cf6-bfdb-07f2934c7549",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

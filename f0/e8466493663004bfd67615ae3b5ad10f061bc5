@@ -1,0 +1,23 @@
+iconfn/typescript/README.md
+  s_9083e7dd5824c3::t_37df55e15c0a6b 238-241,247-248
+iconfn/typescript/test/duotone-color.test.ts
+  s_9083e7dd5824c3::t_37df55e15c0a6b 10,18,23,25,53
+iconfn/typescript/src/generate/body.ts
+  s_9083e7dd5824c3::t_37df55e15c0a6b 174-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f0e8466493663004bfd67615ae3b5ad10f061bc5",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

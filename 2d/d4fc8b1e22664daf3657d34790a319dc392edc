@@ -1,0 +1,62 @@
+superfunctions.owners.json
+  s_b86144c2f225a2::t_2b30b6c776cadf 271
+uifn/evidence/contracts/ownership.json
+  s_b86144c2f225a2::t_103c44e3367ec5 109
+  s_b86144c2f225a2::t_65e42dbc152b37 40-41
+uifn/package-graph.schema.json
+  s_b86144c2f225a2::t_2b30b6c776cadf 14
+scripts/verify-uifn-experimental.mjs
+  s_b86144c2f225a2::t_2b30b6c776cadf 9-13,19,59,66
+uifn/release-lanes.json
+  s_b86144c2f225a2::t_2b30b6c776cadf 13
+scripts/verify-uifn-phase-01.mjs
+  s_b86144c2f225a2::t_2b30b6c776cadf 9
+uifn/shell/src/layout.test.ts
+  s_b86144c2f225a2::t_917876eaffc4ca 1-192
+uifn/shell/CHANGELOG.md
+  s_b86144c2f225a2::t_ee65b979433624 1-5
+uifn/shell/src/layout.ts
+  s_b86144c2f225a2::t_ee65b979433624 2-78,80-116,118,121-141,150-157,164-194,196-198
+  s_b86144c2f225a2::t_103c44e3367ec5 117,119-120,142-149,158-163,195
+  s_b86144c2f225a2::t_29dbc5593ab366 1,79
+release-packages.json
+  s_b86144c2f225a2::t_2b30b6c776cadf 214
+scripts/verify-uifn-package-graph.mjs
+  s_b86144c2f225a2::t_2b30b6c776cadf 183
+uifn/shell/package.json
+  s_b86144c2f225a2::t_ee65b979433624 1-22,24-56
+  s_b86144c2f225a2::t_6fe5cacb00cb73 23
+uifn/package-graph.json
+  s_b86144c2f225a2::t_2b30b6c776cadf 27-28
+uifn/shell/src/index.ts
+  s_b86144c2f225a2::t_ee65b979433624 1
+uifn/shell/README.md
+  s_b86144c2f225a2::t_ee65b979433624 1-32
+  s_b86144c2f225a2::t_e3296224b82c60 33-34
+scripts/verify-uifn-package-graph.test.mjs
+  s_b86144c2f225a2::t_2b30b6c776cadf 19
+uifn/shell/tsconfig.json
+  s_b86144c2f225a2::t_ee65b979433624 1-12
+package.json
+  s_b86144c2f225a2::t_2b30b6c776cadf 123
+uifn/shell/vitest.config.ts
+  s_b86144c2f225a2::t_ee65b979433624 1-8
+package-lock.json
+  s_b86144c2f225a2::t_4307ec36964b59 42539-42542,76491-76495,76497-76508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2dd4fc8b1e22664daf3657d34790a319dc392edc",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

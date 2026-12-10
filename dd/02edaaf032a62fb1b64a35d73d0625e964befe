@@ -1,0 +1,21 @@
+hostfn/cli/front-door.template.md
+  s_0890321016fd24::t_d3bb1a62bc7988 407-415
+hostfn/cli/README.md
+  s_0890321016fd24::t_62fa6d8876a349 407-415
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd02edaaf032a62fb1b64a35d73d0625e964befe",
+  "prompts": {},
+  "sessions": {
+    "s_0890321016fd24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25bcb-f851-7170-ac88-e8f62ffca755",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
