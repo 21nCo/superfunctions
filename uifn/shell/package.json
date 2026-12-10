@@ -20,7 +20,7 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/core": "0.0.23",
+    "@uifn/core": "0.0.24",
     "@uifn/theme": "0.0.14"
   },
   "devDependencies": {

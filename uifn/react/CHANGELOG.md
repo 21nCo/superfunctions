@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
 ## 0.0.24
 
 - Update exact UIfn package versions for the styled controls.
