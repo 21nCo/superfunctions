@@ -217,8 +217,10 @@ async function exerciseContextMenu(touch: string[], resources: number[], styled 
   releaseParts(); controller.destroy(); root.remove(); platform.destroy(); resources.push(platform.scope.resources().total);
 }
 
-async function exerciseContextMenuWithoutPositioner(): Promise<void> {
-  const root = fixture('ContextMenu without a Positioner');
+// Without a Positioner, Content doubles as the positioner. With a separate Positioner,
+// a positioned Content still makes the nested flyout's containing block the scrollport.
+async function exerciseContextMenuFlyout(separatePositioner = false): Promise<void> {
+  const root = fixture(separatePositioner ? 'ContextMenu with a nested flyout' : 'ContextMenu without a Positioner');
   const platform = createUIFnDomPlatform({ root: document });
   const controller = createContextMenuController({ defaultOpen: true, items: [{ id: 'more' }, { id: 'child', parentId: 'more' }] });
   const trigger = button('Context target');
@@ -226,24 +228,27 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
   const more = button('More actions');
   const submenu = document.createElement('div');
   const child = button('Nested action');
-  content.style.cssText = 'overflow-y:auto;inline-size:160px;max-block-size:96px;';
+  const positioner = separatePositioner ? document.createElement('div') : undefined;
+  content.style.cssText = `overflow-y:auto;inline-size:160px;max-block-size:96px;${separatePositioner ? 'position:relative;' : ''}`;
   more.style.cssText = 'block-size:40px;inline-size:100%;';
   submenu.style.inlineSize = '140px';
   submenu.append(child);
   content.append(more, submenu);
-  root.append(trigger, content);
+  if (positioner) positioner.append(content);
+  root.append(trigger, positioner ?? content);
   const release = reactiveParts(controller, () => [
     [root, controller.parts.root.getProps()], [trigger, controller.parts.trigger.getProps()],
+    ...(positioner ? [[positioner, controller.parts.positioner.getProps()] as [HTMLElement, unknown]] : []),
     [content, controller.parts.content.getProps()], [more, controller.parts.submenuTrigger.getProps('more')],
     [submenu, controller.parts.submenuContent.getProps('more')], [child, controller.parts.item.getProps('child')],
   ]);
   const binding = createUIFnMenuDomBinding({
-    platform, controller, trigger, content,
+    platform, controller, trigger, content, positioner,
     submenus: [{ id: 'more', trigger: more, content: submenu }],
   });
   try {
     invariant(content.hasAttribute('data-uifn-context-menu-scroll'), 'Bound ContextMenu did not opt into viewport scrolling');
-    invariant(await waitUntil(() => content.dataset.uifnPositioned === 'true'), 'ContextMenu fallback content was not positioned');
+    invariant(await waitUntil(() => (positioner ?? content).dataset.uifnPositioned === 'true'), 'ContextMenu root was not positioned');
     controller.actions.openSubmenu('more');
     function flyoutGeometry() {
       const row = child.getBoundingClientRect();
@@ -256,7 +261,7 @@ async function exerciseContextMenuWithoutPositioner(): Promise<void> {
       const { x, rootEdge, hit } = flyoutGeometry();
       return submenu.dataset.uifnPositioned === 'true' && x > rootEdge && hit;
     });
-    invariant(visible, `ContextMenu fallback submenu did not open beside the root: ${JSON.stringify({
+    invariant(visible, `ContextMenu submenu did not open beside the root: ${JSON.stringify({
       ...flyoutGeometry(), submenuX: submenu.getBoundingClientRect().left, anchorX: more.getBoundingClientRect().right,
       strategy: submenu.style.position, side: submenu.dataset.side,
     })}`);
@@ -384,6 +389,7 @@ window.__UIFN_NAVIGATION_HARNESS__ = Object.freeze({
   run: runNavigationVectors,
   async runShortContextMenu() {
     await exerciseContextMenu([], [], true);
-    await exerciseContextMenuWithoutPositioner();
+    await exerciseContextMenuFlyout();
+    await exerciseContextMenuFlyout(true);
   },
 });

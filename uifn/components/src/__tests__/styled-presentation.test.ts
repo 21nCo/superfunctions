@@ -111,6 +111,35 @@ describe('styled presentation contract', () => {
     expectTokenPaint(declarationBlocksFor(selector), selector);
   });
 
+  it('keeps the default alert-dialog action text at 4.5:1 on the danger fill when only accent tokens are set', () => {
+    const action = declarationsFor('[data-uifn-component="alert-dialog"][data-uifn-part="action"]');
+    expect(action).toContain('background: var(--uifn-component-danger);');
+    expect(action).toContain('color: var(--uifn-component-danger-contrast);');
+    expect(action).not.toContain('accent-contrast');
+    const fallback = (token: string) =>
+      sourceStyles.match(new RegExp(`${token}: var\\(--uifn-color-[\\w-]+, (#[0-9a-f]{3,6})\\);`, 'i'))?.[1];
+    const luminance = (hex: string) => {
+      const digits = hex.length === 4 ? [...hex.slice(1)].map(digit => digit + digit) : hex.slice(1).match(/../g)!;
+      const [r, g, b] = digits.map(pair => {
+        const channel = parseInt(pair, 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const fill = fallback('--uifn-component-danger');
+    const text = fallback('--uifn-component-danger-contrast');
+    expect(fill).toBeDefined();
+    expect(text).toBeDefined();
+    const [light, dark] = [luminance(text!), luminance(fill!)].sort((a, b) => b - a);
+    expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('wraps long unbroken tooltip labels inside the capped panel', () => {
+    const tooltip = declarationsFor('[data-uifn-component="tooltip"][data-uifn-part="content"]');
+    expect(tooltip).toMatch(/max-inline-size: min\(calc\(var\(--uifn-space-4, 1rem\) \* 18\)/);
+    expect(tooltip).toContain('overflow-wrap: anywhere;');
+  });
+
   it('keeps the validated accent text and subtle surface together on hover', () => {
     const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
     expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');

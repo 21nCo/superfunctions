@@ -35,6 +35,7 @@
     --uifn-component-accent: var(--uifn-color-accent-solid, #1d4ed8);
     --uifn-component-accent-contrast: var(--uifn-color-accent-contrast, #fff);
     --uifn-component-danger: var(--uifn-color-danger-solid, #b42318);
+    --uifn-component-danger-contrast: var(--uifn-color-danger-contrast, #fff);
     --uifn-component-shadow: var(--uifn-elevation-shadow-lg, 0 18px 48px rgb(15 23 42 / 16%));
     --uifn-component-shadow-overlay: var(--uifn-elevation-shadow-overlay, 0 28px 90px rgb(15 23 42 / 24%));
     --uifn-component-radius-sm: var(--uifn-radius-sm, .375rem);
@@ -429,7 +430,7 @@
     grid-column: 3;
     border-color: var(--uifn-component-danger);
     background: var(--uifn-component-danger);
-    color: var(--uifn-color-danger-contrast, var(--uifn-component-accent-contrast));
+    color: var(--uifn-component-danger-contrast);
   }
 
   :where(
@@ -737,6 +738,7 @@
 
   :where([data-uifn-component="tooltip"][data-uifn-part="content"]) {
     min-inline-size: 0;
+    overflow-wrap: anywhere;
     max-inline-size: min(calc(var(--uifn-space-4, 1rem) * 18), calc(100vw - var(--uifn-control-block-size)));
     padding: var(--uifn-space-1, calc(var(--uifn-control-gap) / 2)) var(--uifn-space-2, var(--uifn-control-gap));
     font-size: var(--uifn-typography-size-sm, inherit);
