@@ -32,6 +32,26 @@ describe("LLM consumer content roots", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it.each([".", "missing"])("refuses a collection configured with a list of directories (content root %s)", async (root) => {
+    const cwd = mkdtempSync(join(tmpdir(), "docs-llms-list-"));
+    try {
+      for (const directory of ["content/docs", "guide", "more"]) mkdirSync(join(cwd, directory), { recursive: true });
+      writeFileSync(join(cwd, "content", "docs", "index.md"), "# Default\n");
+      const config = {
+        schemaVersion: 1,
+        site: { title: "Fixture", basePath: "/docs" },
+        content: { root, docsDir: ["guide", "more"] },
+        navigation: { sidebars: { docs: { root: true, include: ["docs/**"] } } },
+        search: { enabled: false, scopes: [] },
+      };
+      writeFileSync(join(cwd, "docsfn.config.ts"), `export default ${JSON.stringify(config)};`);
+      await expect(loadLlmsSiteSource(cwd, { buildManifest, loadDocsConfig, FsContentProvider }))
+        .rejects.toThrow("Docs sites read one docs directory; got a list: guide, more");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("LLM loader front matter policy", () => {
