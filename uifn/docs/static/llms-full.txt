@@ -59,7 +59,7 @@ Several sections open at once, with the open sections kept in your own state:
   let open = $state<string | string[]>(["billing"]);
 </script>
 
-<Accordion.Root type="multiple" value={open} onValueChange={(next) => (open = next)}>
+<Accordion.Root type="multiple" value={open} onValueChange={(next: string | string[]) => (open = next)}>
   {#each sections as section (section.id)}
     <Accordion.Item value={section.id}>
       <Accordion.Header value={section.id}>

@@ -64,6 +64,9 @@ test("leaves ordinary product wording alone", () => {
     "The service remains fail-closed until the authorization store recovers.",
     "Inbound delivery remains fail-closed\nuntil the operator releases the message from quarantine.",
     "```sh\nnpm install @mailfn/cloudflare\ncurl -w \"%{http_code}\" https://example.com\n```",
+    // A fence nested in a list item, and an indented code block, are read line by line.
+    "1. Setup\n\n    ```sh\n    npm install @mailfn/cloudflare\n    curl -w \"%{http_code}\" https://example.com\n    ```",
+    "Run:\n\n    npm install @mailfn/cloudflare\n    curl -w \"%{http_code}\" https://example.com",
     // A fence marker followed by text does not close the block.
     "```sh\necho start\n```text\nnpm install @mailfn/cloudflare\ncurl -w \"%{http_code}\" https://example.com\n```",
     "Cut a release\n\ngates are not mentioned here.",

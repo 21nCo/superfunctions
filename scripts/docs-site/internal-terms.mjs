@@ -95,25 +95,29 @@ export function findInternalTerms(text) {
   return findings;
 }
 
-/** For each line, whether it is prose: outside fenced code blocks and not a fence line itself. */
+/**
+ * For each line, whether it is prose: outside fenced code blocks, not a fence line itself, and not
+ * indented four or more spaces (an indented code block, or a list item's nested block). Fences may
+ * be indented, since a fence inside a list item sits under the item's text.
+ */
 function proseLines(lines) {
   const prose = [];
   let fence = "";
   for (const line of lines) {
     if (fence) {
       // CommonMark: a closing fence is the same character, at least as long, and nothing after it.
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
       if (close && close[0] === fence[0] && close.length >= fence.length) fence = "";
       prose.push(false);
       continue;
     }
     // An opening backtick fence's info string can't contain a backtick, so "```x``` y" is inline code.
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const open = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
     if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
       fence = open[1];
       prose.push(false);
     } else {
-      prose.push(true);
+      prose.push(!/^(?: {4}|\t)/.test(line));
     }
   }
   return prose;
