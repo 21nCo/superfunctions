@@ -60,7 +60,7 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-elevated]:not([data-elevated="false"])');
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-variant="outline"]');
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-density="spacious"]');
-    expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="root"])::before');
+    expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::before');
     expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="input"])::placeholder');
   });
 
@@ -175,21 +175,42 @@ describe('styled presentation contract', () => {
     expect(activeSelected).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-color-focus-ring, var(--uifn-component-accent));');
   });
 
-  it('lets an explicit size prop win over the page density for selection roots', () => {
-    const sized = declarationsFor(':is([data-uifn-size="sm"], [data-uifn-size="md"], [data-uifn-size="lg"])');
-    expect(sized).toContain('--uifn-styled-controls-size: var(--uifn-control-block-size);');
-    expect(sized).toContain('--uifn-styled-controls-padding-inline: var(--uifn-control-padding-inline);');
-    expect(sourceStyles).toMatch(/\[data-uifn-component="radio-group"\]\n    \)\[data-uifn-part="root"\]:is\(\[data-uifn-size="sm"\]/);
+  it('lets an explicit size prop win over any density, including one on the same root', () => {
+    const preferences = sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'));
+    const spacious = preferences.indexOf(':where([data-uifn-density="spacious"]) {');
+    for (const [size, token] of [['sm', 'var(--uifn-control-size-sm, 2rem)'], ['md', 'var(--uifn-control-size-md, 2.5rem)'], ['lg', 'var(--uifn-control-size-lg, 3rem)']]) {
+      const rule = preferences.indexOf(`)[data-uifn-part="root"][data-uifn-size="${size}"]\n  ) {\n    --uifn-styled-controls-size: ${token};`);
+      expect(rule, size).toBeGreaterThan(spacious);
+    }
+    expect(preferences).toMatch(/\[data-uifn-component="radio-group"\]\n    \)\[data-uifn-part="root"\]\[data-uifn-size="sm"\]/);
   });
 
-  it('removes the native trigger outline only where the control draws the focus ring', () => {
+  it('removes the native trigger outline only inside a styled control that draws the focus ring', () => {
     const removed = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
       .filter(([selectors, , body]) => /component="(?:select|combobox)"/.test(selectors) && /outline:\s*0/.test(body))
       .map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim());
-    expect(removed).toEqual([
-      ':where(\n    [data-uifn-component="select"][data-uifn-part="control"] > [data-uifn-part="trigger"]:focus-visible,\n' +
-        '    [data-uifn-component="combobox"][data-uifn-part="control"] > [data-uifn-part="input"]:focus-visible\n  )',
-    ]);
+    expect(removed).toHaveLength(1);
+    const items = removed[0].replace(/^:where\(|\):where\(:hover, :focus-visible\)$/g, '').split(',').map(item => item.trim());
+    for (const item of items) expect(item).toMatch(/\[data-uifn-part="control"\]:not\(\[data-uifn-unstyled="true"\]\) > \[data-uifn-part="(?:trigger|input)"\]$/);
+  });
+
+  it('keeps a standalone select trigger or combobox input drawn as a field', () => {
+    const field = declarationsFor('[data-uifn-component="select"][data-uifn-part="trigger"],\n    [data-uifn-component="combobox"][data-uifn-part="input"]\n  )');
+    expect(field).toContain('border: var(--uifn-component-border-width) solid var(--uifn-component-border);');
+    expect(field).toContain('background: var(--uifn-component-bg);');
+  });
+
+  it('skips pseudo-element decorations on unstyled parts', () => {
+    const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'));
+    const pseudo = [...section.matchAll(/([^{}]+)::(?:before|after) \{/g)].map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, ''));
+    expect(pseudo.length).toBeGreaterThan(5);
+    for (const selectors of pseudo) {
+      for (const item of selectors.split(/,\n/)) expect(item, item).toContain(':not([data-uifn-unstyled="true"])');
+    }
+  });
+
+  it('keeps the checked switch track on the solid accent while hovered', () => {
+    expect(sourceStyles).not.toMatch(/\[data-uifn-component="switch"\]\[data-uifn-part="root"\]:hover \[data-uifn-part="control"\]:is\(\[data-state="checked"\]/);
   });
 
   it('keeps placeholder pseudo-elements outside :where() so they match', () => {

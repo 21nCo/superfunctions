@@ -116,7 +116,6 @@ Stable data attributes:
 
 CSS variables:
 
-- `--uifn-color-accent-hover` (shared)
 - `--uifn-color-accent-subtle` (shared)
 - `--uifn-color-accent-text` (shared)
 - `--uifn-color-surface-raised` (shared)
@@ -136,8 +135,14 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-control-gap-lg` (shared)
+- `--uifn-control-gap-md` (shared)
+- `--uifn-control-gap-sm` (shared)
 - `--uifn-control-padding-block` (shared)
 - `--uifn-control-padding-inline` (shared)
+- `--uifn-control-size-lg` (shared)
+- `--uifn-control-size-md` (shared)
+- `--uifn-control-size-sm` (shared)
 - `--uifn-elevation-shadow-sm` (shared)
 - `--uifn-motion-duration-fast` (shared)
 - `--uifn-motion-easing-standard` (shared)
@@ -154,6 +159,9 @@ CSS variables:
 - `--uifn-selection-transition` (shared)
 - `--uifn-shape-control-radius` (shared)
 - `--uifn-space-1` (shared)
+- `--uifn-space-2` (shared)
+- `--uifn-space-3` (shared)
+- `--uifn-space-5` (shared)
 - `--uifn-styled-controls-gap` (shared)
 - `--uifn-styled-controls-padding-block` (shared)
 - `--uifn-styled-controls-padding-inline` (shared)

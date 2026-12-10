@@ -2912,21 +2912,6 @@
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
-  /* An explicit size prop wins over the page density for the root and every part inside it. */
-  :where(
-    :is(
-      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
-      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
-      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"]:is([data-uifn-size="sm"], [data-uifn-size="md"], [data-uifn-size="lg"])
-  ) {
-    --uifn-styled-controls-size: var(--uifn-control-block-size);
-    --uifn-styled-controls-gap: var(--uifn-control-gap);
-    --uifn-styled-controls-padding-block: var(--uifn-control-padding-block);
-    --uifn-styled-controls-padding-inline: var(--uifn-control-padding-inline);
-  }
-
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
   :where(
     [data-uifn-component="select"][data-uifn-part="root"],
@@ -2963,10 +2948,31 @@
   }
 
   :where(
+    [data-uifn-component="select"][data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="input"]
+  ) {
+    display: flex;
+    flex: 1;
+    align-self: stretch;
+    min-inline-size: 0;
+    min-block-size: var(--uifn-selection-size);
+    justify-content: space-between;
+    border: var(--uifn-component-border-width) solid var(--uifn-component-border);
+    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
+    background: var(--uifn-component-bg);
+    color: var(--uifn-component-fg);
+    gap: var(--uifn-selection-gap);
+    padding: var(--uifn-selection-padding-block) var(--uifn-selection-padding-inline);
+    text-align: start;
+  }
+
+  :where(
     [data-uifn-component="select"][data-uifn-part="control"]:hover,
     [data-uifn-component="combobox"][data-uifn-part="control"]:hover,
     [data-uifn-component="select"][data-uifn-part="control"]:has([aria-expanded="true"]),
-    [data-uifn-component="combobox"][data-uifn-part="control"]:has([aria-expanded="true"])
+    [data-uifn-component="combobox"][data-uifn-part="control"]:has([aria-expanded="true"]),
+    [data-uifn-component="select"][data-uifn-part="trigger"]:is(:hover, [aria-expanded="true"]),
+    [data-uifn-component="combobox"][data-uifn-part="input"]:is(:hover, [aria-expanded="true"])
   ) {
     border-color: var(--uifn-component-border-strong);
   }
@@ -2983,7 +2989,9 @@
     [data-uifn-component="select"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-part="control"],
     [data-uifn-component="select"][data-uifn-part="root"]:has([data-uifn-part="native"][aria-invalid="true"]) [data-uifn-part="control"],
     [data-uifn-component="combobox"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-part="control"],
-    [data-uifn-component="combobox"][data-uifn-part="control"]:has([aria-invalid="true"])
+    [data-uifn-component="combobox"][data-uifn-part="control"]:has([aria-invalid="true"]),
+    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) > :is([data-uifn-part="trigger"], [data-uifn-part="input"]),
+    [data-uifn-component="combobox"][data-uifn-part="root"] > [data-uifn-part="input"][aria-invalid="true"]
   ) {
     border-color: var(--uifn-component-danger);
   }
@@ -2991,45 +2999,33 @@
   :where(
     [data-uifn-component="select"][data-uifn-part="control"]:has(> [data-uifn-part="trigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
     [data-uifn-component="combobox"][data-uifn-part="control"]:has(> [data-uifn-part="input"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
-    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="control"]
+    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-part="control"],
+    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"] > :is([data-uifn-part="trigger"], [data-uifn-part="input"]):is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])),
+    :is([data-uifn-component="select"], [data-uifn-component="combobox"])[data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) > :is([data-uifn-part="trigger"], [data-uifn-part="input"])
   ) {
     border-color: var(--uifn-component-border);
     background: var(--uifn-component-bg-muted);
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
   }
 
+  /* Inside a styled control, the control is the field: its trigger or input is borderless and draws no ring. */
   :where(
-    [data-uifn-component="select"][data-uifn-part="trigger"],
-    [data-uifn-component="combobox"][data-uifn-part="input"]
+    [data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-part="input"]
   ) {
-    display: flex;
-    flex: 1;
-    align-self: stretch;
-    min-inline-size: 0;
     min-block-size: calc(var(--uifn-selection-size) - var(--uifn-component-border-width) * 2);
-    justify-content: space-between;
     border: 0;
     border-radius: inherit;
     background: transparent;
     color: inherit;
-    gap: var(--uifn-selection-gap);
-    padding: var(--uifn-selection-padding-block) var(--uifn-selection-padding-inline);
-    text-align: start;
   }
 
   :where(
-    [data-uifn-component="select"][data-uifn-part="trigger"],
-    [data-uifn-component="combobox"][data-uifn-part="input"]
+    [data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-part="input"]
   ):where(:hover, :focus-visible) {
     border-color: transparent;
     background: transparent;
-  }
-
-  /* Control draws the focus ring for a trigger or input placed directly inside it. */
-  :where(
-    [data-uifn-component="select"][data-uifn-part="control"] > [data-uifn-part="trigger"]:focus-visible,
-    [data-uifn-component="combobox"][data-uifn-part="control"] > [data-uifn-part="input"]:focus-visible
-  ) {
     outline: 0;
   }
 
@@ -3045,19 +3041,20 @@
     white-space: nowrap;
   }
 
-  :where([data-uifn-component="select"][data-uifn-part="trigger"]:not(:has(svg, img)))::after {
+  :where([data-uifn-component="select"][data-uifn-part="trigger"]:not(:has(svg, img)):not([data-uifn-unstyled="true"]))::after {
     content: "";
     flex: none;
     inline-size: calc(var(--uifn-selection-box) / 3);
     block-size: calc(var(--uifn-selection-box) / 3);
     margin-block-start: calc(var(--uifn-selection-box) / -6);
-    border-block-end: calc(var(--uifn-border-width-default, 1px) * 1.5) solid var(--uifn-component-fg-muted);
-    border-inline-end: calc(var(--uifn-border-width-default, 1px) * 1.5) solid var(--uifn-component-fg-muted);
+    /* Physical sides: the chevron points down in both writing directions. */
+    border-bottom: calc(var(--uifn-border-width-default, 1px) * 1.5) solid var(--uifn-component-fg-muted);
+    border-right: calc(var(--uifn-border-width-default, 1px) * 1.5) solid var(--uifn-component-fg-muted);
     transform: rotate(45deg);
     transition: transform var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
-  :where([data-uifn-component="select"][data-uifn-part="trigger"][aria-expanded="true"]:not(:has(svg, img)))::after {
+  :where([data-uifn-component="select"][data-uifn-part="trigger"][aria-expanded="true"]:not(:has(svg, img)):not([data-uifn-unstyled="true"]))::after {
     margin-block-start: calc(var(--uifn-selection-box) / 6);
     transform: rotate(225deg);
   }
@@ -3205,22 +3202,22 @@
   }
 
   :where(
-    [data-uifn-component="select"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="combobox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="listbox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="command"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img))
+    [data-uifn-component="select"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="combobox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="listbox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="command"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"])
   ) {
     font-size: 0;
     line-height: 0;
   }
 
   :where(
-    [data-uifn-component="select"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="combobox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="listbox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="command"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="checkbox"][data-uifn-part="indicator"]:not([hidden], :has(svg, img)),
-    [data-uifn-component="checkbox-group"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img))
+    [data-uifn-component="select"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="combobox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="listbox"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="command"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="checkbox"][data-uifn-part="indicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]),
+    [data-uifn-component="checkbox-group"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"])
   )::before {
     content: "";
     inline-size: calc(var(--uifn-selection-box) * .3);
@@ -3267,7 +3264,7 @@
     box-shadow: var(--uifn-component-shadow);
   }
 
-  :where([data-uifn-component="command"][data-uifn-part="root"])::before {
+  :where([data-uifn-component="command"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::before {
     content: "";
     position: absolute;
     z-index: 1;
@@ -3280,7 +3277,7 @@
     pointer-events: none;
   }
 
-  :where([data-uifn-component="command"][data-uifn-part="root"])::after {
+  :where([data-uifn-component="command"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::after {
     content: "";
     position: absolute;
     z-index: 1;
@@ -3408,7 +3405,7 @@
   }
 
   /* The track sits under the items only, so a label can precede it in the same root. */
-  :where([data-uifn-component="segment-group"][data-uifn-part="root"])::before {
+  :where([data-uifn-component="segment-group"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::before {
     content: "";
     position: absolute;
     inset-inline: 0;
@@ -3446,11 +3443,15 @@
     transition: var(--uifn-selection-transition);
   }
 
+  /* A block box so a long label ellipsizes inside the fixed-height track instead of clipping mid-glyph. */
   :where([data-uifn-component="segment-group"][data-uifn-part="item"]) {
+    display: block;
     flex: 1 1 0;
     min-inline-size: 0;
     margin-block-start: var(--uifn-selection-inset);
     overflow: hidden;
+    line-height: calc(var(--uifn-selection-size) - var(--uifn-selection-inset) * 2);
+    text-align: center;
     text-overflow: ellipsis;
   }
 
@@ -3492,7 +3493,7 @@
     cursor: not-allowed;
   }
 
-  :where([data-uifn-component="segment-group"][data-uifn-part="root"]:is([aria-invalid="true"], [data-invalid]:not([data-invalid="false"])))::before {
+  :where([data-uifn-component="segment-group"][data-uifn-part="root"]:is([aria-invalid="true"], [data-invalid]:not([data-invalid="false"])):not([data-uifn-unstyled="true"]))::before {
     border-color: var(--uifn-component-danger);
   }
 
@@ -3606,7 +3607,7 @@
     line-height: 0;
   }
 
-  :where([data-uifn-component="checkbox"][data-uifn-part="indicator"][data-state="indeterminate"]:not(:has(svg, img)))::before {
+  :where([data-uifn-component="checkbox"][data-uifn-part="indicator"][data-state="indeterminate"]:not(:has(svg, img)):not([data-uifn-unstyled="true"]))::before {
     content: "";
     inline-size: calc(var(--uifn-selection-box) / 2);
     block-size: var(--uifn-border-width-strong, 2px);
@@ -3616,7 +3617,7 @@
     transform: none;
   }
 
-  :where([data-uifn-component="radio-group"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)))::before {
+  :where([data-uifn-component="radio-group"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img)):not([data-uifn-unstyled="true"]))::before {
     content: "";
     inline-size: calc(var(--uifn-selection-box) * .4);
     block-size: calc(var(--uifn-selection-box) * .4);
@@ -3718,10 +3719,6 @@
     color: var(--uifn-component-accent-contrast);
   }
 
-  :where([data-uifn-component="switch"][data-uifn-part="root"]:hover [data-uifn-part="control"]:is([data-state="checked"], [aria-checked="true"])) {
-    background: var(--uifn-color-accent-hover, var(--uifn-component-accent));
-  }
-
   :where(
     [data-uifn-component="switch"][data-uifn-part="control"]:is([aria-invalid="true"], [data-invalid]:not([data-invalid="false"])),
     [data-uifn-component="switch"][data-uifn-part="root"]:is([aria-invalid="true"], [data-invalid]:not([data-invalid="false"])) [data-uifn-part="control"]
@@ -3821,6 +3818,49 @@
   }
 
   :where([data-uifn-density="spacious"]) {
+    --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
+    --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
+    --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
+    --uifn-styled-controls-padding-inline: var(--uifn-space-5, 1.25rem);
+  }
+
+  /* An explicit size prop on a selection root wins over any density, including one on the same root. */
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"][data-uifn-size="sm"]
+  ) {
+    --uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);
+    --uifn-styled-controls-gap: var(--uifn-control-gap-sm, .375rem);
+    --uifn-styled-controls-padding-block: var(--uifn-space-1, .25rem);
+    --uifn-styled-controls-padding-inline: var(--uifn-space-2, .5rem);
+  }
+
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"][data-uifn-size="md"]
+  ) {
+    --uifn-styled-controls-size: var(--uifn-control-size-md, 2.5rem);
+    --uifn-styled-controls-gap: var(--uifn-control-gap-md, .5rem);
+    --uifn-styled-controls-padding-block: var(--uifn-space-2, .5rem);
+    --uifn-styled-controls-padding-inline: var(--uifn-space-3, .75rem);
+  }
+
+  :where(
+    :is(
+      [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
+      [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
+      [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+    )[data-uifn-part="root"][data-uifn-size="lg"]
+  ) {
     --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
     --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
     --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
