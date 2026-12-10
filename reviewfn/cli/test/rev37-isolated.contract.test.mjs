@@ -84,6 +84,7 @@ for (const [name, stdout] of [
 }
 
 const overBudgetCapture = { stdout: "x".repeat(60), stderr: "reviewfn:exec:1\n" };
+const exactBudgetCapture = { stdout: "x".repeat(59), stderr: "reviewfn:exec:1\nreviewfn:exit:0\n" };
 const failureCases = [
   ["tree ID", { setup: { "rev-parse": { exitCode: 128 } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["tag ID peeling to a commit", { setup: { "rev-parse": { stdout: `${"c".repeat(40)}\n` } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
@@ -116,7 +117,7 @@ const failureCases = [
   ["matching logs with stdout after the end record", { stdoutEnded: false, execution: { stdout: `${stdoutEnd}late log\n` } }, { status: "crashed", reason: "interrupted-capture" }],
   ["matching exit 1 with unavailable daemon logs", { execution: { exitCode: 1 }, setup: { logs: { exitCode: 1 } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["inspect unavailable", { setup: { inspect: new Error("fixture inspect unavailable") } }, { status: "crashed", reason: "interrupted-capture" }],
-  ["inspect timeout", { setup: { inspect: { timedOut: true } } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["inspect timeout after exact-budget output", { maxOutputBytes: 59, execution: exactBudgetCapture, setup: { inspect: { timedOut: true } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["malformed inspect state", { setup: { inspect: { stdout: "not JSON" } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["container still running", { containerState: { Status: "running" } }, { status: "crashed", reason: "interrupted-capture" }],
   ["daemon runtime error", { containerState: { Error: "fixture runtime error" } }, { status: "crashed", reason: "interrupted-capture" }],
@@ -158,10 +159,16 @@ for (const [name, execution, stdoutEnded = false, terminal = { status: "output-l
   ["with incomplete UTF-8", { ...overBudgetCapture, stdout: `${"x".repeat(59)}\uFFFD`, stdoutBytes: 60, incompleteCapture: true }],
   ["without launch evidence before timeout", { ...overBudgetCapture, stderr: "", timedOut: true }],
   ["without launch evidence in incomplete capture", { ...overBudgetCapture, stderr: "", incompleteCapture: true }],
-  ["with marker-shaped output before timeout", { stdout: "x".repeat(59) + stdoutEnd, stderr: "reviewfn:exec:1\nreviewfn:exit:0\n", timedOut: true }],
+  ["with terminal records in incomplete capture", { ...exactBudgetCapture, stdout: overBudgetCapture.stdout, incompleteCapture: true }, true],
+  ["with terminal records at timeout", { ...exactBudgetCapture, stdout: overBudgetCapture.stdout, timedOut: true }, true],
+  ["with marker-shaped output before timeout", { ...exactBudgetCapture, stdout: overBudgetCapture.stdout + stdoutEnd, timedOut: true }],
+  ["within budget in incomplete capture with terminal records", { ...exactBudgetCapture, stdout: "x".repeat(49), incompleteCapture: true }, true, { status: "crashed", reason: "interrupted-capture" }],
+  ["at budget at timeout with terminal records", { ...exactBudgetCapture, timedOut: true }, true, { status: "timed-out" }],
+  ["at budget before timeout with marker-shaped output", { ...exactBudgetCapture, stdout: exactBudgetCapture.stdout + stdoutEnd, timedOut: true }, false, { status: "timed-out" }],
+  ["at budget before launch evidence and with stdout end record", { ...exactBudgetCapture, stderr: "", incompleteCapture: true }, true, { status: "not-run", reason: "setup" }],
   ["from stderr alone before launch", { stdout: "", stderr: "x".repeat(70), timedOut: true }, false, { status: "not-run", reason: "setup" }],
 ]) {
-  test(`classifies output beyond the budget ${name}`, async () => {
+  test(`classifies capture near the output budget ${name}`, async () => {
     const fixture = isolatedFixture({ maxOutputBytes: 59, execution, stdoutEnded });
     await assertNoProof(fixture, fixture.store, terminal);
   });

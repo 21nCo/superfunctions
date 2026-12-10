@@ -112,27 +112,28 @@ function interruption(result: ProcessResult, signal?: AbortSignal): GateExecutio
   return undefined;
 }
 
-function classifyGateCapture(result: ProcessResult, budget: number): GateCapture {
-  const interrupted = interruption(result);
-  if (interrupted?.status === "canceled") return interrupted;
+function gateCaptureOutput(result: ProcessResult) {
   const launched = result.stderr.startsWith(STARTED);
-  // Docker sends client diagnostics to stderr. Gate stdout can arrive before the launch record.
-  if ((result.outputLimited && (launched || result.stdoutBytes > 0)) || (!launched && result.stdoutBytes > budget)) {
-    return { status: "output-limited" };
-  }
-  if (!launched) return { status: "not-run", reason: "setup" };
-
-  if (interrupted) {
-    // Without a complete capture, a terminal-looking suffix may have been written by the command.
-    return result.outputBytes - STARTED.length > budget ? { status: "output-limited" } : interrupted;
-  }
-  const stderr = result.stderr.slice(STARTED.length);
+  const stderr = launched ? result.stderr.slice(STARTED.length) : "";
   const match = /reviewfn:(?:exit:(\d{1,3})|signal:(SIG[A-Z0-9]+)|exec:0:([A-Z][A-Z0-9_]*))\n$/.exec(stderr);
   const record = match && match.index + match[0].length === stderr.length && match[0].length <= MAX_TERMINAL_RECORD_BYTES ? match : undefined;
   const stdoutEnded = result.stdout.endsWith(STDOUT_END);
-  // The capture limit reserves protocol bytes even when the supervisor never writes a terminal record.
-  const commandBytes = result.outputBytes - STARTED.length - (record?.[0].length ?? 0) - (stdoutEnded ? STDOUT_END.length : 0);
-  if (commandBytes > budget) return { status: "output-limited" };
+  // Before launch, stderr can contain Docker client diagnostics. Stdout can arrive before the launch record.
+  const stderrBytes = launched ? result.outputBytes - result.stdoutBytes - STARTED.length : 0;
+  // Plausible protocol suffixes reduce the byte count even when confirmation fails.
+  const commandBytes = result.stdoutBytes + stderrBytes - (stdoutEnded ? STDOUT_END.length : 0) - (record?.[0].length ?? 0);
+  return { launched, stderr, record, stdoutEnded, commandBytes };
+}
+
+function classifyGateCapture(result: ProcessResult, budget: number): GateCapture {
+  const interrupted = interruption(result);
+  if (interrupted?.status === "canceled") return interrupted;
+  const { launched, stderr, record, stdoutEnded, commandBytes } = gateCaptureOutput(result);
+  if ((result.outputLimited && (launched || result.stdoutBytes > 0)) || commandBytes > budget) {
+    return { status: "output-limited" };
+  }
+  if (!launched) return { status: "not-run", reason: "setup" };
+  if (interrupted) return interrupted;
   if (!result.daemonConfirmed || !record || !stdoutEnded) return { status: "crashed", reason: "interrupted-capture" };
 
   const [, normalExit, childSignal, launchError] = record;
