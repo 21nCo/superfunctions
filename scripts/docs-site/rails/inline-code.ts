@@ -113,9 +113,10 @@ export function openingParagraph(blocks: ReadonlyArray<{ type: string; text?: st
   if (typeof first.html !== "string") return squash(first.text);
   if (/<img\b/i.test(first.html)) return undefined;
   // A block holding several paragraphs (DocsFn compiles a blockquote as one) is not an opening paragraph.
-  if (/<(?:p|blockquote|br|div|ul|ol|li|h[1-6]|table|pre|hr)\b/i.test(first.html)) return undefined;
+  if (/<(?:p|blockquote|div|ul|ol|li|h[1-6]|table|pre|hr)\b/i.test(first.html)) return undefined;
   const marked = first.html
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_match, inner: string) => CODE_OPEN + inner.replace(/<[^>]*>/g, "") + CODE_CLOSE)
+    .replace(/<br\b[^>]*>/gi, " ")
     .replace(/<[^>]*>/g, "");
   return squash(decodeEntities(marked));
 }

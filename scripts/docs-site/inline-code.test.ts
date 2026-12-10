@@ -84,6 +84,8 @@ describe("page lede", () => {
     // DocsFn compiles a blockquote as one paragraph block.
     const quote = { type: "paragraph", text: "Install the packagebefore deploying.", html: "<blockquote>\n<p>Install the package</p>\n<p>before deploying.</p>\n</blockquote>\n" };
     expect(openingParagraph([quote])).toBeUndefined();
+    // A hard line break stays inside one paragraph and reads as a space.
+    expect(repeatsDescription(coded("Foo.<br>\nBar"), "Foo.")).toBe(true);
   });
 
   it("is kept when the page says something else first", () => {
