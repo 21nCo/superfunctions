@@ -64,10 +64,13 @@ from a template, register it once with `client.registerTemplate({ id, name, subj
 pass `templateId` and `templateData` instead of `subject` and `html`.
 `client.bulkEmail([...])` sends several.
 
-Unless you turn it off with `options.suppressionEnabled: false`, SendFn checks every `to`, `cc`
-and `bcc` address against the suppression list. If any one is suppressed, the whole call fails
-with `SENDFN_SUPPRESSED` (the error's `details.recipient` names the address) and nothing is sent
-or stored.
+Unless you turn it off with `options.suppressionEnabled: false`, each `client.email` call checks
+every `to`, `cc` and `bcc` address against the suppression list before sending. If any one is
+suppressed, that call fails with `SENDFN_SUPPRESSED` (the error's `details.recipient` names the
+address) and that email isn't sent. A retry whose idempotency key already has a stored
+transaction returns that transaction without checking again. `client.bulkEmail` sends each
+message on its own, several at a time, so one suppressed message rejects the batch while others
+may already have been sent.
 
 ## SMS (development only)
 
