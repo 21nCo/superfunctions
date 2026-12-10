@@ -184,10 +184,10 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # The Blacksmith monthly quota is exhausted. Switch pull requests back from Depot (8 vCPU) on January 1, 2027,
+    # The Blacksmith monthly quota is exhausted. Pull requests run on Jog (8 vCPU) as a December pilot; switch them back to Depot on January 1, 2027,
     # and remove the temporary pull request cache restrictions below when switching back.
     # Nightly runs use Latchkey (8 vCPU). Pushes and manual runs use GitHub-hosted Ubuntu 24.04 (4 vCPU).
-    runs-on: ${{ github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'jog-8vcpu' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
