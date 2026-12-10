@@ -3446,20 +3446,20 @@
     align-items: stretch;
     inline-size: fit-content;
     max-inline-size: 100%;
-    /* Triggers keep their label width; a track wider than its container scrolls instead of overlapping labels. */
-    overflow-x: auto;
-    scrollbar-width: thin;
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     background: var(--uifn-component-bg-muted);
     gap: var(--uifn-selection-inset);
     padding: calc(var(--uifn-selection-inset) - var(--uifn-component-border-width));
   }
 
+  /* In a track narrower than its labels, triggers shrink and truncate rather than overlap, so a focused trigger and its ring stay in view. */
   :where(
     [data-uifn-component="tabs"][data-uifn-part="trigger"],
     [data-uifn-component="toggle-group"][data-uifn-part="item"]
   ) {
-    flex: none;
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
   }
 
   :where(
@@ -3533,16 +3533,16 @@
   }
 
   /* An item with an icon stays a centred flex row; when it overflows, it aligns to the start so the icon stays in view. */
-  :where([data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img)) {
+  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(svg, img)) {
     justify-content: safe center;
   }
 
-  :where([data-uifn-component="segment-group"][data-uifn-part="item"] > :is(svg, img)) {
+  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]) > :is(svg, img)) {
     flex: none;
   }
 
   /* A text-only item is a block box so a long label ellipsizes; items with an icon keep the centred flex row and gap. */
-  :where([data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img))) {
+  :where(:is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(svg, img))) {
     display: block;
     line-height: calc(var(--uifn-selection-size) - var(--uifn-selection-inset) * 2);
     text-align: center;
@@ -3557,6 +3557,7 @@
     [data-uifn-component="tabs"][data-uifn-part="list"][data-orientation="vertical"] [data-uifn-component="tabs"][data-uifn-part="trigger"]
   ) {
     justify-content: flex-start;
+    text-align: start;
   }
 
   :where(

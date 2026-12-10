@@ -3395,8 +3395,8 @@
     },
     {
       "path": "uifn/components/styles.css",
-      "sha256": "7b43a3a6041f8acb0d49614e2d2c175d324bd79916bc19aa6fbfdb723a7a2edd",
-      "bytes": 164857
+      "sha256": "ca26ce41d959678c4d8a39bcc071e8db0f40d26ca3ea79a273483f7cc65460c6",
+      "bytes": 165275
     },
     {
       "path": "uifn/registry/generated/templates/react/accordion.ts",

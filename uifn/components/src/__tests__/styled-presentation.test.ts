@@ -191,9 +191,12 @@ describe('styled presentation contract', () => {
     expect(sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'))).not.toContain('selection-size-override');
   });
 
-  it('keeps tab and toggle labels at their width and scrolls an overflowing track', () => {
-    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="list"],\n    [data-uifn-component="toggle-group"][data-uifn-part="root"]\n  )')).toContain('overflow-x: auto;');
-    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="trigger"],\n    [data-uifn-component="toggle-group"][data-uifn-part="item"]\n  )')).toContain('flex: none;');
+  it('truncates tab and toggle labels in a narrow track instead of scrolling them out of view', () => {
+    expect(declarationsFor('[data-uifn-component="tabs"][data-uifn-part="list"],\n    [data-uifn-component="toggle-group"][data-uifn-part="root"]\n  )')).not.toMatch(/overflow/);
+    const triggers = declarationsFor('[data-uifn-component="tabs"][data-uifn-part="trigger"],\n    [data-uifn-component="toggle-group"][data-uifn-part="item"]\n  )');
+    expect(triggers).toContain('flex: 0 1 auto;');
+    expect(triggers).toContain('min-inline-size: 0;');
+    expect(triggers).toContain('overflow: hidden;');
   });
 
   it('removes the native trigger outline only inside a styled control that draws the focus ring', () => {
@@ -263,14 +266,14 @@ describe('styled presentation contract', () => {
     for (const marker of markers) expect(marker).toContain('[data-uifn-component="command"][data-uifn-part="root"]:focus-within [data-uifn-component="command"]');
   });
 
-  it('keeps icon segments on the centred flex row and ellipsizes text-only segments', () => {
-    const textOnly = declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img))');
+  it('keeps icon segments, tabs and toggles on the centred flex row and ellipsizes text-only ones', () => {
+    const textOnly = declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):not(:has(svg, img))');
     expect(textOnly).toContain('display: block;');
     expect(textOnly).toContain('text-overflow: ellipsis;');
     const base = sourceStyles.match(/:where\(\[data-uifn-component="segment-group"\]\[data-uifn-part="item"\]\) \{([^}]+)\}/)?.[1];
     expect(base).not.toContain('display:');
-    expect(declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img)')).toContain('justify-content: safe center;');
-    expect(declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"] > :is(svg, img)')).toContain('flex: none;');
+    expect(declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]):has(svg, img)')).toContain('justify-content: safe center;');
+    expect(declarationsFor(':is([data-uifn-component="tabs"][data-uifn-part="trigger"], [data-uifn-component="segment-group"][data-uifn-part="item"], [data-uifn-component="toggle-group"][data-uifn-part="item"]) > :is(svg, img)')).toContain('flex: none;');
   });
 
   it('skips pseudo-element decorations on unstyled parts', () => {
