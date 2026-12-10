@@ -6,7 +6,7 @@ import { resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
 import { createDocsSiteRuntime } from "./runtime";
 import { dropFallbackTitle, railsDocsHandle } from "./rails/hooks";
 import { loadRailsDocsPage } from "./rails/page";
-import { wrapTables } from "./rails/scroll-tables";
+import { TABLE_SCROLL_COMPONENT, wrapTables } from "./rails/scroll-tables";
 import { withSiteRoutes } from "./rails/source";
 import {
   absoluteLinks,
@@ -138,9 +138,10 @@ describe("Rails docs helpers", () => {
     expect(guides.rails.showTitle).toBe(false);
     // Tables on every page, not only the home overview, scroll inside their own region.
     const two = await load("guides/two");
-    const tables = two.compiled?.blocks.filter((block) => block.type === "table") ?? [];
-    expect(tables).toHaveLength(1);
-    expect(tables[0].html).toMatch(/^<div class="rails-table-scroll" tabindex="0" role="region" aria-label="Options table"><table>/);
+    const regions = two.compiled?.blocks.filter((block) => block.type === "component") ?? [];
+    expect(two.compiled?.blocks.some((block) => block.type === "table")).toBe(false);
+    expect(regions).toHaveLength(1);
+    expect(regions[0]).toMatchObject({ name: TABLE_SCROLL_COMPONENT, props: { label: "Options table" }, children: [{ type: "table" }] });
   });
 
   it("wraps tables in a focusable scroll region labelled by the heading before them", () => {
@@ -153,8 +154,13 @@ describe("Rails docs helpers", () => {
       ],
     };
     const wrapped = wrapTables(compiled);
-    expect(wrapped.blocks[0].html).toBe('<div class="rails-table-scroll" tabindex="0" role="region" aria-label="Table"><table><tr><td>a</td></tr></table></div>');
-    expect(wrapped.blocks[3].html).toBe('<div class="rails-table-scroll" tabindex="0" role="region" aria-label="SDK &quot;matrix&quot; &amp; &lt;more&gt; table"><table><tr><td>b</td></tr></table></div>');
+    const region = (label: string, html: string) => ({
+      type: "component", name: TABLE_SCROLL_COMPONENT, props: { label }, source: "", selfClosing: false,
+      children: [{ type: "table", html }],
+    });
+    expect(wrapped.blocks[0]).toEqual(region("Table", "<table><tr><td>a</td></tr></table>"));
+    // The label is a prop, so Svelte escapes it when it renders the attribute.
+    expect(wrapped.blocks[3]).toEqual(region(`SDK "matrix" & <more> table`, "<table><tr><td>b</td></tr></table>"));
     expect(wrapped.blocks[2]).toBe(compiled.blocks[2]);
     expect(compiled.blocks[0].html).toBe("<table><tr><td>a</td></tr></table>");
     const plain = { blocks: [{ type: "paragraph", html: "x" }] };

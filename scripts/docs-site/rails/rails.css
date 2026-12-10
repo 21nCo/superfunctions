@@ -435,11 +435,19 @@ body {
   min-width: 0;
   max-width: 100%;
 }
-/* The server wraps each table (rails/scroll-tables.ts) in a focusable region that scrolls;
-   the table keeps its native display. */
+/* Each table sits in a focusable region that scrolls (rails/scroll-tables.ts,
+   RailsTableScroll.svelte); the table keeps its native display. DocsFn's own bordered
+   wrapper inside it grows to the table's width, so the focusable region is the one that
+   scrolls and the arrow keys move it. */
 .rails-table-scroll {
   max-width: 100%;
   overflow-x: auto;
+}
+.rails-table-scroll .docsfn-table-wrap {
+  width: fit-content;
+  min-width: 100%;
+  max-width: none;
+  overflow-x: visible;
 }
 :is(.docsfn-main, .rails-home-body) th,
 :is(.docsfn-main, .rails-home-body) td {

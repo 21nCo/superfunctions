@@ -10,6 +10,11 @@
   import { afterNavigate } from "$app/navigation";
   import { selectTabFromHash } from "./tab-hash";
   import { watchCodeFocus } from "./code-focus";
+  import RailsTableScroll from "./RailsTableScroll.svelte";
+  import { TABLE_SCROLL_COMPONENT } from "./scroll-tables";
+
+  // The component blocks wrapTables (page.ts) puts around tables.
+  const components = { [TABLE_SCROLL_COMPONENT]: RailsTableScroll };
 
   interface Props {
     site: RailsSite;
@@ -101,7 +106,7 @@
       <section class="sf-frame sf-row" aria-label="Overview">
         <div class="sf-rail"><span class="sf-num">02</span></div>
         <div class="sf-body rails-home-body">
-          {#key rails.route}<DocsContent compiled={data.compiled} />{/key}
+          {#key rails.route}<DocsContent compiled={data.compiled} {components} />{/key}
         </div>
         <div class="sf-rail" aria-hidden="true"></div>
       </section>
@@ -127,7 +132,7 @@
                 {#if rails.description}<p class="rails-page-lede">{rails.description}</p>{/if}
               </header>
             {/if}
-            <DocsContent compiled={data.compiled} />
+            <DocsContent compiled={data.compiled} {components} />
           </article>
         {:else if data.routeEntry.kind === "api"}
           <article id="rails-content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
