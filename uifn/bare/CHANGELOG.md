@@ -3,6 +3,7 @@
 ## 0.0.24
 
 - Align exact UIfn dependencies with the styled overlay update.
+- Check the package names and version the `uifn` command passes to npm before running it, and start npm or the CLI only with an argument array, never through a shell.
 
 ## 0.0.23
 
