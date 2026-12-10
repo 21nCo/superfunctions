@@ -131,7 +131,8 @@ function collapse(prose: string): string {
 function tagName(inner: string): string {
   const trimmed = inner.trim().toLowerCase();
   let end = trimmed.startsWith("/") ? 1 : 0;
-  while (end < trimmed.length && /[a-z0-9]/.test(trimmed[end])) end++;
+  // Custom element names carry hyphens, so `code-note` is its own tag, not `code`.
+  while (end < trimmed.length && /[a-z0-9._-]/.test(trimmed[end])) end++;
   return trimmed.slice(0, end);
 }
 

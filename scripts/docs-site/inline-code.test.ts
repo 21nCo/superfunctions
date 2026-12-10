@@ -90,6 +90,7 @@ describe("page lede", () => {
     expect(repeatsDescription(coded("Call <code>a<span>b</span>c</code> once."), "Call `abc` once.")).toBe(true);
     expect(repeatsDescription(coded("Call <code>abc once."), "Call abc once.")).toBe(true);
     expect(repeatsDescription(coded("Call <CODE>abc</CODE> once."), "Call `abc` once.")).toBe(true);
+    expect(repeatsDescription(coded("Call <code>a<code-note>b</code-note>c</code> once."), "Call `abc` once.")).toBe(true);
   });
 
   it("is kept when the page says something else first", () => {
