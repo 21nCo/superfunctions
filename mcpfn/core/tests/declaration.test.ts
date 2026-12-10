@@ -45,9 +45,19 @@ describe("McpFn server declarations", () => {
 
     expect(declaration.manifest().capabilities).toEqual({ logging: {} });
     expect(declaration.createServer().manifest()).toEqual(declaration.manifest());
-    expect(() => declaration.createServer({
-      additionalCapabilities: { completions: {} },
-    } as never)).toThrow(/configured on defineMcpFnServer/);
+  });
+
+  it.each([
+    ["own", { additionalCapabilities: { completions: {} } }],
+    ["inherited additionalCapabilities", new class {
+      get additionalCapabilities() { return { completions: {} }; }
+    }()],
+    ["inherited capabilities", new class {
+      get capabilities() { return { completions: {} }; }
+    }()],
+  ])("rejects %s runtime capabilities", (_source, runtime) => {
+    const declaration = defineMcpFnServer({ info: { name: "capable", version: "1.0.0" } });
+    expect(() => declaration.createServer(runtime as never)).toThrow(/configured on defineMcpFnServer/);
   });
 
   it("does not mutate a supplied registry when declaration definitions are added", () => {

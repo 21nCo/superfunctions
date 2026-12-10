@@ -540,17 +540,17 @@ const optionalServerOptions = {
   capabilities: true,
   clientRequirements: true,
   extensions: true,
-  [SERVER_OWNED_ARGUMENTS]: true,
-} satisfies Record<Exclude<keyof RegisteredServerOptions<unknown>, "info" | "registry">, true>;
-const optionalServerOptionKeys = Reflect.ownKeys(optionalServerOptions) as Array<keyof typeof optionalServerOptions>;
+} satisfies Record<Exclude<keyof McpFnServerOptions<unknown>, "info" | "registry">, true>;
+const optionalServerOptionKeys = Object.keys(optionalServerOptions) as Array<keyof typeof optionalServerOptions>;
 
-function snapshotServerOptions<TContext>(
-  input: RegisteredServerOptions<TContext>,
-): RegisteredServerOptions<TContext> {
-  const snapshot: RegisteredServerOptions<TContext> = { info: input.info, registry: input.registry };
-  // HTTP children must inherit the same host options even when supplied by a getter.
+/** Read host options consistently across declarations and HTTP children. */
+export function readMcpFnServerOptions<TContext>(
+  input: Omit<McpFnServerOptions<TContext>, "info" | "registry">,
+): Omit<McpFnServerOptions<TContext>, "info" | "registry"> {
+  const snapshot: Omit<McpFnServerOptions<TContext>, "info" | "registry"> = {};
   function copyOption<K extends (typeof optionalServerOptionKeys)[number]>(key: K): void {
-    if (key in input) snapshot[key] = input[key];
+    const value = input[key];
+    if (value !== undefined) snapshot[key] = value;
   }
   optionalServerOptionKeys.forEach(copyOption);
   return snapshot;
@@ -588,7 +588,12 @@ export class McpFnServer<TContext = undefined> {
   private closeGeneration = 0;
 
   constructor(input: McpFnServerOptions<TContext>) {
-    const options = snapshotServerOptions(input);
+    const options: RegisteredServerOptions<TContext> = {
+      info: input.info,
+      registry: input.registry,
+      ...readMcpFnServerOptions(input),
+      [SERVER_OWNED_ARGUMENTS]: (input as RegisteredServerOptions<TContext>)[SERVER_OWNED_ARGUMENTS],
+    };
     this.serverOptions = options;
     this.info = options.info;
     this.registry = options.registry;

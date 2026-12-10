@@ -3,6 +3,7 @@ import { McpFnRegistry } from "./registry.js";
 import { registryInternals } from "./registry-internals.js";
 import {
   createMcpFnServer,
+  readMcpFnServerOptions,
   resolveMcpFnServerCapabilities,
   type McpFnServer,
   type McpFnServerOptions,
@@ -85,13 +86,14 @@ export class McpFnServerDeclaration<TContext = undefined> {
   createServer(
     runtime: McpFnServerRuntimeOptions<TContext> = {},
   ): McpFnServer<TContext> {
-    if (Object.hasOwn(runtime, "additionalCapabilities") || Object.hasOwn(runtime, "capabilities")) {
+    const runtimeOptions = readMcpFnServerOptions(runtime);
+    if (runtimeOptions.additionalCapabilities !== undefined || runtimeOptions.capabilities !== undefined) {
       throw new Error(
         "McpFn declaration capabilities must be configured on defineMcpFnServer(), not createServer()",
       );
     }
     return createMcpFnServer({
-      ...runtime,
+      ...runtimeOptions,
       ...this.manifestOptions,
       info: this.info,
       registry: this.registry,

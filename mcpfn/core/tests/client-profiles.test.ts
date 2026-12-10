@@ -1,6 +1,5 @@
 import { runInNewContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js";
 import { CreateTaskResultSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
@@ -15,6 +14,7 @@ import {
   type McpFnClientProfileEvidence,
   type McpFnTaskRequestExtra,
   createMcpFnServer,
+  defineMcpFnServer,
   structuredResult,
   enrichMcpFnClientProfileCall,
   type McpFnClientProfile,
@@ -24,6 +24,7 @@ import {
 } from "../src/index.js";
 import { createSchemaCompiler } from "../src/validation.js";
 import { compileMcpFnServerOwnedArgumentPolicy, validateMcpFnClientProfiles, type McpFnClientProfileExposure } from "../src/client-profiles.js";
+import { connectWebStandardClient } from "./web-standard-client.js";
 
 interface RequestContext {
   subject?: string;
@@ -501,7 +502,14 @@ describe("McpFn client profiles", () => {
     expectRegistrationHooksNotCalled(registration, resolveVerifiedIdentity);
   });
 
-  it.each(["direct", "stateless HTTP", "session HTTP"] as const)("enforces ownership and visibility from inherited server options over %s", async mode => {
+  it.each([
+    ["inherited constructor options", "direct"],
+    ["inherited constructor options", "stateless HTTP"],
+    ["inherited constructor options", "session HTTP"],
+    ["proxied constructor options", "direct"],
+    ["inherited declaration runtime options", "direct"],
+    ["inherited declaration runtime options", "stateless HTTP"],
+  ] as const)("enforces ownership and visibility from %s over %s", async (source, mode) => {
     const { registry, handler, profiles, second, enrichArguments } = ownershipRegistration();
     for (const profile of profiles) profile.requiresReportedClient = false;
     const declaration = second.serverOwnedArguments;
@@ -510,12 +518,20 @@ describe("McpFn client profiles", () => {
     const context = { subject: "authenticated-client", tenantId: "trusted-tenant" };
     const { clientProfiles, context: contextFactory, ...options } = profileServerOptions(context, profiles, registry);
     let allowLookup = true;
-    const inheritedOptions = Object.assign(new class {
+    const runtime = new class {
       get clientProfiles() { return clientProfiles; }
       get context() { return contextFactory; }
       get toolVisibility() { return () => allowLookup; }
-    }(), options);
-    const server = createMcpFnServer(inheritedOptions);
+    }();
+    const server = (() => {
+      if (source === "inherited declaration runtime options") {
+        return defineMcpFnServer(options).createServer(runtime);
+      }
+      const serverOptions = Object.assign(runtime, options);
+      return createMcpFnServer(source === "proxied constructor options"
+        ? new Proxy(serverOptions, { has: () => false })
+        : serverOptions);
+    })();
     expect(readOwnership).toHaveBeenCalled();
     readOwnership.mockClear();
     const client = new Client({ name: "reported-client", version: "1" });
@@ -527,9 +543,7 @@ describe("McpFn client profiles", () => {
         enableJsonResponse: true,
         ...(mode === "session HTTP" ? { sessionIdGenerator: () => "test-session" } : {}),
       });
-      await client.connect(new StreamableHTTPClientTransport(new URL("https://example.test/mcp"), {
-        fetch: (input, init) => request(new Request(input, init)),
-      }));
+      await connectWebStandardClient(client, request);
     }
 
     for (const subject of ["authenticated-client", "other-client"]) {
