@@ -3461,6 +3461,15 @@
     overflow: hidden;
   }
 
+  /* An item with an icon stays a centred flex row; when it overflows, it aligns to the start so the icon stays in view. */
+  :where([data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img)) {
+    justify-content: safe center;
+  }
+
+  :where([data-uifn-component="segment-group"][data-uifn-part="item"] > :is(svg, img)) {
+    flex: none;
+  }
+
   /* A text-only item is a block box so a long label ellipsizes; items with an icon keep the centred flex row and gap. */
   :where([data-uifn-component="segment-group"][data-uifn-part="item"]:not(:has(svg, img))) {
     display: block;

@@ -259,6 +259,8 @@ describe('styled presentation contract', () => {
     expect(textOnly).toContain('text-overflow: ellipsis;');
     const base = sourceStyles.match(/:where\(\[data-uifn-component="segment-group"\]\[data-uifn-part="item"\]\) \{([^}]+)\}/)?.[1];
     expect(base).not.toContain('display:');
+    expect(declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"]:has(svg, img)')).toContain('justify-content: safe center;');
+    expect(declarationsFor('[data-uifn-component="segment-group"][data-uifn-part="item"] > :is(svg, img)')).toContain('flex: none;');
   });
 
   it('skips pseudo-element decorations on unstyled parts', () => {
