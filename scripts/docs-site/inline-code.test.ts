@@ -64,7 +64,8 @@ describe("page lede", () => {
     expect(repeatsDescription(openingParagraph(paragraph(description)), description)).toBe(true);
     expect(repeatsDescription("Load an IconFn JSON configuration and resolve icon data. More text.", description)).toBe(true);
     // A link in the paragraph reads as its text.
-    expect(repeatsDescription("Runnable examples for each package.", "Runnable examples for each package.")).toBe(true);
+    const linked = [{ type: "paragraph", text: "Runnable examples for each package.", html: 'Runnable <a href="/docs/examples">examples</a> for each package.' }];
+    expect(repeatsDescription(openingParagraph(linked), "Runnable examples for each package.")).toBe(true);
     expect(repeatsDescription("Use _count.", "Use `_count`.")).toBe(true);
   });
 

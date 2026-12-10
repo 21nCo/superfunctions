@@ -98,8 +98,17 @@ describe("content tab anchors", () => {
 
   it("never produces the skip link's target id", async () => {
     // The page wrapper is id="main_content"; tab and heading slugs use only a-z, 0-9 and "-".
-    const { tabSlug } = await import("./rails/tab-hash");
-    expect(tabSlug("Main_content")).toBe("main-content");
+    const { addTabAnchors } = await import("./rails/tab-anchors");
+    const tabs = {
+      type: "tabs",
+      items: ["Main_content"],
+      tabs: [{ value: "Main_content", label: "Main_content", nodes: [] }],
+    };
+    const result = addTabAnchors({ blocks: [tabs] });
+    expect(result.blocks[0]).toEqual({
+      type: "list",
+      html: '<span id="main-content" class="rails-tab-anchor" data-rails-tab-anchor></span>',
+    });
   });
 
   it("leaves pages without tabs untouched", async () => {
