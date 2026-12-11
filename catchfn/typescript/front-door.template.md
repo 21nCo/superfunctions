@@ -81,7 +81,7 @@ buffered events whose `timestamp` lies in the **inclusive** window, oldest
 first. Either bound may be omitted, `since > until` matches nothing, and a
 `NaN` or non-number bound throws a `RangeError`.
 
-Every collector also offers `collectWithStats(window?)`. It returns the same
+Starting with 0.3.0, every collector also offers `collectWithStats(window?)`. It returns the same
 `events` with `evictions: { count, exact }` from the same snapshot. The count
 covers recorded events that the collector's FIFO overwrote, using each
 event's capture timestamp. When `exact` is false, the count is a lower bound.
