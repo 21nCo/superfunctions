@@ -19,7 +19,7 @@ describe("createScaffold", () => {
       );
 
       expect(result).toEqual({
-        written: ["src/index.ts"],
+        written: [path.join("src", "index.ts")],
         skipped: [],
       });
       await expect(readFile(path.join(cwd, "src/index.ts"), "utf8")).resolves.toBe("export {};\n");
@@ -77,7 +77,7 @@ describe("createScaffold", () => {
       );
 
       expect(result).toEqual({
-        written: ["src/index.ts"],
+        written: [path.join("src", "index.ts")],
         skipped: [],
       });
       await expect(stat(path.join(cwd, "src/index.ts"))).rejects.toMatchObject({ code: "ENOENT" });

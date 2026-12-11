@@ -381,9 +381,7 @@ describe("devfn CLI", () => {
     const ignorePath = path.join(cwd, ".gitignore");
     await writeFile(ignorePath, seed, { encoding: "utf8", mode: readOnly === "mode 0444" ? 0o444 : 0o644 });
     if (readOnly === "read-only mount") fsHook.readOnlyMount = path.sep + ".gitignore";
-    const result = await runInit(cwd).finally(async () => {
-      if (readOnly === "mode 0444") await chmod(ignorePath, 0o644);
-    });
+    const result = await runInit(cwd).finally(() => readOnly === "mode 0444" ? chmod(ignorePath, 0o644) : undefined);
     expect(result.code).toBe(exitCode);
     expect(result.error).toEqual(error);
     expect(await readFile(ignorePath, "utf8")).toBe(seed);
