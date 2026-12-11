@@ -188,4 +188,14 @@ describe('bounded public download descriptor',()=>{
   const late=createFileFnClient({baseUrl,fetch:async()=>{const end=Date.now()+40;while(Date.now()<end){}return new Response(null,{status:503});}});
   await expect(late.downloadDescriptor('file_1',{timeoutMs:5})).rejects.toMatchObject({name:'TimeoutError'});
  });
+
+ it('clears the deadline timer when the caller signal cannot be composed',async()=>{
+  const cleared=vi.spyOn(globalThis,'clearTimeout');
+  const any=vi.spyOn(AbortSignal,'any').mockImplementation(()=>{throw new TypeError('not a signal');});
+  try {
+   const signal=Object.freeze({aborted:false,addEventListener(){},removeEventListener(){}}) as unknown as AbortSignal;
+   await expect(client().downloadDescriptor('file_1',{signal})).rejects.toThrow();
+   expect(cleared).toHaveBeenCalled();expect(requests).toEqual([]);
+  } finally {any.mockRestore();cleared.mockRestore();}
+ });
 });

@@ -34,8 +34,9 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   // A private signal derived from the caller's: no listener on the caller's
   // signal can stop the abort reaching this one (where AbortSignal.any exists).
   const any = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-  const forwarded = signal && typeof any === 'function' ? any.call(AbortSignal, [signal]) : undefined;
+  let forwarded: AbortSignal | undefined;
   try {
+    forwarded = signal && typeof any === 'function' ? any.call(AbortSignal, [signal]) : undefined;
     signal?.addEventListener('abort', abort, { once: true });
     forwarded?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -82,9 +83,11 @@ export async function descriptorBody(response: Response, bounds: DescriptorBound
       // A custom fetch's stream may ignore the request signal: never wait on a read past cancellation.
       const item = await untilCancelled(reader.read(), bounds);
       if (item.done) break;
+      if (item.value.byteLength === 0) continue;
       size += item.value.byteLength;
       if (size > bounds.maxResponseBytes) throw new Error('Download descriptor response exceeds byte limit');
-      chunks.push(item.value);
+      // A copy of just the view's bytes, so a large backing buffer is not kept alive.
+      chunks.push(item.value.slice());
     }
     const bytes = new Uint8Array(size); let at = 0;
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
