@@ -58,6 +58,14 @@ export function docsOgImagePath(env: DocsSiteEnv): string {
   return env.CLOUDFLARE_DOCS_DEPLOY === "1" ? "/docs/opengraph-image.png" : "/opengraph-image";
 }
 
+/**
+ * Where the docs search index is served. Each site exports app/api/search as a static index
+ * (fumadocs staticGET); a Cloudflare deploy stages the export's api folder under /docs/api.
+ */
+export function docsSearchApi(env: DocsSiteEnv): string {
+  return env.CLOUDFLARE_DOCS_DEPLOY === "1" ? "/docs/api/search" : "/api/search";
+}
+
 function ogImage(url: string, alt: string): OgImage {
   return { url, width: 1200, height: 630, alt };
 }

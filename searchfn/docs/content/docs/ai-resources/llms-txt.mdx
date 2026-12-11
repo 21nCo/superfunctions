@@ -12,20 +12,14 @@ SearchFn publishes two LLM-optimized feeds on every build:
 
 ## Where to find them
 
-- `https://searchfn.com/llms.txt`
-- `https://searchfn.com/llms-full.txt`
+- `https://searchfn.com/docs/llms.txt`
+- `https://searchfn.com/docs/llms-full.txt`
 
 Or, when you self-host the docs, `<your-site>/llms.txt` and `<your-site>/llms-full.txt`.
 
 ## How they're generated
 
 `scripts/generate-llms.mjs` walks `content/docs/`, parses MDX frontmatter, and emits both files into `public/` during `prebuild`. The script is self-contained (no Fumadocs runtime dependency) and runs before `next build`.
-
-Regenerate manually with:
-
-```bash
-npm --prefix searchfn/docs run generate:llms
-```
 
 ## Format
 
@@ -56,5 +50,4 @@ Paste `llms.txt` into the agent's system prompt as a navigation aid; fetch speci
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
 - [Cursor setup](/docs/ai-resources/cursor)

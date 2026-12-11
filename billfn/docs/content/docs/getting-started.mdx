@@ -12,26 +12,22 @@ BillFn needs three things to start:
 ## Install the Packages You Need
 
 ```bash
-npm install @billfn/core@0.9.1 @billfn/provider-dodo@0.10.0 @superfunctions/db@^0.3.1
+npm install @billfn/core @billfn/provider-dodo @superfunctions/db
 ```
 
-BillFn also accepts DB `0.4.x`. If you use `@superfunctions/queue@0.2.0` for
-reconciliation, install `@superfunctions/db@^0.3.1` as a direct dependency.
-Add it when upgrading if npm previously installed DB automatically.
+`@superfunctions/db` is a peer dependency: `@billfn/core` accepts `^0.2.0`, `^0.3.0` or `^0.4.0`.
+If you drive reconciliation from a queue, also install `@superfunctions/queue` (`^0.2.0`), and install
+`@superfunctions/db@^0.3.1` rather than the latest DB, because the queue package accepts only DB 0.3.x:
+
+```bash
+npm install @billfn/core @billfn/provider-dodo @superfunctions/db@^0.3.1 @superfunctions/queue@^0.2.0
+```
 
 Add the client surfaces as needed:
 
 ```bash
 npm install @billfn/client @billfn/svelte
 ```
-
-BillFn packages resolve their contracts from the registry release of `@billfn/core`;
-they do not require adjacent source checkouts. For an isolated package checkout,
-install its declared dependencies before running `npm run build` and `npm test`.
-The core test suite uses the public `@superfunctions/db/testing` and
-`@superfunctions/queue` entrypoints. The Svelte store suite exercises subject query
-serialization and delivery of both successful and failed entitlement responses
-through the HTTP client.
 
 Python consumers use the separate SDK documented in [Python](/docs/clients/python).
 
@@ -44,7 +40,7 @@ import { createDodoProvider } from "@billfn/provider-dodo";
 const catalog: BillFnCatalog = {
   plans: [
     {
-      productKey: "nucleus",
+      productKey: "acme",
       planKey: "pro",
       displayName: "Pro",
       features: {

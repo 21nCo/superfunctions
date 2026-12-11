@@ -1,11 +1,11 @@
 ---
 title: Deployment Overview
-description: Understand HostFn's 8-phase deployment lifecycle, from pre-flight checks to cleanup, with automatic rollback on failure.
+description: Understand HostFn's eight deployment steps, from pre-flight checks to cleanup, with automatic rollback on failure.
 ---
 
-HostFn deploys your application through a structured 8-phase lifecycle. Each phase has a clear responsibility, and if anything fails after a backup has been created, HostFn automatically rolls back to the previous working deployment.
+HostFn deploys your application through eight steps. Each step has a clear responsibility, and if anything fails after a backup has been created, HostFn automatically rolls back to the previous working deployment.
 
-## The 8-Phase Deployment Lifecycle
+## The Deployment Steps
 
 Every `hostfn deploy` execution follows this sequence:
 
@@ -23,7 +23,7 @@ graph TD
     R --> H
 ```
 
-### Phase 1: Pre-flight Checks
+### Step 1: Pre-flight Checks
 
 Before anything is transferred or modified, HostFn verifies the deployment environment is ready.
 
@@ -38,13 +38,13 @@ Before anything is transferred or modified, HostFn verifies the deployment envir
 
 If any pre-flight check fails, the deployment aborts before any files are modified.
 
-### Phase 2: Workspace Bundle
+### Step 2: Workspace Bundle
 
 If your project is part of a monorepo with workspace dependencies (e.g., npm workspaces), HostFn detects them automatically and creates a self-contained deployment bundle. Workspace dependencies are copied into a `__workspace__/` directory and `package.json` references are rewritten to use `file:` paths. A lockfile is generated locally to ensure deterministic installs on the server.
 
-This phase is skipped entirely for standalone (non-workspace) projects.
+This step is skipped entirely for standalone (non-workspace) projects.
 
-### Phase 3: File Sync
+### Step 3: File Sync
 
 Source files are transferred to the server using `rsync` over SSH. The sync uses archive mode with compression (`-avz`) and deletes files on the server that no longer exist locally (`--delete`).
 
@@ -56,20 +56,20 @@ node_modules, .git, .github, dist, build, .env, .env.*, *.log, .turbo, .wrangler
 
 In `--local` mode, files are copied directly using the filesystem instead of rsync.
 
-### Phase 4: Build
+### Step 4: Build
 
 HostFn installs dependencies and runs your build command on the server.
 
 1. **Dependency installation** -- Uses `npm ci` when a lockfile is present, `npm install` otherwise. If a `build.command` is configured, all dependencies (including devDependencies) are installed; otherwise only production dependencies.
 2. **Build execution** -- Runs your `build.command` (e.g., `npm run build`). Skipped if no build command is configured.
 
-### Phase 5: Backup
+### Step 5: Backup
 
 Before the PM2 process is modified, HostFn creates a timestamped backup of the current deployment's `dist/` directory and best-effort copies `package.json`. Backups are stored at `/var/www/{name}-{env}/backups/`.
 
 If this is the first deployment (no existing `dist/` directory), the backup step is skipped.
 
-### Phase 6: PM2 Deploy
+### Step 6: PM2 Deploy
 
 HostFn generates a PM2 ecosystem configuration file (`ecosystem.config.cjs`) and starts or reloads the process.
 
@@ -78,7 +78,7 @@ HostFn generates a PM2 ecosystem configuration file (`ecosystem.config.cjs`) and
 
 The ecosystem config includes environment variables read from the server's `.env` file, cluster mode settings, log paths, and auto-restart policies.
 
-### Phase 7: Health Check
+### Step 7: Health Check
 
 After the service is started, HostFn polls the health endpoint using `curl` on the server:
 
@@ -90,7 +90,7 @@ The check retries up to `health.retries` times (default: 10) with `health.interv
 
 If all retries are exhausted without a healthy response, the deployment is considered failed and triggers an automatic rollback.
 
-### Phase 8: Cleanup
+### Step 8: Cleanup
 
 After a successful deployment, HostFn:
 
@@ -100,7 +100,7 @@ After a successful deployment, HostFn:
 
 ## Automatic Rollback
 
-If the deployment fails **after** a backup has been created (during phases 6 or 7), HostFn automatically:
+If the deployment fails **after** a backup has been created (during steps 6 or 7), HostFn automatically:
 
 1. Restores the previous deployment from the backup
 2. Reloads the PM2 process with the old version

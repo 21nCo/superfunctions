@@ -1,7 +1,7 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
-import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout, docsRootMetadata } from "@superfunctions/docs-theme";
+import { docsRootMetadata } from "@superfunctions/docs-theme";
+import { DocsSiteRoot, type DocsSiteRootProps } from "@superfunctions/docs-theme/root";
 import type { Metadata } from "next";
 
 const siteUrl =
@@ -18,12 +18,6 @@ export const metadata: Metadata = docsRootMetadata(
   process.env,
 );
 
-type DocsRootLayoutProps = Parameters<typeof DocsRootLayout>[0];
-
-export default function Layout({ children }: { children: DocsRootLayoutProps["children"] }) {
-  return (
-    <DocsRootLayout>
-      <RootProvider>{children}</RootProvider>
-    </DocsRootLayout>
-  );
+export default function Layout({ children }: { children: DocsSiteRootProps["children"] }) {
+  return <DocsSiteRoot env={process.env}>{children}</DocsSiteRoot>;
 }

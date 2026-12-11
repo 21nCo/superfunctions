@@ -208,7 +208,7 @@ issuer = create_placement_context_issuer(
     placement_directory=directory,
     identity_key_for_user_id=identity_keys.from_user_id,
     subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
 )
 context = await issuer.derive(request)
 ```

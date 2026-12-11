@@ -1,3 +1,4 @@
+import { DocsSidebarFooter } from "@superfunctions/docs-theme";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { baseOptions } from "@/app/layout.config";
 import { source } from "@/lib/source";
@@ -13,16 +14,7 @@ export default function Layout({ children }: { children: DocsLayoutProps["childr
       {...baseOptions()}
       sidebar={{
         tabs: false,
-        footer: (
-          <a
-            href="https://21n.co"
-            target="_blank"
-            rel="noreferrer noopener"
-            className="flex items-center w-full justify-center gap-2 px-2 pt-6 text-sm text-fd-muted-foreground hover:text-fd-foreground text-center"
-          >
-            Built at 21n.co
-          </a>
-        ),
+        footer: <DocsSidebarFooter host="billfn.com" />,
         banner: null,
       }}
     >
