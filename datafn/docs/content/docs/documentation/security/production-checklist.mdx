@@ -98,7 +98,7 @@ The server and schema items below apply to `@datafn/server` (TypeScript). The Py
 The Python server SDK (`datafn` on PyPI) is not at parity with `@datafn/server` and should not face untrusted clients yet:
 
 - An ordinary resource without `permissions` can be read and written; there is no deny-by-default. Resources whose `shareable` capability (in the resource's own `capabilities`; schema-level capabilities are not read) sets `default: "private"` are the exception: queries and mutations on them need explicit `permissions` (the Python SDK reads `default`, not `visibilityDefault`).
-- `permissions.read.fields` only rejects a query that names other fields in `select`, `filters` or `sort`; it never removes fields from a response, so a query with `omit` or without `select`, and clone and pull, can return them. The `authorize` callback runs before the request and cannot redact its response. If fields must stay hidden, allow only row queries whose `select` you approve, and filter clone and pull responses in your host route (or don't expose those routes).
+- `permissions.read.fields` only rejects a query that names other fields in `select`, `filters` or `sort`; it never removes fields from a response, so a query with `omit` or without `select`, and clone and pull, can return them. The `authorize` callback runs before the request and cannot redact its response. If fields must stay hidden, allow only row queries whose `select`, `filters` and `sort` fields you approve (a paginated query's `nextCursor` carries the values of its sort fields), and filter clone and pull responses in your host route (or don't expose those routes).
 - Queries and clones load whole tables and filter in memory.
 - There is no rate limit, payload limit, REST or search.
 
