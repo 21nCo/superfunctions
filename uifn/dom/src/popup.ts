@@ -267,9 +267,13 @@ export function createUIFnPopupDomBinding(
   // only keyboard moves scroll: a pointer resting over the list must not scroll it.
   const releaseKeyDown = options.getHighlightedElement
     ? scope.on('keydown', (event) => {
-      const target = event.target as Node | null;
-      if (!open || !target) return;
-      if ([trigger(), reference(), content()].some((node) => node?.contains(target))) keyDown = event;
+      if (!open) return;
+      // The composed path lists every ancestor, including a trigger inside a shadow root, where
+      // `target` is only the shadow host.
+      const path = event.composedPath();
+      const entries: readonly EventTarget[] = path.length > 0 ? path : event.target ? [event.target] : [];
+      const nodes = [trigger(), reference(), content()];
+      if (entries.some((entry) => nodes.includes(entry as HTMLElement))) keyDown = event;
     }, { capture: true })
     : () => undefined;
 
