@@ -1,8 +1,10 @@
 """AWS SES email provider implementation."""
 
 import asyncio
+import concurrent.futures
 import ipaddress
 import re
+import threading
 from copy import copy, deepcopy
 from datetime import datetime
 from email.mime.application import MIMEApplication
@@ -47,8 +49,10 @@ def _valid_endpoint_url(value: Optional[str]) -> bool:
     ):
         return False
     if ":" in host:  # A bracketed IPv6 literal.
+        if "%" in host:  # Scoped literals (zone IDs) are refused: botocore rejects them.
+            return False
         try:
-            ipaddress.IPv6Address(host.split("%", 1)[0])
+            ipaddress.IPv6Address(host)
         except ValueError:
             return False
         return True
@@ -74,16 +78,21 @@ class AwsSesProvider:
         Args:
             config: AWS SES configuration
         """
-        self.config = AwsSesConfig.model_validate(config.model_dump()).model_copy(deep=True)
-        if not _valid_endpoint_url(self.config.endpoint_url):
+        if not _valid_endpoint_url(getattr(config, "endpoint_url", None)):
             # The value is never echoed: it may embed credentials.
             raise EmailProviderError("Invalid SES endpoint URL", retryable=False)
+        self.config = AwsSesConfig.model_validate(config.model_dump()).model_copy(deep=True)
         self._client: Optional[Any] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._pending: set[asyncio.Task[Any]] = set()
-        self._initializing: Optional[asyncio.Task[Any]] = None
+        # SDK work runs on a provider-owned pool and is tracked as thread-safe
+        # futures, so callers on any event loop or thread (one asyncio.run per
+        # request, threaded servers) share one client, and close() drains it all.
+        # The lock makes admission, registration and the move to closing atomic.
+        self._lock = threading.RLock()
+        self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._pending: set[concurrent.futures.Future[Any]] = set()
+        self._initializing: Optional[concurrent.futures.Future[Any]] = None
         self._closing = False
-        self._close_task: Optional[asyncio.Task[None]] = None
+        self._close_future: Optional[concurrent.futures.Future[None]] = None
         self._capabilities = EmailProviderCapabilities(
             supports_templates=False,
             supports_attachments=True,
@@ -103,47 +112,35 @@ class AwsSesProvider:
         """Provider capabilities."""
         return self._capabilities
 
-    def _assert_loop(self) -> None:
-        """Bind loop-owned work to one loop at a time.
-
-        A provider may move to another event loop (for example one
-        ``asyncio.run`` per request) whenever it owns no work there: no SDK
-        operation in flight and no close still draining.
-        """
-        loop = asyncio.get_running_loop()
-        if self._loop is loop:
-            return
-        if self._loop is not None and (
-            self._pending or (self._close_task is not None and not self._close_task.done())
-        ):
-            raise EmailProviderError(
-                "AWS SES provider still has work on another event loop", retryable=False
-            )
-        self._loop = loop
-
     @property
     def pending_operations(self) -> int:
         """SDK operations still owned, including those whose callers cancelled."""
-        return len(self._pending)
+        with self._lock:
+            return len(self._pending)
+
+    def _start_work(
+        self, operation: Callable[..., Any], **kwargs: Any
+    ) -> concurrent.futures.Future[Any]:
+        with self._lock:
+            if self._closing:
+                raise EmailProviderError("AWS SES provider is closing", retryable=False)
+            if self._executor is None:
+                self._executor = concurrent.futures.ThreadPoolExecutor(
+                    thread_name_prefix="sendfn-ses"
+                )
+            future = self._executor.submit(operation, **kwargs)
+            self._pending.add(future)
+        future.add_done_callback(self._finished)
+        return future
+
+    def _finished(self, future: concurrent.futures.Future[Any]) -> None:
+        with self._lock:
+            self._pending.discard(future)
 
     @staticmethod
-    def _consume_error(task: asyncio.Task[Any]) -> None:
-        if not task.cancelled():
-            task.exception()  # Preserve await semantics without detached-error logging.
-
-    def _start_work(self, operation: Callable[..., Any], **kwargs: Any) -> asyncio.Task[Any]:
-        self._assert_loop()
-        if self._closing:
-            raise EmailProviderError("AWS SES provider is closing", retryable=False)
-        task = asyncio.create_task(asyncio.to_thread(operation, **kwargs))
-        self._pending.add(task)
-
-        def completed(result: asyncio.Task[Any]) -> None:
-            self._pending.discard(result)
-            self._consume_error(result)
-
-        task.add_done_callback(completed)
-        return task
+    async def _owned(future: concurrent.futures.Future[Any]) -> Any:
+        """Await owned work from any loop; cancelling the await leaves the work owned."""
+        return await asyncio.shield(asyncio.wrap_future(future))
 
     def _create_client(self) -> Any:
         try:
@@ -169,30 +166,35 @@ class AwsSesProvider:
         )
 
     async def initialize(self) -> None:
-        """Create one tracked client; cancellation does not abandon construction."""
-        self._assert_loop()
-        if self._closing:
-            raise EmailProviderError("AWS SES provider is closing", retryable=False)
-        if self._client is not None:
-            return
-        if self._initializing is not None and self._initializing.done():
-            if self._initializing.cancelled() or self._initializing.exception() is not None:
-                # Only a fully settled construction failure can be retried.
-                self._initializing = None
-            else:
-                # A construction whose awaiting caller cancelled, possibly on an earlier loop.
-                self._client = self._initializing.result()
+        """Create one shared client; cancellation does not abandon construction."""
+        with self._lock:
+            if self._closing:
+                raise EmailProviderError("AWS SES provider is closing", retryable=False)
+            if self._client is not None:
                 return
-        if self._initializing is None:
-            self._initializing = self._start_work(self._create_client)
-        client = await asyncio.shield(self._initializing)
-        if self._closing:
-            raise EmailProviderError("AWS SES provider is closing", retryable=False)
-        self._client = client
+            pending = self._initializing
+            if pending is not None and pending.done():
+                if pending.cancelled() or pending.exception() is not None:
+                    # Only a fully settled construction failure can be retried.
+                    pending = self._initializing = None
+                else:
+                    # A construction whose awaiting caller cancelled.
+                    self._client = pending.result()
+                    return
+            if pending is None:
+                pending = self._initializing = self._start_work(self._create_client)
+        client = await self._owned(pending)
+        with self._lock:
+            if self._closing:
+                raise EmailProviderError("AWS SES provider is closing", retryable=False)
+            if self._client is None:
+                self._client = client
 
     async def _invoke(self, operation: str, **kwargs: Any) -> Any:
-        client = self._require_client()
-        return await asyncio.shield(self._start_work(getattr(client, operation), **kwargs))
+        with self._lock:
+            client = self._require_client()
+            future = self._start_work(getattr(client, operation), **kwargs)
+        return await self._owned(future)
 
     async def send_email(self, request: SendEmailRequest) -> SendEmailResponse:
         """Send a single email via AWS SES.
@@ -281,31 +283,48 @@ class AwsSesProvider:
     async def close(self) -> None:
         """Stop admission and drain SDK work before closing the client.
 
-        Cancelling this await does not cancel the drain. Await close again on the
-        owning loop to observe completion. Socket timeouts are not a hard overall
-        deadline: DNS or a trickling peer can extend this wait.
+        Callable from any event loop or thread. Cancelling this await does not
+        cancel the drain; await close again to observe completion. Socket
+        timeouts are not a hard overall deadline: DNS or a trickling peer can
+        extend this wait.
         """
-        if self._close_task is not None and self._close_task.done():
-            # Settled, possibly on an earlier loop: report its outcome again.
-            self._close_task.result()
-            return
-        self._assert_loop()
-        if self._close_task is None:
-            self._closing = True
-            self._close_task = asyncio.create_task(self._drain_and_close())
-            self._close_task.add_done_callback(self._consume_error)
-        await asyncio.shield(self._close_task)
+        with self._lock:
+            if self._close_future is None:
+                self._closing = True
+                self._close_future = concurrent.futures.Future()
+                threading.Thread(
+                    target=self._drain_and_close,
+                    args=(self._close_future,),
+                    name="sendfn-ses-close",
+                    daemon=True,
+                ).start()
+            closing = self._close_future
+        await asyncio.shield(asyncio.wrap_future(closing))
 
-    async def _drain_and_close(self) -> None:
-        if self._pending:
-            await asyncio.gather(*tuple(self._pending), return_exceptions=True)
-        client = self._client
-        if client is None and self._initializing is not None:
-            if not self._initializing.cancelled() and self._initializing.exception() is None:
-                client = self._initializing.result()
-        if client is not None:
-            await asyncio.to_thread(client.close)
-        self._client = None
+    def _drain_and_close(self, outcome: concurrent.futures.Future[None]) -> None:
+        try:
+            with self._lock:
+                pending = tuple(self._pending)
+            concurrent.futures.wait(pending)
+            with self._lock:
+                client = self._client
+                construction = self._initializing
+                executor = self._executor
+            if client is None and construction is not None:
+                if not construction.cancelled() and construction.exception() is None:
+                    client = construction.result()
+            try:
+                if client is not None:
+                    client.close()
+            finally:
+                with self._lock:
+                    self._client = None
+                if executor is not None:
+                    executor.shutdown(wait=True)
+        except BaseException as error:  # Retained for every close await.
+            outcome.set_exception(error)
+        else:
+            outcome.set_result(None)
 
     async def _send_simple_email(self, request: SendEmailRequest) -> SendEmailResponse:
         """Send a simple email without attachments."""
@@ -432,6 +451,9 @@ class AwsSesProvider:
             "ServiceUnavailable",
             "InternalFailure",
             "RequestTimeout",
+            # Connection never opened, so nothing reached SES: safe to send again.
+            "EndpointConnectionError",
+            "ConnectTimeoutError",
         ]
         return error_name in retryable_errors
 

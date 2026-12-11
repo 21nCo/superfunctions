@@ -1,10 +1,10 @@
 """Pydantic models for sendfn."""
 
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, PlainSerializer, SkipValidation, field_validator
 
 # --- Database Models ---
 
@@ -152,7 +152,11 @@ class AwsSesConfig(BaseModel):
     )
     # Checked when the SES provider is built (AwsSesProvider), so a rejected
     # value, which may embed credentials, never appears in a validation error.
-    endpoint_url: Optional[str] = Field(None, alias="endpointUrl", strict=True)
+    # Neither validated nor type-checked on dump here, so no pydantic error or
+    # warning can carry it; AwsSesProvider checks it.
+    endpoint_url: Annotated[
+        Optional[str], SkipValidation, PlainSerializer(lambda value: value, return_type=Any)
+    ] = Field(None, alias="endpointUrl")
 
     model_config = {"populate_by_name": True}
 

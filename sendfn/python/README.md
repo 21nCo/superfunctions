@@ -265,8 +265,8 @@ AWS SES webhook endpoints must receive the full SNS envelope unchanged. The hand
 
 `AwsSesConfig` accepts `connectTimeout`/`readTimeout` (seconds, greater than zero,
 at most 120; defaults 5/10) and an optional trusted `endpointUrl`. The default uses
-the AWS regional endpoint. An override must be an HTTP(S) URL with a valid host name
-or IP address and no embedded credentials, query or fragment; use HTTPS for
+the AWS regional endpoint. An override must be an HTTP(S) URL string with a valid host
+name or IP address (no IPv6 zone ID) and no embedded credentials, query or fragment; use HTTPS for
 production. It is checked when the provider is built, and the error never repeats
 the rejected value. Transport failures are reported as `AWS SES transport failure
 (<error type>)` rather than botocore's text, which names the request URL. Credentials remain explicit. The SDK makes
@@ -278,26 +278,28 @@ A fully settled client-construction failure can be retried by a later call;
 concurrent callers share one construction task. Cancelled construction remains
 owned, and closing prevents any new construction attempt.
 
-Provider initialization, sends and health checks run off the event loop and remain
-tracked if their awaiting caller cancels. `pending_operations` reports outstanding
-SDK operations. Cancellation means the external result is unknown: it does not
-cancel an already running thread, and must not be interpreted as permission to send
-the same email again. `close()` stops new admissions, drains admitted operations,
-and then closes the SDK client. Cancelling a `close()` await leaves its drain owned;
-await `close()` again on the same event loop to observe completion. Do not close the
-event loop or discard the provider until that drain completes. A close failure is
-retained for subsequent close awaits, including when its original caller cancelled;
-detached failures are consumed without logging raw errors, not converted to success.
+Provider initialization, sends and health checks run on a provider-owned thread
+pool and remain tracked if their awaiting caller cancels. `pending_operations`
+reports outstanding SDK operations. Cancellation means the external result is
+unknown: it does not cancel an already running thread, and must not be interpreted
+as permission to send the same email again. Because the work is not tied to an event
+loop, one provider can serve callers on several loops and threads at once (for
+example a threaded server whose Flask bridge runs `asyncio.run` per request), and
+`close()` can be awaited from any of them. `close()` stops new admissions, drains
+admitted operations, closes the SDK client and shuts the pool down. Cancelling a
+`close()` await leaves its drain running; await `close()` again to observe
+completion. A close failure is retained for every later close await, including when
+its original caller cancelled. A closed provider cannot be reopened.
+
+A connection that could not be opened (`EndpointConnectionError`,
+`ConnectTimeoutError`) never reached SES, so it is reported as retryable and
+SendFn's retry policy may send again. A read timeout or a dropped response is not
+retryable: SES may already have accepted the message.
 
 Socket bounds are **not a hard overall wall-clock deadline**: DNS resolution or a
 peer that keeps supplying bytes can extend operation/drain time. A shutdown that
 cannot finish draining has outstanding work and is not cleanly complete. Use a
-process-level supervisor if hard termination is required. A provider's
-operations and close run on one event loop at a time. It can move to another loop
-(for example the Flask bridge's `asyncio.run` per request) once it has no operation
-in flight and no close draining; using it from a second loop while work is still
-owned on the first raises `EmailProviderError`. A closed provider cannot be reopened.
-`Sendfn.close()` shares one shutdown between concurrent callers, closes every
+process-level supervisor if hard termination is required. `Sendfn.close()` shares one shutdown between concurrent callers, closes every
 provider and the database even if one fails, and then raises the first failure. These semantics cover the real SES provider, not arbitrary
 application-supplied providers.
 
