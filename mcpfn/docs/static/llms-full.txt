@@ -1398,11 +1398,14 @@ This adapter is appropriate for bounded data operations. Domain workflows with a
 import { createMcpFnServer, structuredResult } from "@mcpfn/core";
 import { createDatafnMcpAdapter } from "@mcpfn/datafn";
 
+// What your authentication resolves for each MCP request.
+type McpSession = { actorId: string; credentialId: string; scopes: string[] };
+
 const adapter = createDatafnMcpAdapter({
   executor: datafnServer.executor,
-  context: (session) => ({ actorId: session.actorId }),
-  clientId: (session) => `mcp:${session.credentialId}`,
-  sessionScopes: (session) => session.scopes,
+  context: (session: McpSession) => ({ actorId: session.actorId }),
+  clientId: (session: McpSession) => `mcp:${session.credentialId}`,
+  sessionScopes: (session: McpSession) => session.scopes,
   expose: {
     notes: {
       fields: ["id", "title", "updatedAt"],
@@ -1418,7 +1421,7 @@ adapter.registerTool({
   name: "notes_summarize",
   description: "Summarize the session's notes.",
   inputSchema: { type: "object" },
-  handler: async (_args, session) => structuredResult(await summarize(session)),
+  handler: async (_args, session: McpSession) => structuredResult(await summarize(session)),
 }, { scopes: ["notes:read"] });
 
 const server = createMcpFnServer({
@@ -1436,7 +1439,7 @@ The adapter returns `registry`, `toolVisibility`, `registerTool(definition, { sc
 - The session's scopes are resolved once per `tools/list` and afresh for every call. A resolver result that is not an array grants nothing.
 - The handlers check scopes even without the visibility hook, so a server that omits `toolVisibility` (or uses `createDatafnMcpRegistry`) still refuses the calls but lists every tool. Tools the adapter does not gate are always visible to its hook; combine it with your own as `toolVisibility: async (input) => (await adapter.toolVisibility(input)) && mine(input)`.
 - A tool with `scopes` cannot support task execution: registering one with a `taskHandler`, or a `taskSupport` other than `"forbidden"`, fails.
-- With `sessionScopes`, every enabled operation needs a non-empty, unique list of concrete `<owner>:<action>` scopes, each part lowercase letters, digits, `_`, `.` or `-` (no `*` or `<owner>:*`). Without `sessionScopes`, declaring scopes fails.
+- With `sessionScopes`, every enabled operation needs a non-empty, unique list of concrete `<owner>:<action>` scopes, each part 1 to 64 characters that start with a lowercase letter or digit and continue with lowercase letters, digits, `_`, `.` or `-` (no `*` or `<owner>:*`). Without `sessionScopes`, declaring scopes fails.
 
 ## Exposure reference
 

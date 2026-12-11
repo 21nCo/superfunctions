@@ -17,6 +17,10 @@ import { useEffect, useState } from "react";
 import { createMdfn, type EditorController } from "@mdfn/facade";
 import { MdfnEditorShell } from "@mdfn/components-react";
 
+// Escape the alt text and wrap the URL in <...> so any file name or URL stays one image.
+const image = (name: string, url: string) =>
+  `![${name.replace(/[\\[\]]/g, "\\$&")}](<${url.replace(/[<>]/g, encodeURIComponent)}>)`;
+
 // upload() is your own function that stores the file and returns its URL.
 export default function DocumentEditor({ userId, upload }: { userId: string; upload: (file: File) => Promise<string> }) {
   const [controller, setController] = useState<EditorController | null>(null);
@@ -34,7 +38,8 @@ export default function DocumentEditor({ userId, upload }: { userId: string; upl
       onModeChange={(next) => setMode(next ?? "visual")}
       ariaLabel="Document editor"
       actor={{ id: userId }}
-      onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`}
+      onSelectFiles={async (files) =>
+        (await Promise.all(files.map(async (file) => image(file.name, await upload(file))))).join("\n\n")}
     />
   );
 }

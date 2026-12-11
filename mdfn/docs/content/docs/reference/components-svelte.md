@@ -22,11 +22,17 @@ Peer dependency: `svelte` 5.20 or later, below 6 (the UIFn controls need 5.20). 
   let mode = $state<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   const controller = createMdfn({ markdown: "# New document\n" });
   onDestroy(() => controller.destroy());
+
+  // Escape the alt text and wrap the URL in <...> so any file name or URL stays one image.
+  const image = (name: string, url: string) =>
+    `![${name.replace(/[\\[\]]/g, "\\$&")}](<${url.replace(/[<>]/g, encodeURIComponent)}>)`;
+  const insertFiles = async (files: readonly File[]) =>
+    (await Promise.all(files.map(async (file) => image(file.name, await upload(file))))).join("\n\n");
 </script>
 
 <MdfnEditorShell {controller} {mode} ariaLabel="Document editor" actor={{ id: userId }}
   onModeChange={(next) => (mode = next)}
-  onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`} />
+  onSelectFiles={insertFiles} />
 ```
 
 ## `MdfnEditorShell`
