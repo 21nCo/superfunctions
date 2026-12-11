@@ -5,6 +5,7 @@ import {
   CliAuthError, isBearer, isOpaqueCredential, isScopes, monotonicMilliseconds, requireObject, type OAuthClient,
   type OAuthCredentials, type OAuthTokens,
 } from "./oauth.js";
+import { joinNativeValue, nativeKey, nativeShardKey, nativeShardKeys, splitNativeValue } from "./native-value.js";
 import { hasCode, retryWhileLocked, storeError, withSessionLock } from "./session-lock.js";
 
 const profileName = "clifn-oauth";
@@ -26,6 +27,8 @@ interface StagedGrant {
   retained?: true;
   /** The non-secret identity of the access token the entry holds; for a retained record, its key. */
   bearer?: RetainedBearer;
+  /** Its native shards are being written: the cleanup retry deletes them unless the value is complete. */
+  writing?: true;
 }
 
 export interface RetainedBearer {
@@ -117,6 +120,7 @@ function readCleanupProfile(key: string): StoredProfile {
       const entry = requireObject(value);
       return typeof entry.id === "string" && isActiveProfile(entry.profile) &&
         (entry.wasActive === undefined || entry.wasActive === true) && (entry.bearer === undefined || isRetainedBearer(entry.bearer)) &&
+        (entry.writing === undefined || entry.writing === true) &&
         (entry.retained === undefined || (entry.retained === true && entry.bearer !== undefined));
     }) || new Set(pending.map(({ id }) => id)).size !== pending.length) throw storeError();
     const liveKeys = [active, ...pending.map(({ profile }) => profile)]
@@ -204,7 +208,8 @@ function storedSession(value: string): Session {
   throw storeError();
 }
 
-async function systemKeychain(): Promise<CliAuthKeychain | undefined> {
+/** The system keychain adapter. Exported for tests only; the package exports map does not include it. */
+export async function systemKeychain(): Promise<CliAuthKeychain | undefined> {
   if (!["darwin", "linux", "win32"].includes(process.platform)) return;
   try {
     const { AsyncEntry } = await import("@napi-rs/keyring");
@@ -233,6 +238,22 @@ export function createSessionStore(
   const cleanupWarning = () => new CliAuthError(
     "keychain_cleanup_incomplete", `The native keychain entry under ${service} may still hold OAuth credentials.`,
   );
+  let reportedOversize = false;
+
+  /** The native entries of a value, or undefined when it exceeds the shard limit and goes to the file. */
+  function nativeEntries(value: string): string[] | undefined {
+    const entries = splitNativeValue(value);
+    if (!entries && !reportedOversize) {
+      reportedOversize = true;
+      process.stderr.write("The OAuth session is too large for the system keychain; it is stored in the private credential file.\n");
+    }
+    return entries;
+  }
+
+  /** Write every entry of a value, the header first, so cleanup can find the shards of a partial write. */
+  async function writeNative(backend: CliAuthKeychain, key: string, entries: string[]): Promise<void> {
+    for (const [index, entry] of entries.entries()) await backend.set(service, nativeShardKey(key, index), entry);
+  }
 
   async function writeState({ active, retiredKeys, pending }: StoredProfile, signal?: AbortSignal): Promise<void> {
     const profile = retiredKeys.length || pending.length ? {
@@ -301,13 +322,32 @@ export function createSessionStore(
     return useKeychain(async (backend) => (await backend.get(service, key)) === null).catch(() => false);
   }
 
-  async function deleteKeychainEntry(key: string): Promise<boolean> {
+  async function deleteShard(key: string): Promise<boolean> {
     try {
       await useKeychain((backend) => backend.delete(service, key));
       return true;
     } catch {
       return keychainEntryMissing(key);
     }
+  }
+
+  /** Delete a value's later shards, then its first entry. A failure keeps the key for a later retry. */
+  async function deleteKeychainEntry(key: string): Promise<boolean> {
+    for (const shard of nativeShardKeys(key).reverse()) {
+      if (!await deleteShard(shard)) return false;
+    }
+    return true;
+  }
+
+  /** Settle a staged write that stopped between shards: keep a complete value for revocation, or
+   * delete the partial one so the entry reads as missing. Returns whether it is settled. */
+  async function settleWrite(key: string): Promise<boolean> {
+    try {
+      if (await readNative(key) !== undefined) return true;
+    } catch {
+      return false;
+    }
+    return deleteKeychainEntry(key);
   }
 
   async function retryKeychainCleanup(reportCleanup: ReportCleanup): Promise<void> {
@@ -322,7 +362,15 @@ export function createSessionStore(
     for (const key of state.retiredKeys) {
       if (!await deleteKeychainEntry(key)) retiredKeys.push(key);
     }
-    if (retiredKeys.length < state.retiredKeys.length) {
+    let settled = false;
+    let unsettled = false;
+    for (const entry of state.pending.filter(({ writing, profile }) => writing && profile.backend === keychainBackend)) {
+      if (await settleWrite(entry.profile.key)) {
+        delete entry.writing;
+        settled = true;
+      } else unsettled = true;
+    }
+    if (settled || retiredKeys.length < state.retiredKeys.length) {
       try {
         await writeState({ ...state, retiredKeys });
       } catch {
@@ -331,15 +379,54 @@ export function createSessionStore(
         return;
       }
     }
-    if (retiredKeys.length) reportCleanup(cleanupWarning());
+    if (retiredKeys.length || unsettled) reportCleanup(cleanupWarning());
   }
 
   async function readValue<T>(profile: CredentialProfile, parse: (value: string) => T): Promise<T | undefined> {
     if (profile.backend === fileBackend) return parse(Buffer.from(profile.key, "base64url").toString("utf8"));
+    const value = await readNative(profile.key);
+    if (value === undefined) return;
+    try {
+      return parse(value);
+    } catch {
+      // As before sharding, a native value that does not parse reads as an unreadable keychain entry.
+      throw new KeychainAccessError();
+    }
+  }
+
+  /** A native value, or undefined when it is missing. A missing shard, a wrong count or a changed
+   * value reads as a missing entry, never as part of a value. */
+  function readNative(key: string): Promise<string | undefined> {
     return useKeychain(async (backend) => {
-      const value = await backend.get(service, profile.key);
-      return value === null ? undefined : parse(value);
+      const [first, ...rest] = nativeShardKeys(key);
+      const entries = [await backend.get(service, first)];
+      if (entries[0] === null) return undefined;
+      for (const shard of rest) entries.push(await backend.get(service, shard));
+      return joinNativeValue(entries);
     });
+  }
+
+  /** Store a value under a fresh native key, journaled for cleanup until the caller's state write
+   * switches to it, or in the private file when the keychain is unavailable, the write fails or the
+   * value exceeds the shard limit. A previous file value does not keep it in the file. A key whose
+   * write failed stays in the state's retired keys. */
+  async function freshProfile(state: StoredProfile, value: string): Promise<CredentialProfile> {
+    const backend = await resolveKeychain();
+    const entries = backend && nativeEntries(value);
+    const key = entries && nativeKey(randomUUID(), entries.length);
+    if (backend && entries && key && await keychainEntryMissing(key)) {
+      const journal = readState();
+      journal.retiredKeys.push(key);
+      await writeState(journal);
+      try {
+        await writeNative(backend, key, entries);
+        return { backend: keychainBackend, key };
+      } catch {
+        // The cleanup retry deletes the shards written so far.
+        state.retiredKeys.push(key);
+      }
+    }
+    return fileProfile(value);
   }
 
   function stagedGrant(state: StoredProfile, id: string): StagedGrant {
@@ -348,17 +435,15 @@ export function createSessionStore(
     return entry;
   }
 
-  /** Overwrite an entry's value, then commit the state with it. */
+  /** Write an entry's value under a fresh key, then commit the state that switches to it. */
   async function writeEntry(state: StoredProfile, entry: StagedGrant, value: CleanupGrant): Promise<void> {
     const encoded = JSON.stringify(value);
-    try {
-      if (entry.profile.backend !== keychainBackend) throw storeError();
-      await useKeychain((backend) => backend.set(service, entry.profile.key, encoded));
-    } catch {
-      // A private file copy supersedes the native entry only after it commits.
-      retire(state, entry.profile);
-      entry.profile = fileProfile(encoded);
-    }
+    const profile = await freshProfile(state, encoded);
+    // The previous value stays readable until the new one commits.
+    retire(state, entry.profile);
+    // The new value is complete; a partial previous write is deleted with its retired key.
+    entry.profile = profile;
+    delete entry.writing;
     await writeState(state);
   }
 
@@ -378,24 +463,35 @@ export function createSessionStore(
     await writeEntry(state, entry, value);
   }
 
-  async function stageGrant(grant: CleanupGrant, preserveBackend: boolean, retained?: RetainedBearer): Promise<string> {
+  /** Journal a grant in the keychain when it is available and the value fits, whatever the active
+   * session's backend, or else in the private file. */
+  async function stageGrant(grant: CleanupGrant, retained?: RetainedBearer): Promise<string> {
     const state = readState();
     const value = JSON.stringify(grant);
-    const useFile = preserveBackend && state.active?.backend === fileBackend;
-    const backend = useFile ? undefined : await resolveKeychain();
+    const backend = await resolveKeychain();
+    const entries = backend && nativeEntries(value);
     const id = randomUUID();
     const bearer = retained ?? payloadIdentity(grant);
     const flags = { ...retained && { retained: true as const }, ...bearer && { bearer } };
-    if (backend && await keychainEntryMissing(id)) {
-      const entry: StagedGrant = { id, profile: { backend: keychainBackend, key: id }, ...flags };
+    const key = entries && nativeKey(id, entries.length);
+    if (backend && entries && key && await keychainEntryMissing(key)) {
+      // The journal records the grant before its value; a value written in several steps is marked until complete.
+      const entry: StagedGrant = {
+        id, profile: { backend: keychainBackend, key }, ...flags, ...entries.length > 1 && { writing: true as const },
+      };
       state.pending.push(entry);
       await writeState(state);
       try {
-        await backend.set(service, id, value);
+        await writeNative(backend, key, entries);
+        if (!entry.writing) return id;
+        delete entry.writing;
+        // If this write fails, the cleanup retry finds the value complete and keeps it.
+        await writeState(state).catch(() => undefined);
         return id;
       } catch {
         retire(state, entry.profile);
         entry.profile = fileProfile(value);
+        delete entry.writing;
       }
     } else {
       state.pending.push({ id, profile: fileProfile(value), ...flags });
@@ -424,14 +520,16 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    /** Journal a grant for cleanup, with the identity of the access token it holds. */
-    stage(grant: CleanupGrant, { preserveBackend = false } = {}) {
-      return stageGrant(grant, preserveBackend);
+    /** Journal a grant for cleanup, with the identity of the access token it holds. The CLI-18
+     * preserveBackend option no longer keeps a refresh grant in the file: a fitting value always
+     * tries the keychain. */
+    stage(grant: CleanupGrant, _options: { preserveBackend?: boolean } = {}) {
+      return stageGrant(grant);
     },
     /** Upsert the one record of a retained bearer, keyed by issuer, client and token hash: one
      * state write keeps the later deadline (unknown: until logout) and the value is rewritten with
      * the same bearer. An expired bearer needs no record. */
-    async retain(bearer: CleanupBearer, { preserveBackend = false } = {}) {
+    async retain(bearer: CleanupBearer, _options: { preserveBackend?: boolean } = {}) {
       const state = readState();
       // A journaled copy of the bearer, such as an interrupted reissue, may outlive this deadline.
       const key = state.pending.reduce((saved, { bearer: copy }) => sameIdentity(copy, saved)
@@ -441,7 +539,7 @@ export function createSessionStore(
       const { issuer, clientId, accessToken } = bearer;
       const value = { issuer, clientId, cleanupBearers: [{ issuer, clientId, accessToken, accessExpiryTick: key.expiryTick }] };
       if (!record) {
-        await stageGrant(value, preserveBackend, key);
+        await stageGrant(value, key);
         return;
       }
       record.bearer = key;
@@ -505,22 +603,17 @@ export function createSessionStore(
       return readValue(entry.profile, storedGrant);
     },
     saveStaged,
-    async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
+    /** Replace the session: it is written under a fresh keychain key (or to the file, as in
+     * freshProfile) before the pointer switches to it, and the cleanup retry deletes the previous
+     * key. The new session is stored before the old pointer is dropped, so in particular a completed
+     * rotation cannot be replayed. The current profile does not choose the backend. */
+    async update(_current: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
-      if (profile.backend === keychainBackend) {
-        try {
-          await useKeychain((backend) => backend.set(service, profile.key, value));
-          return profile;
-        } catch {
-          // Store the session before dropping its keychain pointer. In
-          // particular, a completed rotation cannot be replayed.
-        }
-      }
-      const fallback = fileProfile(value);
       const state = readState();
+      const next = await freshProfile(state, value);
       retire(state, state.active);
-      await writeState({ ...state, active: fallback });
-      return fallback;
+      await writeState({ ...state, active: next });
+      return next;
     },
     async clear({ pending = false } = {}) {
       const state = readState();
