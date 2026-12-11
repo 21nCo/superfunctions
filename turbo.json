@@ -370,20 +370,6 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/swift/Sources/UIFnSwiftUI/Tokens/UIFnTheme+UIFn.swift"
       ]
-    },
-    "@filefn/client#build": {
-      "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/filefn/server/src/**"]
-    },
-    "@filefn/client#typecheck": {
-      "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/filefn/server/src/**"]
-    },
-    "@filefn/client#test": {
-      "dependsOn": ["^build"],
-      "outputs": ["coverage/**"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/filefn/server/src/**"]
     }
   },
   "globalEnv": ["CLOUDFLARE_DOCS_DEPLOY", "CLOUDFLARE_DOCS_PUBLIC_ORIGIN", "CLOUDFLARE_DOCS_ASSETS_ORIGIN", "VITE_SITE_ENVIRONMENT", "VERCEL_ENV"],
