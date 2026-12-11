@@ -2,15 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
+  DocsSidebarFooter,
   createBaseLayoutOptions,
   docsGenerateMetadata,
   docsOgImagePath,
   docsPageMetadata,
   docsPagePath,
+  docsSearchApi,
   docsRobots,
   docsRootMetadata,
   isIndexableDocsBuild,
 } from '@superfunctions/docs-theme';
+import { diagramWidth, mermaidConfig } from '@superfunctions/docs-theme/mermaid';
 import { OG_IMAGE_PATH } from '../../../scripts/fumadocs-next-config.mjs';
 
 test('only live builds, or Vercel production without a site environment, are indexable', () => {
@@ -39,10 +42,29 @@ test('custom navigation and reserved branch characters preserve the public URL c
     ...gitConfig,
     branch: 'release/docs #1?preview=true',
   }, '/reference');
-  assert.deepEqual(options, {
-    nav: { title: 'API & Guides', url: '/reference' },
-    githubUrl: 'https://github.com/21nCo/superfunctions/tree/release%2Fdocs%20%231%3Fpreview%3Dtrue',
-  });
+  assert.deepEqual(options.nav, { title: 'API & Guides', url: '/reference' });
+  assert.equal(options.githubUrl, 'https://github.com/21nCo/superfunctions/tree/release%2Fdocs%20%231%3Fpreview%3Dtrue');
+});
+
+test('the header links back to the product landing and to Superfunctions with plain anchors', () => {
+  const { links } = createBaseLayoutOptions('DataFn', gitConfig);
+  assert.deepEqual(links.map((link) => [link.type, link.children.type, link.children.props.href, link.children.props.children]), [
+    ['custom', 'a', '/', 'DataFn home'],
+    ['custom', 'a', 'https://superfunctions.com', 'Superfunctions'],
+  ]);
+});
+
+test('the sidebar footer links the landing, Superfunctions and 21n', () => {
+  const footer = DocsSidebarFooter({ host: 'datafn.dev' });
+  const hrefs = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'a') hrefs.push([node.props.href, node.props.children]);
+    walk(node.props?.children);
+  };
+  walk(footer);
+  assert.deepEqual(hrefs, [['/', 'datafn.dev'], ['https://superfunctions.com', 'Superfunctions'], ['https://21n.co', '21n']]);
 });
 
 test('base layout results do not share mutable navigation objects', () => {
@@ -115,4 +137,26 @@ test('generated page metadata resolves the slug and rejects unknown pages', asyn
   assert.equal(index.description, undefined);
   assert.deepEqual(index.alternates, { canonical: '/docs' });
   await assert.rejects(generateMetadata({ params: Promise.resolve({ slug: ['missing'] }) }), /NEXT_NOT_FOUND/);
+});
+
+test('diagrams use the theme palette in each scheme, never Mermaid\'s default colours', () => {
+  const light = mermaidConfig('light');
+  const dark = mermaidConfig('dark');
+  assert.equal(light.theme, 'base');
+  assert.equal(light.securityLevel, 'strict');
+  assert.equal(light.suppressErrorRendering, true);
+  assert.equal(light.themeVariables.background, '#ffffff');
+  assert.equal(dark.themeVariables.background, '#0b0d0c');
+  assert.equal(dark.themeVariables.primaryTextColor, '#e8e8e8');
+  assert.notEqual(dark.themeVariables.clusterBkg, '#ffffde');
+});
+
+test('a diagram fits the column down to three quarters of its size, then scrolls', () => {
+  assert.equal(diagramWidth(800), 'min(800px, max(100%, 600px))');
+  assert.equal(diagramWidth(2904), 'min(2904px, max(100%, 2178px))');
+});
+
+test('the search index is read from /docs/api on Cloudflare builds', () => {
+  assert.equal(docsSearchApi({}), '/api/search');
+  assert.equal(docsSearchApi({ CLOUDFLARE_DOCS_DEPLOY: '1' }), '/docs/api/search');
 });

@@ -3,7 +3,7 @@ title: Swift
 description: Native Apple and embedded-web integration with BillFn.
 ---
 
-BillFn Phase 2 adds a native Apple surface instead of forcing embedded apps to push billing through a web-only client.
+BillFn has a native Apple surface, so Apple apps and embedded web apps don't have to push billing through a web-only client. The Swift products are not published as a versioned Swift package: you pin a commit of the repository, as shown below.
 
 ## Packages
 
@@ -84,10 +84,10 @@ let client = BillFnClient(configuration: BillFnClientConfiguration(
     headers: { ["authorization": "Bearer \(try await session.token())"] }
 ))
 let storeKit = BillFnStoreKit(client: client, plans: [
-    BillFnStoreKitPlan(productId: "com.example.nucleus.month", planKey: "nucleus", priceId: "nucleus_apple_month"),
+    BillFnStoreKitPlan(productId: "com.example.app.month", planKey: "pro", priceId: "pro_apple_month"),
 ])
 await storeKit.start()
-switch try await storeKit.purchase(planKey: "nucleus") {
+switch try await storeKit.purchase(planKey: "pro") {
 case .purchased(_, let outcome) where outcome.finished: break // BillFn confirmed it
 case .purchased, .pending, .cancelled: break
 }

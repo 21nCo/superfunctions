@@ -7,14 +7,16 @@ The Swift package is standalone — it doesn't require the SearchFn TypeScript s
 
 ## 1. Add the package
 
+The Swift products are not published as a versioned Swift package, so pin a commit of the repository. Find one with `git ls-remote https://github.com/21nCo/superfunctions.git dev` (or a release tag's commit).
+
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", revision: "<commit SHA>"),
 .product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
-Or in Xcode → File → Add Packages → `https://github.com/21nCo/superfunctions`.
+Or in Xcode → File → Add Package Dependencies → `https://github.com/21nCo/superfunctions.git`, with the dependency rule set to **Commit**.
 
 ## 2. In-memory client
 

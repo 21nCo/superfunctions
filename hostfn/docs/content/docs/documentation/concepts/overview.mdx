@@ -53,9 +53,9 @@ Every deployment creates a backup of the current state. If any step fails (build
 
 ## Deployment Lifecycle
 
-A typical deployment follows these phases:
+A typical deployment follows these steps:
 
-| Phase | What Happens |
+| Step | What Happens |
 |---|---|
 | **1. Pre-flight** | Validate config, check rsync, connect to server, verify Node.js version, acquire deployment lock |
 | **2. Workspace Bundle** | (Monorepos only) Detect workspace dependencies, bundle them into deployment |

@@ -1,6 +1,6 @@
 ---
 title: "Quickstart: FastAPI"
-description: "Mount DataFn on FastAPI with SQLAlchemy in 5 minutes."
+description: "Mount DataFn on FastAPI in 5 minutes."
 audience: guide
 applies_to: server
 ---
@@ -13,8 +13,10 @@ DataFn's Python package returns a dictionary of route handlers keyed by `"METHOD
 mkdir fastapi-datafn && cd fastapi-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install fastapi uvicorn datafn sqlalchemy psycopg2-binary
+pip install fastapi uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python" sqlalchemy psycopg2-binary
 ```
+
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't include a SQLAlchemy adapter yet, so the example below passes as `db` your own object that implements `datafn.db.Adapter` (`find_many`, `find_one`, `create`, `update`, `delete` and `transaction`), here `MyAdapter` in `my_adapter.py`.
 
 ## 2. Schema
 
@@ -45,17 +47,20 @@ schema = {
 ```python
 from fastapi import FastAPI, Request
 from datafn import create_datafn_server
-from datafn.adapters.sqlalchemy import sqlalchemy_adapter
-from sqlalchemy import create_engine
+from my_adapter import MyAdapter  # your datafn.db.Adapter implementation
 from schema import schema
 
-engine = create_engine("postgresql://localhost/datafn_dev")
-db = sqlalchemy_adapter(engine, dialect="postgres")
+db = MyAdapter("postgresql://localhost/datafn_dev")
+
+
+async def authorize(ctx, action, payload):
+    return True  # DataFn awaits this; allow everything while you try it out
+
 
 datafn = create_datafn_server({
     "schema": schema,
     "db": db,
-    "authorize": lambda ctx, action, payload: True,
+    "authorize": authorize,
 })
 
 app = FastAPI()

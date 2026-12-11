@@ -79,7 +79,7 @@ The plaintext follows `<secretPrefix><base64url(random)>`. Display it once, then
 
 ## Scopes
 
-A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `memotron`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
+A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `notes`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
 
 ```ts
 import { authfn, authFnPlugins, defineAuthFnScopes } from 'authfn';

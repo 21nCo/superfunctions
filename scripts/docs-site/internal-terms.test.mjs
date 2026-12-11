@@ -45,6 +45,9 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(findInternalTerms("fine\r\nnpx turbo run build").map((f) => f.line), [2]);
   assert.deepEqual(ids("Phase 2 currently ships:"), ["phase"]);
   assert.deepEqual(ids("Manage it from the Super Console."), ["super-console"]);
+  assert.deepEqual(ids("features: { memotron: true }"), ["internal-product"]);
+  assert.deepEqual(ids("audiences: ['nucleum-datafn']"), ["internal-product"]);
+  assert.deepEqual(ids("The Nucleus plan"), ["internal-product"]);
 });
 
 test("leaves ordinary product wording alone", () => {
@@ -56,6 +59,7 @@ test("leaves ordinary product wording alone", () => {
     "The next build starts automatically.",
     "Run wrangler dev -w to watch files.",
     "npm --prefix ./my-app install",
+    "npm --prefix datafn/examples/todo-app/server run dev",
     "The service remains fail-closed when the authorization store is unavailable.",
     "The service remains fail-closed until the authorization store recovers.",
     "Inbound delivery remains fail-closed\nuntil the operator releases the message from quarantine.",
@@ -68,6 +72,10 @@ test("leaves ordinary product wording alone", () => {
     "Cut a release\n\ngates are not mentioned here.",
     "Use SHA-256 for the digest and UTF-8 for text.",
     "npm install @mailfn/cloudflare wrangler",
+    // FileFn's public API and MdFn's contentfn package keep these names.
+    "policies: createNucleusPolicies(),",
+    "renderProfile: \"nucleus\",",
+    "npm install @mdfn/contentfn",
   ]) {
     assert.deepEqual(findInternalTerms(text), [], text);
   }

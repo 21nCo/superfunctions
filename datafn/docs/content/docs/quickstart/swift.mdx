@@ -9,19 +9,25 @@ The DataFn Apple runtime owns a local CoreData store and syncs with your DataFn 
 
 ## 1. Add the package
 
-In Xcode → **File → Add Packages…** add `https://github.com/21nCo/superfunctions`. Pick the `DatafnAppleRuntime` product.
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout).
+
+```bash
+git clone https://github.com/21nCo/superfunctions.git
+```
+
+In Xcode → **File → Add Package Dependencies… → Add Local…**, pick `superfunctions/datafn/swift`, then the `DatafnAppleRuntime` product.
 
 In `Package.swift` (for a SwiftPM project):
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
+    .package(path: "../superfunctions/datafn/swift"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
+            .product(name: "DatafnAppleRuntime", package: "swift"),
         ]
     ),
 ]

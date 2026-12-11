@@ -49,8 +49,10 @@ Install the DataFn packages alongside your current backend dependencies:
     ```
   </Tab>
   <Tab value="Python">
+    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository.
+
     ```bash
-    pip install datafn
+    pip install "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
     ```
 
     `create_datafn_server()` validates your schema and returns a dictionary of route handlers keyed by `"METHOD /path"`. You wire those handlers into your existing FastAPI / Starlette / Flask app — DataFn doesn't run its own web server:
@@ -64,7 +66,7 @@ Install the DataFn packages alongside your current backend dependencies:
 
     datafn = create_datafn_server({
         "schema": schema,
-        "db": my_db_adapter,         # SQLAlchemy-based adapter
+        "db": my_db_adapter,         # your datafn.db.Adapter implementation
         "authorize": my_authorize_fn,
     })
 
@@ -151,12 +153,12 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     For tests or short-lived sessions, swap `IndexedDbStorageAdapter` for `MemoryStorageAdapter`.
   </Tab>
   <Tab value="Swift">
-    Add the DataFn Apple package via Swift Package Manager (in `Package.swift` or Xcode → Add Packages):
+    The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout). In Xcode use **File → Add Package Dependencies… → Add Local…**; in `Package.swift`:
 
     ```swift
-    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
+    .package(path: "../superfunctions/datafn/swift"),
     // then depend on the product:
-    .product(name: "DatafnAppleRuntime", package: "superfunctions"),
+    .product(name: "DatafnAppleRuntime", package: "swift"),
     ```
 
     The Swift runtime is the equivalent of `createDatafnClient`: it owns a CoreData store for local persistence and talks to your DataFn server over HTTP and WebSocket. Pass it the same schema you defined in step 2 (exported as JSON — typically generated from your TS schema and bundled with the app):
