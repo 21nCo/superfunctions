@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -112,7 +112,7 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
     await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
     const create = calls.find(({ args }) => args[0] === "create");
     if (!create) throw new Error("Gate fixture did not create a container.");
-    const [, mode, script, wrapperName, supervisor] = create.args.slice(create.args.indexOf(image) + 1);
+    const [, mode, script, wrapperName, extractor, archiveSize, supervisor] = create.args.slice(create.args.indexOf(image) + 1);
     let command = args;
     let searchPath = `${path.dirname(process.execPath)}:/usr/bin:/bin`;
     if (candidate) {
@@ -131,7 +131,7 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
       searchPath = `${bin}:${searchPath}`;
       command = [candidate === "absolute" ? executable : filename];
     }
-    const wrapper = exec(shell, [mode, `tar() { return ${tarStatus}; }\n${script}`, wrapperName, supervisor, ...command], { timeout: 5_000, env: { PATH: searchPath } });
+    const wrapper = exec(shell, [mode, `node() { return ${tarStatus}; }\n${script}`, wrapperName, extractor, archiveSize, supervisor, ...command], { timeout: 5_000, env: { PATH: searchPath } });
     wrapper.child.stdin!.end();
     const streams = { stdout: tarStatus ? "" : stdout + stdoutEnd, stderr: tarStatus ? "" : started + diagnostic + record };
     if (code === 0) await expect(wrapper).resolves.toEqual(streams);
@@ -192,14 +192,16 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
     expect(await readFile(path.join(root, "README.md"), "utf8")).toBe("dirty\n");
   }, 30_000);
 
-  it.each(["test", "gate"] as const)("stops %s before command launch if archive extraction fails", async (kind) => {
+  it.each(["test", "gate"] as const)("stops %s before command launch on a short archive ending at a tar record boundary", async (kind) => {
     const { root, head, store } = await fixture();
     const adapter = new LocalIsolatedExecutionAdapter(store, {
       mkdtemp, mkdir, writeFile, rm, runProcess,
       stat: async (archive: string) => {
-        expect((await stat(archive)).mode & 0o777).toBe(0o600);
-        await writeFile(archive, "invalid fixture archive");
-        return stat(archive);
+        const complete = await stat(archive);
+        expect(complete.mode & 0o777).toBe(0o600);
+        // Git writes a global pax record and the complete .gitattributes entry in the first 2048 bytes.
+        await truncate(archive, 2048);
+        return complete;
       },
     });
     const { request } = isolatedFixture();

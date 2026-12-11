@@ -25,8 +25,9 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.ok(!create.args.includes("--rm"));
   for (const option of ["--interactive", "--log-driver=local", "--log-opt=mode=blocking", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--user=65534:65534", "--workdir=/workspace"]) assert.ok(create.args.includes(option), option);
   assert.ok(!create.args.includes("--mount"));
-  const [shell, mode, script, argZero, , ...argv] = create.args.slice(create.args.indexOf(image) + 1);
+  const [shell, mode, script, argZero, , archiveSize, , ...argv] = create.args.slice(create.args.indexOf(image) + 1);
   assert.deepEqual([shell, mode, argZero], ["sh", "-c", "reviewfn-test"]);
+  assert.equal(archiveSize, "1024");
   assert.match(script, /exec node -e "\$supervisor" -- "\$@" <\/dev\/null$/);
   assert.deepEqual(argv, request.gate.argv);
   const name = create.args[create.args.indexOf("--name") + 1];
@@ -67,7 +68,9 @@ for (const setupFailed of [false, true]) {
       assert.deepEqual(calls.filter(call => call.stdinFile), [dockerRun]);
       assert.equal(dockerRun.stdinFile, archive);
       assert.ok(dockerRun.args.includes("--interactive") && !dockerRun.args.includes("--mount"));
-      assert.deepEqual(dockerRun.args.slice(dockerRun.args.indexOf(image) + 5), argv);
+      const [, , , , , archiveSize, ...command] = dockerRun.args.slice(dockerRun.args.indexOf(image) + 1);
+      assert.equal(archiveSize, "1024");
+      assert.deepEqual(command, argv);
     }
     assert.deepEqual(cleaned, [owned]);
     assert.equal(warning.mock.callCount(), 1);

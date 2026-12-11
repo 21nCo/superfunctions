@@ -53,9 +53,29 @@ try {
 } catch (error) {
   launchFailed(error);
 }`;
-// Drain tar padding to EOF before launching the command with its own empty stdin.
-const EXTRACT_ARCHIVE = "tar --no-same-owner -xf - -C /workspace && cat >/dev/null";
-const GATE_SCRIPT = `{ ${EXTRACT_ARCHIVE}; } >/dev/null 2>&1 || exit 125
+// Tar can accept a short stream ending on a record boundary. Read through its padding and verify the byte count.
+const ARCHIVE_EXTRACTOR = `
+const { spawn } = require("node:child_process");
+const { pipeline } = require("node:stream/promises");
+const expected = Number(process.argv[1]);
+const tar = spawn("tar", ["--ignore-zeros", "--no-same-owner", "-xf", "-", "-C", "/workspace"], { stdio: ["pipe", "ignore", "inherit"] });
+const exited = new Promise((resolve, reject) => tar.once("error", reject).once("close", resolve));
+let received = 0;
+async function* count(source) {
+  for await (const chunk of source) {
+    received += chunk.length;
+    if (received > expected) throw new Error("Archive exceeds its measured size.");
+    yield chunk;
+  }
+}
+Promise.all([pipeline(process.stdin, count, tar.stdin), exited]).then(([, code]) => {
+  process.exitCode = code === 0 && received !== expected ? 125 : code ?? 125;
+}).catch(() => {
+  tar.kill();
+  process.exitCode = 125;
+});`;
+const EXTRACT_ARCHIVE = 'extractor=$1\nsize=$2\nshift 2\nnode -e "$extractor" -- "$size"';
+const GATE_SCRIPT = `${EXTRACT_ARCHIVE} >/dev/null 2>&1 || exit 125
 supervisor=$1
 shift
 exec node -e "$supervisor" -- "$@" </dev/null`;
@@ -103,6 +123,8 @@ interface GateCleanup {
   container?: "unconfirmed";
   archive?: "failed";
 }
+
+type ExecutionArchive = { file: string; size: number };
 
 type GateExecutionReceipt = LiveGateReceipt & {
   terminal: { status: "completed" } | GateExecutionFailure;
@@ -191,7 +213,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     return { ok: !diagnostics.some(item => item.level === "error"), diagnostics };
   }
 
-  private async withArchive<T>(root: string, commit: string, signal: AbortSignal | undefined, use: (archive: string, image: string) => Promise<T>, cleanup?: GateCleanup): Promise<T> {
+  private async withArchive<T>(root: string, commit: string, signal: AbortSignal | undefined, use: (archive: ExecutionArchive, image: string) => Promise<T>, cleanup?: GateCleanup): Promise<T> {
     const owned = await this.host.mkdtemp(path.join(tmpdir(), "reviewfn-execution-"));
     const archive = path.join(owned, "source.tar");
     try {
@@ -211,12 +233,13 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       await this.host.writeFile(archive, "", { mode: 0o600, flag: "wx" });
       const archived = await this.host.runProcess("git", ["--git-dir", archiveRepo, "archive", "--format=tar", `--output=${archive}`, commit], root, 60_000, 64_000, signal);
       requireSetup(archived, "Unable to archive reviewed commit.", signal);
-      if ((await this.host.stat(archive)).size > MAX_ARCHIVE_BYTES) throw new Error("Generated archive exceeds the 256 MiB input budget.");
+      const { size } = await this.host.stat(archive);
+      if (size > MAX_ARCHIVE_BYTES) throw new Error("Generated archive exceeds the 256 MiB input budget.");
       const image = await this.host.runProcess("docker", ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"], root, 10_000, 64_000, signal);
       requireSetup(image, "Required isolated test image is unavailable.", signal);
       const imageId = image.stdout.trim();
       if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Required isolated test image is unavailable.");
-      return await use(archive, imageId);
+      return await use({ file: archive, size }, imageId);
     } finally {
       try {
         await this.host.rm(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
@@ -227,7 +250,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     }
   }
 
-  private async runCommand(root: string, archive: string, image: string, command: readonly string[], kind: "gate" | "test", timeout: number, budget: number, signal?: AbortSignal, cleanup?: GateCleanup): Promise<ProcessResult> {
+  private async runCommand(root: string, archive: ExecutionArchive, image: string, command: readonly string[], kind: "gate" | "test", timeout: number, budget: number, signal?: AbortSignal, cleanup?: GateCleanup): Promise<ProcessResult> {
     const name = `reviewfn-${sha256(path.resolve(root)).slice(0, 16)}-${randomUUID()}`;
     const script = kind === "gate" ? GATE_SCRIPT : TEST_SCRIPT;
     const options = [
@@ -235,17 +258,17 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--memory-swap=512m", "--cpus=1",
       "--user=65534:65534", "--tmpfs=/workspace:rw,nosuid,nodev,size=268435456,mode=1777",
       "--tmpfs=/tmp:rw,nosuid,nodev,size=67108864,mode=1777",
-      "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test",
+      "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test", ARCHIVE_EXTRACTOR, String(archive.size),
       ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
     try {
-      if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal, { stdinFile: archive });
+      if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal, { stdinFile: archive.file });
 
       // Creation warnings are host diagnostics and must stay off the gate's captured streams.
       const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
       requireSetup(created, "Unable to create isolated gate container.", signal);
       const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length;
-      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, timeout, captureBudget, signal, { stderrPrefixBytes: STARTED.length, stdinFile: archive });
+      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, timeout, captureBudget, signal, { stderrPrefixBytes: STARTED.length, stdinFile: archive.file });
       const exitCode = result.exitCode;
       if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
         result.daemonEvidence = await this.confirmGateEvidence(root, name, result, captureBudget, signal);
