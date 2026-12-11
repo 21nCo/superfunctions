@@ -561,14 +561,14 @@ describe('authfn contained audit fixes', () => {
   it('does not upgrade the hash of a sign-in cancelled after its password matched', async () => {
     const config = passwordConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpLegacyUser(config);
-    // Aborts once both derivations have passed their own checks, before the upgrade write.
+    // Aborts once the queue slot and both derivations have passed their checks, before the upgrade write.
     let checks = 0;
     const signal = {
-      get aborted() { return checks >= 2; },
+      get aborted() { return checks > 3; },
       reason: new DOMException('The operation was aborted.', 'AbortError'),
       throwIfAborted() {
         checks += 1;
-        if (checks > 2) throw this.reason;
+        if (checks > 3) throw this.reason;
       },
       addEventListener() {},
       removeEventListener() {}
@@ -577,7 +577,7 @@ describe('authfn contained audit fixes', () => {
     await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }, {
       request: { signal } as Request
     })).rejects.toMatchObject({ name: 'AbortError' });
-    expect(checks).toBe(3);
+    expect(checks).toBe(4);
     await expect(getPasswordCredentialByUserId(config, user.id)).resolves.toEqual(credential);
   });
 
