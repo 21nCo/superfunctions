@@ -315,10 +315,11 @@ export async function signInWithPassword(
   const needsEmailVerification = options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt;
   const upgradeAttempted = stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification;
   let upgradeFailureReported = false;
+  let upgradedHash: string | undefined;
   if (upgradeAttempted) {
     // A cancelled sign-in never writes an upgrade.
     signal?.throwIfAborted();
-    const upgradedHash = encodePasswordHash('current', freshSalt, currentKey, stored.salt);
+    upgradedHash = encodePasswordHash('current', freshSalt, currentKey, stored.salt);
     // A failed upgrade can be retried on a later sign-in. Always confirm the
     // credential below, including when a write throws or reports no outcome.
     await updateRowIfMatches(config, 'password_credentials', credential.id, [
@@ -337,7 +338,25 @@ export async function signInWithPassword(
     });
   }
 
-  const current = await getPasswordCredentialByUserId(config, user.id);
+  let current = await getPasswordCredentialByUserId(config, user.id);
+  if (upgradedHash && current?.id === credential.id && typeof current.passwordHash === 'string'
+    && current.passwordHash.length < upgradedHash.length && upgradedHash.startsWith(current.passwordHash)) {
+    // The column cut the upgraded hash short (for example a non-strict MySQL
+    // column that is too narrow). Put the verified legacy hash back, even for
+    // a cancelled request, so the account keeps a usable password.
+    await updateRowIfMatches(config, 'password_credentials', credential.id, [
+      { field: 'passwordHash', operator: 'eq', value: current.passwordHash }
+    ], { passwordHash: credential.passwordHash, updatedAt: new Date() }).catch(() => false);
+    upgradeFailureReported = true;
+    void emitAuthEvent(config, {
+      type: 'authfn.password.hash_upgrade_failed',
+      requestId: eventRequestId(options.request),
+      userId: user.id,
+      outcome: 'error',
+      metadata: { reason: 'Truncated' }
+    });
+    current = await getPasswordCredentialByUserId(config, user.id);
+  }
   signal?.throwIfAborted();
   if (!isSamePasswordCredential(credential, current)) {
     throw new AuthFnInvalidCredentialsError('Invalid email or password');
