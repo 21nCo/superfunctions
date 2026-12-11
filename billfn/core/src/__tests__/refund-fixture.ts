@@ -47,6 +47,14 @@ export type DbArgs = {
   orderBy?: unknown;
 };
 
+export function releasesReceipt(args: DbArgs) {
+  return args.model === 'webhookReceipts' && args.data?.processingJobId === null && !('processedAt' in args.data);
+}
+
+export function failsRunRecord(args: DbArgs) {
+  return args.model === 'reconciliationJobs' && args.data?.status === 'failed';
+}
+
 /** Pauses or interrupts the store's refund writes and reads, to place concurrent calls between them. */
 interface StoreHooks {
   beforeCreate?: (args: DbArgs) => Promise<void> | void;

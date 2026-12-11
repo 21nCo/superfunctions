@@ -966,8 +966,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When another run
    * claimed it first, it is reported spent only once that is recorded; otherwise its message is retried and meets the
    * newer run's outcome. At the delivery cap the message is dead-lettered whatever this returns: a job whose last run is
-   * another's (pending, running, or a failure this run did not record) is left as it is, never marked, and a history
-   * retry the queue held (`queued`) goes back to `unqueued` (`releaseWebhookRetryToBackfill`), so the next backfill
+   * another's (pending, running, or a failure this run did not record) is never marked spent, and a retry the queue
+   * held (`queued`) goes back to `unqueued` (`releaseWebhookRetryToBackfill`), so the next backfill
    * queues it again and its event's settlement deadline still decides it.
    */
   async function exhaustWebhookRetry(
@@ -1017,11 +1017,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       return true;
     }
     // Another run claimed it first: spent only if that is now recorded, otherwise the message is retried.
-    if ((await exhaustedWebhookRetry(jobId)) !== null) {
+    const current = await getReconciliationJobRecord(deps, jobId);
+    if (current?.deferredHistoryRetry === 'exhausted') {
       return true;
     }
-    if (atDeliveryCap) {
-      await releaseWebhookRetryToBackfill(job, isRefundSettlementContended(error));
+    if (atDeliveryCap && current) {
+      await releaseWebhookRetryToBackfill(current, isRefundSettlementContended(error));
     }
     return false;
   }
@@ -1031,16 +1032,21 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * so the run that holds it is not disturbed and an earlier mark of `exhausted` stands.
    */
   async function releaseWebhookRetryToBackfill(job: BillFnReconciliationJob, contended: boolean) {
-    if (job.status === 'succeeded' || (job.deferredHistoryRetry !== 'queued' && (!contended || job.deferredHistoryRetry))) {
+    if (job.deferredHistoryRetry !== 'queued' && (!contended || job.deferredHistoryRetry)) {
       return;
     }
+    await moveWebhookRetry(job.id, job.deferredHistoryRetry ?? null, 'unqueued');
+  }
+
+  async function moveWebhookRetry(jobId: string, from: 'queued' | null, to: 'queued' | 'unqueued') {
     await deps.db.updateMany({
       model: TABLES.reconciliationJobs,
       where: [
-        { field: 'id', operator: 'eq', value: job.id },
-        { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry ?? null }
+        { field: 'id', operator: 'eq', value: jobId },
+        { field: 'status', operator: 'in', value: ['pending', 'running', 'failed'] },
+        { field: 'deferredHistoryRetry', operator: 'eq', value: from }
       ],
-      data: { deferredHistoryRetry: 'unqueued' },
+      data: { deferredHistoryRetry: to },
       namespace: deps.namespace
     });
   }
@@ -2189,7 +2195,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     ) =>
       deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed, onFailureRecorded)),
     exhaustWebhookRetry,
-    exhaustedWebhookRetry
+    exhaustedWebhookRetry,
+    retainContendedWebhookRetry: (jobId: string) => moveWebhookRetry(jobId, null, 'queued')
   };
 }
 
@@ -2285,8 +2292,9 @@ function isQueueLeaseLost(error: unknown): boolean {
 }
 
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
-  const { service, now, metrics, runReconciliationJob, exhaustWebhookRetry, exhaustedWebhookRetry } =
-    createBillFnServiceWithInternals(config);
+  const {
+    service, now, metrics, runReconciliationJob, exhaustWebhookRetry, exhaustedWebhookRetry, retainContendedWebhookRetry
+  } = createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
   async function enqueueQueuedJob(job: BillFnQueuedJob) {
@@ -2366,7 +2374,8 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
         const reason =
           (error instanceof Error ? error.message || error.name : String(error)) || 'reconciliation run failed';
         const leaseConflict = isReconciliationLeaseConflict(error);
-        const settlementRetry = isRefundSettlementDeferred(error) || isRefundSettlementContended(error);
+        const contended = isRefundSettlementContended(error);
+        const settlementRetry = isRefundSettlementDeferred(error) || contended;
         try {
           if (isProductiveReplayBound(error)) {
             // A replay that finished events before its bound continues in a fresh message, so a long
@@ -2382,7 +2391,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // so an interrupted dead-letter is retried without running the job again (`exhaustedWebhookRetry`).
             // The delivery cap ends the message even when another run owns the job or its last failure.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
-            const exhausted = (atDeliveryCap || !isRefundSettlementContended(error)) && await exhaustWebhookRetry(
+            const exhausted = (atDeliveryCap || !contended) && await exhaustWebhookRetry(
               webhookJobId, error, atDeliveryCap ? 'delivery-cap' : 'retry-budget', failure
             ).catch(() => {
               trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId);
@@ -2391,6 +2400,12 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             if (exhausted || atDeliveryCap) {
               await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
             } else {
+              if (contended) {
+                // Record queue ownership independently of the failed-run write. The next delivery may see only a lease conflict.
+                await retainContendedWebhookRetry(webhookJobId).catch(() =>
+                  trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId)
+                );
+              }
               const delayMs = settlementRetry ? REFUND_SETTLEMENT_RETRY_MS : RECONCILIATION_JOB_CLAIM_LEASE_MS;
               await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
             }
@@ -3831,11 +3846,12 @@ async function withWebhookReceiptClaim(
 /** A refused claim can be acknowledged only when the receipt is done or a pending delivery owns it. */
 async function classifyRefusedWebhookClaim(deps: ServiceDeps, receiptId: string): Promise<'processed' | 'queued' | 'retry'> {
   try {
-    const receipt = await deps.db.findOne<BillFnWebhookReceipt>({
+    const readReceipt = () => deps.db.findOne<BillFnWebhookReceipt>({
       model: TABLES.webhookReceipts,
       where: [{ field: 'id', operator: 'eq', value: receiptId }],
       namespace: deps.namespace
     });
+    const receipt = await readReceipt();
     if (receipt?.processedAt) {
       return 'processed';
     }
@@ -3853,7 +3869,16 @@ async function classifyRefusedWebhookClaim(deps: ServiceDeps, receiptId: string)
       owner.provider === receipt.provider && owner.providerEventId === receipt.providerEventId &&
       owner.payload?.[WEBHOOK_DELIVERY_HANDOFF] === true
     ) {
-      return 'queued';
+      const current = await readReceipt();
+      if (current?.processedAt) {
+        return 'processed';
+      }
+      if (
+        current?.processingJobId === claimId && current.processingClaimedAt === receipt.processingClaimedAt &&
+        deps.now().getTime() - claimedAt < WEBHOOK_RECEIPT_CLAIM_LEASE_MS
+      ) {
+        return 'queued';
+      }
     }
   } catch {
     // A failed read leaves ownership unknown.

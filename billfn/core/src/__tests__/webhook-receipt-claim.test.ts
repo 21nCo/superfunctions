@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
 import { createBillFnReconciliationWorker } from '../index.js';
 import type { BillFnQueuedJob, BillFnReconciliationJob, BillFnWebhookReceipt } from '../types.js';
-import { ADMITTED_AT, SUBJECT, refundEvent, setupRefundTest, type DbArgs } from './refund-fixture.js';
+import { ADMITTED_AT, SUBJECT, failsRunRecord, refundEvent, releasesReceipt, setupRefundTest } from './refund-fixture.js';
 
 const queueName = 'billfn-reconciliation';
 const receiptLease = 15 * 60_000;
@@ -39,8 +39,32 @@ async function setup(queued: boolean) {
   };
 }
 
-function releasesReceipt(args: DbArgs) {
-  return args.model === 'webhookReceipts' && args.data?.processingJobId === null && !('processedAt' in args.data);
+type ReceiptFixture = Awaited<ReturnType<typeof setup>>;
+
+function rejectCleanup(env: ReceiptFixture, { runRecord = false } = {}) {
+  const beforeUpdate = env.hooks.beforeUpdateMany;
+  env.hooks.beforeUpdateMany = (args) => {
+    if (releasesReceipt(args) || (runRecord && failsRunRecord(args))) {
+      throw new Error('test cleanup write failed');
+    }
+    return beforeUpdate?.(args);
+  };
+}
+
+function expectCleanupFailed(env: ReceiptFixture, runRecord = false) {
+  const steps = runRecord ? ['receipt-release', 'run-record'] : ['receipt-release'];
+  for (const step of steps) {
+    expect(env.track).toHaveBeenCalledWith(cleanupFailed, expect.objectContaining({ step }));
+  }
+}
+
+async function settlesAfterReceiptLease(env: ReceiptFixture, { redeliver = true, runWorker = true } = {}) {
+  env.hooks.afterFindOne = undefined;
+  env.hooks.beforeUpdateMany = undefined;
+  env.advance(receiptLease);
+  if (redeliver) await env.deliver();
+  if (runWorker) await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
+  await env.expectSettled();
 }
 
 it.each([true, false])(
@@ -49,27 +73,16 @@ it.each([true, false])(
     const env = await setup(true);
     const primary = new Error('test enqueue failed');
     vi.spyOn(env.queue, 'enqueue').mockRejectedValueOnce(primary);
-    env.hooks.beforeUpdateMany = (args) => {
-      if (releasesReceipt(args) || (rejectJobWrite && args.model === 'reconciliationJobs' && args.data?.status === 'failed')) {
-        throw new Error('test cleanup write failed');
-      }
-    };
+    rejectCleanup(env, { runRecord: rejectJobWrite });
 
     await expect(env.redeliverForError()).resolves.toBe(primary);
     expect(await env.jobs()).toMatchObject([{ status: rejectJobWrite ? 'pending' : 'failed', attempts: 0 }]);
-    expect(env.track).toHaveBeenCalledWith(cleanupFailed, expect.objectContaining({ step: 'receipt-release' }));
-    if (rejectJobWrite) {
-      expect(env.track).toHaveBeenCalledWith(cleanupFailed, expect.objectContaining({ step: 'run-record' }));
-    }
+    expectCleanupFailed(env, rejectJobWrite);
     await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
     expect(await env.receipt()).toMatchObject({ processedAt: null });
     expect(await env.queue.size(queueName)).toBe(0);
 
-    env.hooks.beforeUpdateMany = undefined;
-    env.advance(receiptLease);
-    await env.deliver();
-    await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
-    await env.expectSettled();
+    await settlesAfterReceiptLease(env);
   }
 );
 
@@ -99,10 +112,7 @@ it('refuses to acknowledge an ended run claim even if a legacy pending job with 
 
   await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
   expect(await env.receipt()).toMatchObject({ processingJobId: claimId, processedAt: null });
-  env.advance(receiptLease);
-  await env.deliver();
-  await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
-  await env.expectSettled();
+  await settlesAfterReceiptLease(env);
 });
 
 it.each([false, true])('uses the original history receipt conflict when release fails (run record also rejects: %s)', async (rejectRunWrite) => {
@@ -110,28 +120,20 @@ it.each([false, true])('uses the original history receipt conflict when release 
   env.history.push(env.event);
   await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
   env.hooks.beforeUpdateMany = (args) => {
-    if (releasesReceipt(args) || (rejectRunWrite && args.model === 'reconciliationJobs' && args.data?.status === 'failed')) {
-      throw new Error('test cleanup write failed');
-    }
     if (args.model === 'webhookReceipts' && args.data?.processedAt) {
       args.where = args.where?.map((clause) => clause.field === 'id' ? { ...clause, value: 'test-missing-receipt' } : clause);
     }
   };
+  rejectCleanup(env, { runRecord: rejectRunWrite });
 
   await expect(env.worker.runNext()).rejects.toMatchObject({
     code: 'BILLFN_CONFLICT', retryable: true, message: 'Notification history receipt claim changed before processing completed'
   });
-  expect(env.track).toHaveBeenCalledWith(cleanupFailed, expect.objectContaining({ step: 'receipt-release' }));
-  if (rejectRunWrite) {
-    expect(env.track).toHaveBeenCalledWith(cleanupFailed, expect.objectContaining({ step: 'run-record' }));
-  }
+  expectCleanupFailed(env, rejectRunWrite);
   expect(await env.queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
   expect(await env.receipt()).toMatchObject({ processedAt: null });
 
-  env.hooks.beforeUpdateMany = undefined;
-  env.advance(receiptLease);
-  await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
-  await env.expectSettled();
+  await settlesAfterReceiptLease(env, { redeliver: false });
 });
 
 it('preserves the inline run error with no queue and retries until the receipt lease can be taken again', async () => {
@@ -140,19 +142,34 @@ it('preserves the inline run error with no queue and retries until the receipt l
   env.hooks.afterFindOne = (args) => {
     if (args.model === 'refundLedgers') throw primary;
   };
-  env.hooks.beforeUpdateMany = (args) => {
-    if (releasesReceipt(args)) throw new Error('test receipt release failed');
-  };
+  rejectCleanup(env);
 
   await expect(env.redeliverForError()).resolves.toBe(primary);
-  expect(env.track).toHaveBeenCalledWith(cleanupFailed, expect.objectContaining({ step: 'receipt-release' }));
+  expectCleanupFailed(env);
   await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
   expect(await env.receipt()).toMatchObject({ processedAt: null });
 
-  env.hooks.afterFindOne = undefined;
-  env.hooks.beforeUpdateMany = undefined;
-  env.advance(receiptLease);
+  await settlesAfterReceiptLease(env, { runWorker: false });
+});
+
+it('returns a retryable conflict if the pending owner releases its claim during lookup', async () => {
+  const env = await setup(true);
+  const primary = new Error('test run interrupted');
   await env.deliver();
+  env.hooks.afterFindOne = async (args) => {
+    if (args.model !== 'reconciliationJobs') return;
+    env.hooks.afterFindOne = (read) => {
+      if (read.model === 'refundLedgers') throw primary;
+    };
+    await expect(env.worker.runNext()).rejects.toBe(primary);
+    env.hooks.afterFindOne = undefined;
+  };
+
+  await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
+  expect(await env.receipt()).toMatchObject({ processedAt: null, processingJobId: null });
+  expect(await env.queue.size(queueName)).toBe(0);
+  await env.deliver();
+  await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
   await env.expectSettled();
 });
 

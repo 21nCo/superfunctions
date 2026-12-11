@@ -436,8 +436,10 @@ claim, including for a processed receipt.
 A contended refund ledger or refund row leaves the receipt unprocessed. Queued
 `webhook-event` and `webhook-replay` jobs retry settlement after 15 seconds,
 up to the 40-delivery cap. Backfills save a contended event in its own retry job
-and continue through the page. If the delivery at the cap could not record its
-own contention failure, the job is returned to backfills. Claim release and
+and continue through the page. The job records the queued contention retry
+separately from the run failure. At the cap, a delivery that cannot record
+its own failure, including one that finds another runner holding the job,
+returns the retry to backfills. Claim release and
 failed-run recording errors emit `billfn.reconciliation.job.cleanup_failed`
 and the original run error determines the retry.
 
