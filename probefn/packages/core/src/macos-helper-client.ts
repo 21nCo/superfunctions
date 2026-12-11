@@ -14,6 +14,8 @@ const WAIT_GRACE_MS = 10_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 5_000;
 const MAX_REQUEST_LINE_BYTES = 1_048_576;
 const SHUTDOWN_GRACE_MS = 2_000;
+/** Error codes of macos-helper/PROTOCOL.md; any other code a helper sends is reported as `unknown`. */
+const KNOWN_HELPER_CODES = new Set(['action_failed', 'app_not_found', 'app_not_running', 'app_terminated', 'element_not_found', 'invalid_request', 'malformed_json', 'no_session', 'permission_denied', 'timeout', 'unknown_type', 'backend_failure', 'line_too_long']);
 
 export interface MacosHelperClientOptions {
   helperPath: string;
@@ -222,7 +224,7 @@ export class MacosHelperClient {
       code: mapping[helperCode] ?? 'E_MACOS_ACTION_FAILED',
       message: `macOS helper ${requestType} failed (${helperCode}): ${helperMessage}`,
       retryable: helperCode === 'timeout' || helperCode === 'action_failed',
-      details: { request: requestType, helperCode },
+      details: { request: requestType, helperCode: KNOWN_HELPER_CODES.has(helperCode) ? helperCode : 'unknown' },
     });
   }
 

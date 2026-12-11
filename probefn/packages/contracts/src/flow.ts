@@ -70,6 +70,13 @@ export const macosFlowSchema = z.strictObject({
 });
 
 export type MacosAppTarget = z.infer<typeof macosAppTargetSchema>;
+/** What a run stores about its target: launch arguments may be secrets and are never persisted. */
+export type PersistedMacosTarget = Omit<MacosAppTarget, 'arguments'>;
+
+/** Projects a target onto the fields that may be written to disk. */
+export function persistedMacosTarget(target: PersistedMacosTarget): PersistedMacosTarget {
+  return { kind: target.kind, bundleId: target.bundleId, ...(target.attach !== undefined ? { attach: target.attach } : {}) };
+}
 export type MacosFlowStep = z.infer<typeof macosFlowStepSchema>;
 export type MacosFlow = z.infer<typeof macosFlowSchema>;
 

@@ -78,11 +78,16 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   // Claim the run id before checking the manifest, so two concurrent callers cannot both pass the check and share one run.
   const claimKey = path.resolve(options.repoRoot, options.artifactStore.getRunPaths(options.runId).runRoot);
   if (claimedRuns.has(claimKey)) throw runExists(options.runId);
+  // A session id names one state file; a second flow on it would overwrite the first run's state.
+  const sessionKey = `session:${path.resolve(options.repoRoot)}:${options.sessionId}`;
+  if (claimedRuns.has(sessionKey)) throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `Session ${options.sessionId} is already running a flow.`, retryable: false, details: { sessionId: options.sessionId } });
   claimedRuns.add(claimKey);
+  claimedRuns.add(sessionKey);
   try {
     return await executeMacosFlow(options, flow);
   } finally {
     claimedRuns.delete(claimKey);
+    claimedRuns.delete(sessionKey);
   }
 }
 
