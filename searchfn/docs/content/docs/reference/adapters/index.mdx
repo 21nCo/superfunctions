@@ -33,7 +33,7 @@ These adapters are thin wrappers that translate the `SearchAdapter` contract int
 
 **IndexedDbAdapter** is for browser and offline-first apps. It uses the same built-in engine as MemoryAdapter, but persists the inverted index in IndexedDB with LRU caches — search survives page reloads and works offline.
 
-Both built-in engine adapters are production-ready. **Use an external backend** when your use case specifically needs:
+**Use an external backend** when your use case specifically needs:
 - Shared search state across multiple clients or servers
 - Datasets that exceed process or browser memory
 - Backend-specific features (Postgres `tsvector` tuning, SQLite FTS5 on D1, Meilisearch facets, Elasticsearch analyzers)

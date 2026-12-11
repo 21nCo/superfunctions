@@ -45,11 +45,11 @@ CloudKit is correct when your data is per-user and stays in Apple's ecosystem. D
 
 ## Quickstart
 
-Add the package to your `Package.swift`:
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout). Then add it to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
-.product(name: "DatafnAppleRuntime", package: "superfunctions"),
+.package(path: "../superfunctions/datafn/swift"),
+.product(name: "DatafnAppleRuntime", package: "swift"),
 ```
 
 Or see [Quickstart: Swift](/docs/quickstart/swift) for the full bootstrapping flow.

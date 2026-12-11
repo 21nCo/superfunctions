@@ -43,7 +43,7 @@ This project uses DataFn as the data layer.
 
 ## When implementing a feature
 1. Add fields to `shared/schema.ts`.
-2. Run `npm --workspace @datafn/cli run generate -- --schema shared/schema.ts`.
+2. Run `npx @datafn/cli generate --adapter drizzle --database postgres --schema shared/schema.ts` (use your database).
 3. Update `server/authz.ts` if the resource is restricted.
 4. Add UI bindings via `client.table(...)`.
 5. Write at least one integration test under `tests/integration/`.
@@ -133,8 +133,8 @@ This repo uses DataFn for sync, queries, and mutations.
 ## Layout
 - `shared/schema.ts` — source-of-truth DataFn schema, used by client and server.
 - `server/` — TypeScript server using `@datafn/server` + Hono.
-- `client/` — React app using `@datafn/client` + `@datafn/react` (if present).
-- `mobile/` — Swift package using `@datafn/apple`.
+- `client/` — React app using `@datafn/client`.
+- `mobile/` — Swift app using the `DatafnAppleRuntime` product.
 
 ## Tooling
 - `npm test` runs the full test suite (server + client).
@@ -1077,7 +1077,7 @@ DataFn is split into small packages so you only install what you actually use.
 | Package | Language | What it does |
 | --- | --- | --- |
 | `@datafn/server` | TypeScript | `createDatafnServer()` — handlers for query / mutation / transact / sync, plus optional auto-generated REST and WebSocket broadcaster. Mount on Hono, Express, Bun, or anything fetch-compatible. |
-| `datafn` (PyPI) | Python | `create_datafn_server()` — same handler surface for FastAPI / Starlette / Flask, backed by SQLAlchemy. |
+| `datafn` | Python | `create_datafn_server()` — same handler surface for FastAPI / Starlette / Flask, with a database adapter you provide (`datafn.db.Adapter`). |
 
 ### Web client
 
@@ -1260,8 +1260,10 @@ Install the DataFn packages alongside your current backend dependencies:
     ```
   </Tab>
   <Tab value="Python">
+    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository.
+
     ```bash
-    pip install datafn
+    pip install "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
     ```
 
     `create_datafn_server()` validates your schema and returns a dictionary of route handlers keyed by `"METHOD /path"`. You wire those handlers into your existing FastAPI / Starlette / Flask app — DataFn doesn't run its own web server:
@@ -1275,7 +1277,7 @@ Install the DataFn packages alongside your current backend dependencies:
 
     datafn = create_datafn_server({
         "schema": schema,
-        "db": my_db_adapter,         # SQLAlchemy-based adapter
+        "db": my_db_adapter,         # your datafn.db.Adapter implementation
         "authorize": my_authorize_fn,
     })
 
@@ -1362,12 +1364,12 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     For tests or short-lived sessions, swap `IndexedDbStorageAdapter` for `MemoryStorageAdapter`.
   </Tab>
   <Tab value="Swift">
-    Add the DataFn Apple package via Swift Package Manager (in `Package.swift` or Xcode → Add Packages):
+    The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout). In Xcode use **File → Add Package Dependencies… → Add Local…**; in `Package.swift`:
 
     ```swift
-    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
+    .package(path: "../superfunctions/datafn/swift"),
     // then depend on the product:
-    .product(name: "DatafnAppleRuntime", package: "superfunctions"),
+    .product(name: "DatafnAppleRuntime", package: "swift"),
     ```
 
     The Swift runtime is the equivalent of `createDatafnClient`: it owns a CoreData store for local persistence and talks to your DataFn server over HTTP and WebSocket. Pass it the same schema you defined in step 2 (exported as JSON — typically generated from your TS schema and bundled with the app):
@@ -1532,6 +1534,7 @@ DataFn is a full-stack data framework for building modern software applications.
 
 You define a schema. You get back a server, a client, a sync engine, optimistic UI primitives, multi-tenancy, sharing, search hooks, and a native Apple runtime — all with the same DFQL query shape across every layer. It replaces your ORM, query client, sync layer, and realtime stack with one type-safe, offline-first data platform you actually own.
 
+**Status:** pre-1.0. On npm, `@datafn/client` is 0.1.13, `@datafn/server` 0.6.3 and `@datafn/core` 0.2.0, and a minor release can include breaking changes (see the [Changelog](/docs/reference/changelog)). The Python server is not on PyPI at its current version, so install it from the repository. The Swift packages are not published as a remote Swift package; add them as a local package from a repository checkout.
 
 Pick the entry point that matches what you're doing:
 
@@ -1556,70 +1559,33 @@ Pick the entry point that matches what you're doing:
 DataFn connects your client application to your server through DFQL, a structured query language. The client operates offline-first with local storage, syncing changes when online.
 
 ```mermaid
-graph TD
-    subgraph Web ["Web Client (Browser)"]
-        DC[DatafnClient]
-        SIG[Signals]
-        STR["Storage — IndexedDB / Memory"]
-        SV[Svelte Adapter]
+%%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 50}}}%%
+flowchart TB
+    subgraph clients ["Clients"]
+        direction LR
+        web["Web client (browser)<br/>DatafnClient, signals,<br/>IndexedDB or memory storage,<br/>Svelte adapter"]
+        apple["Native client (iOS / macOS)<br/>DatafnAppleRuntime, SwiftUI,<br/>Core Data, CloudKit"]
     end
 
-    subgraph Apple ["Native Client (iOS / macOS)"]
-        AR[DatafnAppleRuntime]
-        SUI[SwiftUI Bindings]
-        CDS[CoreData Store]
-        CK[CloudKit Sync]
+    subgraph server ["Server (Node.js / Python)"]
+        routes["Routes: DFQL and REST<br/>authorization by namespace,<br/>sharing and capability"]
+        sync["Sync engine<br/>sequence store: Redis,<br/>KV or database"]
+        ws["WebSocket broadcaster"]
+        plugins["Plugins and search providers"]
     end
 
-    subgraph Protocol ["DFQL Protocol"]
-        Q[Queries]
-        M[Mutations]
-        T[Transactions]
-        LIVE["Live — WebSocket Cursors"]
-    end
+    db[("Database<br/>PostgreSQL or SQLite through Drizzle,<br/>or your own Python adapter")]
 
-    subgraph Server ["Server (Node.js / Python)"]
-        DS[DatafnServer]
-        RT["Routes — DFQL / REST"]
-        AUTH["Authorization — Namespaces, Sharing, Capabilities"]
-        SE[Sync Engine]
-        SEQ["Sequence Store — Redis / KV / DB"]
-        WSB[WebSocket Broadcaster]
-        PL[Plugins & Search Providers]
-    end
-
-    subgraph DB ["Database"]
-        AD["Adapters — Drizzle / SQLAlchemy"]
-        PG[(PostgreSQL / SQLite)]
-    end
-
-    DC --> SIG
-    SIG --> SV
-    DC --> STR
-    DC <-->|"clone / pull / push"| SE
-    DC <-->|"query / mutate / transact"| RT
-    DC <-.->|live| WSB
-
-    AR --> SUI
-    AR --> CDS
-    AR <--> CK
-    AR <-->|"clone / pull / push"| SE
-    AR <-->|"query / mutate / transact"| RT
-    AR <-.->|live| WSB
-
-    RT --> AUTH
-    RT --> DS
-    RT --> PL
-    DS --> AD
-    SE --> SEQ
-    SE --> AD
-    AD --> PG
+    clients <-->|"query / mutate / transact"| routes
+    clients <-->|"clone / pull / push"| sync
+    clients <-.->|live| ws
+    routes --> plugins
+    routes --> db
+    sync --> db
+    plugins ~~~ db
 ```
 
 Select a section from the sidebar to get started.
-
-----
-Part of [Super functions](https://github.com/21nCo/superfunctions) and built with care at [21n](https://21n.co).
 
 
 
@@ -7949,11 +7915,11 @@ CloudKit is correct when your data is per-user and stays in Apple's ecosystem. D
 
 ## Quickstart
 
-Add the package to your `Package.swift`:
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout). Then add it to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
-.product(name: "DatafnAppleRuntime", package: "superfunctions"),
+.package(path: "../superfunctions/datafn/swift"),
+.product(name: "DatafnAppleRuntime", package: "swift"),
 ```
 
 Or see [Quickstart: Swift](/docs/quickstart/swift) for the full bootstrapping flow.
@@ -8300,25 +8266,25 @@ Description: Bootstrap DatafnAppleRuntime in an iOS or macOS app.
 
 ## Add the package
 
-In Xcode → **File → Add Packages…**:
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout).
 
-```
-https://github.com/21nCo/superfunctions
+```bash
+git clone https://github.com/21nCo/superfunctions.git
 ```
 
-Pick the `DatafnAppleRuntime` product.
+In Xcode → **File → Add Package Dependencies… → Add Local…**, pick `superfunctions/datafn/swift`, then the `DatafnAppleRuntime` product.
 
 In `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
+    .package(path: "../superfunctions/datafn/swift"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
+            .product(name: "DatafnAppleRuntime", package: "swift"),
         ]
     ),
 ]
@@ -8326,10 +8292,10 @@ targets: [
 
 ## Bundle the schema
 
-The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle:
+The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle. This command expects `shared/schema.ts` to export it as `schema`, as in [Getting started](/docs/getting-started):
 
 ```bash
-npx @datafn/cli generate --schema shared/schema.ts --format json --out ios/schema.json
+npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify({ ...schema, relations: schema.relations ?? [] }, null, 2)))" > ios/schema.json
 ```
 
 Add `ios/schema.json` to the Xcode target.
@@ -9203,13 +9169,11 @@ Rather than bundling all framework integrations into `@datafn/client`, each fram
 
 ## Available Adapters
 
-| Package | Framework | Status | Converts Signal To |
-|---|---|---|---|
-| `@datafn/svelte` | Svelte 3/4/5 | **Available** | `Readable` store |
-| `@datafn/react` | React 18+ | Planned | Hook (`useDatafnSignal`) |
-| `@datafn/vue` | Vue 3 | Planned | Composable (`useDatafnSignal`) |
-| `@datafn/solid` | Solid.js | Planned | Solid reactive signal |
-| `@datafn/angular` | Angular 16+ | Planned | Observable / Angular Signal |
+| Package | Framework | Converts Signal To |
+|---|---|---|
+| `@datafn/svelte` | Svelte 3/4/5 | `Readable` store |
+
+Other frameworks have no adapter package (`@datafn/react`, `@datafn/vue`, `@datafn/solid` and `@datafn/angular` are not available). Subscribe to the signal directly, as shown in [The Adapter Pattern](#the-adapter-pattern).
 
 ---
 
@@ -9345,45 +9309,26 @@ This pattern is simple enough that community adapters for any framework can be b
 
 ---
 
-## Future Framework Packages
+## React without an adapter
 
-### `@datafn/react` (Planned)
+Create the signal once per client and read it with `useSyncExternalStore`: `get()` returns the current value (`undefined` until the first result arrives), `subscribe` returns the cleanup, and the server snapshot is `undefined` so the list renders empty on the server. This uses the `tasks` schema from [Getting Started](/docs/getting-started):
 
-A `useDatafnSignal` hook that returns reactive state:
+```tsx
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import type { DatafnClient } from "@datafn/client";
+import { schema } from "./schema";
 
-```typescript
-// Planned API (not yet available)
-import { useDatafnSignal } from "@datafn/react";
-
-function TodoList() {
-  const { data: todos, loading } = useDatafnSignal(
-    client.todos.signal({ sort: ["-createdAt"] })
+function TaskList({ client }: { client: DatafnClient<typeof schema> }) {
+  const signal = useMemo(
+    () => client.table("tasks").signal({ select: ["id", "title"], sort: ["createdAt:desc"] }),
+    [client],
   );
-  if (loading) return <p>Loading...</p>;
-  return todos.map(t => <p key={t.id}>{t.title}</p>);
+  const subscribe = useCallback((onChange: () => void) => signal.subscribe(onChange), [signal]);
+  const tasks = useSyncExternalStore(subscribe, () => signal.get(), () => undefined);
+  // The signal has no value until its first result arrives.
+  return (tasks ?? []).map((task) => <p key={String(task.id)}>{task.title}</p>);
 }
 ```
-
-### `@datafn/vue` (Planned)
-
-A `useDatafnSignal` composable that returns reactive refs:
-
-```typescript
-// Planned API (not yet available)
-import { useDatafnSignal } from "@datafn/vue";
-
-const { data: todos, loading } = useDatafnSignal(
-  client.todos.signal({ sort: ["-createdAt"] })
-);
-```
-
-### `@datafn/solid` (Planned)
-
-Wraps `DatafnSignal<T>` into Solid's fine-grained reactive system.
-
-### `@datafn/angular` (Planned)
-
-Wraps `DatafnSignal<T>` into an RxJS Observable or Angular Signal.
 
 
 
@@ -12800,7 +12745,7 @@ In two-credential mode, admission returns retryable ticket expiry when a grant o
 
 ## Security profile and operations
 
-Version 1 deliberately chooses a reusable short-lived bearer grant for HTTP and WS admission, with separate operation scopes, not per-request signatures or a one-shot connection nonce. TLS, subject/namespace binding, and short expiry bound its reuse. In ticket-only mode, ticket theft permits replay until expiry or revocation. There is no proof-of-possession claim in this profile. Do not reuse DATA-1's nonce store: legitimate concurrent HTTP requests and socket reconnects reuse this grant. Existing mutation IDs provide application idempotency, not ticket replay prevention.
+Version 1 deliberately chooses a reusable short-lived bearer grant for HTTP and WS admission, with separate operation scopes, not per-request signatures or a one-shot connection nonce. TLS, subject/namespace binding, and short expiry bound its reuse. In ticket-only mode, ticket theft permits replay until expiry or revocation. There is no proof-of-possession claim in this profile. Do not reuse the multi-region gateway's nonce store: legitimate concurrent HTTP requests and socket reconnects reuse this grant. Existing mutation IDs provide application idempotency, not ticket replay prevention.
 
 The Ed25519 signer and verifier use a domain-separated signing input with protected `typ`, algorithm and `kid`. Keep the private key at the canonical gateway and distribute only public verification keys to cells. The older HS256 helper remains available for deployments that deliberately share a secret; every holder of that secret can mint tickets. All custom verifiers must authenticate their claims; the regional runtime still enforces claim shape, bindings, maximum lifetime, and timing.
 
@@ -12831,7 +12776,7 @@ In-flight operations admitted before expiry may complete after expiry. There is 
 | Directory outage | Regional admission fails closed with `DATAFN_PLACEMENT_UNAVAILABLE`. A ticket alone is not proof of current ownership. |
 | Invalid descriptor | `DATAFN_ROUTE_DESCRIPTOR_INVALID`; reject insecure URLs, URL credentials/query/fragment, unsupported versions and invalid deadlines. HTTPS/WSS is required except loopback development endpoints. |
 
-Transport retries preserve the exact mutation body and mutation IDs. Offline push retains its existing deduplication-based retry contract; terminal server failures stop that attempt. Keep mutation IDs, records, change history, sequence counters, seed state, and checkpoints together during migration. The DATA-1 migration hooks must fence source sockets/writes, drain outboxes, copy and validate that state, then advance placement. Old tickets cannot route to the target; they fail the region/epoch check and require bootstrap. If the copy cannot preserve sync continuity, fail migration validation explicitly instead of activating an empty target or silently resetting a cursor.
+Transport retries preserve the exact mutation body and mutation IDs. Offline push retains its existing deduplication-based retry contract; terminal server failures stop that attempt. Keep mutation IDs, records, change history, sequence counters, seed state, and checkpoints together during migration. The multi-region gateway's migration hooks must fence source sockets/writes, drain outboxes, copy and validate that state, then advance placement. Old tickets cannot route to the target; they fail the region/epoch check and require bootstrap. If the copy cannot preserve sync continuity, fail migration validation explicitly instead of activating an empty target or silently resetting a cursor.
 
 For rollout, first mint/verify shadow grants, then enable `sync.routeProvider` for a limited cohort and compare regional acceptance/errors, bootstrap failures, renewal load, and ingress latency. Rollback client cohorts to the fixed canonical `remote` while retaining cell fencing; never roll back placement epochs. Existing direct grants can expire naturally or be revoked with key rotation plus socket closure. Production deployment and downstream product rollout remain application-owned.
 
@@ -15366,7 +15311,7 @@ URL: https://datafn.dev/docs/documentation/server/administration
 Description: Connect the scoped DataFn capability to a host-owned operator console.
 --------------------------------------------------------------------------------
 
-`@datafn/admin` exposes a Super Console capability backed by a configured `DatafnExecutor`. It uses the executor's schema and public query, mutation, and transaction methods. The host owns operator authentication, permission checks, scope mapping, audit storage, and deployment of the admin dispatcher.
+`@datafn/admin` exposes DataFn admin operations for your own operator console, backed by a configured `DatafnExecutor`. It uses the executor's schema and public query, mutation, and transaction methods. The host owns operator authentication, permission checks, scope mapping, audit storage, and deployment of the admin dispatcher.
 
 ## Bind the executor and request context
 
@@ -16558,8 +16503,10 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```
   </Tab>
   <Tab value="Python">
+    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. `@dev` follows the latest code and can change between installs; put a commit SHA in its place for a reproducible install.
+
     ```bash
-    pip install datafn
+    pip install "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
     ```
 
     Or in `pyproject.toml`:
@@ -16567,7 +16514,7 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```toml
     [project]
     dependencies = [
-        "datafn",
+        "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python",
     ]
     ```
   </Tab>
@@ -19149,19 +19096,19 @@ Before you upgrade a deployment that already has data, read [Upgrading an existi
 - **Never reused.** A delete keeps the record's revision as a tombstone, so re-inserting the same id continues from it. Revisions live in the `__datafn_revisions` table: change-log pruning and sequence reservation never touch them, and only deleting the whole namespace removes them.
 - **On evidence from the write's own statement.** Each write runs as one statement, and a revision is certified only when that statement shows it changed the record row: a create that succeeded, or an update the database reports as having changed the row (the adapter's update returning it, or, where reads may be a snapshot, the affected-row count of the `UPDATE`, a current read on MySQL InnoDB). Where reads may be a snapshot, a read of the record or of its revision row is never evidence, since under MySQL's `REPEATABLE READ` it may show a snapshot older than the latest commit. A write raises nothing only when the adapter gives conclusive evidence that it changed nothing: a not-found error or an empty update result, a zero count of matched rows, or, where reads are current, a read that finds the row missing. Without conclusive evidence either way, the update is **unverified**: it raises a live record's revision, with a change row that certifies no row at that revision (so the record's state at it is never certified), and raises nothing over a tombstone. Where reads may be a snapshot (MySQL, or a SQL database reached without raw SQL access such as Prisma), this covers an update that the adapter re-selects instead of returning it from the statement, and a batched update (`updateMany` of several ids, as a relation write sends) whose count covers some but not all of its targets. Where the count is of changed rows (MySQL without found rows), a count of zero or a partial count does not show which rows are missing or unchanged, so such a write is unverified for every id it names. An unverified write can therefore raise the revision of a live row it left exactly as it was (a merge that sets the same values, or a batched relation update of a target that already pointed at the record): an over-count, which skips a revision value but never reuses one. A write with conclusive evidence that it changed no row (a relation or `setNull` update of a record another writer deleted first) raises nothing for the missing record, so its tombstone stays as it is and that change row and result carry no revision, while a merge that finds the record gone and creates it raises its revision live over the tombstone. This holds whether or not the server returns revisions (`revisions.enabled`), so a server with revisions off never turns a tombstone live for a write that changed nothing.
 - **Deletes.** DataFn deletes a record through the adapter's `delete`, which reports no affected-row count, so it reads the record after the delete: when the row is absent, the delete raises the record's revision to a tombstone. Inside a transaction a delete that finds the record already a tombstone raises nothing (deletes of one row are serialized by its lock, so the row was already removed), and two overlapping deletes, or a repeated one, give exactly one tombstone. When the row is still present (the database suppressed the delete, for example with a `BEFORE DELETE` trigger), the delete raises nothing, unless an earlier statement of the same write changed the row, which raises it once, live. Outside a transaction a delete that leaves the row absent always raises once; see [Writes outside a transaction](#writes-outside-a-transaction).
-- **Failures.** If raising a revision fails inside a transaction, the write fails and rolls back (the client retries it under the same mutation id); change tracking does not retry it within the transaction. Outside a transaction the write has already committed when DataFn tracks it (raises its revisions and stores its change rows), and DataFn retries a failed revision raise or change-row insert a bounded number of times. If tracking still fails, or a later step of the same write fails after its row was stored (for example a relation or inherited-inactive read), the write reports an error but stays committed, with its tracking possibly incomplete: some or all of its change rows may be missing although its revisions were raised (when sequence allocation fails, DataFn still attempts the revision raises but stores no change row for the changes it could not sequence); or a revision may not be raised at all (its raise failed, or preparing the change failed first, such as reading a `kv` record's stored state on `/mutation`); or a raise may have committed without an acknowledgement, so whether it was raised is unknown. This is best effort, DATA-11; see [Writes outside a transaction](#writes-outside-a-transaction).
+- **Failures.** If raising a revision fails inside a transaction, the write fails and rolls back (the client retries it under the same mutation id); change tracking does not retry it within the transaction. Outside a transaction the write has already committed when DataFn tracks it (raises its revisions and stores its change rows), and DataFn retries a failed revision raise or change-row insert a bounded number of times. If tracking still fails, or a later step of the same write fails after its row was stored (for example a relation or inherited-inactive read), the write reports an error but stays committed, with its tracking possibly incomplete: some or all of its change rows may be missing although its revisions were raised (when sequence allocation fails, DataFn still attempts the revision raises but stores no change row for the changes it could not sequence); or a revision may not be raised at all (its raise failed, or preparing the change failed first, such as reading a `kv` record's stored state on `/mutation`); or a raise may have committed without an acknowledgement, so whether it was raised is unknown. This is best effort; see [Writes outside a transaction](#writes-outside-a-transaction).
 - **One record per write.** A write's `record.id`, when present, must equal its mutation `id`; a write naming another record (which would store or rename a row other than the one whose revision it raises) is rejected with `DFQL_INVALID` at `record.id` before anything is written, on push, `/mutation` and `/transact`. For the same reason, with `revisions: { enabled: true }` `createDatafnServer` rejects a schema whose relation writes a record's `id` column (a foreign key `fkField` or `foreignKey`, its resource field, or a tree path field named `id`). Each relation's own columns are checked, also when several relations share one foreign key.
 - **Data resources, not join stores.** Every declared resource has revisions, including one whose name starts with `join_`. The many-to-many join stores derived from the schema's relations, and DataFn's internal `__datafn_` tables, have none. On pull, too, such a resource gets its own data bucket and the access checks of a private shareable resource, and only a join store goes to `joins`.
 - **Zero means unknown history.** A record written before this release, or never written, has revision 0, and clone and versioned queries return `$rev: 0` for an existing record that no revision-aware write has touched.
 
 ### Writes outside a transaction
 
-On an adapter without transactions (D1, Drizzle SQLite), or a write that does not run in one, a write and its revision are separate statements. Revisions there are best effort, like other writes on such an adapter; making them atomic is tracked as DATA-11. Two rules can make a revision **skip a value** there. In both, a revision value is never reused and the write they cover is never left uncounted: the record is counted again (an over-count) rather than not at all. That guarantee is limited to these two rules: when tracking fails after the write committed, the write stays committed and reports an error while its revision raise or change rows may be missing, so the record can be left uncounted (see **Failures** [above](#how-a-revision-is-raised)).
+On an adapter without transactions (D1, Drizzle SQLite), or a write that does not run in one, a write and its revision are separate statements. Revisions there are best effort, like other writes on such an adapter; they are not atomic. Two rules can make a revision **skip a value** there. In both, a revision value is never reused and the write they cover is never left uncounted: the record is counted again (an over-count) rather than not at all. That guarantee is limited to these two rules: when tracking fails after the write committed, the write stays committed and reports an error while its revision raise or change rows may be missing, so the record can be left uncounted (see **Failures** [above](#how-a-revision-is-raised)).
 
 - **The bounded mark window.** A revision write can commit while the adapter reports a failure (a lost acknowledgement). DataFn retries the write's revisions, and each raise stamps a unique mark on the record's revision row, which keeps the marks of the record's last 12 raises. A retry that finds its own mark adopts that revision instead of raising again. When 12 or more later raises of the same record have dropped its mark, the retry cannot tell that its raise committed and raises the record again, so its revision skips a value. The window counts consecutive raises outside a transaction: a raise of the same record inside a transaction (a writer that uses transactions on the same database) may replace the marks, and a retry after it raises again in the same way.
 - **Deletes without an affected count.** A delete whose adapter reports no affected count, and after which the row is absent, always raises the record's revision once, to a tombstone, even when it removed no row or repeats an earlier delete: without a count, it cannot tell a delete that removed nothing from one that removed a row another writer wrote since. A zero-row or repeated delete may therefore skip a revision value. A delete whose adapter reports a count, and every delete inside a transaction, are unaffected.
 
-Outside a transaction the row is stored before its revision is raised, so a server with transactions reading the same database (clone or a versioned query) can pair the new row with the previous revision in between, and returns a `$rev` that certifies an earlier state of the row until the next raise, or for good if the raise fails (see [Wire format](#wire-format)). This is best effort, DATA-11.
+Outside a transaction the row is stored before its revision is raised, so a server with transactions reading the same database (clone or a versioned query) can pair the new row with the previous revision in between, and returns a `$rev` that certifies an earlier state of the row until the next raise, or for good if the raise fails (see [Wire format](#wire-format)). This is best effort.
 
 Outside a transaction, a write other than a delete raises the record to its state as read at the raise: if another writer deleted the record first, the raise leaves a tombstone, and the write's own change row and result carry no revision. Inside a transaction neither rule applies: a failure rolls the write and its revision back together, and a committed write raises the revision by exactly one.
 
@@ -19270,7 +19217,7 @@ Revisions are row metadata, never part of a record's fields, so E2EE record encr
 | Query with `withRevisions: true` | `$rev` on each complete stored row the caller may read in full |
 | `/mutation`, `/transact` | `rev` on each committed mutation result (never on a rolled-back step, nor on a replay while revisions are off) |
 
-Rows and their revisions are read in one snapshot only where DataFn can verify one: a `REPEATABLE READ` transaction on PostgreSQL, or SQLite. On another database with transactions (MySQL, or a SQL database reached without raw SQL access such as Prisma), where a write and its revision commit together, the revisions are read before and after the returned rows, and a row gets `$rev` only when both reads agree, so no revision raise of it committed in between. Both checks rely on the writer committing a row together with its revision, and the reader cannot tell how a row was written: where writes outside a transaction share the database with a reader that has transactions, a read that runs after such a write stored its row but before it raised the revision attaches the record's previous `$rev` to the new row, until the next raise of the record (for good if that write's raise fails). Clone and versioned queries can then return a `$rev` that certifies an earlier state of the row. This is best effort, DATA-11 (see [Writes outside a transaction](#writes-outside-a-transaction)). Without transactions (D1, Drizzle SQLite), a write and its revision are separate statements, so no read can establish the pair: clone and versioned queries return rows without `$rev` there, a push result carries `rev` alone (no row and no `deleted` tombstone), and pull carries `rev` on non-delete changes but no `$rev` on their rows, no `rev` on delete changes and no `deletedRevisions` (the deleted ids are returned as before). Pull decides this from each change row's write-time provenance (the `rev_certified` column: set only when the writer committed the change together with its revision in one transaction), not from the adapter reading it, so changes written without a transaction certify nothing even when a server with transactions pulls them from the same database. Such change rows keep the write's own payload instead of a row read back after the write. A push in non-atomic mode on an adapter that exposes transactions but rejects asynchronous callbacks (Drizzle with better-sqlite3) is treated the same way. Revision lookups bind at most 90 ids per statement (D1 allows 100).
+Rows and their revisions are read in one snapshot only where DataFn can verify one: a `REPEATABLE READ` transaction on PostgreSQL, or SQLite. On another database with transactions (MySQL, or a SQL database reached without raw SQL access such as Prisma), where a write and its revision commit together, the revisions are read before and after the returned rows, and a row gets `$rev` only when both reads agree, so no revision raise of it committed in between. Both checks rely on the writer committing a row together with its revision, and the reader cannot tell how a row was written: where writes outside a transaction share the database with a reader that has transactions, a read that runs after such a write stored its row but before it raised the revision attaches the record's previous `$rev` to the new row, until the next raise of the record (for good if that write's raise fails). Clone and versioned queries can then return a `$rev` that certifies an earlier state of the row. This is best effort (see [Writes outside a transaction](#writes-outside-a-transaction)). Without transactions (D1, Drizzle SQLite), a write and its revision are separate statements, so no read can establish the pair: clone and versioned queries return rows without `$rev` there, a push result carries `rev` alone (no row and no `deleted` tombstone), and pull carries `rev` on non-delete changes but no `$rev` on their rows, no `rev` on delete changes and no `deletedRevisions` (the deleted ids are returned as before). Pull decides this from each change row's write-time provenance (the `rev_certified` column: set only when the writer committed the change together with its revision in one transaction), not from the adapter reading it, so changes written without a transaction certify nothing even when a server with transactions pulls them from the same database. Such change rows keep the write's own payload instead of a row read back after the write. A push in non-atomic mode on an adapter that exposes transactions but rejects asynchronous callbacks (Drizzle with better-sqlite3) is treated the same way. Revision lookups bind at most 90 ids per statement (D1 allows 100).
 
 Revisions are optional metadata on reads. If DataFn cannot create `__datafn_revisions` (for example, a database role without `CREATE`), cannot open the snapshot, or a revision read or any read inside the snapshot fails, clone and versioned queries read the rows again outside the snapshot and return them without `$rev`, with their usual cursors. Only a failure of that plain row read is reported as it would be without revisions. (Writes are different: see [Upgrading an existing deployment](#upgrading-an-existing-deployment).) A clone row of a resource that issues revisions which the caller may not read in full (its read policy withholds a field, or the row has a column the policy does not list) is returned without `$rev` and without the fields the policy withholds, as pull returns it, in every clone mode (including the plain fallback). Resources that issue no revisions keep their clone rows as before. A field the resource declares counts as one of its fields whatever its name: a declared `__ns` field that the read policy hides is withheld like any other, and the row gets no `$rev`, on clone, pull, push results and versioned queries. Only the undeclared `__ns` storage partition column a namespaced adapter adds is exempt.
 
@@ -19343,7 +19290,7 @@ Router middleware (`router.use`) does see the post-write read: it is a request l
 
 ## Client
 
-This release adds revisions to the server's wire format only. `@datafn/client` does not store them yet: it does not keep `$rev` or `rev` from clone, pull or push as revisions, it treats a `withRevisions` query like any other query, and it has no paired-read API. Storing each record's server row together with its revision, and the paired-read APIs (`getWithRevision`, `getRevision`, `serverCapabilities().revisions`), are follow-up work (DATA-49). Until then, read revisions from the server responses described above, for example with a versioned query sent directly to the server:
+This release adds revisions to the server's wire format only. `@datafn/client` does not store them yet: it does not keep `$rev` or `rev` from clone, pull or push as revisions, it treats a `withRevisions` query like any other query, and it has no paired-read API. Storing each record's server row together with its revision, and the paired-read APIs (`getWithRevision`, `getRevision`, `serverCapabilities().revisions`), are not available yet. Until then, read revisions from the server responses described above, for example with a versioned query sent directly to the server:
 
 ```ts
 const response = await fetch(`${serverUrl}/datafn/query`, {
@@ -20040,7 +19987,6 @@ CI should run `datafn type-codegen --check` to fail builds with stale types.
 ## Still stuck?
 
 - Open an issue: [superfunctions/issues](https://github.com/21nCo/superfunctions/issues)
-- Discord: [21n.co/discord](https://21n.co/discord)
 - Stack Overflow: tag `datafn`
 
 When opening an issue, include:
@@ -20056,22 +20002,22 @@ When opening an issue, include:
 ### Sharing Patterns
 
 URL: https://datafn.dev/docs/documentation/use-cases/sharing-patterns
-Description: Canonical namespace, visibility, grant, and sync patterns for Collections, Memotron, Selftron, Pointron, Finatron, Feedtron, and Compoundum.
+Description: Namespace, visibility, grant, and sync patterns for common app domains: collections, family notes, journals, team analytics, finance, communities, and partner workspaces.
 --------------------------------------------------------------------------------
 
-This page maps each required domain to one canonical sharing pattern.
+This page maps common app domains to one sharing pattern each.
 
 ## Canonical Matrix
 
 | Domain | Namespace | Visibility Model | Grant Type | Sync Behavior |
 | --- | --- | --- | --- | --- |
 | Collections | `user:{owner}` | Private by default, explicit share | Record grant | Backfill on share, revoke tombstone on unshare |
-| Memotron | `household:{id}` | Shared household space + private notes | Scope + record grants | Pull filters by principal membership |
-| Selftron | `user:{owner}` | Personal by default | Record grants only | Offline pull returns only actor-visible records |
-| Pointron | `org:{tenant}` | Team-scoped analytics | Scope grants for roles | Role updates change pull visibility |
-| Finatron | `org:{tenant}` | Strict role-bound finance data | Record grants, no cross-namespace share | Forbidden writes for viewer roles |
-| Feedtron | `community:{id}` | Mixed public + private moderation flows | Scope grant for moderators, record grants for escalations | Push denied if moderation principal missing |
-| Compoundum | `partner:{id}` | Cross-team collaboration with boundaries | Record grants with explicit principals | Reconcile preserves namespace boundaries |
+| Family notes | `household:{id}` | Shared household space + private notes | Scope + record grants | Pull filters by principal membership |
+| Journal | `user:{owner}` | Personal by default | Record grants only | Offline pull returns only actor-visible records |
+| Team analytics | `org:{tenant}` | Team-scoped analytics | Scope grants for roles | Role updates change pull visibility |
+| Finance | `org:{tenant}` | Strict role-bound finance data | Record grants, no cross-namespace share | Forbidden writes for viewer roles |
+| Community | `community:{id}` | Mixed public + private moderation flows | Scope grant for moderators, record grants for escalations | Push denied if moderation principal missing |
+| Partner workspace | `partner:{id}` | Cross-team collaboration with boundaries | Record grants with explicit principals | Reconcile preserves namespace boundaries |
 
 ## Collections
 
@@ -20081,7 +20027,7 @@ Owner shares one collection item with `user:bob` at viewer level.
 ### Forbidden Case
 Non-owner attempts to share the same item and receives `FORBIDDEN`.
 
-## Memotron
+## Family notes
 
 ### Happy Path
 Household admin grants `scope=resource` access to `team:parents` for family notes.
@@ -20089,7 +20035,7 @@ Household admin grants `scope=resource` access to `team:parents` for family note
 ### Forbidden Case
 A child principal tries to revoke parent scope grant and is denied.
 
-## Selftron
+## Journal
 
 ### Happy Path
 User shares one journal entry with therapist principal for review.
@@ -20097,7 +20043,7 @@ User shares one journal entry with therapist principal for review.
 ### Forbidden Case
 Anonymous actor attempts merge on private entry and is denied.
 
-## Pointron
+## Team analytics
 
 ### Happy Path
 Tenant admin grants viewer access to KPI dashboards for `team:ops`.
@@ -20105,7 +20051,7 @@ Tenant admin grants viewer access to KPI dashboards for `team:ops`.
 ### Forbidden Case
 External principal outside tenant namespace attempts read without grant.
 
-## Finatron
+## Finance
 
 ### Happy Path
 Finance owner grants editor on one budget record to `user:controller`.
@@ -20113,7 +20059,7 @@ Finance owner grants editor on one budget record to `user:controller`.
 ### Forbidden Case
 Viewer role pushes a write mutation and server rejects with `FORBIDDEN`.
 
-## Feedtron
+## Community
 
 ### Happy Path
 Moderator scope grant lets moderation team pull flagged feed records.
@@ -20121,7 +20067,7 @@ Moderator scope grant lets moderation team pull flagged feed records.
 ### Forbidden Case
 User without moderation principal attempts unshare and is denied.
 
-## Compoundum
+## Partner workspace
 
 ### Happy Path
 Partner lead shares project record with `user:partner-analyst` for collaboration.
@@ -20222,12 +20168,9 @@ If you're only running CloudKit (no DataFn server):
 bash datafn/examples/apple-webview-host/scripts/verify-topologies.sh
 ```
 
-Or individually:
+Or run the app's own tests individually (the script above also runs the Swift bridge, web client and Swift package tests):
 
 ```bash
-npm --prefix datafn/swift-bridge test
-npm --prefix datafn/client test
-swift test --package-path datafn/swift
 xcodebuild -project datafn/examples/apple-webview-host/DatafnAppleHost.xcodeproj \
   -scheme DatafnAppleHost \
   -destination 'platform=iOS Simulator,name=iPhone 16' test
@@ -20675,7 +20618,7 @@ curl http://localhost:3000/datafn/status
 ### Quickstart: FastAPI
 
 URL: https://datafn.dev/docs/quickstart/fastapi
-Description: Mount DataFn on FastAPI with SQLAlchemy in 5 minutes.
+Description: Mount DataFn on FastAPI in 5 minutes.
 --------------------------------------------------------------------------------
 
 DataFn's Python package returns a dictionary of route handlers keyed by `"METHOD /path"`. You mount them on FastAPI by forwarding the request body to each handler.
@@ -20686,8 +20629,10 @@ DataFn's Python package returns a dictionary of route handlers keyed by `"METHOD
 mkdir fastapi-datafn && cd fastapi-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install fastapi uvicorn datafn sqlalchemy psycopg2-binary
+pip install fastapi uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
+
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 
@@ -20718,17 +20663,20 @@ schema = {
 ```python
 from fastapi import FastAPI, Request
 from datafn import create_datafn_server
-from datafn.adapters.sqlalchemy import sqlalchemy_adapter
-from sqlalchemy import create_engine
+from my_adapter import MyAdapter  # your datafn.db.Adapter implementation
 from schema import schema
 
-engine = create_engine("postgresql://localhost/datafn_dev")
-db = sqlalchemy_adapter(engine, dialect="postgres")
+db = MyAdapter("postgresql://localhost/datafn_dev")
+
+
+async def authorize(ctx, action, payload):
+    return True  # DataFn awaits this; allow everything while you try it out
+
 
 datafn = create_datafn_server({
     "schema": schema,
     "db": db,
-    "authorize": lambda ctx, action, payload: True,
+    "authorize": authorize,
 })
 
 app = FastAPI()
@@ -20793,8 +20741,10 @@ DataFn's Python handlers are async coroutines. Flask is synchronous by default, 
 mkdir flask-datafn && cd flask-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install "flask[async]" datafn sqlalchemy psycopg2-binary
+pip install "flask[async]" "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
+
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 
@@ -20825,17 +20775,20 @@ schema = {
 ```python
 from flask import Flask, request, jsonify
 from datafn import create_datafn_server
-from datafn.adapters.sqlalchemy import sqlalchemy_adapter
-from sqlalchemy import create_engine
+from my_adapter import MyAdapter  # your datafn.db.Adapter implementation
 from schema import schema
 
-engine = create_engine("postgresql://localhost/datafn_dev")
-db = sqlalchemy_adapter(engine, dialect="postgres")
+db = MyAdapter("postgresql://localhost/datafn_dev")
+
+
+async def authorize(ctx, action, payload):
+    return True  # DataFn awaits this; allow everything while you try it out
+
 
 datafn = create_datafn_server({
     "schema": schema,
     "db": db,
-    "authorize": lambda ctx, action, payload: True,
+    "authorize": authorize,
 })
 
 app = Flask(__name__)
@@ -21164,7 +21117,7 @@ export default function Home() {
 }
 ```
 
-> A typed React hook (`useDatafnQuery`) is on the roadmap as `@datafn/react`. Until it ships, wrap `signal.subscribe(...)` in `useEffect` as above.
+> Subscribe to a signal in `useEffect` and unsubscribe in its cleanup, as above. There is no React hook package: `@datafn/react` is not available.
 
 ## 6. Run
 
@@ -21197,8 +21150,10 @@ Starlette is the minimal substrate FastAPI is built on. The DataFn integration i
 mkdir starlette-datafn && cd starlette-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install starlette uvicorn datafn sqlalchemy psycopg2-binary
+pip install starlette uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
+
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 
@@ -21232,17 +21187,20 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from datafn import create_datafn_server
-from datafn.adapters.sqlalchemy import sqlalchemy_adapter
-from sqlalchemy import create_engine
+from my_adapter import MyAdapter  # your datafn.db.Adapter implementation
 from schema import schema
 
-engine = create_engine("postgresql://localhost/datafn_dev")
-db = sqlalchemy_adapter(engine, dialect="postgres")
+db = MyAdapter("postgresql://localhost/datafn_dev")
+
+
+async def authorize(ctx, action, payload):
+    return True  # DataFn awaits this; allow everything while you try it out
+
 
 datafn = create_datafn_server({
     "schema": schema,
     "db": db,
-    "authorize": lambda ctx, action, payload: True,
+    "authorize": authorize,
 })
 
 def make_handler(method_path: str):
@@ -21442,19 +21400,25 @@ The DataFn Apple runtime owns a local CoreData store and syncs with your DataFn 
 
 ## 1. Add the package
 
-In Xcode → **File → Add Packages…** add `https://github.com/21nCo/superfunctions`. Pick the `DatafnAppleRuntime` product.
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout).
+
+```bash
+git clone https://github.com/21nCo/superfunctions.git
+```
+
+In Xcode → **File → Add Package Dependencies… → Add Local…**, pick `superfunctions/datafn/swift`, then the `DatafnAppleRuntime` product.
 
 In `Package.swift` (for a SwiftPM project):
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
+    .package(path: "../superfunctions/datafn/swift"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
+            .product(name: "DatafnAppleRuntime", package: "swift"),
         ]
     ),
 ]
@@ -21462,10 +21426,10 @@ targets: [
 
 ## 2. Bundle your schema
 
-Export the schema from your TypeScript codebase to a JSON file, then add it to your iOS bundle as `schema.json`:
+Export the schema from your TypeScript codebase to a JSON file, then add it to your iOS bundle as `schema.json`. This command expects `shared/schema.ts` to export it as `schema`, as in [Getting started](/docs/getting-started):
 
 ```bash
-npx @datafn/cli generate --schema shared/schema.ts --format json --out ios/schema.json
+npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify({ ...schema, relations: schema.relations ?? [] }, null, 2)))" > ios/schema.json
 ```
 
 ## 3. Launch the runtime
@@ -21872,7 +21836,7 @@ For a thicker integration test, use `authfnTesting.signIn(...)` to produce a rea
 
 ## See also
 
-- [AuthFn docs](https://authfn.21n.co/docs)
+- [AuthFn docs](https://authfn.com/docs)
 - [Namespaces](/docs/documentation/namespaces)
 - [Authorization](/docs/documentation/server/authorization)
 - [Multi-tenant SaaS](/docs/recipes/multi-tenant-saas)
@@ -22429,7 +22393,7 @@ export function fileFnUrl(url: string): string {
 
 Each browser installation gets its own `clientId`, kept in `localStorage`; two devices or browser profiles must never share one, since DataFn tracks sync state per client.
 
-`createFileFnClient` sends requests with `credentials: "same-origin"` by default, so a session cookie for the same origin authenticates FileFn too. When the FileFn server authenticates with AuthFn (as in FileFn's [Workers with AuthFn, R2 and Queues](https://filefn.21n.co/docs/recipes/workers-authfn-r2-queues) recipe), uploads and deletes are mutations, and AuthFn rejects a cookie-authenticated mutation without the `x-authfn-csrf` header; `getAuthHeaders` adds it to every FileFn request.
+`createFileFnClient` sends requests with `credentials: "same-origin"` by default, so a session cookie for the same origin authenticates FileFn too. When the FileFn server authenticates with AuthFn (as in FileFn's [Workers with AuthFn, R2 and Queues](https://filefn.com/docs/recipes/workers-authfn-r2-queues) recipe), uploads and deletes are mutations, and AuthFn rejects a cookie-authenticated mutation without the `x-authfn-csrf` header; `getAuthHeaders` adds it to every FileFn request.
 
 Mount FileFn on the app's origin if you can. FileFn's router does not answer CORS preflights or add CORS headers, so a FileFn API on another origin needs the host to do both. With an `Authorization` header from `getAuthHeaders` (no cookies, so no CSRF header), the host answers `OPTIONS` for the app's origin:
 
@@ -22658,7 +22622,7 @@ For full-text search across file *contents*, you need a search provider that ind
 
 ## See also
 
-- [FileFn docs](https://filefn.21n.co/docs)
+- [FileFn docs](https://filefn.com/docs)
 - [Custom Plugins](/docs/documentation/plugins/custom-plugins)
 - [Capabilities](/docs/documentation/capabilities)
 
@@ -24116,7 +24080,9 @@ This is the human-readable changelog. For machine-readable release metadata see 
 
 DataFn follows [semver](https://semver.org/): until 1.0 minor versions may include breaking changes that are called out below.
 
-## Unreleased
+## Package releases, November–December 2026
+
+Everything in this section has shipped. The current versions are `@datafn/server` 0.6.3, `@datafn/core` 0.2.0, `@datafn/client` 0.1.13 and `@datafn/cli` 0.1.5. Entries name the package version that introduced them where it is known.
 
 **New**
 
@@ -24195,7 +24161,7 @@ Initial public release.
 - **0.x.y** — minor (`x`) may include documented breaking changes; patch (`y`) is always backwards-compatible.
 - **1.x.y** — minor will not break the public API. Schema versioning (the per-resource `version` field) is the upgrade path for breaking on-the-wire changes.
 - **Apple runtime** versions independently from the TypeScript packages but maintains protocol compatibility with the same-major DataFn server.
-- **Python package** is published as `datafn` on PyPI and tracks the TypeScript packages' major + minor versions.
+- **Python package** (`datafn`, source version 0.1.0) versions independently from the TypeScript packages. PyPI has only an older 0.0.1, so install the current version from the repository (see [Server setup](/docs/documentation/server/setup)).
 
 ## Upgrading
 
@@ -24203,7 +24169,7 @@ For every minor bump:
 
 1. Read the entry above.
 2. Run `npx @datafn/cli validate --schema shared/schema.ts` to catch schema-level breakage.
-3. Re-run codegen: `npx @datafn/cli generate` and `npx @datafn/cli drizzle-codegen`.
+3. Re-run codegen: `npx @datafn/cli generate --adapter drizzle --database postgres --schema shared/schema.ts`, with `--database mysql` or `--database sqlite` for those databases.
 4. Update your tests; the test suite is the best signal that the upgrade is clean.
 5. Deploy server before client; the server is forwards-compatible within a minor.
 

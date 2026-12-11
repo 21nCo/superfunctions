@@ -11,7 +11,7 @@ Use this package from trusted server, CI, build, and local development workflows
 import { createSecFnRuntime } from "@secfn/runtime";
 
 const secfn = createSecFnRuntime({
-  endpoint: "https://nucleus.example.com/secfn",
+  endpoint: "https://app.example.com/secfn",
   apiKey: process.env.SECFN_RUNTIME_TOKEN!,
   tenantId: "acme",
   environment: "production",
@@ -19,8 +19,8 @@ const secfn = createSecFnRuntime({
 });
 
 const value = await secfn.get("OPENAI_API_KEY");
-const env = await secfn.toEnv("nucleus-production");
-const dotenv = await secfn.toDotEnv("nucleus-production");
+const env = await secfn.toEnv("app-production");
+const dotenv = await secfn.toDotEnv("app-production");
 ```
 
 `toDotEnv` returns text only. It does not write plaintext to disk.

@@ -3,13 +3,19 @@ title: Changelog
 description: Release notes for SearchFn packages.
 ---
 
-SearchFn ships a coordinated set of packages. Each release notes which packages changed.
+SearchFn is a set of packages that version independently. For per-package release notes, see [GitHub releases](https://github.com/21nCo/superfunctions/releases).
+
+## Current versions
+
+On npm: `@searchfn/core` and `@searchfn/client` 0.3.1, `@searchfn/server` 0.2.0, `@searchfn/adapter-contracts` and `@searchfn/datafn-provider` 0.4.1, `@searchfn/adapter-postgres` 0.2.0, and `@searchfn/adapter-memory`, `@searchfn/adapter-indexeddb`, `@searchfn/adapter-meilisearch`, `@searchfn/adapter-elasticsearch`, `@searchfn/adapter-opensearch` and `@searchfn/core-wasm` 0.1.1. `@searchfn/adapter-sqlite` and `@searchfn/admin` are not released yet.
+
+The entries below cover only the 0.2.0 package split; later releases are listed on GitHub.
 
 ## 0.2.0 — 2026-03-11
 
 ### Breaking
 
-- Removed the legacy aggregate adapters package.
+- Removed the aggregate `@searchfn/adapters` package.
 - Split adapters into dedicated packages:
   - `@searchfn/adapter-contracts`
   - `@searchfn/adapter-memory`
@@ -25,23 +31,23 @@ SearchFn ships a coordinated set of packages. Each release notes which packages 
 
 | Old | New |
 | --- | --- |
-| legacy aggregate | `@searchfn/adapter-memory` |
-| legacy aggregate | `@searchfn/adapter-indexeddb` |
-| legacy aggregate | `@searchfn/adapter-postgres` |
-| legacy aggregate | `@searchfn/adapter-meilisearch` |
-| legacy aggregate | `@searchfn/adapter-elasticsearch` |
-| legacy aggregate | `@searchfn/adapter-opensearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-memory` |
+| `@searchfn/adapters` | `@searchfn/adapter-indexeddb` |
+| `@searchfn/adapters` | `@searchfn/adapter-postgres` |
+| `@searchfn/adapters` | `@searchfn/adapter-meilisearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-elasticsearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-opensearch` |
 
 #### Import mapping
 
 | Old | New |
 | --- | --- |
-| `import { MemoryAdapter } from "<legacy>"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
-| `import { IndexedDbAdapter } from "<legacy>"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
-| `import { PostgresAdapter } from "<legacy>"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
-| `import { MeilisearchAdapter } from "<legacy>"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
-| `import { ElasticsearchAdapter } from "<legacy>"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
-| `import { OpenSearchAdapter } from "<legacy>"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
+| `import { MemoryAdapter } from "@searchfn/adapters"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
+| `import { IndexedDbAdapter } from "@searchfn/adapters"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
+| `import { PostgresAdapter } from "@searchfn/adapters"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
+| `import { MeilisearchAdapter } from "@searchfn/adapters"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
+| `import { ElasticsearchAdapter } from "@searchfn/adapters"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
+| `import { OpenSearchAdapter } from "@searchfn/adapters"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
 
 ## Versioning policy
 
@@ -51,14 +57,14 @@ SearchFn ships a coordinated set of packages. Each release notes which packages 
 
 SearchFn is in 0.x — minor versions may include breaking changes when called out in this changelog.
 
-## Coordinated releases
+## Mixing versions
 
-`@searchfn/*` packages share a version. Upgrading is per-package, but the same version across packages is the supported configuration. Mixing major versions across packages is not supported.
+Each `@searchfn/*` package has its own version. Upgrade them together and keep every package at its latest release.
 
 ## Upgrade guides
 
 - Major bumps include a `### Migration` section above with package/import/dependency mappings.
-- Run `npm ls @searchfn/*` after an upgrade to confirm versions match across the tree.
+- Run `npm ls @searchfn/*` after an upgrade to check that each package resolves to one version.
 
 ## See also
 

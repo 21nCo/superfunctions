@@ -9,6 +9,7 @@ DataFn is a full-stack data framework for building modern software applications.
 
 You define a schema. You get back a server, a client, a sync engine, optimistic UI primitives, multi-tenancy, sharing, search hooks, and a native Apple runtime — all with the same DFQL query shape across every layer. It replaces your ORM, query client, sync layer, and realtime stack with one type-safe, offline-first data platform you actually own.
 
+**Status:** pre-1.0. On npm, `@datafn/client` is 0.1.13, `@datafn/server` 0.6.3 and `@datafn/core` 0.2.0, and a minor release can include breaking changes (see the [Changelog](/docs/reference/changelog)). The Python server is not on PyPI at its current version, so install it from the repository. The Swift packages are not published as a remote Swift package; add them as a local package from a repository checkout.
 
 Pick the entry point that matches what you're doing:
 
@@ -33,67 +34,30 @@ Pick the entry point that matches what you're doing:
 DataFn connects your client application to your server through DFQL, a structured query language. The client operates offline-first with local storage, syncing changes when online.
 
 ```mermaid
-graph TD
-    subgraph Web ["Web Client (Browser)"]
-        DC[DatafnClient]
-        SIG[Signals]
-        STR["Storage — IndexedDB / Memory"]
-        SV[Svelte Adapter]
+%%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 50}}}%%
+flowchart TB
+    subgraph clients ["Clients"]
+        direction LR
+        web["Web client (browser)<br/>DatafnClient, signals,<br/>IndexedDB or memory storage,<br/>Svelte adapter"]
+        apple["Native client (iOS / macOS)<br/>DatafnAppleRuntime, SwiftUI,<br/>Core Data, CloudKit"]
     end
 
-    subgraph Apple ["Native Client (iOS / macOS)"]
-        AR[DatafnAppleRuntime]
-        SUI[SwiftUI Bindings]
-        CDS[CoreData Store]
-        CK[CloudKit Sync]
+    subgraph server ["Server (Node.js / Python)"]
+        routes["Routes: DFQL and REST<br/>authorization by namespace,<br/>sharing and capability"]
+        sync["Sync engine<br/>sequence store: Redis,<br/>KV or database"]
+        ws["WebSocket broadcaster"]
+        plugins["Plugins and search providers"]
     end
 
-    subgraph Protocol ["DFQL Protocol"]
-        Q[Queries]
-        M[Mutations]
-        T[Transactions]
-        LIVE["Live — WebSocket Cursors"]
-    end
+    db[("Database<br/>PostgreSQL or SQLite through Drizzle,<br/>or your own Python adapter")]
 
-    subgraph Server ["Server (Node.js / Python)"]
-        DS[DatafnServer]
-        RT["Routes — DFQL / REST"]
-        AUTH["Authorization — Namespaces, Sharing, Capabilities"]
-        SE[Sync Engine]
-        SEQ["Sequence Store — Redis / KV / DB"]
-        WSB[WebSocket Broadcaster]
-        PL[Plugins & Search Providers]
-    end
-
-    subgraph DB ["Database"]
-        AD["Adapters — Drizzle / SQLAlchemy"]
-        PG[(PostgreSQL / SQLite)]
-    end
-
-    DC --> SIG
-    SIG --> SV
-    DC --> STR
-    DC <-->|"clone / pull / push"| SE
-    DC <-->|"query / mutate / transact"| RT
-    DC <-.->|live| WSB
-
-    AR --> SUI
-    AR --> CDS
-    AR <--> CK
-    AR <-->|"clone / pull / push"| SE
-    AR <-->|"query / mutate / transact"| RT
-    AR <-.->|live| WSB
-
-    RT --> AUTH
-    RT --> DS
-    RT --> PL
-    DS --> AD
-    SE --> SEQ
-    SE --> AD
-    AD --> PG
+    clients <-->|"query / mutate / transact"| routes
+    clients <-->|"clone / pull / push"| sync
+    clients <-.->|live| ws
+    routes --> plugins
+    routes --> db
+    sync --> db
+    plugins ~~~ db
 ```
 
 Select a section from the sidebar to get started.
-
-----
-Part of [Super functions](https://github.com/21nCo/superfunctions) and built with care at [21n](https://21n.co).

@@ -7,12 +7,12 @@ WASM is faster but more complex to ship. The decision tree:
 
 ```mermaid
 graph TD
-  Start[Need search?] --> Q1[Is data > 100k docs?]
-  Q1 -->|No| TS[Use @searchfn/core, you're done]
+  Start[Need search?] --> Q1["Is data > 100k docs?"]
+  Q1 -->|No| TS["Use @searchfn/core, you're done"]
   Q1 -->|Yes| Q2[Backend search ok?]
   Q2 -->|Yes| External[Use Postgres or Meilisearch]
-  Q2 -->|No, must be local| Q3[Have Rust toolchain & WASM bundler?]
-  Q3 -->|Yes| Wasm[@searchfn/core-wasm]
+  Q2 -->|No, must be local| Q3["Have Rust toolchain & WASM bundler?"]
+  Q3 -->|Yes| Wasm["Use @searchfn/core-wasm"]
   Q3 -->|No| Hybrid[Hybrid: small local index, remote for the rest]
 ```
 

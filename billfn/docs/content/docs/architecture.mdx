@@ -81,11 +81,11 @@ BillFn stores both a normalized read model and an event trail:
 - `billingEvents` keep a durable internal timeline
 - `checkoutSessions` and `subscriptions` help BillFn project provider activity back into the right billing account
 
-Restore is intentionally ownership-sensitive. Phase 1 restore paths only succeed when the incoming provider reference can be linked back to the correct billing account instead of silently projecting a foreign purchase into the wrong account.
+Restore is intentionally ownership-sensitive. Restore only succeeds when the incoming provider reference can be linked back to the correct billing account instead of silently projecting a foreign purchase into the wrong account.
 
-## Phase 1 Tradeoffs
+## Tradeoffs
 
-Phase 1 is intentionally conservative:
+BillFn is deliberately conservative:
 
 - Apple can cancel or revoke server-side only when Advanced Commerce is configured and the app is eligible
 - Apple webhook ingestion uses App Store Server Notifications v2 plus notification history backfill

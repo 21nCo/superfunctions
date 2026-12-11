@@ -19,18 +19,12 @@ Description: Use SearchFn effectively with Claude Code and Claude Projects.
 
 ## Claude Code
 
-Add the MCP server:
-
-```bash
-claude mcp add searchfn https://searchfn.com/api/mcp
-```
-
 Drop this into `CLAUDE.md` at the repo root:
 
 ```markdown
 # SearchFn
 
-Use the `searchfn` MCP server for documentation lookups.
+For documentation lookups, read https://searchfn.com/docs/llms.txt for the page list, then fetch the pages you need.
 
 ## Adapter selection
 - Tests, CLIs, in-process server search → `@searchfn/adapter-memory`
@@ -54,11 +48,11 @@ Use the `searchfn` MCP server for documentation lookups.
 
 ## Claude Projects
 
-Create a project, attach `https://searchfn.com/llms-full.txt` as a knowledge document. Pin a system prompt with the same adapter selection matrix as above.
+Create a project, attach `https://searchfn.com/docs/llms-full.txt` as a knowledge document. Pin a system prompt with the same adapter selection matrix as above.
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Architecture](/docs/architecture)
 
 
@@ -77,7 +71,7 @@ In `~/.codex/AGENTS.md`:
 ```markdown
 ## SearchFn
 
-Documentation: https://searchfn.com/llms-full.txt
+Documentation: https://searchfn.com/docs/llms-full.txt
 
 When working in a repo with @searchfn/* dependencies:
 - Pick adapters from this matrix:
@@ -99,7 +93,7 @@ Patterns to copy:
 
 ## Pinning specific docs
 
-Have the agent fetch `https://searchfn.com/llms.txt` first to get the outline, then specific pages as needed:
+Have the agent fetch `https://searchfn.com/docs/llms.txt` first to get the outline, then specific pages as needed:
 
 ```
 @web https://searchfn.com/docs/quickstart/hono
@@ -108,8 +102,7 @@ Have the agent fetch `https://searchfn.com/llms.txt` first to get the outline, t
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
-- [llms.txt](/docs/ai-resources/llms-txt)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 
 
 
@@ -120,23 +113,11 @@ URL: https://searchfn.com/docs/ai-resources/cursor
 Description: Pin SearchFn docs in Cursor and prompt the agent effectively.
 --------------------------------------------------------------------------------
 
-Cursor reads documentation through MCP. Set it up once, then mention SearchFn naturally in chat.
+Add the SearchFn docs to Cursor once, then mention SearchFn naturally in chat.
 
-## 1. Install the MCP server
+## 1. Add the docs
 
-`~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "searchfn": {
-      "url": "https://searchfn.com/api/mcp"
-    }
-  }
-}
-```
-
-Restart Cursor.
+In Cursor Settings → **Indexing & Docs** → **Add Doc**, enter `https://searchfn.com/docs/llms-full.txt`. Reference it in chat with `@Docs`.
 
 ## 2. Add to project rules
 
@@ -153,7 +134,7 @@ alwaysApply: false
 
 When working with @searchfn/* packages:
 
-- Use the SearchFn MCP server to fetch docs before generating code.
+- Read https://searchfn.com/docs/llms-full.txt before generating code.
 - Pick the adapter from this matrix:
   - In-process / tests / CLI → `@searchfn/adapter-memory`
   - Browser, offline-first → `@searchfn/adapter-indexeddb`
@@ -169,7 +150,7 @@ When working with @searchfn/* packages:
 
 For setup tasks:
 
-> Set up SearchFn in this Next.js app using the PostgresAdapter. Use the SearchFn MCP server to fetch docs as needed.
+> Set up SearchFn in this Next.js app using the PostgresAdapter. Use the SearchFn docs (@Docs) as needed.
 
 For indexing tasks:
 
@@ -181,7 +162,7 @@ For relevance tuning:
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Architecture](/docs/architecture)
 
 
@@ -202,20 +183,14 @@ SearchFn publishes two LLM-optimized feeds on every build:
 
 ## Where to find them
 
-- `https://searchfn.com/llms.txt`
-- `https://searchfn.com/llms-full.txt`
+- `https://searchfn.com/docs/llms.txt`
+- `https://searchfn.com/docs/llms-full.txt`
 
 Or, when you self-host the docs, `<your-site>/llms.txt` and `<your-site>/llms-full.txt`.
 
 ## How they're generated
 
 `scripts/generate-llms.mjs` walks `content/docs/`, parses MDX frontmatter, and emits both files into `public/` during `prebuild`. The script is self-contained (no Fumadocs runtime dependency) and runs before `next build`.
-
-Regenerate manually with:
-
-```bash
-npm --prefix searchfn/docs run generate:llms
-```
 
 ## Format
 
@@ -246,72 +221,6 @@ Paste `llms.txt` into the agent's system prompt as a navigation aid; fetch speci
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
-- [Cursor setup](/docs/ai-resources/cursor)
-
-
-
---------------------------------------------------------------------------------
-### MCP Server
-
-URL: https://searchfn.com/docs/ai-resources/mcp
-Description: Connect Claude, Cursor, and other MCP clients to SearchFn documentation.
---------------------------------------------------------------------------------
-
-The Model Context Protocol (MCP) lets AI agents fetch live documentation through a typed tool interface. SearchFn exposes its docs through a hosted MCP endpoint and a self-hostable variant.
-
-## Hosted endpoint
-
-```
-https://searchfn.com/api/mcp
-```
-
-This is what you'll add to MCP-aware clients.
-
-## Claude Code
-
-```bash
-claude mcp add searchfn https://searchfn.com/api/mcp
-```
-
-## Cursor
-
-In `~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "searchfn": {
-      "url": "https://searchfn.com/api/mcp"
-    }
-  }
-}
-```
-
-Restart Cursor; the SearchFn tools appear under the MCP menu.
-
-## Factory Droid
-
-```bash
-droid mcp add searchfn https://searchfn.com/api/mcp --type http
-```
-
-## Tools exposed
-
-| Tool | Purpose |
-| --- | --- |
-| `searchfn_docs.list` | List all documentation pages with titles and descriptions |
-| `searchfn_docs.read` | Read the full content of a specific page by URL |
-| `searchfn_docs.search` | Search the docs corpus by text query |
-
-## Self-hosting
-
-If you fork SearchFn and run your own docs site, the MCP route lives at `app/api/mcp/route.ts`. It reads `public/llms.txt` and `public/llms-full.txt` so as long as `generate-llms.mjs` runs at build, the MCP endpoint stays current.
-
-## See also
-
-- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
-- [Claude setup](/docs/ai-resources/claude)
 - [Cursor setup](/docs/ai-resources/cursor)
 
 
@@ -347,7 +256,7 @@ The skill drives a short questionnaire (runtime, persistence, tenancy, scale) an
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Adapters reference](/docs/reference/adapters)
 
 
@@ -369,7 +278,6 @@ SearchFn ships first-class resources for AI coding tools. Everything on this sit
 ## What's here
 
 - **[llms.txt + llms-full.txt](/docs/ai-resources/llms-txt)** — the entire documentation as plain text, auto-generated at build time.
-- **[MCP server](/docs/ai-resources/mcp)** — connect Claude, Cursor, or any MCP-compatible client to a live SearchFn documentation server.
 - **[Skills](/docs/ai-resources/skills)** — Factory Droid skills for end-to-end SearchFn setup.
 - **[Cursor setup](/docs/ai-resources/cursor)** — pin docs, prompt scaffolding, code-mode notes.
 - **[Claude setup](/docs/ai-resources/claude)** — Projects and Code instructions tuned for SearchFn.
@@ -394,7 +302,7 @@ URL: https://searchfn.com/docs/architecture
 Description: Built-in search engine, package layers, adapter contract, and response semantics.
 --------------------------------------------------------------------------------
 
-SearchFn has two core pieces: a **built-in search engine** (`@searchfn/core`) that handles tokenization, indexing, scoring, and ranking in-process, and an **adapter contract** (`SearchAdapter`) that provides a uniform interface across the built-in engine and external backends. Both tiers are production-ready — the built-in engine powers offline-first apps and in-process search, while external backends serve use cases that need shared state or backend-specific capabilities.
+SearchFn has two core pieces: a **built-in search engine** (`@searchfn/core`) that handles tokenization, indexing, scoring, and ranking in-process, and an **adapter contract** (`SearchAdapter`) that provides a uniform interface across the built-in engine and external backends. The built-in engine powers offline-first apps and in-process search, while external backends serve use cases that need shared state or backend-specific capabilities.
 
 ## Built-in Search Engine
 
@@ -1037,6 +945,8 @@ Description: A full-text search engine and adapter system for TypeScript applica
 
 SearchFn is a full-text search engine for TypeScript applications. It ships its own search runtime — with BM25 scoring, inverted indexes, fuzzy matching, stemming, and a configurable text pipeline — that runs in-memory or in the browser via IndexedDB. The same adapter contract also connects to Postgres, Meilisearch, or Elasticsearch/OpenSearch, so you can choose the right runtime for your use case without changing application code.
 
+**Status:** pre-1.0. `@searchfn/client` and `@searchfn/core` are 0.3.1 on npm, and a minor release can include breaking changes (see the [Changelog](/docs/reference/changelog)). The WebAssembly engine (`@searchfn/core-wasm`) is experimental. The SQLite adapter and `@searchfn/admin` are not released yet. The Python package `searchfn` 0.1.0 is on PyPI. The Swift products are not published as a versioned Swift package: you pin a commit of the repository.
+
 ## System Architecture
 
 SearchFn has two layers: a **built-in search engine** that handles indexing, tokenization, and ranking in-process, and **backend adapters** that delegate to external search services.
@@ -1081,11 +991,12 @@ graph TD
     DP --> EA
 ```
 
-SearchFn is composed of seven package groups:
+SearchFn is split into these npm packages:
 
 | Package | Purpose |
 | --- | --- |
 | `@searchfn/core` | Built-in search engine — text pipeline, inverted index, BM25 scoring, fuzzy matching, stemming |
+| `@searchfn/core-wasm` | Experimental Rust/WebAssembly build of the engine |
 | `@searchfn/adapter-contracts` | Shared adapter interface and request/response types |
 | `@searchfn/adapter-memory` / `@searchfn/adapter-indexeddb` | Built-in engine adapters (in-process + browser-persistent) |
 | `@searchfn/adapter-postgres` / `@searchfn/adapter-meilisearch` / `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` | External backend adapters |
@@ -1101,7 +1012,7 @@ SearchFn is composed of seven package groups:
 | **Infrastructure** | Zero — runs in-process or in the browser | Requires running the external service |
 | **Use cases** | Offline-first apps, PWAs, browser-local search, in-process server search, tests | Multi-client shared search, very large datasets, backend-specific features (facets, custom analyzers) |
 
-Both tiers are production-ready. The built-in engine powers offline-first apps and in-process search; external backends serve use cases that need shared state across clients or backend-specific capabilities. The adapter contract means you pick the right runtime for your requirements without changing application code.
+The built-in engine powers offline-first apps and in-process search; external backends serve use cases that need shared state across clients or backend-specific capabilities. The adapter contract means you pick the right runtime for your requirements without changing application code.
 
 ## Next Steps
 
@@ -1112,10 +1023,7 @@ Both tiers are production-ready. The built-in engine powers offline-first apps a
 - [Recipes](/docs/recipes) — autocomplete, multi-tenant, hybrid local+remote, snapshot/restore, and 10+ more patterns.
 - [Reference](/docs/reference/client) — client, server, adapters, errors, events, envelopes, configuration.
 - [Documentation](/docs/documentation/core/index) — deep-dives into the engine, security, deploy, performance, Apple, WASM, and Python.
-- [AI Resources](/docs/ai-resources) — llms.txt, MCP server, agent skills, and IDE setup.
-
-----
-Part of [Super functions](https://github.com/21nCo/superfunctions) and built with care at [21n](https://21n.co).
+- [AI Resources](/docs/ai-resources) — llms.txt, agent skills, and IDE setup.
 
 
 
@@ -1224,7 +1132,9 @@ URL: https://searchfn.com/docs/documentation/administration
 Description: Bind SearchFn's operator capability to a scope-isolated adapter.
 --------------------------------------------------------------------------------
 
-`@searchfn/admin` exposes a Super Console capability over a configured `SearchAdapter`. The host supplies two callbacks: `adapter(context)` returns an adapter already isolated to the active scope and optional namespace or region, and `resources(context)` returns index names visible in that same scope. The capability does not create an authorization boundary around a shared cross-tenant adapter for you.
+**Not released yet.** `@searchfn/admin` is not on npm; this page describes the package in the repository (`searchfn/admin`).
+
+`@searchfn/admin` exposes SearchFn admin operations for your own operator console, over a configured `SearchAdapter`. The host supplies two callbacks: `adapter(context)` returns an adapter already isolated to the active scope and optional namespace or region, and `resources(context)` returns index names visible in that same scope. The capability does not create an authorization boundary around a shared cross-tenant adapter for you.
 
 ```ts
 import { createSearchFnAdminAdapter, createSearchFnDomainAdminService } from "@searchfn/admin";
@@ -2015,8 +1925,10 @@ Description: Add SearchFn to a Swift project.
 
 ## Package.swift
 
+The Swift products are not published as a versioned Swift package, so pin a commit of the repository. Find one with `git ls-remote https://github.com/21nCo/superfunctions.git dev` (or a release tag's commit: for an annotated tag, the SHA on its `^{}` line).
+
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", revision: "<commit SHA>"),
 .product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
@@ -2030,7 +1942,7 @@ Description: Add SearchFn to a Swift project.
 
 ## In Xcode
 
-File → Add Package Dependencies → enter `https://github.com/21nCo/superfunctions`. Pick the products you need.
+File → Add Package Dependencies → enter `https://github.com/21nCo/superfunctions.git`, set the dependency rule to **Commit** with that SHA, and pick the products you need.
 
 ## Min platform
 
@@ -2605,12 +2517,12 @@ WASM is faster but more complex to ship. The decision tree:
 
 ```mermaid
 graph TD
-  Start[Need search?] --> Q1[Is data > 100k docs?]
-  Q1 -->|No| TS[Use @searchfn/core, you're done]
+  Start[Need search?] --> Q1["Is data > 100k docs?"]
+  Q1 -->|No| TS["Use @searchfn/core, you're done"]
   Q1 -->|Yes| Q2[Backend search ok?]
   Q2 -->|Yes| External[Use Postgres or Meilisearch]
-  Q2 -->|No, must be local| Q3[Have Rust toolchain & WASM bundler?]
-  Q3 -->|Yes| Wasm[@searchfn/core-wasm]
+  Q2 -->|No, must be local| Q3["Have Rust toolchain & WASM bundler?"]
+  Q3 -->|Yes| Wasm["Use @searchfn/core-wasm"]
   Q3 -->|No| Hybrid[Hybrid: small local index, remote for the rest]
 ```
 
@@ -3055,7 +2967,7 @@ URL: https://searchfn.com/docs/documentation/core
 Description: Inside @searchfn/core — the full-text engine that powers MemoryAdapter and IndexedDbAdapter.
 --------------------------------------------------------------------------------
 
-`@searchfn/core` is a complete in-process search engine. It's what makes the Memory and IndexedDb adapters production-ready rather than thin wrappers. If you're picking SearchFn over a third-party library, this is the part that has to hold up — so it's documented in detail.
+`@searchfn/core` is a complete in-process search engine. It's what makes the Memory and IndexedDb adapters full search engines rather than thin wrappers. If you're picking SearchFn over a third-party library, this is the part that has to hold up — so it's documented in detail.
 
 ## What's in the box
 
@@ -3348,7 +3260,7 @@ Cloudflare Workers is V8 isolates, not Node. The adapter choices narrow signific
 
 ## What works on Workers
 
-- **`@searchfn/adapter-sqlite`** — SQLite FTS5 search inside a [D1](https://developers.cloudflare.com/d1/) database through the `fromD1(env.DB)` binding. No external service. See [SQLite on D1](#sqlite-on-d1).
+- **`@searchfn/adapter-sqlite`** (not released on npm yet) — SQLite FTS5 search inside a [D1](https://developers.cloudflare.com/d1/) database through the `fromD1(env.DB)` binding. No external service. See [SQLite on D1](#sqlite-on-d1).
 - **`@searchfn/adapter-postgres`** — Postgres full-text search through [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) with an injected driver: `fromPostgresJs(sql)` or `fromPg(pool)`. See [Postgres through Hyperdrive](#postgres-through-hyperdrive).
 - **`@searchfn/adapter-meilisearch`** — talks to Meili over HTTP. Works on Workers.
 - **`@searchfn/adapter-elasticsearch`** / **`@searchfn/adapter-opensearch`** — same; HTTP-based.
@@ -3415,7 +3327,7 @@ MEILI_URL = "https://search.example.com"
 
 ## SQLite on D1
 
-`@searchfn/adapter-sqlite` keeps the index in FTS5 tables in a D1 database, so search needs no service outside Cloudflare.
+`@searchfn/adapter-sqlite` keeps the index in FTS5 tables in a D1 database, so search needs no service outside Cloudflare. It is not on npm yet; see [SQLite Adapter](/docs/reference/adapters/sqlite).
 
 ```typescript
 // worker.ts
@@ -7231,14 +7143,16 @@ The Swift package is standalone — it doesn't require the SearchFn TypeScript s
 
 ## 1. Add the package
 
+The Swift products are not published as a versioned Swift package, so pin a commit of the repository. Find one with `git ls-remote https://github.com/21nCo/superfunctions.git dev` (or a release tag's commit: for an annotated tag, the SHA on its `^{}` line).
+
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", revision: "<commit SHA>"),
 .product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
-Or in Xcode → File → Add Packages → `https://github.com/21nCo/superfunctions`.
+Or in Xcode → File → Add Package Dependencies → `https://github.com/21nCo/superfunctions.git`, with the dependency rule set to **Commit**.
 
 ## 2. In-memory client
 
@@ -7944,7 +7858,7 @@ When the client and server both have a SearchFn-backed provider, you can pick wh
 - **`source: "remote"`** — server search; always current; needs a network round-trip.
 - **`source: "auto"`** (default) — local first; remote fallback.
 
-See [DataFn's search docs](https://datafn.21n.co/docs/dfql/search) for the source toggle.
+See [DataFn's search docs](https://datafn.dev/docs/dfql/search) for the source toggle.
 
 ## Multi-tenancy
 
@@ -7965,7 +7879,7 @@ const provider = createSearchProvider(adapter, {
 
 - [DataFn integration reference](/docs/integrations/datafn)
 - [Multi-tenant search](/docs/recipes/multi-tenant)
-- [Apple WebView bridge](https://datafn.21n.co/docs/documentation/apple/webview-bridge)
+- [Apple WebView bridge](https://datafn.dev/docs/documentation/apple/webview-bridge)
 
 
 
@@ -8213,7 +8127,7 @@ In those cases, just go to the server and skip the local layer.
 
 ## DataFn note
 
-If you're on DataFn, the search provider already manages this — `client.search(...)` does local-first execution with server fallback by default. See the [DataFn search docs](https://datafn.21n.co/docs/dfql/search) for the source/auto/local/remote toggle.
+If you're on DataFn, the search provider already manages this — `client.search(...)` does local-first execution with server fallback by default. See the [DataFn search docs](https://datafn.dev/docs/dfql/search) for the source/auto/local/remote toggle.
 
 ## See also
 
@@ -8290,7 +8204,7 @@ Captures all SearchFn tables (`_searchfn_articles`, `_searchfn_vocab`, etc.) in 
 
 ## Meilisearch — snapshots API
 
-Meilisearch has [first-class snapshots](https://www.meilisearch.com/docs/learn/configuration/snapshots):
+Meilisearch has [first-class snapshots](https://www.meilisearch.com/docs/resources/self_hosting/data_backup/snapshots):
 
 ```typescript
 await meili.createSnapshot();
@@ -8781,7 +8695,7 @@ Application code keeps using resource `"articles"`; the underlying tables are sw
 
 ### Meilisearch
 
-Meilisearch has a native [index swap API](https://www.meilisearch.com/docs/reference/api/indexes#swap-indexes):
+Meilisearch has a native [index swap API](https://www.meilisearch.com/docs/reference/api/indexes/swap-indexes):
 
 ```typescript
 await meili.swapIndexes([{ indexes: ["articles", "articles_v2"] }]);
@@ -9209,7 +9123,7 @@ These adapters are thin wrappers that translate the `SearchAdapter` contract int
 
 **IndexedDbAdapter** is for browser and offline-first apps. It uses the same built-in engine as MemoryAdapter, but persists the inverted index in IndexedDB with LRU caches — search survives page reloads and works offline.
 
-Both built-in engine adapters are production-ready. **Use an external backend** when your use case specifically needs:
+**Use an external backend** when your use case specifically needs:
 - Shared search state across multiple clients or servers
 - Datasets that exceed process or browser memory
 - Backend-specific features (Postgres `tsvector` tuning, SQLite FTS5 on D1, Meilisearch facets, Elasticsearch analyzers)
@@ -9533,7 +9447,7 @@ URL: https://searchfn.com/docs/reference/adapters/postgres
 Description: Production-grade full-text search using Postgres tsvector, on Node or Cloudflare Workers.
 --------------------------------------------------------------------------------
 
-The Postgres Adapter uses native Postgres full-text search (`tsvector`/`tsquery`) for production-grade search with no additional infrastructure beyond your existing database. Give it a connection string and it manages a `pg` Pool, or inject a driver: `fromPg(pool)` for a `pg` Pool you own, or `fromPostgresJs(sql)` for postgres.js, which is how it runs on Cloudflare Workers through Hyperdrive.
+The Postgres Adapter uses native Postgres full-text search (`tsvector`/`tsquery`), so search needs no additional infrastructure beyond your existing database. Give it a connection string and it manages a `pg` Pool, or inject a driver: `fromPg(pool)` for a `pg` Pool you own, or `fromPostgresJs(sql)` for postgres.js, which is how it runs on Cloudflare Workers through Hyperdrive.
 
 ## When to Use
 
@@ -9661,6 +9575,8 @@ Errors with SQLSTATE codes for connection failures, serialization failures, dead
 URL: https://searchfn.com/docs/reference/adapters/sqlite
 Description: Server-side full-text search on SQLite FTS5 for Node, libSQL/Turso and Cloudflare D1.
 --------------------------------------------------------------------------------
+
+**Not released yet.** `@searchfn/adapter-sqlite` is not on npm, so the install command below fails until it is published. To try it now, use it from a clone of the repository (`searchfn/adapter-sqlite`), where npm workspaces link the SearchFn packages it needs: a packed copy still depends on `@searchfn/adapter-contracts` 0.5, which is not on npm yet either.
 
 The SQLite Adapter stores a SearchFn index in SQLite [FTS5](https://www.sqlite.org/fts5.html) tables inside a database you already have. It talks to SQLite through an injected driver, so the same package runs on Node with `better-sqlite3`, on libSQL or Turso with `@libsql/client`, and on Cloudflare Workers with a D1 binding.
 
@@ -9931,13 +9847,19 @@ URL: https://searchfn.com/docs/reference/changelog
 Description: Release notes for SearchFn packages.
 --------------------------------------------------------------------------------
 
-SearchFn ships a coordinated set of packages. Each release notes which packages changed.
+SearchFn is a set of packages that version independently. For per-package release notes, see [GitHub releases](https://github.com/21nCo/superfunctions/releases).
+
+## Current versions
+
+On npm: `@searchfn/core` and `@searchfn/client` 0.3.1, `@searchfn/server` 0.2.0, `@searchfn/adapter-contracts` and `@searchfn/datafn-provider` 0.4.1, `@searchfn/adapter-postgres` 0.2.0, and `@searchfn/adapter-memory`, `@searchfn/adapter-indexeddb`, `@searchfn/adapter-meilisearch`, `@searchfn/adapter-elasticsearch`, `@searchfn/adapter-opensearch` and `@searchfn/core-wasm` 0.1.1. `@searchfn/adapter-sqlite` and `@searchfn/admin` are not released yet.
+
+The entries below cover only the 0.2.0 package split; later releases are listed on GitHub.
 
 ## 0.2.0 — 2026-03-11
 
 ### Breaking
 
-- Removed the legacy aggregate adapters package.
+- Removed the aggregate `@searchfn/adapters` package.
 - Split adapters into dedicated packages:
   - `@searchfn/adapter-contracts`
   - `@searchfn/adapter-memory`
@@ -9953,23 +9875,23 @@ SearchFn ships a coordinated set of packages. Each release notes which packages 
 
 | Old | New |
 | --- | --- |
-| legacy aggregate | `@searchfn/adapter-memory` |
-| legacy aggregate | `@searchfn/adapter-indexeddb` |
-| legacy aggregate | `@searchfn/adapter-postgres` |
-| legacy aggregate | `@searchfn/adapter-meilisearch` |
-| legacy aggregate | `@searchfn/adapter-elasticsearch` |
-| legacy aggregate | `@searchfn/adapter-opensearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-memory` |
+| `@searchfn/adapters` | `@searchfn/adapter-indexeddb` |
+| `@searchfn/adapters` | `@searchfn/adapter-postgres` |
+| `@searchfn/adapters` | `@searchfn/adapter-meilisearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-elasticsearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-opensearch` |
 
 #### Import mapping
 
 | Old | New |
 | --- | --- |
-| `import { MemoryAdapter } from "<legacy>"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
-| `import { IndexedDbAdapter } from "<legacy>"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
-| `import { PostgresAdapter } from "<legacy>"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
-| `import { MeilisearchAdapter } from "<legacy>"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
-| `import { ElasticsearchAdapter } from "<legacy>"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
-| `import { OpenSearchAdapter } from "<legacy>"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
+| `import { MemoryAdapter } from "@searchfn/adapters"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
+| `import { IndexedDbAdapter } from "@searchfn/adapters"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
+| `import { PostgresAdapter } from "@searchfn/adapters"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
+| `import { MeilisearchAdapter } from "@searchfn/adapters"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
+| `import { ElasticsearchAdapter } from "@searchfn/adapters"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
+| `import { OpenSearchAdapter } from "@searchfn/adapters"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
 
 ## Versioning policy
 
@@ -9979,14 +9901,14 @@ SearchFn ships a coordinated set of packages. Each release notes which packages 
 
 SearchFn is in 0.x — minor versions may include breaking changes when called out in this changelog.
 
-## Coordinated releases
+## Mixing versions
 
-`@searchfn/*` packages share a version. Upgrading is per-package, but the same version across packages is the supported configuration. Mixing major versions across packages is not supported.
+Each `@searchfn/*` package has its own version. Upgrade them together and keep every package at its latest release.
 
 ## Upgrade guides
 
 - Major bumps include a `### Migration` section above with package/import/dependency mappings.
-- Run `npm ls @searchfn/*` after an upgrade to confirm versions match across the tree.
+- Run `npm ls @searchfn/*` after an upgrade to check that each package resolves to one version.
 
 ## See also
 
