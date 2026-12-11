@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from unittest.mock import Mock
 
 import pytest
 
@@ -1028,6 +1029,19 @@ async def test_evaluates_cookie_and_bearer_expiry_against_issuer_clock() -> None
     await _set_owner_metadata(setup, {"disabled": True})
     with pytest.raises(SessionRevokedError, match="^Session revoked$"):
         await setup.issuer.derive(setup.request)
+
+
+@pytest.mark.asyncio
+async def test_refuses_disabled_cookie_after_issuer_clock_moves_backward() -> None:
+    clock = Mock()
+    setup = await _setup(clock=clock)
+    expires_at = setup.issued["record"]["expiresAt"].timestamp()
+    clock.side_effect = [expires_at, expires_at - 1, expires_at - 1]
+    await _set_owner_metadata(setup, {"disabled": True})
+
+    with pytest.raises(SessionRevokedError) as failure:
+        await setup.issuer.derive(setup.request)
+    assert failure.value.code == "AUTHFN_SESSION_REVOKED"
 
 
 @pytest.mark.asyncio

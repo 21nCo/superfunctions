@@ -488,6 +488,8 @@ def _principal_from_cookie_state(state: Any) -> Dict[str, Any]:
         raise UnauthorizedError(AUTH_REQUIRED)
     record = state.session_record
     user = state.user
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError(SESSION_REVOKED)
     return {
         "user_id": user["id"],
         "actor_type": "user",

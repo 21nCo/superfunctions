@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1]
+
+### Security
+- The placement-context issuer rejects cookie and bearer sessions for disabled users with `AUTHFN_SESSION_REVOKED`. Python sign-in still accepts disabled users ([AUTH-84](https://linear.app/21n/issue/AUTH-84)).
+
 ## [0.3.0]
 
 ### Security
@@ -100,7 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python 3.11
 - Python 3.12
 
-[Unreleased]: https://github.com/21nCo/superfunctions/compare/python-authfn-v0.3.0...HEAD
+[Unreleased]: https://github.com/21nCo/superfunctions/compare/python-authfn-v0.3.1...HEAD
+[0.3.1]: https://github.com/21nCo/superfunctions/compare/python-authfn-v0.3.0...python-authfn-v0.3.1
 [0.3.0]: https://github.com/21nCo/superfunctions/releases/tag/python-authfn-v0.3.0
 [0.2.0]: https://github.com/21nCo/superfunctions/releases/tag/python-authfn-v0.2.0
 [0.1.0]: https://github.com/21nCo/super-functions/releases/tag/v0.1.0
