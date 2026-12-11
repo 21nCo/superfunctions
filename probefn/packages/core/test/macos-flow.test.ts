@@ -77,6 +77,19 @@ describe('macOS flow adapter', () => {
     expect(await readJson(artifactStore.getArtifactRoot() + `/session-state/sess_${id}.json`)).toMatchObject({ status: 'completed' });
   });
 
+  it('keeps launch arguments out of stored metadata and refuses a reused run id', async () => {
+    const { id, artifactStore, promise } = await run(flow([{ command: 'app.quit' }, { command: 'report.export' }], { arguments: ['--token', 'test-launch-argument'] }));
+    const result = await promise;
+    const runPaths = artifactStore.getRunPaths(`run_${id}`);
+    expect(await readFile(path.resolve(projectRoot, runPaths.sessionManifestPath), 'utf8')).not.toContain('test-launch-argument');
+    expect(await readFile(path.resolve(projectRoot, result.reportPath!), 'utf8')).not.toContain('test-launch-argument');
+    const again = failure(runMacosFlow({
+      repoRoot: projectRoot, artifactStore, flow: flow([{ command: 'app.quit' }]), sessionId: 'sess_other', runId: `run_${id}`,
+      helperPath: process.execPath, helperArgs: [helperScript],
+    }));
+    expect(isProbefnError(await again) && (await again as any).code).toBe('E_CONFIG_INVALID');
+  });
+
   it('attaches instead of launching when the target asks for it', async () => {
     const { promise } = await run(flow([{ command: 'app.click', identifier: 'greet-button' }], { attach: true }));
     const result = await promise;
@@ -116,6 +129,15 @@ describe('macOS flow adapter', () => {
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_ACTION_TARGET_NOT_FOUND');
     expect((error as any).message).toContain("AXIdentifier 'missing-button'");
     expect((error as any).details).toMatchObject({ helperCode: 'element_not_found', failedStep: 0 });
+  });
+
+  it('never logs typed text, even when the helper echoes it in an error', async () => {
+    const { promise } = await run(flow([{ command: 'app.type', identifier: 'leaky-field', text: 'test-typed-secret' }]));
+    const error = await failure(promise);
+    const details = (error as any).details;
+    const log = await readFile(path.resolve(projectRoot, `.artifacts/runs/${details.runId}/events/actions.ndjson`), 'utf8');
+    expect(log).not.toContain('test-typed-secret');
+    expect(await readFile(path.resolve(projectRoot, details.reportPath), 'utf8')).not.toContain('test-typed-secret');
   });
 
   it('times out a helper that stops answering', async () => {
@@ -160,6 +182,8 @@ describe('macOS flow schema', () => {
     ['an unknown step', { version: 1, target: { kind: 'macos-app', bundleId: 'a.b' }, steps: [{ command: 'page.open', url: 'x' }] }],
     ['valueEquals without expected', { version: 1, target: { kind: 'macos-app', bundleId: 'a.b' }, steps: [{ command: 'app.wait', identifier: 'x', condition: 'valueEquals' }] }],
     ['a path-like screenshot name', { version: 1, target: { kind: 'macos-app', bundleId: 'a.b' }, steps: [{ command: 'app.screenshot', name: '../escape' }] }],
+    ['empty typed text', { version: 1, target: { kind: 'macos-app', bundleId: 'a.b' }, steps: [{ command: 'app.type', text: '' }] }],
+    ['a repeated screenshot name', { version: 1, target: { kind: 'macos-app', bundleId: 'a.b' }, steps: [{ command: 'app.screenshot', name: 'Shot' }, { command: 'app.screenshot', name: 'shot' }] }],
     ['a wait over the helper limit', { version: 1, target: { kind: 'macos-app', bundleId: 'a.b' }, steps: [{ command: 'app.wait', identifier: 'x', timeoutMs: 120001 }] }],
   ])('rejects %s with a config error', (_label, document) => {
     try { parseMacosFlow(document); } catch (error) {

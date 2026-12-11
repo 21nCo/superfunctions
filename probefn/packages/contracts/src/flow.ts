@@ -18,7 +18,8 @@ export const macosAppTargetSchema = z.strictObject({
 });
 
 const clickStep = z.strictObject({ command: z.literal('app.click'), identifier });
-const typeStep = z.strictObject({ command: z.literal('app.type'), identifier: identifier.optional(), text: z.string() });
+// The helper rejects empty text and lines over 1 MiB; 200,000 characters stay under it even at 4 bytes each.
+const typeStep = z.strictObject({ command: z.literal('app.type'), identifier: identifier.optional(), text: z.string().min(1).max(200_000) });
 const pressStep = z.strictObject({
   command: z.literal('app.press'),
   key: z.string().min(1),
@@ -29,7 +30,7 @@ const waitStep = z.strictObject({
   command: z.literal('app.wait'),
   identifier,
   condition: z.enum(['exists', 'absent', 'enabled', 'valueEquals']).optional(),
-  expected: z.string().optional(),
+  expected: z.string().min(1).max(200_000).optional(),
   timeoutMs: z.number().int().min(0).max(MAX_WAIT_TIMEOUT_MS).optional(),
 }).superRefine((step, context) => {
   if (step.condition === 'valueEquals' && step.expected === undefined) {
@@ -54,6 +55,15 @@ export const macosFlowSchema = z.strictObject({
   version: z.literal(1),
   target: macosAppTargetSchema,
   steps: z.array(macosFlowStepSchema).min(1),
+}).superRefine((flow, context) => {
+  // Artifacts are named by step name; a repeat would overwrite earlier evidence (and collide on case-insensitive volumes).
+  const seen = new Set<string>();
+  flow.steps.forEach((step, index) => {
+    if (step.command !== 'app.screenshot' && step.command !== 'app.tree') return;
+    const key = `${step.command}:${step.name.toLowerCase()}`;
+    if (seen.has(key)) context.addIssue({ code: 'custom', message: `${step.command} name "${step.name}" is used twice.`, path: ['steps', index, 'name'] });
+    seen.add(key);
+  });
 });
 
 export type MacosAppTarget = z.infer<typeof macosAppTargetSchema>;

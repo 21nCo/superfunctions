@@ -1,3 +1,4 @@
+import { access } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { DeterministicSettings } from '@probefn/contracts/config';
@@ -76,16 +77,24 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   const sessions = new SessionManager({ repoRoot: options.repoRoot, artifactStore, now });
   const startedAt = now();
 
+  // A reused run id would overwrite the earlier run's manifest and append to its action log.
+  const occupied = await access(path.resolve(options.repoRoot, runPaths.sessionManifestPath)).then(() => true, () => false);
+  if (occupied) {
+    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `Run ${runId} already exists.`, retryable: false, details: { runId } });
+  }
+  // Launch arguments may carry secrets: they go to the helper only, never into the stored target.
+  const target = { kind: flow.target.kind, bundleId: flow.target.bundleId };
+
   await artifactStore.initializeRunPolicy(runId);
   const manifest = createRunManifest({
-    sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target: flow.target,
+    sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target,
     artifactRoot: runPaths.runRoot, startedAt, status: 'running', deterministic: DETERMINISTIC_PLACEHOLDER,
   });
   await artifactStore.writeRunManifest(runId, manifest);
   const actionSink = artifactStore.createEventSink(runId, 'actions', 'events');
   const actionSinkPath = actionSink.getCurrentRelativePath();
   await sessions.initialize({
-    sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target: flow.target,
+    sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target,
     deterministic: DETERMINISTIC_PLACEHOLDER, artifactRoot: runPaths.runRoot, startedAt,
     manifestPath: runPaths.sessionManifestPath,
     artifacts: { tracePath: null },
@@ -98,7 +107,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
   });
   const results: MacosFlowStepResult[] = [];
-  const exportFormats: Array<'json' | 'markdown'> = [];
+  const exportSteps: Array<{ index: number; format: 'json' | 'markdown' }> = [];
   let failure: { error: unknown; step: number } | undefined;
 
   const record = (event: Record<string, unknown>) => actionSink.append({
@@ -122,7 +131,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     for (const [index, step] of flow.steps.entries()) {
       if (step.command === 'report.export') {
         // Reports describe the finished run, so they are written after the helper is released.
-        exportFormats.push(step.format ?? 'json');
+        exportSteps.push({ index, format: step.format ?? 'json' });
         results.push({ command: step.command, status: 'ok', durationMs: 0 });
         continue;
       }
@@ -146,13 +155,22 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   await helper.close();
   let reportPath: string | null = null;
   const endedAt = now();
+  const finalize = async (status: 'completed' | 'failed') => {
+    await (status === 'failed' ? sessions.markFailed(sessionId, { endedAt }) : sessions.markCompleted(sessionId, { endedAt }));
+    await artifactStore.writeRunManifest(runId, { ...manifest, status, endedAt });
+  };
+  let exporting = flow.steps.length;
   try {
-    await (failure ? sessions.markFailed(sessionId, { endedAt }) : sessions.markCompleted(sessionId, { endedAt }));
-    await artifactStore.writeRunManifest(runId, { ...manifest, status: failure ? 'failed' : 'completed', endedAt });
-    const formats = failure && exportFormats.length === 0 ? ['json' as const] : exportFormats;
-    for (const format of formats) reportPath = (await sessions.exportReportArtifact({ sessionId, format })).reportPath;
+    await finalize(failure ? 'failed' : 'completed');
+    const exports = failure && exportSteps.length === 0 ? [{ index: flow.steps.length, format: 'json' as const }] : exportSteps;
+    for (const { index, format } of exports) {
+      exporting = index;
+      reportPath = (await sessions.exportReportArtifact({ sessionId, format })).reportPath;
+    }
   } catch (error) {
-    failure ??= { error, step: flow.steps.length };
+    failure ??= { error, step: exporting };
+    // The run must not read as completed when the call throws.
+    await finalize('failed').catch(() => undefined);
   }
 
   if (failure) throw withFailureDetails(failure.error, { runId, sessionId, failedStep: failure.step, reportPath });
@@ -231,7 +249,9 @@ function stepFields(step: MacosFlowStep): Record<string, unknown> {
 
 function failedAction(action: string, error: unknown, durationMs: number): Record<string, unknown> {
   const code = isProbefnError(error) ? error.code : 'E_INTERNAL';
-  return { action, durationMs, status: 'failed', errorCode: code, message: error instanceof Error ? error.message : String(error) };
+  // A helper may echo rejected input in its message; typed text must not reach the log.
+  const message = action === 'type' ? `type failed (${code})` : error instanceof Error ? error.message : String(error);
+  return { action, durationMs, status: 'failed', errorCode: code, message };
 }
 
 function malformedResult(request: string, field: string): ProbefnError {

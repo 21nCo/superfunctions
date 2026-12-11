@@ -11,6 +11,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 35_000;
 /** A launch or screenshot may take 30 s inside the helper; leave room for its own answer. */
 const MAX_RESPONSE_LINE_BYTES = 64 * 1024 * 1024;
 const WAIT_GRACE_MS = 10_000;
+const DEFAULT_WAIT_TIMEOUT_MS = 5_000;
+const MAX_REQUEST_LINE_BYTES = 1_048_576;
 const SHUTDOWN_GRACE_MS = 2_000;
 
 export interface MacosHelperClientOptions {
@@ -45,19 +47,36 @@ export class MacosHelperClient {
   private pending: Pending | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private nextId = 1;
-  private buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private chunkBytes = 0;
+  private starting: Promise<void> | undefined;
   private exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   private startFailure: unknown;
   private stderrTail = '';
 
   public constructor(private readonly options: MacosHelperClientOptions) {}
 
-  public async start(): Promise<void> {
-    if (this.child) return;
-    const child = spawn(this.options.helperPath, this.options.helperArgs ?? [], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: this.options.env ?? process.env,
-    });
+  public start(): Promise<void> {
+    if (this.child) return this.starting ?? Promise.resolve();
+    this.exited = undefined;
+    this.startFailure = undefined;
+    this.stderrTail = '';
+    this.chunks = [];
+    this.chunkBytes = 0;
+    this.starting = this.spawnAndHandshake();
+    return this.starting;
+  }
+
+  private async spawnAndHandshake(): Promise<void> {
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(this.options.helperPath, this.options.helperArgs ?? [], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: this.options.env ?? process.env,
+      });
+    } catch (error) {
+      throw this.unavailable(`The macOS helper could not start: ${error instanceof Error ? error.message : String(error)}`);
+    }
     this.child = child;
     child.stdout.on('data', chunk => this.onStdout(chunk));
     child.stderr.on('data', chunk => { this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-2000); });
@@ -65,6 +84,7 @@ export class MacosHelperClient {
     child.on('error', error => { this.startFailure = error; this.onGone(); });
     child.on('exit', (code, signal) => { this.exited = { code, signal }; this.onGone(); });
     const ready = await this.send({ type: 'ping' });
+    this.starting = undefined;
     const protocol = ready.protocol;
     if (protocol !== MACOS_HELPER_PROTOCOL_VERSION) {
       await this.close();
@@ -86,14 +106,18 @@ export class MacosHelperClient {
 
   /** Asks the helper to end, then stops it if it does not. Never throws. */
   public async close(): Promise<void> {
+    // Let a handshake in flight finish first, so shutdown cannot take its place.
+    await this.starting?.catch(() => undefined);
     const child = this.child;
     if (!child) return;
     // A helper that never started has nothing to stop and will never emit `exit`.
     if (!this.startFailure && !this.exited) {
+      let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         this.request({ type: 'shutdown' }).catch(() => undefined),
-        new Promise(resolve => setTimeout(resolve, SHUTDOWN_GRACE_MS)),
+        new Promise(resolve => { timer = setTimeout(resolve, SHUTDOWN_GRACE_MS); }),
       ]);
+      clearTimeout(timer);
       if (!this.exited) {
         child.stdin.end();
         await new Promise<void>(resolve => {
@@ -113,7 +137,18 @@ export class MacosHelperClient {
     if (!child) return Promise.reject(this.unavailable('The macOS helper is not running.'));
     if (this.exited || this.startFailure) return Promise.reject(this.goneError(request.type));
     const id = String(this.nextId++);
-    const waitMs = request.type === 'wait' && typeof request.timeoutMs === 'number' ? request.timeoutMs + WAIT_GRACE_MS : 0;
+    const line = `${JSON.stringify({ ...request, id })}\n`;
+    if (Buffer.byteLength(line, 'utf8') > MAX_REQUEST_LINE_BYTES) {
+      return Promise.reject(createProbefnError({
+        code: 'E_CONFIG_INVALID',
+        message: `The ${request.type} request is larger than the helper's ${MAX_REQUEST_LINE_BYTES}-byte line limit.`,
+        retryable: false,
+        details: { request: request.type },
+      }));
+    }
+    const waitMs = request.type === 'wait'
+      ? (typeof request.timeoutMs === 'number' ? request.timeoutMs : DEFAULT_WAIT_TIMEOUT_MS) + WAIT_GRACE_MS
+      : 0;
     const limit = Math.max(this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, waitMs);
     return new Promise<JsonObject>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -128,22 +163,27 @@ export class MacosHelperClient {
         child.kill('SIGKILL');
       }, limit);
       this.pending = { id, type: request.type, resolve, reject, timer };
-      child.stdin.write(`${JSON.stringify({ ...request, id })}\n`, error => {
+      child.stdin.write(line, error => {
         if (error && this.pending?.id === id) this.settle(this.goneError(request.type));
       });
     });
   }
 
   private onStdout(chunk: Buffer): void {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
+    // Search only the new chunk for a newline; join the pieces once a whole line has arrived.
+    let rest = chunk;
     for (;;) {
-      const newline = this.buffer.indexOf(0x0a);
+      const newline = rest.indexOf(0x0a);
       if (newline < 0) break;
-      const line = this.buffer.subarray(0, newline).toString('utf8').trim();
-      this.buffer = this.buffer.subarray(newline + 1);
+      this.chunks.push(rest.subarray(0, newline));
+      const line = Buffer.concat(this.chunks).toString('utf8').trim();
+      this.chunks = [];
+      this.chunkBytes = 0;
+      rest = rest.subarray(newline + 1);
       if (line) this.onLine(line);
     }
-    if (this.buffer.length > MAX_RESPONSE_LINE_BYTES) this.protocolFailure('a response line exceeded the size limit');
+    if (rest.length > 0) { this.chunks.push(rest); this.chunkBytes += rest.length; }
+    if (this.chunkBytes > MAX_RESPONSE_LINE_BYTES) this.protocolFailure('a response line exceeded the size limit');
   }
 
   private onLine(line: string): void {
