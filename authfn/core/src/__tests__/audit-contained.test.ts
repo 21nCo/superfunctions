@@ -626,7 +626,7 @@ describe('authfn contained audit fixes', () => {
       vi.spyOn(config.database, 'updateMany').mockImplementation(((query: never) => updateMany(truncate(query))) as never);
       vi.spyOn(config.database, 'update').mockImplementation(((query: never) => update(truncate(query))) as never);
       const readFails = label.endsWith('confirmation read fails');
-      vi.spyOn(config.database, 'findOne').mockImplementation(((query: never) => {
+      const findOneSpy = vi.spyOn(config.database, 'findOne').mockImplementation(((query: never) => {
         if (readFails && wrote) {
           wrote = false;
           return Promise.reject(new Error('connection lost'));
@@ -637,7 +637,7 @@ describe('authfn contained audit fixes', () => {
       await (readFails
         ? expect(signIn).rejects.toThrow('connection lost')
         : expect(signIn).resolves.toMatchObject({ credential: { passwordHash: credential.passwordHash } }));
-      vi.mocked(config.database.findOne).mockRestore();
+      findOneSpy.mockRestore();
       const stored = await getPasswordCredentialByUserId(config, user.id);
       // A complete upgrade stays: another sign-in may already have read it.
       if (label.includes('complete')) expect(stored?.passwordHash).toMatch(/^scrypt\$16384\$8\$5\$/);
