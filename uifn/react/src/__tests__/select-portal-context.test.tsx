@@ -112,4 +112,26 @@ describe('React Select portal context', () => {
     });
     expect(document.querySelector('[role="listbox"]')!.getAttribute('data-uifn-density')).toBe('spacious');
   });
+
+  it('follows a root density change when React reuses the popup element', async () => {
+    const stableContent = (
+      <Select.Content {...styled('content')}>
+        <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
+      </Select.Content>
+    );
+    const tree = (density: string) => (
+      <Select defaultOpen defaultValue="alpha" items={items} {...styled('root')} data-uifn-density={density}>
+        <Select.Trigger {...styled('trigger')}>Role</Select.Trigger>
+        {stableContent}
+      </Select>
+    );
+    const host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(tree('compact')));
+    const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(content.getAttribute('data-uifn-density')).toBe('compact');
+    await act(async () => root!.render(tree('spacious')));
+    expect(content.getAttribute('data-uifn-density')).toBe('spacious');
+  });
 });
