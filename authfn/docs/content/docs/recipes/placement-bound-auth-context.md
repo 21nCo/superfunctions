@@ -25,7 +25,7 @@ Derive subject, home region, and placement epoch **only after** AuthFn session v
 
 ## Issue and verify a context
 
-API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users; the Python issuer refuses to issue a context for a disabled user.
+API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users. From Python `authfn` 0.3.1 (not on PyPI yet) the issuer refuses a context for a disabled user's cookie or bearer session; 0.3.0 still issues one, so with 0.3.0 check the user's disabled flag yourself and revoke their sessions when you disable them.
 
 <Tabs items={["TypeScript", "Python"]}>
 <Tab value="TypeScript">
