@@ -10,6 +10,8 @@ import {
   writeFileSync,
 } from "node:fs";
 
+import { openWindowsFile, type WindowsFile } from "./windows-file.mjs";
+
 /**
  * The entry currently at a write target, read with `lstat` so a final symbolic link, dangling or not, is reported as
  * itself and never followed. A regular file carries its identity so the write can confirm it opened that same file.
@@ -24,9 +26,8 @@ export type FinalEntry =
 /** What to do with an entry that already exists: update a regular file, or leave the entry alone. */
 export type ExistingEntryAction = "replace" | "skip";
 
-// Windows has no O_NOFOLLOW or O_NONBLOCK; there the open may follow a link, so every platform also checks, after the
-// open, that the descriptor and the path (lstat again) are still the regular file first seen. O_EXCL (CREATE_NEW on
-// Windows) fails on any existing entry, a link included.
+// Windows opens through CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT. POSIX uses O_NOFOLLOW and O_EXCL.
+const windows = process.platform === "win32";
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 // O_NONBLOCK keeps a FIFO swapped in after the check from blocking the open (ENXIO for a writer); it has no effect on
 // a regular file.
@@ -36,7 +37,7 @@ const CREATE_EXCLUSIVE = constants.O_WRONLY | constants.O_CREAT | constants.O_EX
 const OPEN_EXISTING = constants.O_WRONLY | NO_FOLLOW | NON_BLOCK;
 const OPEN_READ = constants.O_RDONLY | NO_FOLLOW | NON_BLOCK;
 // Errors that mean the entry changed between the check and the open; the next attempt inspects it again.
-const ENTRY_CHANGED = new Set(["ENOENT", "ELOOP", "EMLINK", "ENXIO"]);
+const ENTRY_CHANGED = new Set(["ENOENT", "ELOOP", "EMLINK", "ENXIO", "EISDIR"]);
 const MAX_ATTEMPTS = 3;
 const CHANGED = Symbol("entry changed");
 type Changed = typeof CHANGED;
@@ -68,20 +69,20 @@ function encodeContent(content: string): Buffer {
   });
 }
 
-/** Runs `body` with `fd` and always closes it. A close failure is reported only when `body` succeeded. */
-function withDescriptor<T>(fd: number, body: () => T): T {
+/** Runs `body` and closes the file. A close failure is reported only when `body` succeeded. */
+function withClose<T>(close: () => void, body: () => T): T {
   let result: T;
   try {
     result = body();
   } catch (error) {
     try {
-      closeSync(fd);
+      close();
     } catch {
       // Keep the error from `body`.
     }
     throw error;
   }
-  closeSync(fd);
+  close();
   return result;
 }
 
@@ -107,10 +108,36 @@ function withVerifiedFile<T>(
     if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
     throw error;
   }
-  return withDescriptor(fd, () => {
+  return withClose(() => closeSync(fd), () => {
     if (!isSameFile(fstatSync(fd, { bigint: true }), expected)) return CHANGED;
     if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
     return body(fd);
+  });
+}
+
+function withVerifiedWindowsFile<T>(
+  path: string,
+  mode: "read" | "replace",
+  expected: { dev: bigint; ino: bigint },
+  body: (file: WindowsFile) => T,
+): T | Changed {
+  const atPath = () => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  let file: WindowsFile;
+  try {
+    file = openWindowsFile(path, mode);
+  } catch (error) {
+    if (ENTRY_CHANGED.has(errorCode(error) ?? "") || !isSameFile(atPath(), expected)) return CHANGED;
+    throw error;
+  }
+  return withClose(file.close, () => {
+    try {
+      // Compare lstat to lstat and Win32 handle identity to handle identity.
+      if (!isSameFile(atPath(), expected) || !file.isCurrent()) return CHANGED;
+    } catch (error) {
+      if (ENTRY_CHANGED.has(errorCode(error) ?? "")) return CHANGED;
+      throw error;
+    }
+    return body(file);
   });
 }
 
@@ -120,6 +147,17 @@ function withVerifiedFile<T>(
  * descriptor, so removing it by path could remove an entry another writer put there.
  */
 function createExclusive(filePath: string, data: Buffer): "written" | Changed {
+  if (windows) {
+    let file: WindowsFile;
+    try {
+      file = openWindowsFile(filePath, "create");
+    } catch (error) {
+      if (errorCode(error) === "EEXIST" || inspectFinalEntry(filePath).kind !== "missing") return CHANGED;
+      throw error;
+    }
+    withClose(file.close, () => file.write(data));
+    return "written";
+  }
   let fd: number;
   try {
     fd = openSync(filePath, CREATE_EXCLUSIVE, 0o666);
@@ -127,7 +165,7 @@ function createExclusive(filePath: string, data: Buffer): "written" | Changed {
     if (errorCode(error) === "EEXIST") return CHANGED;
     throw error;
   }
-  withDescriptor(fd, () => writeFileSync(fd, data));
+  withClose(() => closeSync(fd), () => writeFileSync(fd, data));
   return "written";
 }
 
@@ -166,6 +204,11 @@ export function writeFileNoFollow(
     if (decide(entry) === "skip") return "skipped";
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
     const bytes = encoded();
+    if (windows) return withVerifiedWindowsFile(filePath, "replace", entry, (file) => {
+      file.truncate();
+      file.write(bytes);
+      return "written" as const;
+    });
     return withVerifiedFile(filePath, OPEN_EXISTING, entry, (fd) => {
       ftruncateSync(fd, 0);
       writeFileSync(fd, bytes);
@@ -184,6 +227,7 @@ export function readFileNoFollow(filePath: string, accept: (entry: FinalEntry) =
     accept(entry);
     if (entry.kind === "missing") return undefined;
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
+    if (windows) return withVerifiedWindowsFile(filePath, "read", entry, (file) => file.read().toString("utf8"));
     return withVerifiedFile(filePath, OPEN_READ, entry, (fd) => readFileSync(fd, "utf8"));
   });
 }

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,7 +14,7 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 const tempDir = temporaryDirectories(afterEach);
 
 // Runs once, right after the CLI's own lstat of `path` or right after resolveContainedPath returns `path`, to plant an
-// entry while init runs (CLI-24). With `noFollow` false the CLI sees no O_NOFOLLOW, as on Windows. Opens for writing
+// entry while init runs (CLI-24). With `noFollow` false the POSIX CLI sees no O_NOFOLLOW. Opens for writing
 // of a path ending in `readOnlyMount` fail with EROFS, as on a read-only mount.
 const fsHook = vi.hoisted(() => {
   const hook = { call: "lstat" as "lstat" | "resolveContainedPath", path: "", run: undefined as undefined | (() => Promise<void>), noFollow: true, readOnlyMount: undefined as string | undefined };
@@ -319,7 +319,7 @@ describe("devfn CLI", () => {
   // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target, both
   // when the checkout supplies the link and when it appears after the precheck, before the write. A .gitignore link the
   // checkout supplies fails its containment check; one swapped in after that check is refused too, also without
-  // O_NOFOLLOW (as on Windows), and the manifest is rolled back (CLI-24).
+  // O_NOFOLLOW on POSIX, and the manifest is rolled back (CLI-24).
   type LinkName = "devfn.config.ts" | ".gitignore";
   type LinkKind = "existing" | "unopenable" | "dangling";
   type LinkWhen = "before init" | "after the precheck" | "after its containment check";
@@ -351,6 +351,21 @@ describe("devfn CLI", () => {
     [".gitignore", "dangling", "after its containment check", "no O_NOFOLLOW"],
   ])("refuses a %s link (%s, planted %s, %s) and leaves the outside target untouched", expectInitRefusesLink);
 
+  it.skipIf(process.platform !== "win32")("rolls back only the manifest it created on Windows", async () => {
+    const { cwd } = await initLinkFixture();
+    const manifest = path.join(cwd, "devfn.config.ts");
+    const moved = path.join(cwd, "moved.ts");
+    const ignorePath = path.join(await realpath(cwd), ".gitignore");
+    await mkdir(ignorePath);
+    Object.assign(fsHook, { call: "resolveContainedPath", path: ignorePath, run: async () => {
+      await rename(manifest, moved);
+      await writeFile(manifest, "replacement\n", { flag: "wx" });
+    } });
+    expect(await runInit(cwd)).toMatchObject({ code: 1, error: { code: "DEVFN_CONFIG_INVALID" } });
+    expect(await readFile(manifest, "utf8")).toBe("replacement\n");
+    await expect(access(moved)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   // Without O_NOFOLLOW the open follows the link and fails on the target's mode before any identity check.
   it.skipIf(!posixNonRoot).each<[LinkName, LinkKind, LinkWhen, NoFollow]>([
     [".gitignore", "unopenable", "after its containment check", "O_NOFOLLOW"],
@@ -364,9 +379,12 @@ describe("devfn CLI", () => {
   async function expectReadOnlyIgnore(...[readOnly, seed, exitCode, error]: ReadOnlyRow) {
     const { cwd } = await initLinkFixture();
     const ignorePath = path.join(cwd, ".gitignore");
-    await writeFile(ignorePath, seed, { encoding: "utf8", mode: readOnly === "mode 0444" ? 0o444 : 0o644 });
+    await writeFile(ignorePath, seed, "utf8");
+    if (readOnly === "mode 0444") await chmod(ignorePath, 0o444);
     if (readOnly === "read-only mount") fsHook.readOnlyMount = path.sep + ".gitignore";
-    const result = await runInit(cwd);
+    const result = await runInit(cwd).finally(async () => {
+      if (readOnly === "mode 0444") await chmod(ignorePath, 0o644);
+    });
     expect(result.code).toBe(exitCode);
     expect(result.error).toEqual(error);
     expect(await readFile(ignorePath, "utf8")).toBe(seed);
@@ -374,12 +392,12 @@ describe("devfn CLI", () => {
     await (exitCode === 0 ? expect(manifest).resolves.toBeUndefined() : expect(manifest).rejects.toMatchObject({ code: "ENOENT" }));
   }
 
-  it.skipIf(!posixNonRoot).each<ReadOnlyRow>([
+  it.skipIf(process.platform !== "win32" && !posixNonRoot).each<ReadOnlyRow>([
     ["mode 0444", "dist\n.devfn/\n", 0, undefined],
-    ["mode 0444", "dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EACCES") }],
+    ["mode 0444", "dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining(process.platform === "win32" ? "EPERM" : "EACCES") }],
   ])("handles a read-only runtime ignore (%s, seeded %j)", expectReadOnlyIgnore);
 
-  it.each<ReadOnlyRow>([
+  it.skipIf(process.platform === "win32").each<ReadOnlyRow>([
     ["read-only mount", "dist\n.devfn/\n", 0, undefined],
     ["read-only mount", "dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EROFS") }],
   ])("handles a read-only runtime ignore (%s, seeded %j)", expectReadOnlyIgnore);

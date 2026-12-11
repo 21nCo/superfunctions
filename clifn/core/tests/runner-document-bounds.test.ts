@@ -2251,6 +2251,7 @@ function transpiledRunner(): string {
   const sources = fileURLToPath(new URL("../src/", import.meta.url));
   const directory = mkdtempSync(join(tmpdir(), "clifn-core-heap-"));
   writeFileSync(join(directory, "package.json"), '{"type":"module"}');
+  writeFileSync(join(directory, "windows-file.mjs"), readFileSync(join(sources, "windows-file.mjs")));
   for (const name of readdirSync(sources).filter((file) => file.endsWith(".ts") && !file.endsWith(".d.ts"))) {
     const { outputText } = ts.transpileModule(readFileSync(join(sources, name), "utf8"), {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

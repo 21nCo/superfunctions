@@ -1,0 +1,123 @@
+import { createRequire } from "node:module";
+import { toNamespacedPath } from "node:path";
+
+const SHARE_ALL = 7; // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+const OPEN_REPARSE_POINT = 0x00200000;
+const CREATE_NEW = 1;
+const OPEN_EXISTING = 3;
+const GENERIC_READ = 0x80000000;
+const GENERIC_WRITE = 0x40000000;
+const READ_ATTRIBUTES = 0x80;
+const APPEND_DATA = 4;
+const ACCESS = {
+  identify: READ_ATTRIBUTES, read: GENERIC_READ, replace: GENERIC_WRITE | READ_ATTRIBUTES,
+  create: GENERIC_WRITE, append: APPEND_DATA | READ_ATTRIBUTES,
+};
+let api;
+
+function win32() {
+  if (api !== undefined) return api;
+  const kernel = createRequire(import.meta.url)("koffi").load("kernel32.dll");
+  return api = {
+    open: kernel.func("intptr_t __stdcall CreateFileW(str16 path, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *templateFile)"),
+    info: kernel.func("int __stdcall GetFileInformationByHandle(intptr_t handle, void *info)"),
+    infoEx: kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t handle, int kind, void *info, uint32_t length)"),
+    type: kernel.func("uint32_t __stdcall GetFileType(intptr_t handle)"),
+    close: kernel.func("int __stdcall CloseHandle(intptr_t handle)"),
+    read: kernel.func("int __stdcall ReadFile(intptr_t handle, void *buffer, uint32_t length, _Out_ uint32_t *count, void *overlapped)"),
+    write: kernel.func("int __stdcall WriteFile(intptr_t handle, void *buffer, uint32_t length, _Out_ uint32_t *count, void *overlapped)"),
+    truncate: kernel.func("int __stdcall SetEndOfFile(intptr_t handle)"),
+    reopen: kernel.func("intptr_t __stdcall ReOpenFile(intptr_t handle, uint32_t access, uint32_t share, uint32_t flags)"),
+    disposition: kernel.func("int __stdcall SetFileInformationByHandle(intptr_t handle, int kind, void *info, uint32_t length)"),
+    error: kernel.func("uint32_t __stdcall GetLastError()"),
+  };
+}
+
+const ERROR_CODES = { 2: "ENOENT", 3: "ENOENT", 5: "EPERM", 19: "EROFS", 32: "EBUSY", 80: "EEXIST", 112: "ENOSPC", 183: "EEXIST", 1920: "EACCES" };
+
+function fail(path, operation, number, code = ERROR_CODES[number] ?? "EIO") {
+  throw Object.assign(new Error(`${code}: ${operation} '${path}' (Win32 error ${number})`), { code });
+}
+
+function regularFileIdentity(fs, handle, path) {
+  const info = Buffer.alloc(52); // BY_HANDLE_FILE_INFORMATION
+  if (!fs.info(handle, info)) fail(path, "inspect handle", fs.error());
+  const attributes = info.readUInt32LE(0);
+  if (attributes & 0x400) fail(path, "open reparse point", 0, "ELOOP");
+  if (attributes & 0x10) fail(path, "open directory", 0, "EISDIR");
+  const extended = Buffer.alloc(24); // FILE_ID_INFO, including the full 128-bit file identifier used on ReFS.
+  if (fs.infoEx(handle, 18, extended, extended.length)) {
+    return extended.subarray(8).some(Boolean) ? extended.toString("hex") : "";
+  }
+  const error = fs.error();
+  if (error !== 1 && error !== 50 && error !== 87) fail(path, "identify handle", error);
+  return info.readBigUInt64LE(44) !== 0n ? `${info.readUInt32LE(28)}:${info.subarray(44).toString("hex")}` : "";
+}
+
+// CreateFileW's HANDLE stays private to this module. A Windows CRT fd from a different DLL cannot be used by Node.
+export function openWindowsFile(path, mode) {
+  const fs = win32();
+  if (path.includes("\0")) throw new TypeError("A filesystem path cannot contain a null byte.");
+  const handle = fs.open(toNamespacedPath(path), ACCESS[mode], SHARE_ALL, null, mode === "create" ? CREATE_NEW : OPEN_EXISTING, OPEN_REPARSE_POINT, null);
+  if (handle === -1 || handle === -1n) fail(path, "open", fs.error());
+
+  let identity = "";
+  try {
+    if (fs.type(handle) !== 1) fail(path, "open regular file", 0, "EISDIR"); // FILE_TYPE_DISK
+    // CREATE_NEW already binds this handle to a new file, without needing attribute-read access.
+    if (mode !== "create") identity = regularFileIdentity(fs, handle, path);
+  } catch (error) {
+    fs.close(handle);
+    throw error;
+  }
+
+  return {
+    identity,
+    isCurrent() {
+      const current = openWindowsFile(path, "identify");
+      try {
+        return identity !== "" && current.identity === identity;
+      } finally {
+        current.close();
+      }
+    },
+    read() {
+      const chunks = [];
+      const count = [0];
+      for (;;) {
+        const bytes = Buffer.allocUnsafe(64 * 1024);
+        if (!fs.read(handle, bytes, bytes.length, count, null)) {
+          const error = fs.error();
+          if (error === 38) return Buffer.concat(chunks); // ERROR_HANDLE_EOF
+          fail(path, "read", error);
+        }
+        if (count[0] === 0) return Buffer.concat(chunks);
+        chunks.push(bytes.subarray(0, count[0]));
+      }
+    },
+    write(bytes) {
+      const count = [0];
+      for (let offset = 0; offset < bytes.length; offset += count[0]) {
+        const chunk = bytes.subarray(offset, offset + 64 * 1024);
+        if (!fs.write(handle, chunk, chunk.length, count, null)) fail(path, "write", fs.error());
+        if (count[0] === 0) fail(path, "write", 0);
+      }
+    },
+    truncate() {
+      if (!fs.truncate(handle)) fail(path, "truncate", fs.error());
+    },
+    close() {
+      if (!fs.close(handle)) fail(path, "close", fs.error());
+    },
+    rollback() {
+      // Ask for DELETE only on rollback. ReOpenFile targets the object we created even if its name has changed.
+      const removable = fs.reopen(handle, 0x10000, SHARE_ALL, OPEN_REPARSE_POINT);
+      if (removable === -1 || removable === -1n) return;
+      try {
+        fs.disposition(removable, 4, Buffer.from([1]), 1); // FileDispositionInfo contains one BOOLEAN.
+      } finally {
+        fs.close(removable);
+      }
+    },
+  };
+}

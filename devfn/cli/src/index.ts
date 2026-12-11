@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import type { BigIntStats } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { constants, lstat, open, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { openWindowsFile, type WindowsFile } from "#windows-file";
 import { createOutput, redactValue } from "@clifn/core";
 import {
   DevFnConfigError,
@@ -167,9 +168,7 @@ async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
 
 // The runtime ignore file is never opened through a final link (CLI-24). A new file is created exclusively. An existing
 // one is opened read-only first, without O_CREAT so a dangling link is never created through, and opened for appending
-// only when it still lacks the entry, so a read-only file or mount that already lists it needs no write access. Windows
-// has no O_NOFOLLOW, so every open file is compared with the entry at the path before it is read or written, and an open
-// that fails for any other reason rechecks the entry, so a link swapped in for an unopenable file is reported as a link.
+// only when it still lacks the entry, so a read-only file or mount that already lists it needs no write access.
 // The flags are read at each call so tests can run without O_NOFOLLOW.
 const IGNORE_NOT_A_FILE = new Set(["ELOOP", "EMLINK", "ENXIO", "ENOENT", "EISDIR"]);
 
@@ -181,6 +180,48 @@ function ignoreOpenFlags() {
 }
 
 const ignoreNotAFile = () => new DevFnConfigError("DEVFN_CONFIG_INVALID", ".gitignore is a link or other entry that is not a regular file; init will not update it.");
+const runtimeIgnoreEntry = ".devfn/\n";
+const hasRuntimeIgnore = (ignore: string) => ignore.split(/\r?\n/).includes(".devfn/");
+const runtimeIgnoreSuffix = (ignore: string) => Buffer.from(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}${runtimeIgnoreEntry}`);
+
+function withCurrentWindowsIgnore<T>(ignorePath: string, mode: "read" | "append", use: (file: WindowsFile) => T): T {
+  let file: WindowsFile | undefined;
+  try {
+    file = openWindowsFile(ignorePath, mode);
+    if (!file.isCurrent()) throw ignoreNotAFile();
+    return use(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "";
+    if (IGNORE_NOT_A_FILE.has(code) || ((code === "EACCES" || code === "EPERM") && !lstatSync(ignorePath, { throwIfNoEntry: false })?.isFile())) {
+      throw ignoreNotAFile();
+    }
+    throw error;
+  } finally {
+    file?.close();
+  }
+}
+
+async function addWindowsRuntimeIgnore(ignorePath: string): Promise<void> {
+  let created: WindowsFile | undefined;
+  try {
+    created = openWindowsFile(ignorePath, "create");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" && !(await lstat(ignorePath).catch(() => undefined))) throw error;
+  }
+  if (created !== undefined) {
+    try { created.write(Buffer.from(runtimeIgnoreEntry)); }
+    finally { created.close(); }
+    return;
+  }
+  withCurrentWindowsIgnore(ignorePath, "read", (reader) => {
+    const ignore = reader.read().toString("utf8");
+    if (hasRuntimeIgnore(ignore)) return;
+    withCurrentWindowsIgnore(ignorePath, "append", (writer) => {
+      if (writer.identity !== reader.identity) throw ignoreNotAFile();
+      writer.write(runtimeIgnoreSuffix(ignore));
+    });
+  });
+}
 
 /**
  * Opens the existing runtime ignore file with `flags` and returns the handle only if it is the regular file now at the
@@ -220,6 +261,7 @@ async function writeAll(handle: FileHandle, bytes: Buffer, ignorePath: string): 
 }
 
 async function addRuntimeIgnore(ignorePath: string): Promise<void> {
+  if (process.platform === "win32") return addWindowsRuntimeIgnore(ignorePath);
   const flags = ignoreOpenFlags();
   let created: FileHandle | undefined;
   try {
@@ -229,7 +271,7 @@ async function addRuntimeIgnore(ignorePath: string): Promise<void> {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" && !(await lstat(ignorePath).then(() => true, () => false))) throw error;
   }
   if (created !== undefined) {
-    try { await writeAll(created, Buffer.from(".devfn/\n", "utf8"), ignorePath); }
+    try { await writeAll(created, Buffer.from(runtimeIgnoreEntry), ignorePath); }
     finally { await created.close(); }
     return;
   }
@@ -237,10 +279,10 @@ async function addRuntimeIgnore(ignorePath: string): Promise<void> {
   let ignore: string;
   try { ignore = (await reader.handle.readFile()).toString("utf8"); }
   finally { await reader.handle.close(); }
-  if (ignore.split(/\r?\n/).includes(".devfn/")) return;
+  if (hasRuntimeIgnore(ignore)) return;
   // O_APPEND writes at the end even if the file changed after the read; the newline is decided from the bytes read.
   const writer = await openIgnoreFile(ignorePath, flags.append, reader.stats);
-  try { await writeAll(writer.handle, Buffer.from(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, "utf8"), ignorePath); }
+  try { await writeAll(writer.handle, runtimeIgnoreSuffix(ignore), ignorePath); }
   finally { await writer.handle.close(); }
 }
 
@@ -257,18 +299,34 @@ async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string
   const discovery = await discoverProject(cwd);
   const content = renderDevFnConfig(discovery.config, discovery.findings);
   if (!args.yes) return { ok: true, written: false, preview: content, findings: discovery.findings, confirmationRequired: "Review the preview, then rerun devfn init --yes." };
-  // "wx" is O_CREAT|O_EXCL: it fails on any entry at the path, including a link planted after the precheck, dangling or not.
-  await writeFile(path.join(cwd, configName), content, { encoding: "utf8", flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EEXIST") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} appeared while init was running; init will not overwrite it.`);
-    throw error;
-  });
+  const manifest = path.join(cwd, configName);
+  let created: WindowsFile | undefined;
   try {
-    await addRuntimeIgnore(await resolveContainedPath(cwd, ".gitignore", ".gitignore"));
-  } catch (error) {
-    await rm(path.join(cwd, configName), { force: true }).catch(() => undefined);
-    throw error;
+    try {
+      if (process.platform === "win32") {
+        created = openWindowsFile(manifest, "create");
+        created.write(Buffer.from(content));
+      } else {
+        await writeFile(manifest, content, { encoding: "utf8", flag: "wx" });
+      }
+    } catch (error) {
+      if (created === undefined && ((error as NodeJS.ErrnoException).code === "EEXIST" ||
+        (process.platform === "win32" && await lstat(manifest).catch(() => undefined) !== undefined))) {
+        throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} appeared while init was running; init will not overwrite it.`);
+      }
+      throw error;
+    }
+    try {
+      await addRuntimeIgnore(await resolveContainedPath(cwd, ".gitignore", ".gitignore"));
+    } catch (error) {
+      if (created !== undefined) created.rollback();
+      else await rm(manifest, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  } finally {
+    created?.close();
   }
-  return { ok: true, written: true, manifest: path.join(cwd, configName), findings: discovery.findings };
+  return { ok: true, written: true, manifest, findings: discovery.findings };
 }
 
 type LoadedConfig = Awaited<ReturnType<typeof trustedConfig>>;

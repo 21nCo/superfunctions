@@ -5,6 +5,7 @@ on:
     branches: [dev]
     paths:
       - "clifn/core/**"
+      - "devfn/cli/**"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
       - "package-lock.json"
@@ -49,3 +50,25 @@ jobs:
         env:
           CLIFN_REQUIRE_SYSTEM_KEYCHAIN: "1"
         run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 tests/auth.test.ts tests/auth-native-value.test.ts
+
+  windows-files:
+    name: CliFn and DevFn final entries (Windows)
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Install fixture dependencies
+        run: npm ci --workspace "@clifn/core" --workspace "@devfn/cli" --workspace "@devfn/compose" --workspace "@devfn/config" --workspace "@devfn/core" --workspace "@devfn/ports" --workspace "@devfn/processes" --workspace "@devfn/proxy" --include-workspace-root --ignore-scripts --no-audit --no-fund
+      - name: Build fixture packages
+        run: npx turbo run build --filter=@clifn/core --filter=@devfn/cli --concurrency=2
+      # The hosted Windows user must be able to create symlinks. The fixtures fail if that privilege is missing.
+      - name: Test scaffold and configuration final entries
+        run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 final-symlink-writes tests/config.test.ts tests/scaffold.test.ts
+      - name: Test DevFn init final entries
+        run: npm test --workspace "@devfn/cli" -- --maxWorkers=2 --minWorkers=1 test/cli.test.ts -t 'init|runtime ignore'

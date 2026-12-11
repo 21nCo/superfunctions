@@ -1,4 +1,4 @@
-// Final-symlink hardening of the scaffold and project config writers (CLI-24). The fixtures create POSIX symbolic
+// Final-symlink hardening of the scaffold and project config writers (CLI-24). The fixtures create symbolic
 // links; a Windows runner needs Developer Mode or the SeCreateSymbolicLinkPrivilege right for `symlinkSync`.
 import {
   chmodSync,
@@ -251,7 +251,7 @@ describe("project config writes with a final symbolic link", () => {
 type Modules = { createScaffold: typeof createScaffold; createProjectConfig: typeof createProjectConfig };
 
 let modulesWithoutNoFollow: Promise<Modules> | undefined;
-/** Fresh writer modules on a `node:fs` without O_NOFOLLOW, as on Windows, where an open follows a final link. */
+/** Fresh POSIX writer modules using only the descriptor and path checks for existing files. */
 function loadWithoutNoFollow(): Promise<Modules> {
   modulesWithoutNoFollow ??= (async () => {
     vi.resetModules();
@@ -266,10 +266,9 @@ function loadWithoutNoFollow(): Promise<Modules> {
   return modulesWithoutNoFollow;
 }
 
-describe.each<[string, () => Promise<Modules>]>([
-  ["with O_NOFOLLOW", async () => ({ createScaffold, createProjectConfig })],
-  ["without O_NOFOLLOW (as on Windows)", loadWithoutNoFollow],
-])("final-entry substitution during the write, %s", (_platform, load) => {
+const writers: [string, () => Promise<Modules>][] = [["native open", async () => ({ createScaffold, createProjectConfig })]];
+if (process.platform !== "win32") writers.push(["POSIX open without O_NOFOLLOW", loadWithoutNoFollow]);
+describe.each(writers)("final-entry substitution during the write, %s", (_platform, load) => {
   type Write = (modules: Modules, fx: Fixture, target: string) => Promise<unknown>;
   const scaffoldWrite =
     (ifExists: FileExistsBehavior): Write =>
