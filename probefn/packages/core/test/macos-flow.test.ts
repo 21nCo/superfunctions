@@ -111,6 +111,16 @@ describe('macOS flow adapter', () => {
     expect(await readFile(path.resolve(projectRoot, error.details.reportPath), 'utf8')).not.toContain('test-expected-secret');
   });
 
+  it('keeps typed text out of the diagnostics of a later step and keeps the attach flag', async () => {
+    const { promise, artifactStore, id } = await run(flow([
+      { command: 'app.type', text: 'test-typed-secret' }, { command: 'app.click', identifier: 'echo-button' }, { command: 'report.export' },
+    ], { attach: true }));
+    const error = await failure(promise) as any;
+    expect(error.message).not.toContain('test-typed-secret');
+    expect(await readFile(path.resolve(projectRoot, error.details.reportPath), 'utf8')).not.toContain('test-typed-secret');
+    expect(await readJson(artifactStore.getRunPaths(`run_${id}`).sessionManifestPath)).toMatchObject({ target: { attach: true } });
+  });
+
   it('records artifact paths and names the native target in the Markdown report', async () => {
     const { promise } = await run(flow([
       { command: 'app.screenshot', name: 'shot' }, { command: 'report.export', format: 'markdown' },

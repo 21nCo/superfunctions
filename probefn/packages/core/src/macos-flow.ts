@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import type { DeterministicSettings } from '@probefn/contracts/config';
 import { createProbefnError, isProbefnError, type ProbefnError } from '@probefn/contracts/errors';
-import { parseMacosFlow, type MacosFlow, type MacosFlowStep } from '@probefn/contracts/flow';
+import { parseMacosFlow, persistedMacosTarget, type MacosFlow, type MacosFlowStep } from '@probefn/contracts/flow';
 import { createRunManifest } from '@probefn/contracts/manifests';
 import type { JsonObject } from '@probefn/contracts/envelopes';
 import { ArtifactStore, assertArtifactIdentifier } from '@probefn/storage';
@@ -79,7 +79,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   const claimKey = path.resolve(options.repoRoot, options.artifactStore.getRunPaths(options.runId).runRoot);
   if (claimedRuns.has(claimKey)) throw runExists(options.runId);
   // A session id names one state file; a second flow on it would overwrite the first run's state.
-  const sessionKey = `session:${path.resolve(options.repoRoot)}:${options.sessionId}`;
+  const sessionKey = `session:${path.resolve(options.repoRoot, options.artifactStore.getArtifactRoot())}:${options.sessionId}`;
   if (claimedRuns.has(sessionKey)) throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `Session ${options.sessionId} is already running a flow.`, retryable: false, details: { sessionId: options.sessionId } });
   claimedRuns.add(claimKey);
   claimedRuns.add(sessionKey);
@@ -109,7 +109,7 @@ async function executeMacosFlow(options: RunMacosFlowOptions, flow: MacosFlow): 
   const occupied = await access(path.resolve(options.repoRoot, runPaths.sessionManifestPath)).then(() => true, () => false);
   if (occupied) throw runExists(runId);
   // Launch arguments may carry secrets: they go to the helper only, never into the stored target.
-  const target = { kind: flow.target.kind, bundleId: flow.target.bundleId };
+  const target = persistedMacosTarget(flow.target);
 
   await artifactStore.initializeRunPolicy(runId);
   const manifest = createRunManifest({
@@ -143,6 +143,8 @@ async function executeMacosFlow(options: RunMacosFlowOptions, flow: MacosFlow): 
   const results: MacosFlowStepResult[] = [];
   const exportSteps: Array<{ index: number; format: 'json' | 'markdown' }> = [];
   let failure: { error: unknown; step: number } | undefined;
+  // Once typed text, a wait expectation or launch arguments went to the helper, it may echo them in any later diagnostic.
+  let sensitiveSent = Boolean(flow.target.arguments?.length);
 
   const record = (event: Record<string, unknown>) => actionSink.append({
     ts: now(), source: 'framework', type: 'action', target: flow.target.bundleId, ...event,
@@ -172,15 +174,17 @@ async function executeMacosFlow(options: RunMacosFlowOptions, flow: MacosFlow): 
         continue;
       }
       const stepStart = Date.now();
+      // The helper may fail while handling this very request, so mark it before sending.
+      if (step.command === 'app.type' || (step.command === 'app.wait' && step.expected !== undefined)) sensitiveSent = true;
       try {
         const outcome = await executeStep(helper, artifactStore, runId, runPaths.runRoot, step);
         const durationMs = Date.now() - stepStart;
         results.push({ command: step.command, status: 'ok', durationMs, ...outcome });
         await record({ action: step.command.slice('app.'.length), ...stepFields(step), ...(outcome.artifactPath ? { artifactPath: outcome.artifactPath } : {}), durationMs, status: 'ok' });
       } catch (error) {
-        const hidesMessage = step.command === 'app.wait' && step.expected !== undefined;
+        const hidesMessage = sensitiveSent;
         await record({ ...stepFields(step), ...failedAction(step.command.slice('app.'.length), error, Date.now() - stepStart, hidesMessage) }).catch(() => undefined);
-        failure = { error: step.command === 'app.type' ? scrub('type', error) : step.command === 'app.wait' && step.expected !== undefined ? scrub('wait', error) : error, step: index };
+        failure = { error: sensitiveSent ? scrub(step.command.slice('app.'.length), error) : error, step: index };
         break;
       }
     }

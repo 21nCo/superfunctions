@@ -221,7 +221,7 @@ export class MacosHelperClient {
       permission_denied: 'E_MACOS_PERMISSION_DENIED',
     };
     return createProbefnError({
-      code: mapping[helperCode] ?? 'E_MACOS_ACTION_FAILED',
+      code: (Object.hasOwn(mapping, helperCode) ? mapping[helperCode] : undefined) ?? 'E_MACOS_ACTION_FAILED',
       message: `macOS helper ${requestType} failed (${helperCode}): ${helperMessage}`,
       retryable: helperCode === 'timeout' || helperCode === 'action_failed',
       details: { request: requestType, helperCode: KNOWN_HELPER_CODES.has(helperCode) ? helperCode : 'unknown' },
