@@ -1,0 +1,19 @@
+README.md
+  s_f81f349bb47cc4::t_4b9f514fddccba 401-410
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "010abd5e0ebb596ecaf277f352dab953dd49c0b6",
+  "prompts": {},
+  "sessions": {
+    "s_f81f349bb47cc4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "24fd51af-60c0-44b2-8cc9-e50307f1609a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
