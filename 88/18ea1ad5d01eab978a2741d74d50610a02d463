@@ -1,0 +1,35 @@
+authfn/docs/content/docs/recipes/placement-bound-auth-context.md
+  s_bb67b5dc3e9add::t_b4798ee72b7927 28,170
+authfn/python/authfn/plugins/placement_context.py
+  s_bb67b5dc3e9add::t_47cdc09e3674cb 46,451-456,573-574
+authfn/python/pyproject.toml
+  s_bb67b5dc3e9add::t_56fed1698fd6ae 7
+authfn/python/tests/test_placement_context.py
+  s_bb67b5dc3e9add::t_2e16594060f793 616-654,1028-1031
+authfn/docs/static/llms-full.txt
+  s_8da04d3a3933ad::t_f37cc80b5bae47 9649,9791
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8818ea1ad5d01eab978a2741d74d50610a02d463",
+  "prompts": {},
+  "sessions": {
+    "s_8da04d3a3933ad": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26313-5cbd-78a0-a12a-67ad2fc2e678",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_bb67b5dc3e9add": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8657dd60-ce9b-4bfd-bcec-a84f44d3dadd",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
