@@ -8,7 +8,7 @@
 - [CatchFn](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/index.md) — Collect console, network and error evidence in the browser and Node, with redaction.
 - [Install](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md) — Install catchfn: no runtime dependencies, for browsers and Node.js 18.17 or later.
 - [Packages](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/packages.md) — catchfn is one package: the collectors, the event schema and validator, and the redaction helpers.
-- [Patching and `stop()`](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md) — What each collector replaces while it runs, and what stop() puts back.
+- [Patching and stop()](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md) — What each collector replaces while it runs, and what stop() puts back.
 - [Patching edge cases](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-details.md) — Exactly what each collector reads and replaces, and the limits against page code that patches the same APIs.
 - [Quick start](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/quick-start.md) — Create CatchFn's collectors, start them and collect the evidence they captured.
 - [Redaction](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/redaction.md) — The helpers that redact URLs, headers, objects and strings before evidence leaves the page.
