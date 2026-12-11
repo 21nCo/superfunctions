@@ -122,8 +122,10 @@ function hasReferenceEdge(image, offset) {
 // bytes change: up to about 220 pixels with channel deltas up to 181 in the
 // topbar search hint, which a small per-channel limit cannot absorb. Those
 // pixels are left out of the shape comparison, except inside the overlay
-// surface and its shadow margin. A bounded count keeps a broken chrome (wrong
-// theme, missing styles) failing: that changes thousands of pixels.
+// surface and its shadow margin. Glyph noise sits on text edges, so a larger
+// change on a flat chrome pixel (a scrim gap, a moved border) still counts,
+// with a small allowance for glyph halos. A bounded total keeps a broken
+// chrome (wrong theme, missing styles) failing: that changes thousands of pixels.
 const chromeMaskSelectors = [
   "[data-uifn-workbench] [data-catalog-topbar]",
   "[data-uifn-workbench] [data-catalog-sidebar]",
@@ -131,6 +133,7 @@ const chromeMaskSelectors = [
 ];
 const chromeMaskSurfaceMargin = 48;
 const maxMaskedChromePixels = 1024;
+const maxFlatChromePixels = 32;
 
 export async function readChromeMask(page, surfaceSelector) {
   return await page.evaluate(({ selectors, surface, margin }) => {
@@ -172,6 +175,19 @@ export function createPixelMask(width, height, chromeMask) {
   return mask;
 }
 
+function isNearReferenceEdge(image, offset) {
+  const stride = image.width * 4;
+  const column = offset % stride;
+  for (const dy of [-stride, 0, stride]) {
+    for (const dx of [-4, 0, 4]) {
+      if ((dx < 0 && column === 0) || (dx > 0 && column === stride - 4)) continue;
+      const neighbor = offset + dy + dx;
+      if (neighbor >= 0 && neighbor < image.data.length && hasReferenceEdge(image, neighbor)) return true;
+    }
+  }
+  return false;
+}
+
 export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   // The full-viewport Chromium captures showed up to 70 changed pixels, all
   // within four channel values. Allow eight extra one-step differences there.
@@ -179,10 +195,13 @@ export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   let roundingPixels = 0;
   let edgePixels = 0;
   let maskedPixels = 0;
+  let flatMaskedPixels = 0;
   for (let offset = 0; offset < expected.data.length; offset += 4) {
     const maxDelta = maxChannelDelta(actual.data, offset, expected.data, offset);
     if (mask?.[offset / 4]) {
-      if (maxDelta && ++maskedPixels > maxMaskedChromePixels) return false;
+      if (!maxDelta) continue;
+      if (++maskedPixels > maxMaskedChromePixels) return false;
+      if (maxDelta > 4 && !isNearReferenceEdge(expected, offset) && ++flatMaskedPixels > maxFlatChromePixels) return false;
       continue;
     }
     // Cropped fixtures can rasterize a handful of edge pixels differently.

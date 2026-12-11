@@ -10,6 +10,8 @@ const height = 200;
 const topbar = { x: 0, y: 0, right: width, bottom: 40 };
 const sidebar = { x: 0, y: 40, right: 60, bottom: height };
 const popover = { x: 140, y: 80, right: 260, bottom: 160 };
+// Text in the topbar, drawn as one-pixel glyph stems.
+const searchHint = { x: 200, y: 10, right: 240, bottom: 17 };
 
 function image(paint) {
   const data = Buffer.alloc(width * height * 4);
@@ -40,6 +42,7 @@ function capture(options = {}) {
       const pixel = popoverPixel(x, y, options);
       if (pixel) return pixel;
     }
+    if (inside(searchHint, x, y) && x % 3 === 0) return [60, 60, 70];
     if (inside(topbar, x, y) || inside(sidebar, x, y)) return [246, 246, 248];
     return [250, 250, 250];
   });
@@ -48,17 +51,17 @@ function capture(options = {}) {
 const chromeMask = { regions: [topbar, sidebar], exclusions: [] };
 
 function withChromeTextNoise(source, count) {
-  // Glyph anti-aliasing flips: a cluster of pixels in the topbar search hint,
-  // with channel deltas well above the four-value limit.
+  // Glyph anti-aliasing flips: pixels on and around the topbar search hint
+  // stems, with channel deltas well above the four-value limit.
   const data = Buffer.from(source.data);
   for (let index = 0; index < count; index += 1) {
-    const x = 200 + (index % 40);
-    const y = 10 + Math.floor(index / 40);
+    const x = searchHint.x + (index % 40);
+    const y = searchHint.y - 1 + Math.floor(index / 40);
     const offset = (y * width + x) * 4;
     const delta = 20 + (index * 7) % 162;
-    data[offset] -= delta;
-    data[offset + 1] -= delta;
-    data[offset + 2] -= delta;
+    for (let channel = 0; channel < 3; channel += 1) {
+      data[offset + channel] = data[offset + channel] > 128 ? data[offset + channel] - delta : data[offset + channel] + delta;
+    }
   }
   return { width, height, data };
 }
@@ -108,6 +111,28 @@ test("a surface over the chrome still counts inside its exclusion", () => {
   // The border change inside the topbar: masked without the exclusion, counted with it.
   assert.equal(matchesShapePixels(topOnly, reference, false, unexcluded), true);
   assert.equal(matchesShapePixels(topOnly, reference, false, excluded), false);
+});
+
+test("a clipped scrim strip over the chrome still fails with the chrome mask", () => {
+  // A modal scrim that leaves a two-pixel gap: a flat band across the topbar.
+  const reference = capture();
+  const data = Buffer.from(reference.data);
+  for (let y = 0; y < 2; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      for (let channel = 0; channel < 3; channel += 1) data[offset + channel] -= 131;
+    }
+  }
+  const mask = createPixelMask(width, height, chromeMask);
+  assert.equal(matchesShapePixels({ width, height, data }, reference, false, mask), false);
+});
+
+test("a short flat change in the chrome passes within the halo allowance", () => {
+  const reference = capture();
+  const data = Buffer.from(reference.data);
+  for (let x = 20; x < 40; x += 1) data[(25 * width + x) * 4] -= 60;
+  const mask = createPixelMask(width, height, chromeMask);
+  assert.equal(matchesShapePixels({ width, height, data }, reference, false, mask), true);
 });
 
 test("a broken chrome beyond the masked-pixel bound still fails", () => {
