@@ -231,7 +231,7 @@ try {
 }
 ```
 
-The SES adapter makes one SDK attempt (`maxAttempts: 1`). The existing higher-level
+The SES adapter makes one SDK attempt (`maxAttempts: 1`, `retryMode: 'standard'`, so `AWS_RETRY_MODE=adaptive` cannot add a client-side rate-limit wait that ignores cancellation). The existing higher-level
 EmailService retry policy remains unchanged. SES does not provide idempotent send:
 a timeout, cancellation, connection loss, or missing receipt can mean the message
 was accepted. Durable callers must retain that uncertainty rather than automatically

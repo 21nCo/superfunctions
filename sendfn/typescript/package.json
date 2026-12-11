@@ -47,9 +47,14 @@
       "require": "./dist/adapters/connected-mailbox.js"
     },
     "./adapters/aws-ses": {
-      "types": "./dist/adapters/aws-ses.d.ts",
-      "import": "./dist/adapters/aws-ses.mjs",
-      "require": "./dist/adapters/aws-ses.js"
+      "import": {
+        "types": "./dist/adapters/aws-ses.d.mts",
+        "default": "./dist/adapters/aws-ses.mjs"
+      },
+      "require": {
+        "types": "./dist/adapters/aws-ses.d.ts",
+        "default": "./dist/adapters/aws-ses.js"
+      }
     }
   },
   "scripts": {

@@ -92,5 +92,29 @@ describe('owned SES transport', () => {
     const base = { region: 'us-east-1', accessKeyId: 'local', secretAccessKey: 'local' };
     for (const timeoutMs of [0, -1, NaN, Infinity, 0.1]) expect(() => new AwsSesAdapter({ ...base, timeoutMs })).toThrow();
     expect(() => new AwsSesAdapter({ ...base, endpoint: 'file:///tmp/ses' })).toThrow();
+    expect(() => new AwsSesAdapter({ ...base, endpoint: 'http://127.0.0.1:9#' })).toThrow();
+  });
+  it('a close() started while the request is read still drains that send', async () => {
+    const f = await fixture(res => res.end(xml));
+    let closing: Promise<void> | undefined;
+    const request = { ...message, get from() { closing ??= f.provider.close(); return 'from@example.test'; } };
+    expect((await f.provider.sendEmail(request)).success).toBe(false);
+    await closing;
+    await expect.poll(f.sockets).toBe(0);
+    expect(f.requests()).toBe(0);
+  });
+  it('sees a caller abort that another listener stopped from propagating', async () => {
+    let received!: () => void;
+    const ready = new Promise<void>(resolve => { received = resolve; });
+    let respond!: () => void;
+    const f = await fixture(res => { respond = () => res.end(xml); received(); });
+    const controller = new AbortController();
+    controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
+    const pending = f.provider.sendEmail(message, { signal: controller.signal });
+    await ready;
+    controller.abort();
+    respond();
+    expect((await pending).success).toBe(false);
+    expect(f.requests()).toBe(1);
   });
 });
