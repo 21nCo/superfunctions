@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { createEditor, Transaction } from "@mdfn/core";
-import { createMarkdownProjector, parseMarkdown } from "@mdfn/markdown";
+import { createMarkdownProjector, parseMarkdown, serializeMarkdown } from "@mdfn/markdown";
 import { commonmarkExtension, createDirectiveExtension } from "@mdfn/extensions";
 import { EditorState, Selection, TextSelection } from "prosemirror-state";
 import { createDomEditor, documentToProseMirror, mdfnSchema, proseMirrorToDocument } from "./index";
@@ -340,6 +340,10 @@ describe("@mdfn/dom", () => {
       return { controller, editor, view, target, select, selectEnd, type, enter, markdown: () => controller.getState().markdown };
     };
 
+    // What the editor wrote before spans existed: the whole edited document serialized again.
+    const wholeDocument = (original: string, view: { state: { doc: Parameters<typeof proseMirrorToDocument>[0] } }): string =>
+      serializeMarkdown({ document: proseMirrorToDocument(view.state.doc), originalSource: original }).markdown;
+
     it("keeps consecutive typing at the start of a block exact", () => {
       const m = mount("abc\n");
       m.select(1);
@@ -479,30 +483,24 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
-    it("keeps blocks separate when patching around tightly packed source", () => {
-      const insert = mount("# a\nb\n");
-      insert.view.dispatch(insert.view.state.tr.insert(insert.view.state.doc.child(0).nodeSize, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
-      expect(insert.markdown()).toBe("# a\n\nnew\n\nb\n");
-      insert.editor.destroy();
-      const remove = mount("a\n# divider\nb\n");
-      remove.view.dispatch(remove.view.state.tr.delete(3, 3 + remove.view.state.doc.child(1).nodeSize));
-      expect(remove.markdown()).toBe("a\n\nb\n");
-      remove.editor.destroy();
-      const indented = mount("   # a\n");
-      indented.view.dispatch(indented.view.state.tr.insert(0, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
-      expect(indented.markdown()).toBe("new\n\n   # a\n");
-      indented.editor.destroy();
+    it("serializes added and removed blocks like a whole-document serialization", () => {
+      const para = () => mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"));
+      const cases: [string, (m: ReturnType<typeof mount>) => void][] = [
+        ["# a\nb\n", (m) => m.view.dispatch(m.view.state.tr.insert(m.view.state.doc.child(0).nodeSize, para()))],
+        ["a\n# divider\nb\n", (m) => m.view.dispatch(m.view.state.tr.delete(3, 3 + m.view.state.doc.child(1).nodeSize))],
+        ["   # a\n", (m) => m.view.dispatch(m.view.state.tr.insert(0, para()))],
+        ["a\n:::note\nbody\n:::\nb\n", (m) => m.view.dispatch(m.view.state.tr.delete(3, 3 + m.view.state.doc.child(1).nodeSize))],
+        ["# a\r\nb\r\n", (m) => m.view.dispatch(m.view.state.tr.insert(m.view.state.doc.child(0).nodeSize, para()))],
+      ];
+      for (const [original, edit] of cases) {
+        const m = mount(original);
+        edit(m);
+        expect(m.markdown()).toBe(wholeDocument(original, m.view));
+        m.editor.destroy();
+      }
     });
 
-    it("keeps blank lines for zero-gap, CRLF and block-type changes", () => {
-      const zero = mount("a\n:::note\nbody\n:::\nb\n");
-      zero.view.dispatch(zero.view.state.tr.delete(3, 3 + zero.view.state.doc.child(1).nodeSize));
-      expect(zero.markdown()).toBe("a\n\nb\n");
-      zero.editor.destroy();
-      const crlf = mount("# a\r\nb\r\n");
-      crlf.view.dispatch(crlf.view.state.tr.insert(crlf.view.state.doc.child(0).nodeSize, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
-      expect(crlf.markdown()).toBe("# a\r\n\r\nnew\r\n\r\nb\r\n");
-      crlf.editor.destroy();
+    it("keeps a block-type change in place and separate from its neighbours", () => {
       const retyped = mount("# a\nb\n");
       retyped.select(2);
       retyped.editor.run("paragraph");
@@ -639,11 +637,11 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
-    it("keeps the survivor's source when an identical block is pasted before it", () => {
+    it("serializes an identical block pasted before an emphasized one like a whole document", () => {
       const m = mount("_same_\n");
       const pasted = mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("same", [mdfnSchema.marks.em.create()]));
       m.view.dispatch(m.view.state.tr.insert(0, pasted));
-      expect(m.markdown()).toBe("*same*\n\n_same_\n");
+      expect(m.markdown()).toBe(wholeDocument("_same_\n", m.view));
       m.editor.destroy();
     });
 
@@ -656,6 +654,71 @@ describe("@mdfn/dom", () => {
       v.dispatch(v.state.tr.insert(v.state.doc.content.size, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("Outside"))));
       expect(controller.getState().document.content.length).toBe(2);
       editor.destroy();
+    });
+
+    describe("cases outside the exact mapping fall back to whole-document serialization", () => {
+      it("drops a link atom whose reference definition was deleted, so later inserts land at the right offset", () => {
+        const m = mount("[][ref]abc\n\n[ref]: https://example.test\n");
+        m.view.dispatch(m.view.state.tr.delete(m.view.state.doc.child(0).nodeSize, m.view.state.doc.content.size));
+        let atoms = 0;
+        m.view.state.doc.descendants((node) => { if (node.type === mdfnSchema.nodes.opaque_inline) atoms += 1; });
+        expect(atoms).toBe(0);
+        m.select(1 + "[][ref]".length);
+        expect(m.editor.insertMarkdown("X")).toBe(true);
+        expect(m.markdown()).toBe("[][ref]Xabc\n");
+        m.editor.destroy();
+      });
+
+      it("serializes a deletion that merges two lists like a whole document", () => {
+        const original = "_keep_\n\n+ a\n\nx\n\n+ b\n";
+        const m = mount(original);
+        const doc = m.view.state.doc;
+        const start = doc.child(0).nodeSize + doc.child(1).nodeSize;
+        m.view.dispatch(m.view.state.tr.delete(start, start + doc.child(2).nodeSize));
+        expect(m.markdown()).toBe(wholeDocument(original, m.view));
+        m.editor.destroy();
+      });
+
+      it("serializes Enter plus an edit of a later block in one transaction like a whole document", () => {
+        const original = "A\n\n__B__\n\nC\n";
+        const m = mount(original);
+        m.select(2);
+        m.enter();
+        const doc = m.view.state.doc;
+        const tr = m.view.state.tr.insertText("Q", doc.child(0).nodeSize + 1);
+        tr.insertText("!", tr.doc.content.size - 1);
+        m.view.dispatch(tr);
+        expect(m.markdown()).toBe(wholeDocument(original, m.view));
+        expect(m.view.state.doc.textContent).toContain("Q");
+        m.editor.destroy();
+      });
+
+      it("keeps Markdown inserted into a view-only paragraph out of an unclosed fence that is only an opener", () => {
+        const m = mount("```\n");
+        m.selectEnd();
+        m.view.someProp("handleKeyDown", (handler) => handler(m.view, new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true })));
+        expect(m.editor.insertMarkdown("Outside")).toBe(true);
+        const content = m.controller.getState().document.content;
+        expect(content.map((node) => node.type)).toEqual(["codeBlock", "paragraph"]);
+        expect(content[0].text ?? "").toBe("");
+        m.editor.destroy();
+      });
+
+      it("inserts Markdown after an unclosed directive where the selection is, as before spans", () => {
+        const note = createDirectiveExtension({ name: "note", label: "Note" });
+        const extensions = [commonmarkExtension, note];
+        const original = ":::note\nbody\n";
+        const controller = createEditor({ markdown: original, projector: createMarkdownProjector({ extensions }), extensions });
+        const editor = createDomEditor({ target: document.createElement("div"), controller });
+        editor.view.dispatch(editor.view.state.tr.setSelection(Selection.atEnd(editor.view.state.doc)));
+        editor.view.someProp("handleKeyDown", (handler) => handler(editor.view, new KeyboardEvent("keydown", { key: "Enter" })));
+        expect(editor.view.state.doc.childCount).toBe(2);
+        const selection = controller.getState().selection;
+        const at = selection?.kind === "text" ? Math.min(selection.anchor, selection.head) : original.length;
+        expect(editor.insertMarkdown("Outside")).toBe(true);
+        expect(controller.getState().markdown).toBe(`${original.slice(0, at)}Outside${original.slice(at)}`);
+        editor.destroy();
+      });
     });
 
     it("does not turn the next blocks into front matter when the first block is deleted", () => {

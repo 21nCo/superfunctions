@@ -430,7 +430,7 @@ function stringifyMdast(root: MdastNode, dialect: MarkdownDialect, bullet?: "-" 
 }
 
 function isDirty(node: MdfnNode): boolean {
-  return Boolean(node.source?.dirty) || Boolean(node.source?.removes?.length) || (node.content?.some(isDirty) ?? false);
+  return Boolean(node.source?.dirty) || (node.content?.some(isDirty) ?? false);
 }
 
 const isBreak = (char: string | undefined): boolean => char === "\n" || char === "\r";
@@ -484,26 +484,15 @@ function blankLinePad(left: string, right: string, eol: string): string {
   return eol.repeat(2);
 }
 
-/** Whether the fence that opens a code block's source is never closed. */
-function hasUnclosedFence(region: string): string | undefined {
-  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(region);
-  if (!opening) return undefined;
-  const lines = region.split(/\r\n|\r|\n/);
-  if (lines.length < 2) return opening[1];
-  const closing = new RegExp(`^ {0,3}${opening[1][0] === "`" ? "`" : "~"}{${opening[1].length},}[ \\t]*$`);
-  return closing.test(lines[lines.length - 1]) ? undefined : opening[1];
-}
-
 function listMarker(region: string): "-" | "*" | "+" | undefined {
   const match = /^[ \t]*([-*+])[ \t]/m.exec(region);
   return match ? (match[1] as "-" | "*" | "+") : undefined;
 }
 
 /**
- * Patches the original source with one edit per touched top-level block.
- * A node whose span is zero-width is a block inserted at that offset; a span's
- * `removes` ranges are blocks deleted from the source. Returns undefined when
- * the spans cannot be trusted, so the caller can normalize the whole document.
+ * Patches the original source with one edit per touched top-level block, each in the
+ * block's own span. Returns undefined when the spans cannot be trusted, so the caller
+ * can normalize the whole document.
  */
 function patchSource(
   nodes: readonly MdfnNode[],
@@ -514,8 +503,7 @@ function patchSource(
 ): string | undefined {
   const spanValid = (span: SourceSpan | undefined): span is SourceSpan => Boolean(span)
     && span!.from >= 0 && span!.to >= span!.from && span!.to <= original.length
-    && (!span!.raw || original.slice(span!.from, span!.to) === span!.raw)
-    && (span!.removes ?? []).every((range) => range.from >= 0 && range.to >= range.from && range.to <= original.length);
+    && (!span!.raw || original.slice(span!.from, span!.to) === span!.raw);
   if (!nodes.every((node) => spanValid(node.source))) return undefined;
 
   const edits: SourceEdit[] = [];
@@ -525,40 +513,9 @@ function patchSource(
     const start = lineStart(offset);
     return /^[ \t]*$/.test(original.slice(start, offset)) ? start : offset;
   };
-  let previous: MdfnNode | undefined;
-  nodes.forEach((node, index) => {
+  nodes.forEach((node) => {
     const span = node.source!;
-    for (const range of span.removes ?? []) {
-      // End a leading removal before the next block's indentation; a blank line is kept where blocks now meet.
-      const start = lineStart(range.to);
-      const to = start > range.from && /^[ \t]*$/.test(original.slice(start, range.to)) ? start : range.to;
-      // A document must not start with a `---` block that parses as front matter.
-      const frontMatter = range.from === 0 && original.startsWith("---", to);
-      edits.push({ from: range.from, to, text: frontMatter ? eol : "", gapAfter: true });
-    }
-    const insertion = span.from === span.to && Boolean(span.dirty);
-    const priorSourced = previous;
-    if (!insertion) previous = node;
     if (!span.dirty && !node.content?.some(isDirty)) return;
-    if (insertion) {
-      const rendered = node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "");
-      let end = rendered.length;
-      while (end > 0 && isBreak(rendered[end - 1])) end -= 1;
-      const body = rendered.slice(0, end);
-      if (priorSourced) {
-        // A block inserted after an unclosed code fence would land inside it, so close the fence first.
-        const priorSpan = priorSourced.source!;
-        const fence = priorSourced.type === "codeBlock" && !priorSpan.dirty && nodes[index - 1] === priorSourced ? hasUnclosedFence(original.slice(priorSpan.from, priorSpan.to)) : undefined;
-        edits.push(fence
-          ? { from: span.from, to: span.to, text: `${isBreak(original[span.from - 1]) ? "" : eol}${fence}${eol}${eol}${body}`, gapAfter: true }
-          : { from: span.from, to: span.to, text: body, gapBefore: true, gapAfter: true });
-      } else {
-        // A leading insertion goes before the next block's line, not after its indentation.
-        const start = lineStart(span.from);
-        edits.push({ from: start, to: start, text: body, gapAfter: true });
-      }
-      return;
-    }
     const region = original.slice(span.from, span.to);
     if (node.type === "opaque") {
       const verbatim = node.text ?? "";
@@ -579,24 +536,21 @@ function patchSource(
   edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));
   let output = "";
   let cursor = 0;
-  for (const [position, edit] of edits.entries()) {
+  for (const edit of edits) {
     if (edit.from < cursor) return undefined;
     output += original.slice(cursor, edit.from);
     let text = edit.text;
     if (edit.gapBefore && text.length > 0 && output.trim().length > 0) text = blankLinePad(output, text, eol) + text;
     const rest = original.slice(edit.to);
-    // Another edit that starts where this one ends supplies the content that follows.
-    const adjacent = edits[position + 1]?.from === edit.to && edits[position + 1].text.trim().length > 0 ? edits[position + 1].text : undefined;
-    if (edit.gapAfter && (adjacent !== undefined || rest.trim().length > 0) && (text.length > 0 || output.trim().length > 0)) text += blankLinePad(text.length > 0 ? output + text : output, adjacent ?? rest, eol);
-    else if (edit.gapAfter && !edit.gapBefore && text.length > 0 && !isBreak(text[text.length - 1])) text += eol;
+    if (edit.gapAfter && rest.trim().length > 0 && (text.length > 0 || output.trim().length > 0)) text += blankLinePad(text.length > 0 ? output + text : output, rest, eol);
     output += text;
     cursor = edit.to;
   }
   const patched = output + original.slice(cursor);
-  // A block added or removed next to a construct that spans blank lines (an unclosed fence or
-  // directive, say) can be swallowed by it, so check the patch still parses to the same blocks.
-  const structural = nodes.some((node) => (node.source?.removes?.length ?? 0) > 0 || (node.source?.from === node.source?.to && node.source?.dirty) || node.source?.syntax?.retyped === true);
-  return structural && blockCount(patched) !== nodes.length ? undefined : patched;
+  // A block whose type changed can merge with a neighbour (two lists, say) or be swallowed by an
+  // open construct, so check the patch still parses to the same blocks.
+  const retyped = nodes.some((node) => node.source?.syntax?.retyped === true);
+  return retyped && blockCount(patched) !== nodes.length ? undefined : patched;
 }
 
 export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResult {

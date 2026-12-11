@@ -114,7 +114,7 @@ describe("@mdfn/markdown", () => {
     expect(parsed.diagnostics.map((entry) => entry.code)).not.toContain("MDFN_UNSAFE_URL");
   });
 
-  describe("inserted and removed blocks", () => {
+  describe("edited blocks", () => {
     const paragraph = (text: string, source?: { from: number; to: number; dirty?: boolean; removes?: { from: number; to: number }[] }) => ({
       type: "paragraph", content: [{ type: "text", text }],
       ...(source ? { source: { preservation: "semantic" as const, ...source } } : {}),
@@ -123,19 +123,6 @@ describe("@mdfn/markdown", () => {
       const parsed = parseMarkdown(original);
       return serializeMarkdown({ document: { ...parsed.document, content: edit(parsed.document.content) as never }, originalSource: original }).markdown;
     };
-
-    it("writes a zero-width span as a block inserted with blank-line separators", () => {
-      const original = "a\n\nb\n";
-      expect(run(original, ([a, b]) => [a, paragraph("new", { from: 1, to: 1, dirty: true }), b])).toBe("a\n\nnew\n\nb\n");
-      expect(run(original, ([a, b]) => [paragraph("lead", { from: 0, to: 0, dirty: true }), a, b])).toBe("lead\n\na\n\nb\n");
-      expect(run(original, ([a, b]) => [a, b, paragraph("tail", { from: 4, to: 4, dirty: true })])).toBe("a\n\nb\n\ntail\n");
-    });
-
-    it("deletes the ranges a neighbouring block absorbs without rewriting that neighbour", () => {
-      const original = "_a_\n\nb\n\nc\n";
-      expect(run(original, ([a, , c]) => [{ ...a, source: { ...a.source!, removes: [{ from: 3, to: 6 }] } }, c])).toBe("_a_\n\nc\n");
-      expect(run(original, ([, b, c]) => [b, { ...c, source: { ...c.source!, removes: [{ from: 0, to: 5 }] } }])).toBe("b\n\nc\n");
-    });
 
     it("writes an opaque block that replaces existing source verbatim", () => {
       const original = "a\n";

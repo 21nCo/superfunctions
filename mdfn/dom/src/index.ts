@@ -8,7 +8,7 @@ import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTe
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
-import { buildSpanTable, isUnsourcedBlock, planSpans, projectionSpanTable, type BlockMapping, type SpanPlan, type SpanTable } from "./spans";
+import { buildSpanTable, fallbackPlan, planSpans, projectionSpanTable, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
   | "undo" | "redo" | "bold" | "italic" | "strike" | "inline-code"
@@ -204,39 +204,29 @@ export function sanitizePastedHtml(html: string): string {
 }
 
 /** The opening fence of a fenced code block's source when it is never closed. */
+/** The raw source of every inline atom in the document, in order. */
+function opaqueAtoms(doc: import("prosemirror-model").Node): string[] {
+  const raws: string[] = [];
+  doc.descendants((node) => {
+    if (node.type === mdfnSchema.nodes.opaque_inline) raws.push(String(node.attrs.raw));
+  });
+  return raws;
+}
+
+/** Block types that end where their source ends, so a block after a blank line stays a separate block. */
+const closedBlockTypes: ReadonlySet<string> = new Set(["paragraph", "heading", "blockquote", "list", "table", "thematicBreak", "definition", "codeBlock"]);
+
 function unclosedFence(raw: string): string | undefined {
   const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
   if (!opening) return undefined;
   const lines = raw.split(/\r\n|\r|\n/);
-  const last = lines[lines.length - 1].trim() === "" && lines.length > 1 ? lines[lines.length - 2] : lines[lines.length - 1];
-  const closed = lines.length > 1 && last.trim().length >= opening[1].length && last.trim().split("").every((char) => char === opening[1][0]);
+  if (lines[lines.length - 1] === "") lines.pop();
+  // The closing fence is a later line made only of the fence character, at least as long as the opening one.
+  const last = lines[lines.length - 1].trim();
+  const closed = lines.length > 1 && last.length >= opening[1].length && [...last].every((char) => char === opening[1][0]);
   return closed ? undefined : opening[1];
 }
 
-/** What the transaction did to the top-level blocks of the old document. */
-function blockMapping(before: import("prosemirror-model").Node, after: import("prosemirror-model").Node, transaction: import("prosemirror-state").Transaction): BlockMapping {
-  const starts = (node: import("prosemirror-model").Node): number[] => {
-    const result: number[] = [];
-    node.forEach((_child, offset) => result.push(offset));
-    return result;
-  };
-  const oldStarts = starts(before);
-  const newStarts = starts(after);
-  const { mapping } = transaction;
-  const oldEnd = (index: number): number => oldStarts[index] + before.child(index).nodeSize;
-  const newEnd = (index: number): number => newStarts[index] + after.child(index).nodeSize;
-  return {
-    deleted(index) {
-      const from = oldStarts[index];
-      const to = oldEnd(index);
-      // The block's own tokens and its content must all be gone: a block merely re-typed keeps its content.
-      return mapping.mapResult(from, 1).deleted && mapping.mapResult(to, -1).deleted
-        && (to - from <= 2 || (mapping.mapResult(from + 1, 1).deleted && mapping.mapResult(to - 1, -1).deleted));
-    },
-    startsMatch: (oldIndex, newIndex) => mapping.map(oldStarts[oldIndex], 1) === newStarts[newIndex],
-    endsMatch: (oldIndex, newIndex) => mapping.map(oldEnd(oldIndex), -1) === newEnd(newIndex),
-  };
-}
 
 export function createDomEditor(options: DomEditorOptions): DomEditor {
   if (typeof document === "undefined") throw new Error("MDFN_DOM_BROWSER_REQUIRED");
@@ -363,13 +353,9 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       if (transaction.docChanged) {
         const current = options.controller.getState();
         const externalBefore = externalChanges;
-        let plan: SpanPlan = spanTable
-          ? planSpans(before, next.doc, spanTable, blockMapping(before, next.doc, transaction))
-          : { spans: Array.from({ length: next.doc.childCount }, (_unused, index) => (isUnsourcedBlock(next.doc.child(index)) ? undefined : { from: -1, to: -1, preservation: "semantic" as const, dirty: true } as SourceSpan)), clearsSource: false };
-        if (!spanTable && current.document.content.length > 0 && plan.spans.every((span) => !span)) {
-          plan = { spans: plan.spans, clearsSource: true };
-        }
-        const changesSource = plan.spans.some((span) => span && (span.dirty || span.removes?.length));
+        const hadSource = current.markdown.length > 0;
+        const plan: SpanPlan = spanTable ? planSpans(before, next.doc, spanTable) : fallbackPlan(next.doc, hadSource);
+        const changesSource = plan.spans.some((span) => span && span.dirty);
         if (plan.clearsSource) {
           if (current.markdown.length > 0) options.controller.dispatch(new MdfnTransaction().replaceSource(0, current.markdown.length, "").withSource("visual:document"));
         } else if (changesSource) {
@@ -391,10 +377,13 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
           view.updateState(controllerStateToPmState(controllerState));
           return;
         }
-        view.updateState(next);
         options.controller.dispatch(new MdfnTransaction()
           .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
+        // An atom the source no longer has (its reference definition was deleted, say) would make
+        // positions in its paragraph wrong, so show what the source says instead.
+        const latest = options.controller.getState();
+        view.updateState(opaqueAtoms(next.doc).join("\u0000") === opaqueAtoms(documentToProseMirror(latest.document, { source: false })).join("\u0000") ? next : controllerStateToPmState(latest));
         return;
       }
       view.updateState(next);
@@ -499,12 +488,15 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
           const run = /^[\r\n]*/.exec(state.markdown.slice(offset))![0];
           return { count: run.replace(/\r\n/g, "\n").length, more: state.markdown.slice(offset + run.length).trim().length > 0 };
         };
-        if (previous) {
+        const previousNode = previous ? state.document.content.find((node) => node.source === previous) : undefined;
+        if (previous && !(previousNode && closedBlockTypes.has(previousNode.type))) {
+          // After a block that may swallow what follows (an unclosed directive, an opaque block) there is
+          // no safe place for a separate block, so insert at the selection as the editor always did.
+        } else if (previous) {
           const gap = breaksAt(previous.to);
           from = to = previous.to;
           // Text after an unclosed code fence would land inside the code block, so close the fence first.
-          const fence = state.document.content.find((node) => node.source === previous && node.type === "codeBlock");
-          const unclosed = fence && previous.raw ? unclosedFence(previous.raw) : undefined;
+          const unclosed = previousNode?.type === "codeBlock" && previous.raw ? unclosedFence(previous.raw) : undefined;
           text = unclosed
             ? `${/[\r\n]$/.test(previous.raw ?? "") ? "" : eol}${unclosed}${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`
             : `${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`;

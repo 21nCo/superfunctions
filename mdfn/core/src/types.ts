@@ -14,12 +14,6 @@ export interface SourceSpan {
   readonly syntax?: Readonly<Record<string, MdfnJsonValue>>;
   readonly preservation: PreservationLevel;
   readonly dirty?: boolean;
-  /**
-   * Source ranges of removed blocks that this node absorbs. A serializer deletes
-   * them together with this node's own edit; the node itself stays untouched
-   * unless it is also `dirty`.
-   */
-  readonly removes?: readonly { readonly from: number; readonly to: number }[];
 }
 
 export interface MdfnMark {

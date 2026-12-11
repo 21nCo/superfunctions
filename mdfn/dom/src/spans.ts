@@ -72,37 +72,41 @@ export function projectionSpanTable(document: MdfnDocument): SpanTable | undefin
 const sameBlock = (a: PmNode, b: PmNode): boolean => a === b || a.eq(b);
 
 /**
- * Works out the source span of every top-level block after an edit. Blocks
- * outside the changed region keep their span. Inside it, old and new blocks are
- * paired in order: a pair keeps the old span (dirty when the block changed),
- * extra new blocks become zero-width insertions, and extra old blocks are
- * removed by a range that a neighbouring block absorbs.
+ * The plan for a change the editor cannot prove maps block for block onto the source: every
+ * block with source gets an unplaced, dirty span, so the whole document is serialized again
+ * (the same result as rebuilding the document from the view).
  */
-/** What a transaction says about the top-level blocks, so equal-looking blocks are told apart. */
-export interface BlockMapping {
-  /** The block at this old index was deleted. */
-  readonly deleted: (oldIndex: number) => boolean;
-  /** The old block's start maps to the new block's start (nothing was inserted between). */
-  readonly startsMatch: (oldIndex: number, newIndex: number) => boolean;
-  /** The old block's end maps to the new block's end. */
-  readonly endsMatch: (oldIndex: number, newIndex: number) => boolean;
+export function fallbackPlan(after: PmNode, hadSource: boolean): SpanPlan {
+  const spans: (SourceSpan | undefined)[] = [];
+  after.forEach((child) => {
+    spans.push(isUnsourcedBlock(child) ? undefined : { from: -1, to: -1, preservation: "semantic", dirty: true });
+  });
+  return { spans, clearsSource: hadSource && spans.every((span) => !span) };
 }
 
-const unknownMapping: BlockMapping = { deleted: () => false, startsMatch: () => true, endsMatch: () => true };
-
-export function planSpans(before: PmNode, after: PmNode, table: SpanTable, mapping: BlockMapping = unknownMapping): SpanPlan {
-  const isDeleted = mapping.deleted;
+/**
+ * Works out the source span of every top-level block after an edit, but only when the mapping
+ * is exact: one changed region (a common prefix and suffix of equal blocks are untouched) whose
+ * old and new blocks pair one to one, in order. A pair keeps the old span, dirty when the block
+ * changed. Anything else (a block added, removed or moved between sourced and view-only) is
+ * serialized as a whole document, as the editor always did before spans.
+ */
+export function planSpans(before: PmNode, after: PmNode, table: SpanTable): SpanPlan {
   const oldCount = before.childCount;
   const newCount = after.childCount;
   let prefix = 0;
-  while (prefix < oldCount && prefix < newCount && !isDeleted(prefix) && mapping.startsMatch(prefix, prefix) && sameBlock(before.child(prefix), after.child(prefix))) prefix += 1;
+  while (prefix < oldCount && prefix < newCount && sameBlock(before.child(prefix), after.child(prefix))) prefix += 1;
   let suffix = 0;
-  while (
-    suffix < oldCount - prefix && suffix < newCount - prefix
-    && !isDeleted(oldCount - 1 - suffix) && mapping.endsMatch(oldCount - 1 - suffix, newCount - 1 - suffix) && sameBlock(before.child(oldCount - 1 - suffix), after.child(newCount - 1 - suffix))
-  ) suffix += 1;
+  while (suffix < oldCount - prefix && suffix < newCount - prefix && sameBlock(before.child(oldCount - 1 - suffix), after.child(newCount - 1 - suffix))) suffix += 1;
   const oldEnd = oldCount - suffix;
   const newEnd = newCount - suffix;
+
+  const oldSourced: number[] = [];
+  for (let index = prefix; index < oldEnd; index += 1) if (table.spans[index]) oldSourced.push(index);
+  const newSourced: number[] = [];
+  for (let index = prefix; index < newEnd; index += 1) if (!isUnsourcedBlock(after.child(index))) newSourced.push(index);
+  const hadSource = table.spans.some(Boolean);
+  if (oldSourced.length !== newSourced.length) return fallbackPlan(after, hadSource);
 
   const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
   const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
@@ -114,83 +118,14 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable, mappi
     const span = table.spans[oldEnd + offset];
     if (span) spans[newEnd + offset] = keep(span);
   }
-
-  const oldSourced: number[] = [];
-  for (let index = prefix; index < oldEnd; index += 1) if (table.spans[index]) oldSourced.push(index);
-  const newSourced: number[] = [];
-  for (let index = prefix; index < newEnd; index += 1) if (!isUnsourcedBlock(after.child(index))) newSourced.push(index);
-
-  const previousIndex = (): number => {
-    for (let index = prefix - 1; index >= 0; index -= 1) if (table.spans[index]) return index;
-    return -1;
-  };
-  const nextIndex = (): number => {
-    for (let index = oldEnd; index < oldCount; index += 1) if (table.spans[index]) return index;
-    return -1;
-  };
-
-  // Old blocks the transaction deleted never survive; the rest are paired with the new blocks in order.
-  let survivors = oldSourced.filter((index) => !isDeleted(index));
-  // When the whole source is replaced there is nothing left to anchor on, so reuse the old spans in order.
-  if (survivors.length === 0 && newSourced.length > 0 && previousIndex() < 0 && nextIndex() < 0) survivors = oldSourced;
-  const paired = Math.min(survivors.length, newSourced.length);
-  const pairedNew = new Map<number, number>();
-  for (let pair = 0; pair < paired; pair += 1) {
-    const oldIndex = survivors[pair];
+  oldSourced.forEach((oldIndex, pair) => {
     const newIndex = newSourced[pair];
-    pairedNew.set(oldIndex, newIndex);
     const span = table.spans[oldIndex]!;
     const { raw: _raw, ...rest } = span;
     const changed = !before.child(oldIndex).eq(after.child(newIndex));
     const retyped = before.child(oldIndex).type !== after.child(newIndex).type
       || before.child(oldIndex).attrs.level !== after.child(newIndex).attrs.level;
     spans[newIndex] = changed ? { ...rest, dirty: true, ...(retyped ? { syntax: { ...(span.syntax ?? {}), retyped: true } } : {}) } : keep(span);
-  }
-
-  if (newSourced.length > paired) {
-    let point: number;
-    if (paired > 0) point = table.spans[survivors[paired - 1]]!.to;
-    else {
-      const previous = previousIndex();
-      const next = nextIndex();
-      point = previous >= 0 ? table.spans[previous]!.to : next >= 0 ? table.spans[next]!.from : 0;
-    }
-    for (let extra = paired; extra < newSourced.length; extra += 1) {
-      spans[newSourced[extra]] = { from: point, to: point, preservation: "semantic", dirty: true };
-    }
-  }
-
-  // Every old block that is not paired is removed. Each run of removed blocks is deleted together
-  // with the gap before it, by the kept block in front of it (or, at the start, the one after it).
-  let clearsSource = false;
-  type Kept = { readonly to: number; readonly from: number; readonly holder: number };
-  const keptAt = (oldIndex: number, holder: number): Kept => ({ from: table.spans[oldIndex]!.from, to: table.spans[oldIndex]!.to, holder });
-  const previous = previousIndex();
-  let lastKept: Kept | undefined = previous >= 0 ? keptAt(previous, previous) : undefined;
-  let run: number[] = [];
-  const attach = (holder: number, range: { readonly from: number; readonly to: number }): void => {
-    const target = spans[holder];
-    if (target) spans[holder] = { ...target, removes: [...(target.removes ?? []), range] };
-  };
-  const flush = (nextKept: Kept | undefined): void => {
-    if (run.length === 0) return;
-    const first = table.spans[run[0]]!;
-    const last = table.spans[run[run.length - 1]]!;
-    if (lastKept) attach(lastKept.holder, { from: lastKept.to, to: last.to });
-    else if (nextKept) attach(nextKept.holder, { from: first.from, to: nextKept.from });
-    else clearsSource = true;
-    run = [];
-  };
-  for (const oldIndex of oldSourced) {
-    const holder = pairedNew.get(oldIndex);
-    if (holder === undefined) run.push(oldIndex);
-    else {
-      const kept = keptAt(oldIndex, holder);
-      flush(kept);
-      lastKept = kept;
-    }
-  }
-  const next = nextIndex();
-  flush(next >= 0 ? keptAt(next, newEnd + (next - oldEnd)) : undefined);
-  return { spans, clearsSource };
+  });
+  return { spans, clearsSource: false };
 }
