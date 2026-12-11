@@ -20,23 +20,15 @@ The `authfn/examples/` directory in the repo ships **five end-to-end examples**.
 | [account-settings](./account-settings) | Two-factor enroll/disable + API-key list/create/revoke. |
 | [multi-region-routing](./multi-region-routing) | Wrong-authority correction across two regional servers. |
 
-## Shared harness
-
-A small package (`@authfn/examples-shared`) provides:
-
-- `createExampleServer(...)` — wires Express + authfn + an event log + a `/demo/*` testing surface.
-- `ExampleEventBuffer` — captures `observability.emit` events for Playwright assertions.
-- `ExampleOtpInbox` — captures generated OTPs so tests can read them deterministically.
-- `createFakeOAuthProvider(...)` — a local OAuth server that signs JWTs the kernel will accept.
-- Stable `data-testid` constants and selector helpers.
-
-The harness is the right starting point if you're authoring a **new** example.
+The example code is on GitHub: [authfn/examples](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples). The examples share a small harness ([`authfn/examples/shared`](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/shared)) that wires the server, captures events and OTPs, and runs a local fake OAuth provider; it is not published to npm.
 
 ## Running an example
 
-From the repo root:
+Clone the repository, then from its root:
 
 ```bash
+git clone https://github.com/21nCo/superfunctions.git
+cd superfunctions
 docker compose -f authfn/examples/docker-compose.yml up -d   # local Postgres
 
 cd authfn/examples/<example>
@@ -53,24 +45,3 @@ Run the Playwright tests in another terminal:
 ```bash
 npm run test:e2e
 ```
-
-## Verification matrix
-
-Run all five examples' Playwright suites:
-
-```bash
-npm --prefix authfn/examples/password-sessions run test:e2e
-npm --prefix authfn/examples/otp-recovery run test:e2e
-npm --prefix authfn/examples/social-oauth run test:e2e
-npm --prefix authfn/examples/account-settings run test:e2e
-npm --prefix authfn/examples/multi-region-routing run test:e2e
-```
-
-…and the example contract validators:
-
-```bash
-npm --prefix authfn/examples/shared run validate:ui-contract
-npm --prefix authfn/examples/shared run validate:no-external-network
-```
-
-CI runs all of these on every PR.

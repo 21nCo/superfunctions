@@ -1,19 +1,31 @@
 ---
 title: Python SDK
-description: Install channel extras and configure a Python client.
+description: What the Python package on PyPI offers today, and how to install it.
 ---
 
-The separately versioned Python package supports email, push, and SMS. Install only the extras needed by the host:
+`sendfn` 0.0.1 on PyPI is an early release and lags the TypeScript SDK. It supports email
+through AWS SES, push through APNS and FCM, and SMS through a console provider for development.
+It has no WhatsApp channel.
+
+Install only the extras you need:
 
 ```sh
 pip install 'sendfn[email]'
-# or: pip install 'sendfn[push]' 'sendfn[fastapi]'
+pip install 'sendfn[push]'
+pip install 'sendfn[fastapi]'
 ```
 
-For durable SQLAlchemy storage, install the database extra and a database driver:
+`sendfn[all]` installs the email and push dependencies.
 
-```sh
-pip install 'sendfn[database]' psycopg
-```
+Create a client with `create_sendfn(SendfnConfig(...))`. 0.0.1 ships only `MemoryAdapter` for
+storage, which keeps records in memory; for durable storage, pass your own adapter.
 
-Create a `SendfnConfig` with a database adapter and channel configuration, then call `create_sendfn`. `MemoryAdapter` is useful for tests; production SQLAlchemy hosts can use the schema helpers and a durable adapter. The [Python source guide](/docs/reference/python) contains complete examples, template registration, suppression management, and event queries. Check the Python package's exact feature list before assuming parity with TypeScript.
+## Not in 0.0.1 yet
+
+- No `database` extra and no SQLAlchemy schema helpers.
+- The SES webhook handler doesn't verify SNS signatures or restrict SNS topics, and the 0.0.1
+  router mounts it at `/webhooks/aws-ses`. Don't expose that router on a public address: anyone
+  could post fake bounces and complaints and add addresses to your suppression list.
+
+The [Python reference](/docs/reference/python) has examples for email, templates, the suppression
+list and events.

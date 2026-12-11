@@ -1,6 +1,6 @@
 ---
 title: "@devfn/core"
-description: Source package guide for @devfn/core.
+description: "Lifecycle plans, port reservation, readiness, receipts and rollback."
 ---
 
 Builds dependency-ordered lifecycle plans, reserves ports before mutation, starts Compose and native resources, verifies readiness, registers shared proxy routes, emits machine-readable receipts, and rolls back only resources created by the failing invocation. The public `resolveEndpointTemplates({ config, plan, ownerId, ports, composeNetworks?, composeReferences? })` API accepts an opaque owner chosen by its caller; see the [startup endpoint contract](/docs/reference/configuration#startup-endpoint-and-template-resolution).

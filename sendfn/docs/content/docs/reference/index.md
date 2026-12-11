@@ -1,6 +1,9 @@
 ---
 title: SDK reference
-description: Source package guides for TypeScript and Python.
+description: Reference pages for the TypeScript and Python SDKs.
 ---
 
-The [TypeScript source guide](/docs/reference/typescript) covers channel configuration, examples, provider setup, HTTP routes, webhooks, and database models. The [Python source guide](/docs/reference/python) covers installation extras, configuration, templates, suppressions, events, and SQLAlchemy integration. These pages mirror their source READMEs.
+- [TypeScript](/docs/reference/typescript): configuration, channel calls, the HTTP router, SES
+  webhooks and the database models, for `sendfn` 0.0.6.
+- [Python](/docs/reference/python): installation extras, configuration, templates, the
+  suppression list and events, for `sendfn` 0.0.1 on PyPI.

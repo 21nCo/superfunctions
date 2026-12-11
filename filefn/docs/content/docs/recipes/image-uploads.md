@@ -53,7 +53,7 @@ const normalise = createImageTransformProcessor({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [normalise, thumbnails],

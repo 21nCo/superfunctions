@@ -1,6 +1,6 @@
 ---
 title: "Pick icons from installed sets"
-description: "Search looks at icon and alias names, categories and tags in local Iconify packages."
+description: "Search installed sets and add icons to your config from the command line."
 ---
 
 ```sh

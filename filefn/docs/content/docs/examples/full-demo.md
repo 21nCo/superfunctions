@@ -48,8 +48,15 @@ Open `http://localhost:5173`, pick a file, and watch it upload.
 If the default ports are taken:
 
 ```bash
-PORT=3101 npm --prefix filefn/examples/full-demo/server run dev
-VITE_FILEFN_SERVER_URL=http://localhost:3101 npm --prefix filefn/examples/full-demo/client run dev -- --port 5174
+cd filefn/examples/full-demo/server
+PORT=3101 npm run dev
+```
+
+In another shell:
+
+```bash
+cd filefn/examples/full-demo/client
+VITE_FILEFN_SERVER_URL=http://localhost:3101 npm run dev -- --port 5174
 ```
 
 ## Smoke check

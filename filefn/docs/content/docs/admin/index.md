@@ -1,11 +1,11 @@
 ---
 title: Administration
-description: Bind FileFn's scoped Super Console capability to an authorized principal.
+description: Bind FileFn's scoped admin capability to an authorized principal.
 ---
 
 # Administration
 
-`@filefn/admin` exposes a Super Console capability over FileFn's public domain services. A host application supplies a configured `FileFn` facade and maps each authorized admin actor and scope to a FileFn `principalId` and optional `tenantId`.
+`@filefn/admin` exposes FileFn's domain services as a scoped admin capability for an admin console built on `@superfunctions/admin`. A host application supplies a configured `FileFn` facade and maps each authorized admin actor and scope to a FileFn `principalId` and optional `tenantId`.
 
 ```ts
 import { createFileFnAdminAdapter, createFileFnDomainAdminService } from "@filefn/admin";

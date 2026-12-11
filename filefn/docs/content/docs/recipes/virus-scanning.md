@@ -72,7 +72,7 @@ export function createClamAVProcessor(): Processor {
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [createClamAVProcessor() /* + others */],

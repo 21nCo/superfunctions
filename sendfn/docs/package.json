@@ -8,12 +8,10 @@
     "build": "vite build",
     "preview": "vite preview --port 6021",
     "validate": "docsfn validate --root .",
-    "test": "npm run check:references && npm run check:llms && node --test ../../scripts/docs-site/check-built-site.test.mjs ../../scripts/docs-site/atomic-write.test.mjs && vitest run --config ../../scripts/docs-site/vitest.config.ts",
+    "test": "npm run check:llms && node --test ../../scripts/docs-site/check-built-site.test.mjs ../../scripts/docs-site/atomic-write.test.mjs && vitest run --config ../../scripts/docs-site/vitest.config.ts",
     "generate:llms": "node scripts/generate-llms.mjs",
     "prebuild": "npm run generate:llms",
-    "check:llms": "node scripts/generate-llms.mjs --check",
-    "generate:references": "node scripts/sync-references.mjs",
-    "check:references": "node scripts/sync-references.mjs --check"
+    "check:llms": "node scripts/generate-llms.mjs --check"
   },
   "dependencies": {
     "@21n/fonts": "^1.0.1",
