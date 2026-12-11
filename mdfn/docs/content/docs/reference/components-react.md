@@ -47,7 +47,7 @@ export default function DocumentEditor({ userId, onSelectFiles }: Props) {
 }
 ```
 
-With FileFn storage, [`createAuthoringAssetHandler`](/docs/reference/filefn) builds `onSelectFiles` for you: it uploads every selected file, writes each one as safe Markdown, and deletes the uploads again if inserting fails.
+With FileFn storage, [`createAuthoringAssetHandler`](/docs/reference/filefn) builds `onSelectFiles` for you: it uploads every selected file, writes each one as Markdown, and deletes the uploads again if inserting fails. In 0.1.1 it doesn't escape `[` in file names, so a name such as `diagram[1].png` inserts as text and a link instead of an image: rename such files before uploading.
 
 ## `MdfnEditorShell`
 
