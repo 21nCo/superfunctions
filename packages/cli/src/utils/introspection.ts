@@ -55,6 +55,7 @@ export interface DatabaseIndex {
   prefixLengths?: Array<number | null>;
   /** Dialect-native MySQL index method, for example BTREE or FULLTEXT. */
   indexType?: string;
+  sqlitePartial?: boolean;
   isUnique: boolean;
 }
 
@@ -1036,14 +1037,15 @@ export async function introspectMySQL(
  */
 export async function introspectSQLite(
   db: any,
-  tablePrefix?: string
+  tablePrefix?: string,
+  schema?: string,
 ): Promise<DatabaseTable[]> {
   // Query tables
   const tablesQuery = `
     SELECT name as table_name
-    FROM sqlite_master 
+    FROM ${schema === undefined ? 'sqlite_master' : sqliteCatalog(schema)}
     WHERE type = 'table' 
-      AND name NOT LIKE 'sqlite_%'
+      AND ${schema === undefined ? "name NOT LIKE 'sqlite_%'" : "name NOT GLOB 'sqlite_*'"}
       ${tablePrefix ? `AND name LIKE ?` : ''}
     ORDER BY name
   `;
@@ -1056,25 +1058,28 @@ export async function introspectSQLite(
 
   for (const { table_name } of tables) {
     // Query columns using PRAGMA
-    const columns = await db.all(`PRAGMA table_info(${table_name})`);
+    const columns = schema === undefined
+      ? await db.all(`PRAGMA table_info(${table_name})`)
+      : await db.all('SELECT * FROM pragma_table_xinfo(?, ?)', [table_name, schema]);
 
     // Query indexes
     const indexesQuery = await db.all(
-      `SELECT name, "unique" AS is_unique FROM pragma_index_list(?)`,
-      [table_name]
+      `SELECT name, "unique" AS is_unique${schema === undefined ? '' : ', partial'} FROM pragma_index_list(${schema === undefined ? '?' : '?, ?'})`,
+      schema === undefined ? [table_name] : [table_name, schema],
     );
 
     const indexes: DatabaseIndex[] = [];
-    for (const { name, is_unique } of indexesQuery) {
+    for (const { name, is_unique, partial } of indexesQuery) {
       const indexInfo = await db.all(
-        `SELECT name, seqno FROM pragma_index_info(?) ORDER BY seqno`,
-        [name],
+        `SELECT name, seqno FROM pragma_index_info(${schema === undefined ? '?' : '?, ?'}) ORDER BY seqno`,
+        schema === undefined ? [name] : [name, schema],
       );
       indexes.push({
         name,
         tableName: table_name,
         columns: indexInfo.map((i: any) => i.name),
         isUnique: Number(is_unique) === 1,
+        ...(Number(partial) === 1 ? { sqlitePartial: true } : {}),
       });
     }
 
@@ -1085,9 +1090,10 @@ export async function introspectSQLite(
         tableName: table_name,
         columnName: c.name,
         dataType: c.type,
-        isNullable: c.notnull === 0,
+        isNullable: Number(c.notnull) === 0,
         defaultValue: c.dflt_value,
-        isPrimaryKey: c.pk === 1,
+        isPrimaryKey: Number(c.pk) > 0,
+        isGenerated: Number(c.hidden ?? 0) !== 0,
         isUnique: false,
       })),
       indexes,
@@ -1096,6 +1102,18 @@ export async function introspectSQLite(
   }
 
   return result;
+}
+
+export function sqliteQuery(db: any) {
+  return { all: async (sql: string, params: unknown[] = []) => {
+    if (typeof db.$queryRawUnsafe === 'function') return db.$queryRawUnsafe(sql, ...params);
+    if (typeof db.prepare === 'function') return db.prepare(sql).all(...params);
+    return db.all(sql, params);
+  } };
+}
+
+export function sqliteCatalog(schema: string): string {
+  return `${quotePostgresIdentifier(schema)}.sqlite_schema`;
 }
 
 /**

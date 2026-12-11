@@ -42,6 +42,7 @@ import {
   introspectMySQL,
   mysqlConnectionDatabase,
   introspectSQLite,
+  sqliteQuery,
   type DatabaseTable,
   type PostgresMigrationTable,
   type PostgresMigrationBatch,
@@ -51,6 +52,7 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
+import { planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -142,9 +144,13 @@ function authFnV1UnboundedMySqlColumnLengths(namespace: string): ReadonlyMap<str
   ));
 }
 
-function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, currentVersion: number): boolean {
-  return dialect === 'postgres' && (library.libraryName ?? library.namespace) === 'authfn' &&
+function needsAuthFnMarker(library: LibrarySchema, currentVersion: number): boolean {
+  return (library.libraryName ?? library.namespace) === 'authfn' &&
     currentVersion < 4 && library.version >= 4;
+}
+
+function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, currentVersion: number): boolean {
+  return dialect === 'postgres' && needsAuthFnMarker(library, currentVersion);
 }
 
 function oauthTokenTable(library: LibrarySchema) {
@@ -281,7 +287,7 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    return introspectSQLite(rawConn);
+    return introspectSQLite(sqliteQuery(rawConn), undefined, 'main');
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -451,7 +457,7 @@ export async function generateMigrations(
 
         // Import library's schema generator
         const libraryPackage = await import(init.packageName);
-        if (connection.dialect === 'postgres' && (init.unresolvedConfig || init.unresolvedNamespace) &&
+        if (connection.dialect !== 'mysql' && (init.unresolvedConfig || init.unresolvedNamespace) &&
             libraryPackage.AUTHFN_SCHEMA_VERSION >= 4) {
           authFnConfigError = init.unresolvedConfig
             ? `Cannot resolve AuthFn config at ${init.unresolvedConfig}. Declare the config inline or with local constants.`
@@ -473,7 +479,7 @@ export async function generateMigrations(
         try {
           schema = libraryPackage.getSchema(init.config);
         } catch (e: any) {
-          if (connection.dialect !== 'postgres' || !init.unresolvedPlugins?.length) throw e;
+          if (connection.dialect === 'mysql' || !init.unresolvedPlugins?.length) throw e;
           // Read the AuthFn target version even when unresolved plugin values
           // prevent discovery. This fallback schema must never be emitted.
           schema = libraryPackage.getSchema({ ...init.config, plugins: [] });
@@ -530,8 +536,10 @@ export async function generateMigrations(
       );
       if (currentVersion !== undefined) preflightVersions.set(lib, currentVersion);
 
-      if (needsPostgresAuthFnMarker(connection.dialect, lib, 0)) {
-        const version = await readPostgresVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+      if (connection.dialect !== 'mysql' && needsAuthFnMarker(lib, 0)) {
+        const version = connection.dialect === 'postgres'
+          ? await readPostgresVersion(lib.namespace) // NOSONAR S9382: Read versions on the shared connection in order.
+          : postgresSchemaVersion(await connection.adapter.getSchemaVersion(lib.namespace), lib.namespace);
         preflightVersions.set(lib, version);
         if (version < 4 && lib.unresolvedPlugins?.length) {
           throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
@@ -655,7 +663,10 @@ export async function generateMigrations(
         continue;
       }
 
-      const plan = planPendingMigration({
+      const sqlitePlan = connection.dialect === 'sqlite' && needsAuthFnMarker(lib, currentVersion)
+        ? await planSQLiteAuthFnUpgrade(db, config.adapter, lib, currentVersion) // NOSONAR S9382: Read catalogs on the shared connection.
+        : undefined;
+      const plan = sqlitePlan ?? planPendingMigration({
         dialect: connection.dialect as Dialect,
         library: lib,
         currentVersion,
@@ -787,15 +798,20 @@ export async function generateMigrations(
       console.log(`\n✨ Generated ${generatedFiles.length} migration file(s)`);
       console.log('\n💡 Next steps:');
       console.log('   1. Review the generated migration files');
-      console.log('   2. Apply migrations using your ORM tool:');
+      const verifiedSQLite = pendingMigrations.some(({ plan }) => plan.sqliteVerification);
+      console.log(verifiedSQLite
+        ? '   2. Apply the generated SQLite migration in a transaction and stop on any error.'
+        : '   2. Apply migrations using your ORM tool:');
       if (adapterType === 'drizzle') {
-        console.log('      npx drizzle-kit push');
+        if (!verifiedSQLite) console.log('      npx drizzle-kit push');
       } else if (adapterType === 'prisma') {
         console.log('      npx prisma migrate deploy');
       } else if (adapterType === 'kysely') {
         console.log('      npx kysely migrate latest');
       }
-      console.log('   3. (Optional) Run `superfunctions migrate` to apply via CLI');
+      if (!verifiedSQLite) {
+        console.log('   3. (Optional) Run `superfunctions migrate` to apply via CLI');
+      }
     }
   };
 

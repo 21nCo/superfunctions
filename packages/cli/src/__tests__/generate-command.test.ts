@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
@@ -52,6 +55,7 @@ const authFnApiKeyTable = {
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 const trackerName = '_superfunctions_schema_versions';
+const sqlite = await import('node:sqlite').catch(() => undefined);
 let postgresAdapter: AdapterConfig | undefined;
 vi.mock('../utils/config.js', async (importOriginal) => {
   const config = await importOriginal<typeof import('../utils/config.js')>();
@@ -345,6 +349,72 @@ describe('generate-migration AuthFn v4 preflight', () => {
     expect(stderr).toContain('❌ Error:\ntest disconnect failure');
     expect(close).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(1);
+  });
+
+  describe.skipIf(!sqlite)('SQLite retirement marker', () => {
+    function sqliteFixture() {
+      const db = new sqlite!.DatabaseSync(':memory:');
+      db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER);
+        INSERT INTO ${trackerName} VALUES ('${authNamespace}', 3);
+        CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY, grant_id TEXT, legacy_id TEXT);`);
+      const version = () => Number(db.prepare(`SELECT version FROM ${trackerName}`).get()?.version);
+      authFnCliTables = [tokenSchema];
+      connect.mockResolvedValue({ dialect: 'sqlite', adapter: { initialize, getSchemaVersion: async () => version() }, rawConnection: db, close });
+      return { db, version };
+    }
+
+    it.each([
+      { setup: `CREATE TRIGGER test_block AFTER INSERT ON ${tokenTable} BEGIN SELECT 1; END;`, diagnostic: /trigger test_block/ },
+      { setup: `CREATE VIEW ${tokenIndex.toUpperCase()} AS SELECT id FROM ${tokenTable};`, diagnostic: /occupied by view/ },
+      { setup: `ALTER TABLE ${tokenTable} ADD COLUMN ${markerColumn} INTEGER;`, diagnostic: /nullable, writable text/ },
+      { setup: '', diagnostic: /dependent or unresolved schema object index/,
+        tables: [{ ...tokenSchema, indexes: [{ name: tokenIndex, fields: [markerColumn], unique: true }] }] },
+      { setup: '', diagnostic: /Cannot resolve AuthFn plugin declarations/, extraAuthConfig: ['plugins: pluginsFromElsewhere'] },
+    ])('refuses SQLite migration output for $diagnostic', async ({ setup, diagnostic, extraAuthConfig, tables }) => {
+      const { db, version } = sqliteFixture();
+      try {
+        if (tables) authFnCliTables = tables;
+        db.exec(setup);
+        for (const args of [[], ['--dry-run']]) {
+          const result = await runCli({ mixed: false, args, extraAuthConfig });
+          expect(result.stderr).toMatch(diagnostic);
+          expect(result.stdout).not.toMatch(/Generated:|File:|From version|Writing migration/);
+          expect(fs.existsSync(migrationsDir)).toBe(false);
+          expect(version()).toBe(3);
+          process.exitCode = undefined;
+        }
+      } finally {
+        db.close();
+      }
+    });
+
+    it('generates, applies, and reports the AuthFn SQLite upgrade as current on retry', async () => {
+      const { db, version } = sqliteFixture();
+      try {
+        const first = await runCli({ mixed: false });
+        expect(first.stderr).toBe('');
+        const files = fs.readdirSync(migrationsDir);
+        expect(files).toHaveLength(1);
+        db.exec(fs.readFileSync(path.join(migrationsDir, files[0]), 'utf8'));
+        expect(version()).toBe(4);
+        const retry = await runCli({ mixed: false });
+        expect(retry.stderr).toBe('');
+        expect(retry.stdout).toContain('No migrations needed');
+        expect(fs.readdirSync(migrationsDir)).toEqual(files);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('runs the SQLite migration contract with the platform SQLite runtime', async () => {
+      const suite = fileURLToPath(new URL('../../test/authfn-v4-sqlite-marker.test.mjs', import.meta.url));
+      const args = ['--experimental-strip-types', '--test', '--test-timeout=10000', suite];
+      try {
+        await promisify(execFile)(process.execPath, args, { timeout: 30_000 });
+      } catch (error) {
+        throw new Error((error as Error & { stdout?: string }).stdout || String(error), { cause: error });
+      }
+    }, 35_000);
   });
 
   describe('PostgreSQL retirement marker', () => {

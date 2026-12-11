@@ -3,7 +3,32 @@
  */
 
 import type { Adapter } from '@superfunctions/db';
-import type { SuperfunctionsConfig } from '../index.js';
+import type { AdapterConfig, SuperfunctionsConfig } from '../index.js';
+
+export function sqlitePhysicalModel(config: AdapterConfig, model: string, prismaDelegate?: string) {
+  if (config.type === 'prisma') {
+    const client = config.prisma?.prisma;
+    const delegate = prismaDelegate ?? config.prisma?.modelMap?.[model];
+    if (!delegate) return undefined;
+    const entry = Object.entries<{ dbName?: string; fields: Array<{ name: string; dbName?: string }> }>(
+      client?._runtimeDataModel?.models ?? {},
+    ).find(([name]) => name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
+    if (!client?.[delegate] || !entry?.[1].fields) {
+      throw new Error(`Cannot verify SQLite model mapping for ${model} (Prisma delegate ${delegate}). Regenerate the Prisma client and retry.`);
+    }
+    const [name, definition] = entry;
+    return { table: definition.dbName ?? name, columns: new Map(definition.fields.map(({ name, dbName }) => [name, dbName ?? name])) };
+  }
+  if (config.type === 'drizzle') {
+    const definition = model === '_superfunctions_schema_versions' ? config.drizzle?.schemaVersionsTable : config.drizzle?.schema?.[model];
+    if (definition === undefined) return undefined;
+    const table = definition?.[Symbol.for('drizzle:Name')];
+    const columns = definition?.[Symbol.for('drizzle:Columns')];
+    if (typeof table !== 'string' || !columns) throw new Error(`Cannot verify SQLite Drizzle model mapping for ${model}.`);
+    return { table, columns: new Map(Object.entries<{ name: string }>(columns).map(([key, column]) => [key, column.name])) };
+  }
+  return undefined;
+}
 
 export interface AdapterConnection {
   adapter: Adapter;

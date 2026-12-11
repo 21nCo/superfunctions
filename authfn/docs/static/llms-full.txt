@@ -368,6 +368,29 @@ Before replacing attached partition indexes, replica identity indexes, unique in
 `NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
 changes with the owning application. Apply in a transaction without concurrent schema changes.
 
+### AuthFn v4 token-table upgrades on SQLite
+
+Run `superfunctions generate-migration authfn` against the v3 database with the
+same adapter mappings and persistent attachments used to apply the migration.
+For Prisma, expose the mapped token model and marker field in the client used
+by the CLI. The marker must be writable, have text affinity and allow NULL
+with a NULL default. Use a statically known, nonempty placement ID without NUL.
+
+Generation stops before previewing or writing files if the CLI finds a
+temporary shadow, a trigger on an affected table, an incompatible marker,
+an unresolved plugin or marker dependency, an index name already held by
+another schema object in the selected database, or an index replacement that
+would leave an incoming foreign key without a valid parent key. Correct the
+reported mapping or schema and regenerate from v3. Unrelated CHECK constraints
+stay in force. A Kysely rollback restores the original replaced index,
+including its uniqueness and partial predicate.
+
+Apply the generated file in a transaction and stop on any error. Its catalog
+check runs after the DDL and before the version tracker advances. If the
+database schema changed since generation, roll back any open transaction,
+correct the schema and regenerate. Use the generated migration for this
+upgrade so the marker validation and version update run together.
+
 ### Generating migrations with Drizzle Kit
 
 For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and

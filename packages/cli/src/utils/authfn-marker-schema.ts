@@ -159,15 +159,19 @@ function assertPostgresPlacementId(
   column: DatabaseColumn | undefined,
   indexId: PlacementIndexId | undefined, refuse: (reason: string) => never,
 ): void {
+  assertPlacementId(indexId, refuse);
+  if (typeof indexId === 'string' && column?.dataType === 'character varying' &&
+      column.maxLength != null && [...indexId].length > column.maxLength) {
+    refuse(`credentialPlacement.indexId exceeds the marker capacity of ${column.maxLength} characters`);
+  }
+}
+
+export function assertPlacementId(indexId: PlacementIndexId | undefined, refuse: (reason: string) => never): void {
   if (indexId !== undefined) {
     if (typeof indexId === 'object') refuse(`credentialPlacement.indexId is not statically known (${indexId.unresolved})`);
     if (typeof indexId !== 'string' || !indexId.length || indexId.includes('\0') ||
         Buffer.from(indexId, 'utf8').toString('utf8') !== indexId) {
       refuse('credentialPlacement.indexId must be a statically known nonempty UTF-8 string without U+0000');
-    }
-    if (typeof indexId === 'string' && column?.dataType === 'character varying' &&
-        column.maxLength != null && [...indexId].length > column.maxLength) {
-      refuse(`credentialPlacement.indexId exceeds the marker capacity of ${column.maxLength} characters`);
     }
   }
 }
