@@ -139,7 +139,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
       // Launch arguments may be secrets a helper echoes back; keep the diagnostic fixed when there are any.
       const failed = failedAction(launchRequest.type, error, Date.now() - startedAtMs, Boolean(flow.target.arguments?.length));
       await record(failed).catch(() => undefined);
-      throw error;
+      throw flow.target.arguments?.length ? scrub(launchRequest.type, error) : error;
     }
 
     for (const [index, step] of flow.steps.entries()) {
@@ -157,7 +157,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
         await record({ action: step.command.slice('app.'.length), ...stepFields(step), durationMs, status: 'ok' });
       } catch (error) {
         await record({ ...stepFields(step), ...failedAction(step.command.slice('app.'.length), error, Date.now() - stepStart) }).catch(() => undefined);
-        failure = { error, step: index };
+        failure = { error: step.command === 'app.type' ? scrub('type', error) : error, step: index };
         break;
       }
     }
@@ -270,6 +270,15 @@ function failedAction(action: string, error: unknown, durationMs: number, fixedM
   // A helper may echo rejected input in its message; typed text must not reach the log.
   const message = action === 'type' || fixedMessage ? `${action} failed (${code})` : error instanceof Error ? error.message : String(error);
   return { action, durationMs, status: 'failed', errorCode: code, message };
+}
+
+/** A helper may echo typed text or launch arguments in its message; the thrown error keeps only the code. */
+function scrub(action: string, error: unknown): unknown {
+  if (!isProbefnError(error)) return error;
+  return createProbefnError({
+    code: error.code, message: `${action} failed (${error.code})`, retryable: error.retryable,
+    ...(error.details ? { details: error.details } : {}),
+  });
 }
 
 function malformedResult(request: string, field: string): ProbefnError {

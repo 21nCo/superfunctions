@@ -134,6 +134,7 @@ describe('macOS flow adapter', () => {
   it('never logs typed text, even when the helper echoes it in an error', async () => {
     const { promise } = await run(flow([{ command: 'app.type', identifier: 'leaky-field', text: 'test-typed-secret' }]));
     const error = await failure(promise);
+    expect((error as any).message).not.toContain('test-typed-secret');
     const details = (error as any).details;
     const log = await readFile(path.resolve(projectRoot, `.artifacts/runs/${details.runId}/events/actions.ndjson`), 'utf8');
     expect(log).not.toContain('test-typed-secret');

@@ -18,7 +18,7 @@ export const macosAppTargetSchema = z.strictObject({
 });
 
 const clickStep = z.strictObject({ command: z.literal('app.click'), identifier });
-// The helper rejects empty text and lines over 1 MiB; 200,000 characters stay under it even at 4 bytes each.
+// The helper rejects empty text and lines over 1 MiB. The cap is a first guard; the client still checks the serialized line (control characters escape to 6 bytes each).
 const typeStep = z.strictObject({ command: z.literal('app.type'), identifier: identifier.optional(), text: z.string().min(1).max(200_000) });
 const pressStep = z.strictObject({
   command: z.literal('app.press'),
