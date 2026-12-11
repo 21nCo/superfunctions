@@ -214,12 +214,20 @@ describe('@authfn/client regional client', () => {
           },
           requestId: 'req_mismatch'
         }, { status: 409 })
-      // The owning region answers its own account like an unknown one.
-      : lookupAnswer({ regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com', continueLocally: true })());
+      // The owning region answers its own account like an unknown one (here a gateway answer, with no region).
+      : lookupAnswer({ authority: 'https://account.example.com', continueLocally: true })());
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
     expect(prepared.ok).toBe(false);
     if (!prepared.ok) {
-      expect(prepared.error.code).toBe('AUTHFN_ACCOUNT_ALREADY_EXISTS');
+      expect(prepared.error).toMatchObject({
+        code: 'AUTHFN_ACCOUNT_ALREADY_EXISTS',
+        details: {
+          regionId: 'eu-west-1',
+          authority: 'https://eu-west-1.account.example.com',
+          redirectTo: 'https://eu-west-1.account.example.com',
+          continueLocally: false
+        }
+      });
     }
   });
 

@@ -99,11 +99,11 @@ export function createAuthFnRegionalClient(
             expiresAt: Date.now() + cacheTtlMs
           }, lookupRegionId);
         }
-        return { lookup: retry, viaMismatch: true };
+        return { lookup: retry, mismatch };
       } else {
         await storage.delete(identifier);
       }
-      return { lookup, viaMismatch: false };
+      return { lookup, mismatch: null };
     }
 
     await saveRegion(storage, cacheTtlMs, options, {
@@ -114,7 +114,7 @@ export function createAuthFnRegionalClient(
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
     }, lookupRegionId);
-    return { lookup, viaMismatch: false };
+    return { lookup, mismatch: null };
   };
 
   const prepareEmailAuth = async (input: {
@@ -128,7 +128,7 @@ export function createAuthFnRegionalClient(
 
     const selectedRegionId = currentRegionId;
     const identifier = normalizeIdentifier(input.email);
-    const { lookup, viaMismatch } = await lookupCurrentRegionWithMismatch(identifier);
+    const { lookup, mismatch } = await lookupCurrentRegionWithMismatch(identifier);
     if (!lookup.ok) {
       return lookup;
     }
@@ -138,12 +138,23 @@ export function createAuthFnRegionalClient(
     // (`ownedElsewhere`, even when both regions share an authority), and a
     // lookup redirected by a region mismatch means another region owns it.
     // Earlier servers name the user instead.
-    const existingAccount = viaMismatch
+    const existingAccount = mismatch !== null
       || Boolean(lookup.data.userId)
       || lookup.data.continueLocally === false
       || lookup.data.ownedElsewhere === true;
     if (input.flow === 'sign-up' && existingAccount) {
-      return accountExistsError(identifier, lookup.data, lookup.requestId);
+      // A redirected lookup reports where the mismatch pointed, as seen from
+      // the region that was asked.
+      return accountExistsError(identifier, mismatch
+        ? {
+            ...lookup.data,
+            regionId: mismatch.regionId,
+            authority: mismatch.authority,
+            domain: mismatch.domain ?? lookup.data.domain,
+            continueLocally: false,
+            redirectTo: mismatch.authority
+          }
+        : lookup.data, lookup.requestId);
     }
 
     if (input.flow !== 'sign-up') {

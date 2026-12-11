@@ -26,6 +26,7 @@ from authfn import (
     AuthFnConfig,
     AuthFnRuntimeResolution,
     RegionMismatchError,
+    RegionNotFoundError,
     ValidationError,
 )
 from authfn.plugins import gateway_routing
@@ -975,3 +976,36 @@ async def test_lookup_keeps_the_redirect_for_an_account_of_this_region_on_anothe
     assert lookup["continueLocally"] is False
     assert lookup["redirectTo"] == "https://eu-alt.account.example.com"
     assert lookup["ownedElsewhere"] is True
+
+
+@pytest.mark.asyncio
+async def test_lookup_without_a_configured_region_answers_unknown_and_local_alike() -> None:
+    db = MockDatabaseAdapter()
+    await db.create(
+        model="users",
+        data={
+            "id": "user_test_local",
+            "primaryEmail": "ada@example.com",
+            "createdAt": datetime.utcnow(),
+            "updatedAt": datetime.utcnow(),
+        },
+        namespace="authfn",
+    )
+    await db.create(
+        model="region_profiles",
+        data={
+            "id": "region_test_1",
+            "userId": "user_test_local",
+            "regionId": None,
+            "authority": "https://account.example.com",
+        },
+        namespace="authfn",
+    )
+    service = MultiRegionService(
+        AuthFnConfig(database=db, namespace="authfn", runtime=RuntimeResolver()),
+        MultiRegionPluginConfig(),
+    )
+    for identifier in ("ada@example.com", "nobody@example.com"):
+        with pytest.raises(RegionNotFoundError):
+            await service.lookup(identifier=identifier, request=Request("https://account.example.com/auth/regions/lookup"))
+

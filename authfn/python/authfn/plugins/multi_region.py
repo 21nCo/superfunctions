@@ -18,6 +18,7 @@ from ..types import (
     AuthFnPlugin,
     AuthFnRuntimeResolution,
     RegionMismatchError,
+    RegionNotFoundError,
     ValidationError,
 )
 from .gateway_routing import CanonicalRoutingConfig
@@ -207,6 +208,11 @@ class MultiRegionService:
         current_region = runtime.region_id or self.plugin_config.default_region_id
         target = _normalize_authority(located["authority"]) if located else current
         if located is None or (located["regionId"] == current_region and target == current):
+            if not current_region:
+                # With no region configured there is no region to answer
+                # with: unknown identifiers and local accounts both get the
+                # not-found error, so clients fall back to their default.
+                raise RegionNotFoundError("Region routing information not found")
             # An unknown identifier and an account this server serves get the
             # same answer: the route needs no sign-in. Unlike the TypeScript
             # kernel, an account of this region stored with another authority
