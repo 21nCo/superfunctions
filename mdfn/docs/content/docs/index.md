@@ -3,7 +3,7 @@ title: MdFn
 description: "Edit Markdown and keep the source: a Markdown editor for React, Svelte, Solid or plain DOM."
 ---
 
-MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit usually rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. A structural change MdFn can't map back to the original blocks rewrites the whole document and reports `MDFN_DOCUMENT_NORMALIZED`. You store plain Markdown; the editor state is rebuilt from it.
+MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit usually rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. A structural change MdFn can't map back to the original blocks rewrites the whole document and reports `MDFN_DOCUMENT_NORMALIZED`. You store plain Markdown, and the parsed document is rebuilt from it. Comments, suggestions and review state are not in the Markdown: they live in a sidecar that you save with it (see [Saving](/docs/review-and-sidecar#saving)).
 
 **Status:** pre-1.0. Every `@mdfn/*` package is on npm at 0.1.1. The API can change between minor versions until 1.0. MdFn is JavaScript only, and there is no Python or Swift package.
 

@@ -3,7 +3,7 @@ title: Overview
 description: "What MdFn guarantees about your Markdown, and how the packages fit together."
 ---
 
-MdFn edits Markdown and keeps the Markdown as the thing you store. The parsed document is derived from it and can be rebuilt at any time. Comments, suggestions and review state live in a sidecar that you store alongside it.
+MdFn edits Markdown and keeps the Markdown as the thing you store. The parsed document is derived from it and can be rebuilt at any time. Comments, suggestions and review state live in a sidecar that you store alongside it; saving only the Markdown loses them (see [Saving](/docs/review-and-sidecar#saving)).
 
 The packages come in layers. Parsing, transactions, rendering and extensions run anywhere. Browser editing, framework bindings and the styled UIFn controls sit on top. Persistence, collaboration and the search, asset and content bridges are separate packages you add when you need them.
 

@@ -96,7 +96,7 @@ Next, [mount a framework editor](https://github.com/21nCo/superfunctions/blob/de
 > Edit Markdown and keep the source: a Markdown editor for React, Svelte, Solid or plain DOM.
 
 
-MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit usually rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. A structural change MdFn can't map back to the original blocks rewrites the whole document and reports `MDFN_DOCUMENT_NORMALIZED`. You store plain Markdown; the editor state is rebuilt from it.
+MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit usually rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. A structural change MdFn can't map back to the original blocks rewrites the whole document and reports `MDFN_DOCUMENT_NORMALIZED`. You store plain Markdown, and the parsed document is rebuilt from it. Comments, suggestions and review state are not in the Markdown: they live in a sidecar that you save with it (see [Saving](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/review-and-sidecar.md#saving)).
 
 **Status:** pre-1.0. Every `@mdfn/*` package is on npm at 0.1.1. The API can change between minor versions until 1.0. MdFn is JavaScript only, and there is no Python or Swift package.
 
@@ -880,7 +880,7 @@ Line endings (`lf`, `crlf` or `cr`) are detected and reported as `lineEnding`. U
 > What MdFn guarantees about your Markdown, and how the packages fit together.
 
 
-MdFn edits Markdown and keeps the Markdown as the thing you store. The parsed document is derived from it and can be rebuilt at any time. Comments, suggestions and review state live in a sidecar that you store alongside it.
+MdFn edits Markdown and keeps the Markdown as the thing you store. The parsed document is derived from it and can be rebuilt at any time. Comments, suggestions and review state live in a sidecar that you store alongside it; saving only the Markdown loses them (see [Saving](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/review-and-sidecar.md#saving)).
 
 The packages come in layers. Parsing, transactions, rendering and extensions run anywhere. Browser editing, framework bindings and the styled UIFn controls sit on top. Persistence, collaboration and the search, asset and content bridges are separate packages you add when you need them.
 
