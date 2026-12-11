@@ -530,6 +530,15 @@ async function dom006(): Promise<BrowserVectorResult> {
   invariant(ownDensity.dataset.uifnDensity === 'comfortable', 'portal replaced a density the node declares');
   ownPortal.destroy();
   invariant(ownDensity.dataset.uifnDensity === 'comfortable', 'portal removed a density the node declares');
+  const lateDensity = part(document.createElement('div'), 'select', 'content');
+  unsizedSelect.appendChild(lateDensity);
+  const latePortal = createUIFnPortal(scope, { id: 'phase05-late-density-portal', node: lateDensity, target: root });
+  invariant(lateDensity.dataset.uifnDensity === 'spacious', 'portal did not carry the ancestor density');
+  lateDensity.dataset.uifnDensity = 'comfortable';
+  latePortal.refreshContext();
+  invariant(lateDensity.dataset.uifnDensity === 'comfortable', 'portal replaced a density the caller set after mount');
+  latePortal.destroy();
+  invariant(lateDensity.dataset.uifnDensity === 'comfortable', 'portal removed a density the caller set after mount');
   portal.destroy();
   invariant(portalNode.parentNode === source, 'portal did not restore original DOM location');
   layer.destroy();

@@ -272,9 +272,11 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
-  const { themes, viewportIds, shapes } = filters.scope === "visual"
+  const { themes, viewportIds, shapes, popupSlugs } = filters.scope === "visual"
     ? visualMatrixOptions(shared, filters)
     : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
+  // A route with an open-popup capture runs each cell twice: closed, then with the popup open.
+  const routeVariants = routes.reduce((count, route) => count + (popupSlugs?.has(route.slug) ? 2 : 1), 0);
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -296,7 +298,7 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      plannedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
+      plannedCells: frameworks.length * routeVariants * themes.length * viewportIds.length *
         shapes.length,
       executedCells: filters.scope === "visual"
         ? checks.reduce((count, check) => count + (check.evidence.visualMatrix?.length ?? 0), 0)

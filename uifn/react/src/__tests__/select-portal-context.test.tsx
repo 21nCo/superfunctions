@@ -9,21 +9,28 @@ const styled = (part: string) => ({ 'data-uifn-component': 'select', 'data-uifn-
 const items = [{ value: 'alpha', label: 'Alpha' }];
 let root: Root | null = null;
 
-async function renderSelect(contentProps: Record<string, string> = {}) {
+function selectTree(size: string, contentProps: Record<string, string>, withPositioner: boolean) {
+  const content = (
+    <Select.Content {...styled('content')} {...contentProps}>
+      <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
+    </Select.Content>
+  );
+  return (
+    <div data-uifn-density="compact">
+      <Select defaultOpen defaultValue="alpha" items={items} {...styled('root')} data-uifn-size={size}>
+        <Select.Trigger {...styled('trigger')}>Role</Select.Trigger>
+        {withPositioner ? <Select.Positioner {...styled('positioner')}>{content}</Select.Positioner> : content}
+      </Select>
+    </div>
+  );
+}
+
+async function renderSelect(contentProps: Record<string, string> = {}, withPositioner = false) {
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(
-      <div data-uifn-density="compact">
-        <Select defaultOpen defaultValue="alpha" items={items} {...styled('root')} data-uifn-size="lg">
-          <Select.Trigger {...styled('trigger')}>Role</Select.Trigger>
-          <Select.Content {...styled('content')} {...contentProps}>
-            <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
-          </Select.Content>
-        </Select>
-      </div>,
-    );
+    root!.render(selectTree('lg', contentProps, withPositioner));
   });
   return document.querySelector<HTMLElement>('[role="listbox"]')!;
 }
@@ -45,5 +52,21 @@ describe('React Select portal context', () => {
   it('keeps a density the caller sets on the content', async () => {
     const content = await renderSelect({ 'data-uifn-density': 'spacious' });
     expect(content.getAttribute('data-uifn-density')).toBe('spacious');
+  });
+
+  it('follows a root size changed while the popup is open', async () => {
+    const content = await renderSelect();
+    await act(async () => {
+      root!.render(selectTree('sm', {}, false));
+    });
+    expect(content.getAttribute('data-uifn-size')).toBe('sm');
+  });
+
+  it('carries the context onto a portalled positioner', async () => {
+    const content = await renderSelect({}, true);
+    const positioner = content.closest<HTMLElement>('[data-uifn-part="positioner"]')!;
+    expect(positioner.parentElement).toBe(document.body);
+    expect(positioner.getAttribute('data-uifn-size')).toBe('lg');
+    expect(positioner.getAttribute('data-uifn-density')).toBe('compact');
   });
 });

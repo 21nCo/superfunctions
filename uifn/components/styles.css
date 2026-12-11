@@ -2938,7 +2938,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    ):is([data-uifn-part="root"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="sm"]
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="sm"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-sm, .375rem);
@@ -2952,7 +2952,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    ):is([data-uifn-part="root"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="md"]
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="md"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-md, 2.5rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-md, .5rem);
@@ -2966,7 +2966,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    ):is([data-uifn-part="root"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="lg"]
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="lg"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-lg, 3rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-lg, .75rem);

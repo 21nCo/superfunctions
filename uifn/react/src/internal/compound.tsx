@@ -22,6 +22,8 @@ import { toReactPartProps } from '../core-props';
 import { Portal } from '../portal';
 import { Slot, composeReactRefs } from '../utils/slot';
 
+const PORTAL_CONTEXT_ATTRIBUTES = ['data-uifn-size', 'data-uifn-density'] as const;
+
 export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
 const PositionerOwner = React.createContext<ReactPrimitiveBridge<any> | null>(null);
 
@@ -578,7 +580,9 @@ export function ReactPrimitivePart({
   delete coreProps.ref;
   const latestRefs = React.useRef([forwardedRef, coreRef] as React.Ref<HTMLElement>[]);
   latestRefs.current = [forwardedRef, coreRef as React.Ref<HTMLElement>];
+  const nodeRef = React.useRef<HTMLElement | null>(null);
   const ref = React.useCallback((node: HTMLElement | null) => {
+    nodeRef.current = node;
     composeReactRefs(...latestRefs.current)(node);
     bridge.registerElement(part, many ? value : undefined, node);
   }, [bridge, many, part, value]);
@@ -586,14 +590,28 @@ export function ReactPrimitivePart({
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
     (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
+  // The popup leaves its root's subtree, so it carries the root's size and the nearest density, as
+  // @uifn/dom portals do; values the caller passes win. Render reads the root as last committed, so
+  // an effect corrects the popup after a commit that changed the root in the same render.
+  const contextRoot = automaticPortal ? bridge.getElement(definition.rootPart) : null;
+  const carriedNames = automaticPortal
+    ? PORTAL_CONTEXT_ATTRIBUTES.filter((name) => reactProps[name] === undefined)
+    : [];
   if (automaticPortal) {
-    // The popup leaves its root's subtree, so it carries the root's size and the nearest density,
-    // as @uifn/dom portals do. Attributes the caller sets win.
-    const context = readUIFnPortalContext(bridge.getElement(definition.rootPart), (reactProps['data-uifn-component'] as string | undefined) ?? null);
-    for (const [name, contextValue] of Object.entries(context)) {
-      if (reactProps[name] === undefined) reactProps[name] = contextValue;
-    }
+    const context: Record<string, string | undefined> = readUIFnPortalContext(contextRoot, (reactProps['data-uifn-component'] as string | undefined) ?? null);
+    for (const name of carriedNames) reactProps[name] = context[name];
   }
+  const carriedKey = carriedNames.join(' ');
+  React.useEffect(() => {
+    const node = nodeRef.current;
+    if (!node || !carriedKey) return;
+    const context: Record<string, string | undefined> = readUIFnPortalContext(bridge.getElement(definition.rootPart), node.getAttribute('data-uifn-component'));
+    for (const name of carriedKey.split(' ')) {
+      const next = context[name];
+      if (next === undefined) node.removeAttribute(name);
+      else if (node.getAttribute(name) !== next) node.setAttribute(name, next);
+    }
+  });
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;

@@ -94,17 +94,36 @@ export function createUIFnPortal(
   if (originalParent) originalParent.insertBefore(placeholder, node);
   const element = isElement(node) ? node : null;
   const previousPortalId = element?.getAttribute('data-uifn-portal-id') ?? null;
-  // Only attributes the node does not declare itself are carried, and they are removed again when
-  // the node returns to its own subtree.
-  const carried = CONTEXT_ATTRIBUTES.filter((name) => element && !element.hasAttribute(name));
-  const clearContext = () => carried.forEach((name) => element?.removeAttribute(name));
+  // The portal only carries an attribute the node does not declare itself, and remembers each value
+  // it wrote: an attribute the caller set (at any time) differs from that value and is left alone.
+  // Carried attributes are removed again when the node returns to its own subtree.
+  const written = new Map<ContextAttribute, string>();
+  const ownedByPortal = (name: ContextAttribute) => {
+    const current = element?.getAttribute(name) ?? null;
+    return current === null || written.get(name) === current;
+  };
+  const clearContext = () => {
+    for (const [name, value] of written) {
+      if (element?.getAttribute(name) === value) element.removeAttribute(name);
+    }
+    written.clear();
+  };
   const applyContext = () => {
     if (!element || !mountedTarget) return;
     const origin = placeholder.parentElement ?? (isElement(originalParent) ? originalParent : null);
-    for (const name of carried) {
+    for (const name of CONTEXT_ATTRIBUTES) {
+      if (!ownedByPortal(name)) {
+        written.delete(name);
+        continue;
+      }
       const value = contextValue(origin, element.getAttribute('data-uifn-component'), name);
-      if (value === null) element.removeAttribute(name);
-      else if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+      if (value === null) {
+        element.removeAttribute(name);
+        written.delete(name);
+      } else {
+        if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+        written.set(name, value);
+      }
     }
   };
   const releaseResource = scope.track('portal', () => undefined, options.id);

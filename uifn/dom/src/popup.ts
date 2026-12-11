@@ -89,7 +89,8 @@ export function createUIFnPopupDomBinding(
   // Scroll the highlighted option into view inside the popup only (never the page) after the
   // framework has committed the state that moved it.
   const revealHighlighted = () => {
-    if (!options.getHighlightedElement) return;
+    // A positioning promise can settle after the binding or its scope is gone.
+    if (!options.getHighlightedElement || destroyed || scope.destroyed) return;
     cancelReveal();
     cancelReveal = scope.requestAnimationFrame(() => {
       cancelReveal = () => undefined;
@@ -101,16 +102,6 @@ export function createUIFnPopupDomBinding(
       if (scrollport) revealUIFnItemInScrollport(scope, scrollport, item);
     });
   };
-  // Record keydowns aimed at the popup before the primitive's handler moves the highlight, so
-  // only keyboard moves scroll: a pointer resting over the list must not scroll it.
-  const releaseKeyDown = options.getHighlightedElement
-    ? scope.on('keydown', (event) => {
-      const target = event.target as Node | null;
-      if (!open || !target) return;
-      if ([trigger(), reference(), content()].some((node) => node?.contains(target))) keyDown = event;
-    }, { capture: true })
-    : () => undefined;
-
   const floatingElement = floating();
   if (!content() || !floatingElement) {
     throw new TypeError('Popup DOM binding requires content and floating elements.');
@@ -251,6 +242,17 @@ export function createUIFnPopupDomBinding(
     else if (!nextOpen && open) closeResources();
     open = nextOpen;
   };
+
+  // Registered once every other resource exists, so a setup that throws leaves no listener.
+  // Record keydowns aimed at the popup before the primitive's handler moves the highlight, so
+  // only keyboard moves scroll: a pointer resting over the list must not scroll it.
+  const releaseKeyDown = options.getHighlightedElement
+    ? scope.on('keydown', (event) => {
+      const target = event.target as Node | null;
+      if (!open || !target) return;
+      if ([trigger(), reference(), content()].some((node) => node?.contains(target))) keyDown = event;
+    }, { capture: true })
+    : () => undefined;
 
   const unsubscribe = controller.subscribe(sync, { emitInitial: false });
   try {
