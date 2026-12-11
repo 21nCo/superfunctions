@@ -99,7 +99,8 @@ export class MacosHelperClient {
 
   /** Sends one request and returns its `result`. Requests are answered in order, one at a time. */
   public request(request: MacosHelperRequest): Promise<JsonObject> {
-    const run = this.queue.then(() => this.send(request));
+    // The handshake owns the pipe until the protocol is negotiated.
+    const run = this.queue.then(async () => { await this.starting; return this.send(request); });
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -175,6 +176,7 @@ export class MacosHelperClient {
     for (;;) {
       const newline = rest.indexOf(0x0a);
       if (newline < 0) break;
+      if (this.chunkBytes + newline > MAX_RESPONSE_LINE_BYTES) return this.protocolFailure('a response line exceeded the size limit');
       this.chunks.push(rest.subarray(0, newline));
       const line = Buffer.concat(this.chunks).toString('utf8').trim();
       this.chunks = [];
@@ -194,6 +196,7 @@ export class MacosHelperClient {
     if (typeof message !== 'object' || message === null || Array.isArray(message)) return this.protocolFailure('the helper sent a line that is not an object');
     const response = message as { id?: unknown; ok?: unknown; result?: unknown; error?: unknown };
     if (response.id !== pending.id) return this.protocolFailure('the helper answered a different request');
+    if (response.ok !== true && response.ok !== false) return this.protocolFailure('a response had no boolean ok');
     if (response.ok === true) {
       const result = response.result;
       if (typeof result !== 'object' || result === null || Array.isArray(result)) return this.protocolFailure('a success response had no result object');

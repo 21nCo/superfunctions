@@ -90,7 +90,6 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target,
     artifactRoot: runPaths.runRoot, startedAt, status: 'running', deterministic: DETERMINISTIC_PLACEHOLDER,
   });
-  await artifactStore.writeRunManifest(runId, manifest);
   const actionSink = artifactStore.createEventSink(runId, 'actions', 'events');
   const actionSinkPath = actionSink.getCurrentRelativePath();
   await sessions.initialize({
@@ -99,6 +98,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     manifestPath: runPaths.sessionManifestPath,
     artifacts: { tracePath: null },
   });
+  await artifactStore.writeRunManifest(runId, manifest);
   await sessions.markRunning(sessionId);
 
   const helper = new MacosHelperClient({
@@ -124,7 +124,9 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
       await helper.request(launchRequest);
       await record({ action: launchRequest.type, durationMs: Date.now() - startedAtMs, status: 'ok' });
     } catch (error) {
-      await record(failedAction(launchRequest.type, error, Date.now() - startedAtMs)).catch(() => undefined);
+      // Launch arguments may be secrets a helper echoes back; keep the diagnostic fixed when there are any.
+      const failed = failedAction(launchRequest.type, error, Date.now() - startedAtMs, Boolean(flow.target.arguments?.length));
+      await record(failed).catch(() => undefined);
       throw error;
     }
 
@@ -169,6 +171,8 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     }
   } catch (error) {
     failure ??= { error, step: exporting };
+    // A report exported before the failure may still say the run completed.
+    reportPath = null;
     // The run must not read as completed when the call throws.
     await finalize('failed').catch(() => undefined);
   }
@@ -247,10 +251,10 @@ function stepFields(step: MacosFlowStep): Record<string, unknown> {
   }
 }
 
-function failedAction(action: string, error: unknown, durationMs: number): Record<string, unknown> {
+function failedAction(action: string, error: unknown, durationMs: number, fixedMessage = false): Record<string, unknown> {
   const code = isProbefnError(error) ? error.code : 'E_INTERNAL';
   // A helper may echo rejected input in its message; typed text must not reach the log.
-  const message = action === 'type' ? `type failed (${code})` : error instanceof Error ? error.message : String(error);
+  const message = action === 'type' || fixedMessage ? `type failed (${code})` : error instanceof Error ? error.message : String(error);
   return { action, durationMs, status: 'failed', errorCode: code, message };
 }
 
