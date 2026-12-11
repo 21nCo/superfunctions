@@ -341,11 +341,13 @@ export async function backfillLegacyPermissionsToSpv2(
         continue;
       }
 
+      const grantIncarnation = crypto.randomUUID();
       await options.db.upsert({
         model: GLOBAL_PERMISSIONS_TABLE,
         where: [{ field: "id", operator: "eq", value: row.id }],
         create: {
           ...row,
+          grantIncarnation,
           __ns: options.namespace,
         },
         update: {
@@ -359,6 +361,8 @@ export async function backfillLegacyPermissionsToSpv2(
           grantedBy: row.grantedBy,
           grantedAt: row.grantedAt,
           revokedAt: null,
+          grantIncarnation,
+          ...(existing && Object.hasOwn(existing, "grantIdentity") && { grantIdentity: null }),
           __ns: options.namespace,
         },
         namespace: options.namespace,

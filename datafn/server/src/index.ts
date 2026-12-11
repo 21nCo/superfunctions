@@ -204,6 +204,7 @@ export { resolveQualifiedGrantRecipient } from "./execution/auth/principal-resol
 export type { QualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
 export {
   ADD_GRANT_IDENTITY_SQL,
+  ADD_GRANT_INCARNATION_SQL,
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
 } from "./execution/migration/grant-identity.js";

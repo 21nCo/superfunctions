@@ -86,6 +86,7 @@ describe("Drizzle Codegen SPV2", () => {
         grantedAt: bigint("granted_at", { mode: "number" }).notNull(),
         revokedAt: bigint("revoked_at", { mode: "number" }),
         grantIdentity: text("grant_identity"),
+        grantIncarnation: text("grant_incarnation"),
       }, (table) => [
         primaryKey({ columns: [table.id] }),
         uniqueIndex("__datafn_permissions_global_resource_record_idx").on(table.resourceType, table.resourceNs, table.resourceId, table.principalId),

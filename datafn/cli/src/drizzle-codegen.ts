@@ -252,6 +252,7 @@ export function generateDrizzleSchema(
     lines.push(`  grantedAt: ${tsCol("granted_at")}.notNull(),`);
     lines.push(`  revokedAt: ${tsCol("revoked_at")},`);
     lines.push(`  grantIdentity: text("grant_identity"),`);
+    lines.push(`  grantIncarnation: text("grant_incarnation"),`);
     lines.push(`}, (table) => [`);
     lines.push(`  primaryKey({ columns: [table.id] }),`);
     lines.push(

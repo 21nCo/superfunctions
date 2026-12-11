@@ -195,6 +195,7 @@ export const drizzleSchema = {
   [grantTableName]: sqliteTable(grantTableName, {
     ...legacyGrantStorageColumns(),
     grantIdentity: text("grant_identity"),
+    grantIncarnation: text("grant_incarnation"),
   }),
 };
 

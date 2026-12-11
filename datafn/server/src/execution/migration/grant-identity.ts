@@ -1,4 +1,4 @@
-import type { Adapter, RowLevelNamespaceConfig, WhereClause } from "@superfunctions/db";
+import type { Adapter, RawSqlValue, RowLevelNamespaceConfig, WhereClause } from "@superfunctions/db";
 import {
   isGrantIdentityPart,
   isGrantPrincipalId,
@@ -8,6 +8,8 @@ import { GLOBAL_PERMISSIONS_TABLE, normalizeShareLevel } from "./spv2.js";
 
 export const ADD_GRANT_IDENTITY_SQL =
   `ALTER TABLE "${GLOBAL_PERMISSIONS_TABLE}" ADD COLUMN "grant_identity" text`;
+export const ADD_GRANT_INCARNATION_SQL =
+  `ALTER TABLE "${GLOBAL_PERMISSIONS_TABLE}" ADD COLUMN "grant_incarnation" text`;
 
 export type QualifiedRecordGrantIdentity = Readonly<{
   recipient: QualifiedGrantRecipient;
@@ -19,12 +21,11 @@ export type LegacyGrantClassification =
   | { status: "quarantined" }
   | { status: "qualified"; identity: QualifiedRecordGrantIdentity };
 
-// Require the stored fields shared by raw and namespaced adapter views.
 const SNAPSHOT_FIELDS = [
   "id", "resourceType", "resourceNs", "resourceId", "principalId", "level",
-  "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt",
+  "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt", "grantIncarnation",
 ] as const;
-const CLASSIFICATION_VERSION = 1;
+const CLASSIFICATION_VERSION = 2;
 const MAX_SAFE_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
 const hasOwnProperty = Object.prototype.hasOwnProperty;
 
@@ -38,14 +39,17 @@ interface GrantStorageOptions {
 }
 
 export interface ReadLegacyGrantClassificationOptions extends GrantStorageOptions {
-  /** Set only for rows loaded through the matching namespace wrapper. */
+  /** Wrapped projections cannot establish the stored discriminator. */
   wrappedRow?: boolean;
 }
 
 function partitionColumn(policy: GrantStorageOptions["rowLevelNamespace"]): string | null {
   if (policy === false || policy?.enabled === false) return null;
   const column = policy?.columnName?.trim() ?? "__ns";
-  if (!column) throw new TypeError("Grant migration partition column cannot be blank");
+  if (
+    !column || /[?\0]/.test(column) || SNAPSHOT_FIELDS.some((field) => field === column) ||
+    column === "grantIdentity" || isRegionField(column)
+  ) throw new TypeError("Invalid grant migration partition column");
   return column;
 }
 
@@ -68,7 +72,7 @@ function grantSnapshot(
   storagePartition: unknown,
   region: Exclude<ReturnType<typeof storedRegion>, null>,
 ): GrantRow | null {
-  if (!SNAPSHOT_FIELDS.every((field) => hasOwnProperty.call(row, field))) return null;
+  if (!SNAPSHOT_FIELDS.every((field) => row[field] !== undefined || field === "grantIncarnation")) return null;
   return {
     ...Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, row[field] ?? null])),
     ...(region && { resourceRegion: region.value }),
@@ -81,7 +85,7 @@ function timestampIdentity(value: unknown): string | null | { invalid: string; v
   if (
     typeof value === "bigint" ||
     (typeof value === "number" && Number.isInteger(value)) ||
-    (typeof value === "string" && /^-?\d+$/.test(value))
+    (typeof value === "string" && /^-?(0|[1-9]\d*)$/.test(value))
   ) {
     const integer = BigInt(value);
     const decimal = integer.toString();
@@ -110,14 +114,16 @@ function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | nul
 }
 
 function serializeClassification(snapshot: GrantRow, recipientNs: string | null): string {
-  // The verifier and guarded write still use the adapter's native values.
-  const { storagePartition } = snapshot;
   return JSON.stringify([CLASSIFICATION_VERSION, {
     ...snapshot,
-    storagePartition: typeof storagePartition === "bigint" ? { bigint: String(storagePartition) } : storagePartition,
     grantedAt: timestampIdentity(snapshot.grantedAt),
     revokedAt: timestampIdentity(snapshot.revokedAt),
-  }, recipientNs]);
+  }, recipientNs], (_, value: unknown) => {
+    if (typeof value === "bigint") return { bigint: value.toString() };
+    if (typeof value === "number" && !Number.isFinite(value)) return { number: String(value) };
+    if (value instanceof Uint8Array) return { bytes: Array.from(value) };
+    return value;
+  });
 }
 
 /** Read from a complete stored row and the trusted namespace used to load it. */
@@ -130,10 +136,14 @@ export function readLegacyGrantClassification(
     return { status: "unclassified" };
   }
   const column = partitionColumn(options.rowLevelNamespace);
-  const storagePartition = !column ? null : hasOwnProperty.call(row, column)
-    ? row[column]
-    : options.wrappedRow === true ? namespace : undefined;
-  if (storagePartition !== namespace && !(isMalformedPartition(storagePartition) && row.resourceNs === namespace)) {
+  if (options.wrappedRow || !isGrantIdentityPart(row.grantIncarnation) ||
+      (column && !hasOwnProperty.call(row, column)) ||
+      [row.grantedAt, row.revokedAt].some((value) =>
+        typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value))) {
+    return { status: "unclassified" };
+  }
+  const storagePartition = column ? row[column] : null;
+  if (storagePartition !== namespace && row.resourceNs !== namespace) {
     return { status: "unclassified" };
   }
   const region = storedRegion(row, options.regionField);
@@ -146,7 +156,7 @@ export function readLegacyGrantClassification(
   } catch {
     return { status: "unclassified" };
   }
-  if (!Array.isArray(encoded)) return { status: "unclassified" };
+  if (!Array.isArray(encoded) || encoded[0] !== CLASSIFICATION_VERSION) return { status: "unclassified" };
   const recipientNs: unknown = encoded[2];
   if (recipientNs !== null && !isGrantIdentityPart(recipientNs)) return { status: "unclassified" };
   if (row.grantIdentity !== serializeClassification(snapshot, recipientNs)) {
@@ -181,144 +191,210 @@ export type LegacyGrantClassificationResult = { id: string; storagePartition: un
   | { outcome: "planned" | "unchanged" | "written"; status: "qualified" | "quarantined" }
 );
 
-type GrantCandidate = { row: GrantRow; storagePartition: unknown };
+type GrantWrite = { grantIncarnation: string; grantIdentity: string };
 
-async function selectGrantCandidates(
-  db: Pick<Adapter, "findMany">,
+type GrantCandidate = {
+  row: GrantRow;
+  storagePartition: unknown;
+  compareAndSet(data: GrantWrite | null, unique: boolean): Promise<boolean>;
+};
+
+type GrantStore = Pick<Adapter, "findMany" | "updateMany"> &
+  Partial<Pick<Adapter, "id" | "rawSql" | "inspectSqliteModel">>;
+
+function isSweepCandidate(row: GrantRow, namespace: string, column: string | null): boolean {
+  if (!column) return row.resourceNs === namespace;
+  const partition = row[column];
+  return partition === namespace ||
+    (hasOwnProperty.call(row, column) && isMalformedPartition(partition) && row.resourceNs === namespace);
+}
+
+const SQL_FIELDS = {
+  id: "id",
+  resourceType: "resource_type",
+  resourceNs: "resource_ns",
+  resourceId: "resource_id",
+  principalId: "principal_id",
+  level: "level",
+  grantKind: "grant_kind",
+  sourceRef: "source_ref",
+  grantedBy: "granted_by",
+  grantedAt: "granted_at",
+  revokedAt: "revoked_at",
+  grantIncarnation: "grant_incarnation",
+  grantIdentity: "grant_identity",
+};
+
+function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`;
+}
+
+async function selectSqlGrants(
+  db: GrantStore,
+  sql: NonNullable<Adapter["rawSql"]>,
   namespace: string,
   column: string | null,
+  regionField: GrantStorageOptions["regionField"],
 ): Promise<GrantCandidate[]> {
-  const resourceNamespace: WhereClause = { field: "resourceNs", operator: "eq", value: namespace };
-  const findActiveGrants = (scope: WhereClause[]) => db.findMany<GrantRow>({
-    model: GLOBAL_PERMISSIONS_TABLE,
-    namespace,
-    where: [...scope, { field: "revokedAt", operator: "eq", value: null }],
+  const sqlite = sql.dialect === "sqlite";
+  if (!sqlite && sql.dialect !== "postgres") {
+    throw new TypeError("Grant classification requires SQLite or PostgreSQL raw storage");
+  }
+  const customPartition = column && column !== "__ns" && sqlite && db.inspectSqliteModel
+    ? await db.inspectSqliteModel({ model: GLOBAL_PERMISSIONS_TABLE, fields: [column] })
+    : null;
+  const physicalPartition = column && (customPartition?.columns[column] ?? column);
+  if (
+    physicalPartition && (
+      Object.values(SQL_FIELDS).includes(physicalPartition.toLowerCase()) ||
+      ["resource_region", "_rowid_"].includes(physicalPartition.toLowerCase())
+    )
+  ) throw new TypeError("Invalid grant migration partition storage");
+  const fields = {
+    ...SQL_FIELDS,
+    ...(column && physicalPartition && { [column]: physicalPartition }),
+    ...(regionField && { [regionField]: "resource_region" }),
+  };
+  const table = customPartition
+    ? `${quoteIdentifier(customPartition.schema)}.${quoteIdentifier(customPartition.table)}`
+    : quoteIdentifier(GLOBAL_PERMISSIONS_TABLE);
+  // Keep comparisons independent of the column's collation and affinity. The
+  // fingerprint also preserves SQL types that a driver could otherwise coerce.
+  const fingerprint = (columns: string[]) => sqlite
+    ? `json_array(${columns.flatMap((field) => [`typeof(${field})`, `hex(CAST(${field} AS blob))`]).join(", ")}) COLLATE BINARY`
+    : `CAST(jsonb_build_array(${columns.join(", ")}) AS text) COLLATE "C"`;
+  const stored = (field: string) => `g.${quoteIdentifier(field)}`;
+  const snapshot = fingerprint(Object.values(fields).map(stored));
+  const partition = physicalPartition ? stored(physicalPartition) : null;
+  const id = stored("id");
+  const key = fingerprint(partition ? [id, partition] : [id]);
+  const locator = sqlite ? "CAST(g._rowid_ AS text)" : "g.tableoid::text || ':' || g.ctid::text";
+  const locate = sqlite ? "g._rowid_ = CAST(? AS integer)" : `${locator} = ?`;
+  const equalText = (field: string) => sqlite
+    ? `+${field} COLLATE BINARY = ?` : `CAST(${field} AS text) COLLATE "C" = ?`;
+  const scope = [equalText(stored("resource_ns")), ...(partition ? [equalText(partition)] : [])].join(" OR ");
+  const projections = Object.entries(fields).map(([logical, physical]) => {
+    const field = stored(physical);
+    const timestamp = logical === "grantedAt" || logical === "revokedAt";
+    const projection = !timestamp ? field : sqlite
+      ? `CASE WHEN typeof(${field}) = 'integer' THEN CAST(${field} AS text) ELSE ${field} END`
+      : `CAST(${field} AS text)`;
+    return `${projection} AS ${quoteIdentifier(logical)}`;
+  });
+  const rows = await sql.query(
+    `SELECT ${projections.join(", ")}, ${locator} AS "__locator", ${snapshot} AS "__snapshot", ${key} AS "__key"
+     FROM ${table} AS g WHERE g."revoked_at" IS NULL AND (${scope}) ORDER BY g."id", "__locator"`,
+    partition ? [namespace, namespace] : [namespace],
+  );
+  return rows.flatMap(({ __locator, __snapshot, __key, ...row }) => {
+    if (!isSweepCandidate(row, namespace, column)) return [];
+    if (typeof __locator !== "string" || typeof __snapshot !== "string" || typeof __key !== "string") {
+      throw new TypeError("Grant classification requires a physical row and exact storage values");
+    }
+    for (const field of ["grantedAt", "revokedAt"] as const) {
+      if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
+    }
+    return [{
+      row,
+      storagePartition: column ? row[column] : null,
+      async compareAndSet(data: GrantWrite | null, unique: boolean) {
+        const params: RawSqlValue[] = data ? [data.grantIncarnation, data.grantIdentity] : [];
+        params.push(__locator, __snapshot);
+        if (unique) params.push(String(row.id), __key);
+        const guard = `WHERE ${locate} AND ${snapshot} = ?
+          ${unique ? `AND (SELECT count(*) FROM ${table} AS g WHERE ${id} = ? AND g."revoked_at" IS NULL AND ${key} = ?) = 1` : ""}`;
+        const statement = data
+          ? `UPDATE ${table} AS g SET "grant_incarnation" = ?, "grant_identity" = ? ${guard} RETURNING "id"`
+          : `SELECT "id" FROM ${table} AS g ${guard}`;
+        return (await sql.query(statement, params)).length === 1;
+      },
+    }];
+  });
+}
+
+async function selectGrantCandidates(
+  db: GrantStore,
+  namespace: string,
+  column: string | null,
+  regionField: GrantStorageOptions["regionField"],
+): Promise<GrantCandidate[]> {
+  if (db.rawSql) return selectSqlGrants(db, db.rawSql, namespace, column, regionField);
+  if (db.id !== "memory") throw new TypeError("Grant classification requires access to raw storage");
+  // The memory adapter stores one physical row per id and uses exact equality.
+  const target = { model: GLOBAL_PERMISSIONS_TABLE, namespace };
+  const rows = await db.findMany<GrantRow>({
+    ...target,
+    where: [{ field: "revokedAt", operator: "eq", value: null }],
     orderBy: [{ field: "id", direction: "asc" }],
   });
-  if (!column) {
-    const rows = await findActiveGrants([resourceNamespace]);
-    return rows.map((row) => ({ row, storagePartition: null }));
-  }
-
-  const partition = { ...resourceNamespace, field: column };
-  const scoped = await findActiveGrants([partition]);
-  const candidates = scoped.map((row) => ({
-    row,
-    storagePartition: hasOwnProperty.call(row, column) ? row[column] : namespace,
-  }));
-  // Inequality can include NULL on non-SQL adapters. Only raw reads with an
-  // explicit discriminator contribute to the disjoint supplemental scans.
-  const missing = await findActiveGrants([resourceNamespace, { ...partition, value: null }]);
-  for (const row of missing) {
-    if (hasOwnProperty.call(row, column) && row[column] === null) {
-      candidates.push({ row, storagePartition: null });
-    }
-  }
-  const other = await findActiveGrants([resourceNamespace, { ...partition, operator: "ne" }]);
-  for (const row of other) {
-    const storagePartition = row[column];
-    if (hasOwnProperty.call(row, column) && storagePartition !== null && isMalformedPartition(storagePartition)) {
-      candidates.push({ row, storagePartition });
-    }
-  }
-  return candidates;
+  return rows.filter((row) => isSweepCandidate(row, namespace, column)).map((row) => {
+    const fields = [...SNAPSHOT_FIELDS, "grantIdentity", ...(column ? [column] : []), ...(regionField ? [regionField] : [])];
+    const where: WhereClause[] = fields.map((field) => ({ field, operator: "eq", value: row[field] ?? null }));
+    return {
+      row,
+      storagePartition: column ? row[column] : null,
+      compareAndSet: async (data) => (data
+        ? await db.updateMany({ ...target, where, data })
+        : (await db.findMany({ ...target, where })).length) === 1,
+    };
+  });
 }
 
-function groupGrantCandidates(candidates: GrantCandidate[]): GrantCandidate[][] {
-  const byId = new Map<unknown, Map<unknown, GrantCandidate[]>>();
-  const groups: GrantCandidate[][] = [];
-  for (const candidate of candidates) {
-    const { row, storagePartition } = candidate;
-    let partitions = byId.get(row.id);
-    if (!partitions) {
-      partitions = new Map();
-      byId.set(row.id, partitions);
-    }
-    const partitionKey = guardValueKey(storagePartition);
-    let group = partitions.get(partitionKey);
-    if (!group) {
-      group = [];
-      partitions.set(partitionKey, group);
-      groups.push(group);
-    }
-    group.push(candidate);
+function samePartition(left: unknown, right: unknown): boolean {
+  if (left instanceof Uint8Array && right instanceof Uint8Array) {
+    return left.length === right.length && left.every((byte, index) => byte === right[index]);
   }
-  return groups;
+  return Object.is(left, right);
 }
 
-function guardValueKey(value: unknown): unknown {
-  if (typeof value === "string") return `text:${value}`;
-  if (value instanceof ArrayBuffer) value = new Uint8Array(value);
-  if (value instanceof Uint8Array) return `bytes:${value.join(",")}`;
-  return value;
-}
-
-/** Classify canonical SPV2 rows in place. Each write compares the source row and
- * its prior classification, so interruption can be retried and a changed row
- * can be reconsidered on a later sweep. V1-only stores must backfill to SPV2
- * first. Run before the qualified lookup cutover.
- */
+/** Classify canonical SPV2 rows before the qualified lookup cutover. An
+ * interrupted sweep can resume; each physical write guards its source row. */
 export async function classifyLegacyGrantIdentities(
-  db: Pick<Adapter, "findMany" | "updateMany">,
+  db: GrantStore,
   options: ClassifyLegacyGrantIdentitiesOptions,
 ): Promise<LegacyGrantClassificationResult[]> {
   const { namespace, verifyRecipients, dryRun, regionField } = options;
   if (!isGrantIdentityPart(namespace)) throw new TypeError("Invalid grant migration namespace");
   if (!isRegionField(regionField)) throw new TypeError("Invalid grant migration regionField");
-  const model = GLOBAL_PERMISSIONS_TABLE;
   const column = partitionColumn(options.rowLevelNamespace);
-  const candidates = await selectGrantCandidates(db, namespace, column);
+  const candidates = await selectGrantCandidates(db, namespace, column, regionField);
+  const byId = new Map<unknown, GrantCandidate[]>();
+  for (const candidate of candidates) {
+    const group = byId.get(candidate.row.id);
+    if (group) group.push(candidate);
+    else byId.set(candidate.row.id, [candidate]);
+  }
   const results: LegacyGrantClassificationResult[] = [];
-  for (const group of groupGrantCandidates(candidates)) {
-    const { row: firstRow, storagePartition } = group[0]!;
-    const id = firstRow.id;
-    if (typeof id !== "string") {
-      throw new TypeError("Grant migration requires a persisted grant id");
-    }
+  for (const candidate of candidates) {
+    const { row, storagePartition } = candidate;
+    const id = row.id;
+    if (typeof id !== "string") throw new TypeError("Grant migration requires a persisted grant id");
     const key = { id, storagePartition };
-    const snapshots: { snapshot: GrantRow; previous: unknown; where: WhereClause[]; count: number }[] = [];
-    for (const { row } of group) {
-      const region = storedRegion(row, regionField);
-      if (region === null) {
-        results.push({ ...key, outcome: "changed" });
-        continue;
-      }
-      const snapshot = grantSnapshot(row, storagePartition, region);
-      if (!snapshot) throw new TypeError("Grant migration requires a complete stored grant");
-      const previous = row.grantIdentity ?? null;
-      const where: WhereClause[] = SNAPSHOT_FIELDS.map((field) => ({ field, operator: "eq", value: snapshot[field] }));
-      where.push({ field: "grantIdentity", operator: "eq", value: previous });
-      if (region) where.push({ field: region.field, operator: "eq", value: region.value });
-      if (column) where.push({ field: column, operator: "eq", value: storagePartition });
-      // Identical rows match a single guarded statement. Compare its actual
-      // bindings, since the marker normalizes some adapter values.
-      const identical = snapshots.find((entry) =>
-        entry.where.every(({ value }, index) => guardValueKey(value) === guardValueKey(where[index]!.value)),
-      );
-      if (identical) identical.count++;
-      else snapshots.push({ snapshot, previous, where, count: 1 });
+    const region = storedRegion(row, regionField);
+    const snapshot = region === null ? null : grantSnapshot(row, storagePartition, region);
+    if (!snapshot) {
+      results.push({ ...key, outcome: "changed" });
+      continue;
     }
-    for (const { snapshot, previous, where, count } of snapshots) {
-      const belongsToPartition = !column || storagePartition === namespace;
-      const recipients = group.length === 1 && belongsToPartition && snapshot.resourceNs === namespace &&
-        recordScope(snapshot) && verifyRecipients ? await verifyRecipients(Object.freeze(snapshot)) : [];
-      const namespaceCandidate = recipients[0]?.namespace;
-      const recipientNs = isGrantIdentityPart(namespaceCandidate) && recipients.every((recipient) =>
-        recipient?.namespace === namespaceCandidate && recipient.principalId === snapshot.principalId,
-      ) ? namespaceCandidate : null;
-      const grantIdentity = serializeClassification(snapshot, recipientNs);
-      const status = recipientNs === null ? "quarantined" : "qualified";
-      const unchanged = previous === grantIdentity;
-      const guard = { model, namespace, where };
-      // No-op updates can report zero, so confirm every matching row by reading.
-      const matched = dryRun || (unchanged
-        ? (await db.findMany(guard)).length === count
-        : (await db.updateMany({ ...guard, data: { grantIdentity } })) === count);
-      const result: LegacyGrantClassificationResult = matched
-        ? { ...key, status, outcome: unchanged ? "unchanged" : dryRun ? "planned" : "written" }
-        : { ...key, outcome: "changed" };
-      for (let index = 0; index < count; index++) results.push({ ...result });
-    }
+    const unique = byId.get(id)!.filter((entry) => samePartition(entry.storagePartition, storagePartition)).length === 1;
+    const eligible = unique && (!column || storagePartition === namespace) &&
+      snapshot.resourceNs === namespace && recordScope(snapshot);
+    const recipients = eligible && verifyRecipients ? await verifyRecipients(Object.freeze(snapshot)) : [];
+    const recipientNs = recipients[0]?.namespace;
+    const provenNs = isGrantIdentityPart(recipientNs) && recipients.every((recipient) =>
+      recipient?.namespace === recipientNs && recipient.principalId === snapshot.principalId,
+    ) ? recipientNs : null;
+    const grantIncarnation = isGrantIdentityPart(snapshot.grantIncarnation)
+      ? snapshot.grantIncarnation : crypto.randomUUID();
+    const grantIdentity = serializeClassification({ ...snapshot, grantIncarnation }, provenNs);
+    const status = provenNs === null ? "quarantined" : "qualified";
+    const unchanged = row.grantIdentity === grantIdentity;
+    const matched = dryRun || await candidate.compareAndSet(
+      unchanged ? null : { grantIdentity, grantIncarnation }, status === "qualified",
+    );
+    results.push(matched
+      ? { ...key, status, outcome: unchanged ? "unchanged" : dryRun ? "planned" : "written" }
+      : { ...key, outcome: "changed" });
   }
   return results;
 }

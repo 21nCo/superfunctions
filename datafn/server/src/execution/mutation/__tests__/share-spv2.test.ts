@@ -160,6 +160,21 @@ describe("share SPV2 mutation semantics", () => {
     expect(grants[0].principalId).toBe("user:bob");
     expect(grants[0].level).toBe("editor");
     expect(grants[0].grantKind).toBe("record");
+    expect(grants[0].grantIncarnation).toEqual(expect.any(String));
+
+    await mutation({
+      resource: "notes",
+      version: 1,
+      operation: "share",
+      clientId: "c1",
+      mutationId: "m3",
+      id: "note:1",
+      shareWith: { principalId: "user:bob", level: "editor" },
+    });
+    const [reissued] = await listGlobalGrants();
+    expect(reissued.id).toBe(grants[0].id);
+    expect(reissued.grantIncarnation).toEqual(expect.any(String));
+    expect(reissued.grantIncarnation).not.toBe(grants[0].grantIncarnation);
   });
 
   it("does not let delayed compensation overwrite a newer canonical or legacy grant", async () => {
@@ -337,7 +352,8 @@ describe("share SPV2 mutation semantics", () => {
       expect(read(expectedFailedCanonical)).toEqual({ status: "quarantined" });
       expect(grants).toEqual([expect.objectContaining({
         level: "viewer",
-        grantIdentity: expectedFailedCanonical.grantIdentity,
+        grantIdentity: null,
+        grantIncarnation: snapshot.canonical!.grantIncarnation,
       })]);
       expect(read(grants[0])).toEqual({ status: "unclassified" });
     } else {
@@ -663,6 +679,12 @@ describe("share SPV2 mutation semantics", () => {
       mutationId: "share-cleanup-retry-share",
       id: "note:share-cleanup-retry",
       shareWith: { principalId: "user:partner", level: "viewer" },
+    });
+    await db.updateMany({
+      model: globalPermissionsTable,
+      where: [{ field: "resourceId", operator: "eq", value: failedMutation.id }],
+      data: { grantIncarnation: null },
+      namespace,
     });
     const originalDelete = db.delete.bind(db);
     let legacyDeleteAttempts = 0;

@@ -81,8 +81,8 @@ export async function rehearseInterruptedGrantClassification({
   });
   const classify = (adapter: Adapter, verifyRecipients = proof, dryRun = false) =>
     classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, dryRun, rowLevelNamespace, regionField });
-  const read = async (adapter: Adapter, id: string, wrappedRow = false) =>
-    readLegacyGrantClassification(await loadGrant(adapter, id), namespace, { rowLevelNamespace, wrappedRow, regionField });
+  const read = async (adapter: Adapter, id: string) =>
+    readLegacyGrantClassification(await loadGrant(adapter, id), namespace, { rowLevelNamespace, regionField });
 
   expect((await classify(db, proof, true)).map(({ outcome }) => outcome)).toEqual(["planned", "planned"]);
   expect(await loadGrant(db, "a")).toMatchObject({ grantIdentity: null });
@@ -90,7 +90,7 @@ export async function rehearseInterruptedGrantClassification({
     if (row.id === "b") throw new Error("interrupted");
     expect(row.grantedAt).toBe(grantedAt);
   }))).rejects.toThrow("interrupted");
-  expect(await read(retryDb, "a", retryDb !== db)).toEqual(qualified("note-1"));
+  expect(await read(db, "a")).toEqual(qualified("note-1"));
 
   expect(await classify(retryDb, proveGrantRecipient(async (row) => {
     if (row.id === "b") await editSecondGrant();

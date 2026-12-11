@@ -128,7 +128,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     const grants = partitions.map((partition, index) => ({
       id: `grant-${index}`, __ns: partition, resourceType: "notes", resourceNs: NAMESPACE,
       resourceId: "note-1", principalId: "user:sam", grantKind: "record", level: "viewer",
-      grantedBy: "user:owner", sourceRef: null, grantedAt: 1, revokedAt: null, grantIdentity: null,
+      grantedBy: "user:owner", sourceRef: null, grantedAt: 1, revokedAt: null, grantIdentity: null, grantIncarnation: null,
     }));
     await db.createMany({ ...target, data: grants });
     const classify = () => classifyLegacyGrantIdentities(db, {
@@ -144,7 +144,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
       expect(await classify()).toEqual(expected.map((entry) => ({ ...entry, outcome })));
     }
     const persisted = await db.findMany<(typeof grants)[number]>({ ...target, where: [] });
-    expect(persisted.map((row) => ({ ...row, grantIdentity: null }))).toEqual(grants);
+    expect(persisted.map((row) => ({ ...row, grantIdentity: null, grantIncarnation: null }))).toEqual(grants);
   });
 
   it.each([
@@ -188,7 +188,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     expect(persisted).toMatchObject(row);
     const read = (row: Record<string, unknown>) =>
       readLegacyGrantClassification(row, NAMESPACE, { rowLevelNamespace: false, regionField: false });
-    expect(read(persisted)).toMatchObject({ status });
+    expect(read(persisted)).toMatchObject({ status: fixture.id === "unsafe-timestamp" ? "unclassified" : status });
     if (fixture.verifyReadGuard) {
       const [version, snapshot] = JSON.parse(persisted.grantIdentity);
       const grantIdentity = JSON.stringify([version, snapshot, "org:east"]);
@@ -196,6 +196,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
         .toEqual({ status: "quarantined" });
     }
     if (fixture.verifyTimestampAliases) {
+      expect(read({ ...persisted, grantIncarnation: null })).toMatchObject({ status: "unclassified" });
       expect(read({ ...persisted, revokedAt: 2n })).toEqual({ status: "unclassified" });
       for (const grantedAt of [String(row.grantedAt), BigInt(row.grantedAt)]) {
         expect(read({ ...persisted, grantedAt })).toMatchObject({ status: "qualified" });
@@ -275,6 +276,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     });
     expect(v2Rows).toHaveLength(1);
     expect(v2Rows[0].principalId).toBe("user:bob");
+    expect(v2Rows[0].grantIncarnation).toEqual(expect.any(String));
 
     setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
     const afterBackfill = await callEndpoint(harness.server, "query", {

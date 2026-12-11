@@ -836,10 +836,11 @@ activity settles before relying on repaired values for a consumer migration.
 
 ## Classifying legacy record grants
 
-Existing PostgreSQL and SQLite SPV2 installations can add the nullable
-`grant_identity` field with `ADD_GRANT_IDENTITY_SQL` or the equivalent generated
-Drizzle migration. Apply the schema migration once before using the updated
-Drizzle table mapping. V1-only installations first need canonical SPV2 rows.
+Existing PostgreSQL and SQLite SPV2 installations add nullable
+`grant_identity` and `grant_incarnation` fields with `ADD_GRANT_IDENTITY_SQL` and
+`ADD_GRANT_INCARNATION_SQL` or the equivalent generated Drizzle migration. Apply
+the schema changes before using the updated mapping and issuing or reissuing
+grants with it. V1-only installations first need canonical SPV2 rows.
 
 Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, regionField, verifyRecipients, dryRun })`
 from server-side migration code. Pass the effective row-level namespace policy.
@@ -848,8 +849,9 @@ as `{ enabled: true, columnName }` for a custom column. Use `false` for a store
 without row-level partitioning, which scans by `resourceNs` instead.
 With partitioning enabled, use the raw adapter to also quarantine active grants
 with a NULL or malformed discriminator in the requested resource namespace.
-The namespace wrapper cannot see those rows. A grant in another valid partition
-is handled by that partition's sweep.
+SQL classification uses the adapter's raw SQL connection, even when called through
+a namespace wrapper. A grant in another valid partition is handled by that
+partition's sweep.
 
 Both the classifier and the reader require `regionField`. For a multi-region
 deployment, name the stored adapter field (`"resourceRegion"` or
@@ -865,23 +867,22 @@ insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
 a missing or mismatched partition when partitioning is enabled, wildcard or
 inherited scope, unsupported levels, and malformed timestamps are classified for
-quarantine. Timestamp integers must be within the JavaScript safe integer range
-in every adapter representation. If a number mapping rounds a stored value
-outside that range and the guard cannot match it, the sweep reports `changed`.
-Use a lossless bigint or decimal-string mapping to persist the quarantine.
+quarantine. Qualification requires timestamps within the JavaScript safe integer range.
+The sweep reads SQL integers losslessly. A reader that receives an unsafe
+number projection treats the row as unclassified.
 
 Each result includes the grant `id` and its `storagePartition`, which is the
 stored discriminator or `null` for an unpartitioned store. The pair distinguishes
 grants with the same ID in different partitions. If multiple active candidates
 share the pair, the sweep reports and quarantines each physical row.
 
-Dry runs return proposed changes. A write sweep updates only the classification
-field and reports `changed` when the row or marker has changed since it was
-read. After an interruption or concurrent edit, rerun the sweep and verify
-the evidence against the current row snapshot.
+Dry runs return proposed changes. A write sweep binds the classification to
+the current grant incarnation and assigns one to a historical row that lacks it.
+The sweep reports `changed` when the physical row or its raw snapshot changed
+since it was read. After an interruption or concurrent edit, rerun the sweep
+and verify the evidence against the current row snapshot.
 Pass the complete stored row, the server-selected read namespace and the same
 `rowLevelNamespace` policy to `readLegacyGrantClassification(row, namespace, options)`.
-Set `wrappedRow: true` only for a complete read through the matching wrapper,
-which strips the discriminator after enforcing it. Partial rows and stale
-markers read as unclassified. Existing authorization continues to use the
+Supply the actual stored discriminator for partitioned rows. Namespace-wrapped
+projections, partial rows, and markers for another incarnation read as unclassified. Existing authorization continues to use the
 legacy lookup until the qualified cutover.

@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import { ADD_GRANT_IDENTITY_SQL } from "../src/execution/migration/grant-identity.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
 import { rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
@@ -87,6 +87,7 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
     grantedAt: bigint("granted_at", { mode: "number" }).notNull(),
     revokedAt: bigint("revoked_at", { mode: "number" }),
     grantIdentity: text("grant_identity"),
+    grantIncarnation: text("grant_incarnation"),
   });
   await pg.exec(`
     CREATE TABLE ${model} (
@@ -99,6 +100,7 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
   await seedLegacyGrant(db, "a", "note-1", grantedAt);
   await seedLegacyGrant(db, "b", "note-2", grantedAt);
   await pg.exec(ADD_GRANT_IDENTITY_SQL);
+  await pg.exec(ADD_GRANT_INCARNATION_SQL);
   await rehearseInterruptedGrantClassification({
     db,
     editSecondGrant: async () => { await pg.exec(`UPDATE ${model} SET level = 'editor' WHERE id = 'b'`); },
