@@ -104,9 +104,9 @@ export function createUIFnPopupDomBinding(
       cancelReveal = () => undefined;
       if (destroyed || !options.getOpen(controller.getState())) return;
       const item = options.getHighlightedElement?.();
-      const boundary = content();
-      if (!item || !boundary?.contains(item)) return;
-      const scrollport = findUIFnItemScrollport(scope, item, boundary);
+      if (!item || !content()?.contains(item)) return;
+      // The scroll cap may sit on the content or on a positioner around it.
+      const scrollport = findUIFnItemScrollport(scope, item, floating() ?? content()!);
       if (scrollport) revealUIFnItemInScrollport(scope, scrollport, item);
     });
   };
@@ -245,6 +245,8 @@ export function createUIFnPopupDomBinding(
     });
     if (nextOpen && !open) openResources();
     else if (nextOpen && open) {
+      // The root's size or density may have changed while the popup is open.
+      portal?.refreshContext();
       refreshOpenResources();
       // `eventPhase` is 0 once dispatch ends, so only a change made while the keydown is
       // being handled counts as a keyboard move.
