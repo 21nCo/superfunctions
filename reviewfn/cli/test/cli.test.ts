@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { sha256, DEFAULT_POLICY, FileArtifactStore } from "@superfunctions/reviewfn-core";
+import { sha256, DEFAULT_POLICY, FileArtifactStore, type Evidence } from "@superfunctions/reviewfn-core";
+import { reproductionVerified } from "../../core/src/validator.js";
 import { initializeConfiguration, loadConfig } from "../src/config.js";
 import { LocalIsolatedExecutionAdapter, runProcess } from "../src/execution.js";
 import { isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
@@ -49,6 +50,19 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
     const digest = sha256(expected);
     expect(reference).toEqual({ id: `${kind}-${digest}`, digest });
   }
+});
+it.each([
+  { name: "short archive", execution: { exitCode: 125, stdout: "", stderr: "" }, reproduced: false },
+  { name: "command exit", execution: { exitCode: 125 }, reproduced: true },
+])("distinguishes legacy reproduction evidence for $name with exit 125", async ({ execution, reproduced }) => {
+  const { request, host } = isolatedFixture({ execution });
+  const { root, head, store } = await fixture();
+  const argv = ["node", "-e", "process.exit(125)"];
+  const run = new LocalIsolatedExecutionAdapter(store, host).run(root, head, [argv], request.policy);
+  if (!reproduced) await expect(run).rejects.toThrow(/Unable to deliver archive/);
+  const receipts = await run.catch(() => []);
+  const evidence: Evidence = { id: "fixture-test", kind: "test", description: "Fixture command", receiptId: `test-0-${sha256(JSON.stringify(argv)).slice(0, 12)}` };
+  expect(await reproductionVerified([evidence.id], new Map([[evidence.id, evidence]]), receipts, head, store)).toBe(reproduced);
 });
 it("archives non-UTF-8 paths and tolerates undecodable setup diagnostics in both paths", async () => {
   const { root, head, store } = await fixture();
@@ -212,9 +226,7 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
       expect(receipt.terminal).toEqual({ status: "not-run", reason: "setup" });
       expect(receipt).not.toHaveProperty("stdout");
     } else {
-      const [receipt] = await adapter.run(root, head, [argv], policy);
-      expect(receipt).toMatchObject({ timedOut: false, stdoutDigest: sha256("") });
-      expect(receipt.exitCode).toBeGreaterThan(0);
+      await expect(adapter.run(root, head, [argv], policy)).rejects.toThrow(/Unable to deliver archive/);
     }
   }, 30_000);
   it("kills detached descendants and removes containers after timeout", async () => {
@@ -226,8 +238,8 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
   }, 30_000);
   it("records nonzero exits and kills descendants even on parent success", async () => {
     const { root, head } = await fixture();
-    const receipts = await new LocalIsolatedExecutionAdapter().run(root, head, [["node", "-e", "process.exit(7)"], ["node", "-e", "require('child_process').spawn('node',['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}).unref()"]], DEFAULT_POLICY);
-    expect(receipts.map(receipt => receipt.exitCode)).toEqual([7, 0]);
+    const receipts = await new LocalIsolatedExecutionAdapter().run(root, head, [["node", "-e", "process.exit(125)"], ["node", "-e", "require('child_process').spawn('node',['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}).unref()"]], DEFAULT_POLICY);
+    expect(receipts.map(receipt => receipt.exitCode)).toEqual([125, 0]);
     expect((await exec("docker", ["ps", "-a", "--filter", `name=reviewfn-${sha256(path.resolve(root)).slice(0, 16)}-`, "--format", "{{.Names}}"])).stdout.trim()).toBe("");
   }, 30_000);
   it("records cancellation and excessive output without passing", async () => {

@@ -12,6 +12,7 @@ export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const LAUNCH_RECORD_PREFIX = "reviewfn:exec:";
 const STARTED = `${LAUNCH_RECORD_PREFIX}1\n`;
+const TEST_READY = "reviewfn:archive:ready\n";
 // End the final stdout line before Docker's local log driver can add its own LF.
 const STDOUT_END = "\nreviewfn:stdout-end\n";
 const SIGNAL_EXIT = 124;
@@ -80,7 +81,9 @@ const GATE_SCRIPT = `${EXTRACT_ARCHIVE} >/dev/null 2>&1 || exit 125
 supervisor=$1
 shift
 exec node -e "$supervisor" -- "$@" </dev/null`;
-const TEST_SCRIPT = `${EXTRACT_ARCHIVE} && exec "$@" </dev/null`;
+const TEST_SCRIPT = `${EXTRACT_ARCHIVE} || exit 125
+printf '%s\\n' '${TEST_READY.trimEnd()}' >&2
+exec "$@" </dev/null`;
 
 type GateDaemonEvidence = "exit" | "no-launch" | "canceled";
 
@@ -263,13 +266,17 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
     try {
-      if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal, { stdinFile: archive.file });
-
-      // Creation warnings are host diagnostics and must stay off the gate's captured streams.
-      const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
-      requireSetup(created, "Unable to create isolated gate container.", signal);
-      const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length;
-      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, timeout, captureBudget, signal, { stderrPrefixBytes: STARTED.length, stdinFile: archive.file });
+      // Keep Docker creation warnings ahead of attach, where they cannot obscure the first protocol record.
+      const createOptions = kind === "gate" ? ["--log-driver=local", "--log-opt=mode=blocking"] : ["--rm"];
+      const createTimeout = kind === "gate" ? 30_000 : Math.min(30_000, timeout);
+      const created = await this.host.runProcess("docker", ["create", ...createOptions, ...options], root, createTimeout, 64_000, signal);
+      if (kind === "test" && (created.timedOut || created.canceled || signal?.aborted)) return created;
+      requireSetup(created, `Unable to create isolated ${kind} container.`, signal);
+      const prefixBytes = kind === "gate" ? STARTED.length : TEST_READY.length;
+      const captureBudget = budget + prefixBytes + (kind === "gate" ? MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length : 0);
+      const attachTimeout = kind === "gate" ? timeout : Math.max(1, timeout - created.runtimeMs);
+      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdinFile: archive.file });
+      if (kind === "test") return { ...result, runtimeMs: created.runtimeMs + result.runtimeMs };
       const exitCode = result.exitCode;
       if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
         result.daemonEvidence = await this.confirmGateEvidence(root, name, result, captureBudget, signal);
@@ -381,12 +388,17 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         if (!command.length || command.some(part => !part || part.includes("\0"))) throw new Error(`Invalid command ${index}.`);
         const startedAt = new Date();
         const result = await this.runCommand(root, archive, image, command, "test", Math.max(1, deadline - Date.now()), policy.limits.maxOutputBytes, signal);
+        const archiveReady = result.stderr.startsWith(TEST_READY);
+        const interrupted = interruption(result, signal);
+        const canceled = interrupted?.status === "canceled";
+        if (!archiveReady && !interrupted) throw new Error("Unable to deliver archive to isolated test container.");
+        const exitCode = archiveReady && !interrupted ? result.exitCode : null;
         const stdout = redactText(result.stdout, []);
-        const stderr = redactText(result.stderr, []);
+        const stderr = redactText(archiveReady ? result.stderr.slice(TEST_READY.length) : result.stderr, []);
         const stdoutArtifact = await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays);
         const stderrArtifact = await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays);
-        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode: result.exitCode, signal: result.signal, timedOut: result.timedOut, canceled: result.canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations: [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`, ...(result.outputLimited ? ["Command exceeded output budget."] : []), ...(result.timedOut ? ["Test batch deadline exhausted."] : [])] });
-        if (result.timedOut || result.canceled || result.outputLimited) break;
+        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations: [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`, ...(result.outputLimited ? ["Command exceeded output budget."] : []), ...(result.timedOut ? ["Test batch deadline exhausted."] : [])] });
+        if (result.timedOut || canceled || result.outputLimited) break;
       }
       return receipts;
     });

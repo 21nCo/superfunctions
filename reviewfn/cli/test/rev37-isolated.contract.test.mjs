@@ -64,16 +64,34 @@ for (const setupFailed of [false, true]) {
       const [receipt] = await run;
       assert.equal(receipt.exitCode, 0);
       assert.deepEqual(receipt.command, argv);
-      const dockerRun = calls.find(call => call.step === "run");
-      assert.deepEqual(calls.filter(call => call.stdinFile), [dockerRun]);
-      assert.equal(dockerRun.stdinFile, archive);
-      assert.ok(dockerRun.args.includes("--interactive") && !dockerRun.args.includes("--mount"));
-      const [, , , , , archiveSize, ...command] = dockerRun.args.slice(dockerRun.args.indexOf(image) + 1);
+      const create = calls.find(call => call.step === "create");
+      const attach = calls.find(call => call.step === "start");
+      assert.deepEqual(calls.filter(call => call.stdinFile), [attach]);
+      assert.equal(attach.stdinFile, archive);
+      assert.ok(create.args.includes("--interactive") && create.args.includes("--rm") && !create.args.includes("--mount"));
+      const [, , , , , archiveSize, ...command] = create.args.slice(create.args.indexOf(image) + 1);
       assert.equal(archiveSize, "1024");
       assert.deepEqual(command, argv);
     }
     assert.deepEqual(cleaned, [owned]);
     assert.equal(warning.mock.callCount(), 1);
+  });
+}
+
+test("legacy archive delivery failure surfaces as setup without producing test artifacts", async () => {
+  const { request, host, store, retained } = isolatedFixture({ execution: { exitCode: 125, stdout: "", stderr: "" } });
+  const adapter = new LocalIsolatedExecutionAdapter(store, host);
+  await assert.rejects(adapter.run(request.root, request.commit, [request.gate.argv], request.policy), /Unable to deliver archive/);
+  assert.equal(retained.size, 0);
+});
+
+for (const incompleteCapture of [false, true]) {
+  test(`legacy exit 125 ${incompleteCapture ? "is withheld after incomplete capture" : "is retained after archive delivery"}`, async () => {
+    const { request, host, store } = isolatedFixture({ execution: { exitCode: 125, incompleteCapture } });
+    const adapter = new LocalIsolatedExecutionAdapter(store, host);
+    const [receipt] = await adapter.run(request.root, request.commit, [request.gate.argv], request.policy);
+    assert.equal(receipt.exitCode, incompleteCapture ? null : 125);
+    assert.deepEqual(await store.get(receipt.stderrArtifact), Buffer.from(gateOutput.stderr));
   });
 }
 

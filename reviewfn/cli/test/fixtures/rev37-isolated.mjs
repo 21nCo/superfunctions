@@ -23,6 +23,7 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
   const calls = [];
   const fileWrites = [];
   const cleaned = [];
+  let legacyContainer = false;
   const attached = {
     stderr: launch + gateOutput.stderr + `reviewfn:exit:${execution?.exitCode ?? 0}\n`,
     ...execution,
@@ -46,11 +47,16 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
       if (tool === "git" && args[0] === "rev-parse") result.stdout = `${args.at(-1).replace(/\^\{commit\}$/, "")}\n`;
       if (tool === "git" && step === "ls-tree") result.stdout = `100644 blob ${reviewedBlob} 8\tREADME.md\n`;
       if (tool === "docker" && args[0] === "image") result.stdout = `${image}\n`;
-      if (tool === "docker" && args[0] === "create") result.stderr = createWarning;
+      if (tool === "docker" && args[0] === "create") {
+        legacyContainer = args.includes("--rm");
+        result.stderr = createWarning;
+      }
       if (args[0] === "start") {
         beforeExecution?.();
         if (execution instanceof Error) throw execution;
-        result = { ...result, ...attached };
+        result = legacyContainer
+          ? { ...result, ...gateOutput, stderr: "reviewfn:archive:ready\n" + gateOutput.stderr, ...execution }
+          : { ...result, ...attached };
       }
       if (args[0] === "inspect") {
         result.stdout = JSON.stringify({ Status: "exited", ExitCode: execution?.exitCode ?? 0, OOMKilled: false, Error: "", ...containerState });
