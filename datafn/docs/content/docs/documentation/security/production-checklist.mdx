@@ -97,7 +97,7 @@ The server and schema items below apply to `@datafn/server` (TypeScript). The Py
 
 The Python server SDK (`datafn` on PyPI) is not at parity with `@datafn/server` and should not face untrusted clients yet:
 
-- An ordinary resource without `permissions` can be read and written; there is no deny-by-default. Private shareable resources are the exception: queries and mutations on them need explicit `permissions`.
+- An ordinary resource without `permissions` can be read and written; there is no deny-by-default. Private shareable resources are the exception: by default, queries and mutations on them need explicit `permissions`.
 - Queries and clones load whole tables and filter in memory.
 - There is no rate limit, payload limit, REST or search.
 
