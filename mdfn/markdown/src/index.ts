@@ -472,20 +472,32 @@ function patchSource(
   let seenSourced = false;
   nodes.forEach((node, index) => {
     const span = node.source!;
-    for (const range of span.removes ?? []) edits.push({ from: range.from, to: range.to, text: "" });
+    for (const range of span.removes ?? []) {
+      // Keep a blank line between the blocks that now meet where the removed ones were.
+      const rest = original.slice(range.to);
+      const gap = /^\n*/.exec(rest)![0].length;
+      edits.push({ from: range.from, to: range.to, text: range.from > 0 && gap === 1 && rest.length > 1 ? "\n" : "" });
+    }
     const insertion = span.from === span.to && Boolean(span.dirty);
     if (!insertion) seenSourced = true;
     if (!span.dirty && !node.content?.some(isDirty)) return;
     if (insertion) {
       const body = (node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "")).replace(/\n+$/, "");
-      const text = seenSourced ? `\n\n${body}` : `${body}${index < nodes.length - 1 ? "\n\n" : "\n"}`;
-      edits.push({ from: span.from, to: span.to, text });
+      if (seenSourced) {
+        const rest = original.slice(span.from);
+        const gap = /^\n*/.exec(rest)![0].length;
+        edits.push({ from: span.from, to: span.to, text: `\n\n${body}${gap === 1 && rest.length > 1 ? "\n" : ""}` });
+      } else {
+        // A leading insertion goes before the next block's line, not after its indentation.
+        const lineStart = original.lastIndexOf("\n", span.from - 1) + 1;
+        edits.push({ from: lineStart, to: lineStart, text: `${body}${index < nodes.length - 1 ? "\n\n" : "\n"}` });
+      }
       return;
     }
     const region = original.slice(span.from, span.to);
     if (node.type === "opaque") {
       const verbatim = node.text ?? "";
-      if (verbatim.length > 0 && verbatim !== region) edits.push({ from: span.from, to: span.to, text: verbatim });
+      if (verbatim.length > 0 && verbatim !== region) edits.push({ from: span.from, to: span.to, text: normalizeRegion(verbatim, region) });
       else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
       return;
     }

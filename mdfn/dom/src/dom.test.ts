@@ -449,6 +449,51 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
+    it("does not duplicate content when a parsed paragraph projects to an empty block", () => {
+      const m = mount("A\n\n[](https://x.example)\n\nB\n");
+      m.selectEnd();
+      m.type("x");
+      m.type("y");
+      expect(m.markdown()).toBe("A\n\n[](https://x.example)\n\nBxy\n");
+      m.editor.destroy();
+    });
+
+    it("records no history entry or unsaved state for an empty paragraph from Enter", () => {
+      const m = mount("A\n");
+      m.select(2);
+      m.enter();
+      expect(m.controller.getState().dirty).toBe(false);
+      expect(m.controller.canUndo()).toBe(false);
+      m.controller.markSaved();
+      m.type("More");
+      expect(m.markdown()).toBe("A\n\nMore\n");
+      m.editor.destroy();
+    });
+
+    it("inserts Markdown into an empty paragraph with block separators", () => {
+      const m = mount("Text\n");
+      m.select(5);
+      m.enter();
+      expect(m.editor.insertMarkdown("More")).toBe(true);
+      expect(m.markdown()).toBe("Text\n\nMore\n");
+      m.editor.destroy();
+    });
+
+    it("keeps blocks separate when patching around tightly packed source", () => {
+      const insert = mount("# a\nb\n");
+      insert.view.dispatch(insert.view.state.tr.insert(insert.view.state.doc.child(0).nodeSize, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
+      expect(insert.markdown()).toBe("# a\n\nnew\n\nb\n");
+      insert.editor.destroy();
+      const remove = mount("a\n# divider\nb\n");
+      remove.view.dispatch(remove.view.state.tr.delete(3, 3 + remove.view.state.doc.child(1).nodeSize));
+      expect(remove.markdown()).toBe("a\n\nb\n");
+      remove.editor.destroy();
+      const indented = mount("   # a\n");
+      indented.view.dispatch(indented.view.state.tr.insert(0, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
+      expect(indented.markdown()).toBe("new\n\n   # a\n");
+      indented.editor.destroy();
+    });
+
     it("writes a newly inserted opaque block verbatim, even over the whole document", () => {
       const raw = "<div>raw</div>";
       const opaque = () => mdfnSchema.nodes.opaque_block.create({ syntax: "html", raw });

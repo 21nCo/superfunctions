@@ -52,6 +52,20 @@ export function buildSpanTable(pmDocument: PmNode, document: MdfnDocument): Span
   return next === document.content.length ? { spans, documentIndex } : undefined;
 }
 
+/**
+ * The table for a view freshly projected from the document: block i is node i.
+ * Returns undefined when the projector gave a node no source span.
+ */
+export function projectionSpanTable(document: MdfnDocument): SpanTable | undefined {
+  if (document.content.length === 0) return { spans: [null], documentIndex: [-1] };
+  const spans: SourceSpan[] = [];
+  for (const node of document.content) {
+    if (!node.source) return undefined;
+    spans.push(node.source);
+  }
+  return { spans, documentIndex: spans.map((_span, index) => index) };
+}
+
 const sameBlock = (a: PmNode, b: PmNode): boolean => a === b || a.eq(b);
 
 /**

@@ -1,4 +1,4 @@
-import { applyExtensionTextRules, Transaction as MdfnTransaction, inspectMdfnUrl, type EditorController, type ExtensionRenderNode, type MdfnDocument, type MdfnNode } from "@mdfn/core";
+import { applyExtensionTextRules, Transaction as MdfnTransaction, inspectMdfnUrl, type EditorController, type ExtensionRenderNode, type MdfnDocument, type MdfnNode, type SourceSpan } from "@mdfn/core";
 import { baseKeymap, createParagraphNear, exitCode, liftEmptyBlock, newlineInCode, setBlockType, splitBlock, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -8,7 +8,7 @@ import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTe
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
-import { buildSpanTable, planSpans, type SpanTable } from "./spans";
+import { buildSpanTable, isUnsourcedBlock, planSpans, projectionSpanTable, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
   | "undo" | "redo" | "bold" | "italic" | "strike" | "inline-code"
@@ -164,7 +164,7 @@ function pmPositionToSource(segments: readonly PositionSegment[], documentSize: 
   return Math.max(0, Math.min(nearest?.source ?? resolved, fallback));
 }
 
-function selectionFromPm(state: PmEditorState, document: MdfnDocument, markdownLength: number, documentIndex: readonly number[]) {
+function selectionFromPm(state: PmEditorState, document: MdfnDocument, markdownLength: number, documentIndex?: readonly number[]) {
   const segments = positionSegments(state.doc, document, documentIndex);
   return {
     kind: "text" as const,
@@ -229,7 +229,8 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     gapCursor(),
     dropCursor(),
   ];
-  let spanTable: SpanTable = { spans: [], documentIndex: [] };
+  // Undefined when the projector's nodes carry no source spans: edits then serialize the whole document.
+  let spanTable: SpanTable | undefined;
   const adoptSpans = (pmDocument: import("prosemirror-model").Node, document: MdfnDocument): boolean => {
     const built = buildSpanTable(pmDocument, document);
     if (!built) return false;
@@ -238,10 +239,10 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
   };
   const controllerStateToPmState = (controllerState: ReturnType<EditorController["getState"]>): PmEditorState => {
     const doc = documentToProseMirror(controllerState.document, { source: false });
-    adoptSpans(doc, controllerState.document);
+    spanTable = projectionSpanTable(controllerState.document);
     const state = PmEditorState.create({ schema: mdfnSchema, doc, plugins });
     if (controllerState.selection?.kind !== "text") return state;
-    const segments = positionSegments(doc, controllerState.document, spanTable.documentIndex);
+    const segments = positionSegments(doc, controllerState.document, spanTable?.documentIndex);
     const anchor = sourcePositionToPm(segments, doc.content.size, controllerState.selection.anchor);
     const head = sourcePositionToPm(segments, doc.content.size, controllerState.selection.head);
     return state.apply(state.tr.setSelection(PmTextSelection.create(doc, anchor, head)).setMeta("addToHistory", false));
@@ -306,7 +307,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     },
     handleTextInput(_view, from, to, text) {
       const controllerState = options.controller.getState();
-      const segments = positionSegments(_view.state.doc, controllerState.document, spanTable.documentIndex);
+      const segments = positionSegments(_view.state.doc, controllerState.document, spanTable?.documentIndex);
       const sourceFrom = pmPositionToSource(segments, _view.state.doc.content.size, from, controllerState.markdown.length);
       const sourceTo = pmPositionToSource(segments, _view.state.doc.content.size, to, controllerState.markdown.length);
       const replacement = applyExtensionTextRules(text, controllerState.markdown, sourceFrom, sourceTo, options.controller.extensions.inputRules);
@@ -323,10 +324,13 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       }
       if (transaction.docChanged) {
         const current = options.controller.getState();
-        const plan = planSpans(before, next.doc, spanTable);
+        const plan: SpanPlan = spanTable
+          ? planSpans(before, next.doc, spanTable)
+          : { spans: Array.from({ length: next.doc.childCount }, (_unused, index) => (isUnsourcedBlock(next.doc.child(index)) ? undefined : { from: -1, to: -1, preservation: "semantic" as const, dirty: true } as SourceSpan)), clearsSource: false };
+        const changesSource = plan.spans.some((span) => span && (span.dirty || span.removes?.length));
         if (plan.clearsSource) {
           if (current.markdown.length > 0) options.controller.dispatch(new MdfnTransaction().replaceSource(0, current.markdown.length, "").withSource("visual:document"));
-        } else {
+        } else if (changesSource) {
           const content: MdfnNode[] = [];
           next.doc.forEach((child, _offset, index) => {
             const source = plan.spans[index];
@@ -344,7 +348,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         }
         view.updateState(next);
         options.controller.dispatch(new MdfnTransaction()
-          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable.documentIndex))
+          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
         return;
       }
@@ -352,24 +356,32 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       if (transaction.selectionSet) {
         const controllerState = options.controller.getState();
         options.controller.dispatch(new MdfnTransaction()
-          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable.documentIndex))
+          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
       }
     },
   });
 
+  const applyControllerSelection = (current: ReturnType<EditorController["getState"]>): void => {
+    if (current.selection?.kind !== "text") return;
+    const segments = positionSegments(view.state.doc, current.document, spanTable?.documentIndex);
+    const anchor = sourcePositionToPm(segments, view.state.doc.content.size, current.selection.anchor);
+    const head = sourcePositionToPm(segments, view.state.doc.content.size, current.selection.head);
+    const selection = PmTextSelection.create(view.state.doc, anchor, head);
+    view.updateState(view.state.apply(view.state.tr.setSelection(selection).setMeta("addToHistory", false)));
+  };
   const unsubscribe = options.controller.subscribe((change) => {
     if (change.source.startsWith("visual:")) return;
-    if (!change.documentChanged && change.selectionChanged && change.current.selection?.kind === "text") {
-      const segments = positionSegments(view.state.doc, change.current.document, spanTable.documentIndex);
-      const anchor = sourcePositionToPm(segments, view.state.doc.content.size, change.current.selection.anchor);
-      const head = sourcePositionToPm(segments, view.state.doc.content.size, change.current.selection.head);
-      const selection = PmTextSelection.create(view.state.doc, anchor, head);
-      view.updateState(view.state.apply(view.state.tr.setSelection(selection).setMeta("addToHistory", false)));
+    if (!change.documentChanged) {
+      // Selection-only changes keep the view (and any not-yet-sourced empty paragraphs) as it is.
+      if (change.selectionChanged) applyControllerSelection(change.current);
       return;
     }
     const nextDoc = documentToProseMirror(change.current.document, { source: false });
-    if (view.state.doc.eq(nextDoc) && adoptSpans(view.state.doc, change.current.document)) return;
+    if (view.state.doc.eq(nextDoc) && adoptSpans(view.state.doc, change.current.document)) {
+      applyControllerSelection(change.current);
+      return;
+    }
     syncing = true;
     view.updateState(controllerStateToPmState(change.current));
     syncing = false;
@@ -420,9 +432,23 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       if (readOnly) return false;
       const state = options.controller.getState();
       const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
-      const from = Math.min(selection.anchor, selection.head);
-      const to = Math.max(selection.anchor, selection.head);
-      options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, markdown).setSelection({ kind: "text", anchor: from + markdown.length, head: from + markdown.length }).withSource("command:insert-markdown"));
+      let from = Math.min(selection.anchor, selection.head);
+      let to = Math.max(selection.anchor, selection.head);
+      let text = markdown;
+      const caret = view.state.selection.$from;
+      const blockIndex = caret.depth > 0 ? caret.index(0) : -1;
+      if (spanTable && blockIndex >= 0 && spanTable.spans[blockIndex] === null && view.state.selection.empty) {
+        // The caret is in an empty paragraph that has no source yet: add the block separators.
+        let previous: SourceSpan | undefined;
+        let following: SourceSpan | undefined;
+        for (let index = blockIndex - 1; index >= 0 && !previous; index -= 1) previous = spanTable.spans[index] ?? undefined;
+        for (let index = blockIndex + 1; index < spanTable.spans.length && !following; index += 1) following = spanTable.spans[index] ?? undefined;
+        if (previous) { from = to = previous.to; text = `\n\n${markdown}`; }
+        else if (following) { from = to = following.from; text = `${markdown}\n\n`; }
+        else { from = 0; to = state.markdown.length; }
+      }
+      const caretAt = from + (text.startsWith("\n\n") ? text.length : markdown.length);
+      options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));
       return true;
     },
     focus() { view.focus(); },
