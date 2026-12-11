@@ -5,7 +5,7 @@ description: Every HTTP route filefn exposes — methods, paths, request shapes,
 
 # Routes
 
-The kernel exposes 24 paths covering 27 operations. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
+The tables below list the kernel's routes, including the proxy download routes that the [client contract](/docs/api) leaves out. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
 
 For an interactive explorer, see the [API page](/docs/api/filefn).
 
