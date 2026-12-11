@@ -5,7 +5,7 @@ description: Use the BotFn libraries in your own bot, or deploy the Discord and 
 
 ## Use the libraries in your own bot
 
-The helper packages install from npm and work in any Worker or Node project:
+The helper packages install from npm and work in any Worker, or in Node 20 or later: they verify signatures with the global Web Crypto API (`crypto.subtle`), which older Node versions don't expose by default.
 
 ```sh
 npm install @superfunctions/botfn-discord-core @superfunctions/botfn-slack-core
