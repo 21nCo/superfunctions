@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/RadioGroup",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"radio-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"fd3a5c4aac11a0dc19190ea026e793fa0743a9c3c7cb8dc3939bd79d9e9d0117","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"radio-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"7673ae781f37d4f9561044a72c07f082891cd515c5f3f0299d3145a7af0e4aa4","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

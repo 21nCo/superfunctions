@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.19
+
+- Style selection and navigation controls (select, combobox, listbox, command, tabs, segment group, toggle group, switch, checkbox, checkbox group and radio group) with UIfn tokens, density and shape.
+
 ## 0.0.18
 
 - Unify overlay surfaces, menu rows, and reduced-motion styles using UIfn tokens.
