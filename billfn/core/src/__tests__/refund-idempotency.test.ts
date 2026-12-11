@@ -3301,7 +3301,11 @@ describe('deferred history retries across a queue cutover', () => {
     });
     expect(await env.rows('reconciliationJobs')).toContainEqual(expect.objectContaining({ deferredHistoryRetry: 'queued' }));
     // Read by the retry marker's own index, oldest first and bounded, never the whole webhook job backlog.
-    expect(reads).toEqual([expect.objectContaining({ limit: 20, orderBy: [{ field: 'updatedAt', direction: 'asc' }] })]);
+    expect(reads).toHaveLength(2);
+    expect(reads.map(({ limit }) => limit)).toEqual([20, 10]);
+    for (const { orderBy } of reads) {
+      expect(orderBy).toEqual([{ field: 'updatedAt', direction: 'asc' }]);
+    }
   });
 
   it('keeps a retry moved onto the queue while an interrupted runner holds its receipt, and settles the refund once the claim expires', async () => {
@@ -5010,21 +5014,24 @@ describe('queued refund events that meet a conflict', () => {
     await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId });
   });
 
-  it.each(['new', 'redispatched'] as const)('keeps a %s history retry visible after a delayed queue mark', async (source) => {
-    const fixture = await queuedSettledPartial('history');
-    const { env, event, worker, queue, contend, advance } = fixture;
-    env.history.push(event);
-    contend();
-    const enqueueBackfill = (cursor?: string) => env.billfn.enqueueReconciliationJob({
+  type QueuedRefundFixture = Awaited<ReturnType<typeof queuedSettledPartial>>;
+
+  function enqueueBackfill({ env }: QueuedRefundFixture, cursor?: string) {
+    return env.billfn.enqueueReconciliationJob({
       kind: 'notification-history-backfill', provider: 'dodo', cursor
     });
-    await enqueueBackfill();
-    if (source === 'redispatched') {
-      const enqueue = vi.spyOn(queue, 'enqueue').mockRejectedValueOnce(new Error('test queue unavailable'));
+  }
+
+  async function leaveHistoryRetryUnqueued({ queue, worker }: QueuedRefundFixture) {
+    const enqueue = vi.spyOn(queue, 'enqueue').mockRejectedValueOnce(new Error('test queue unavailable'));
+    try {
       await expect(worker.runNext()).rejects.toThrow('test queue unavailable');
+    } finally {
       enqueue.mockRestore();
-      await enqueueBackfill(HISTORY_END);
     }
+  }
+
+  async function duringBackfillQueueMark({ env, worker }: QueuedRefundFixture, check: () => Promise<void>) {
     const marking = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     env.hooks.beforeUpdateMany = async ({ model, data }) => {
@@ -5034,14 +5041,29 @@ describe('queued refund events that meet a conflict', () => {
       }
     };
     const backfillRun = worker.runNext();
-    await Promise.race([marking.promise, backfillRun]);
-
-    let jobId: string;
     try {
+      await Promise.race([marking.promise, backfillRun]);
+      env.hooks.beforeUpdateMany = undefined;
+      await check();
+    } finally {
+      resume.resolve();
+      await expect(backfillRun).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    }
+  }
+
+  it.each(['new', 'redispatched'] as const)('keeps a %s history retry visible after a delayed queue mark', async (source) => {
+    const fixture = await queuedSettledPartial('history');
+    const { env, event, worker, queue, contend, advance } = fixture;
+    env.history.push(event);
+    contend();
+    await enqueueBackfill(fixture);
+    if (source === 'redispatched') {
+      await leaveHistoryRetryUnqueued(fixture);
+      await enqueueBackfill(fixture, HISTORY_END);
+    }
+    await duringBackfillQueueMark(fixture, async () => {
       const [retry] = await deferredRetries(env);
       expect(retry).toMatchObject({ deferredHistoryRetry: 'unqueued', attempts: 0 });
-      jobId = retry!.id;
-      env.hooks.beforeUpdateMany = undefined;
       advance(settlementDelay);
       if (source === 'redispatched') {
         await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
@@ -5054,12 +5076,55 @@ describe('queued refund events that meet a conflict', () => {
       expect(await queue.peek(queueName, 2)).toMatchObject([
         { state: 'leased', payload: { type: 'notification-history-backfill' } }
       ]);
+    });
+    const [job] = await deferredRetries(env);
+    expect(job).toMatchObject({ status: 'running', deferredHistoryRetry: 'unqueued' });
+    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId: job!.id });
+  });
+
+  it('redispatches an inactive queued retry after its only message hit the cap under another run', async () => {
+    const fixture = await queuedSettledPartial('history');
+    const { env, event, worker, queue, contend, advance } = fixture;
+    env.history.push(event);
+    contend();
+    await enqueueBackfill(fixture);
+    await leaveHistoryRetryUnqueued(fixture);
+    const [retry] = await deferredRetries(env);
+    const jobId = retry!.id;
+
+    const contendingRead = env.hooks.afterFindOne;
+    const holdingLease = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    env.hooks.afterFindOne = async (args, found) => {
+      if (args.model === 'refundLedgers') {
+        holdingLease.resolve();
+        await resume.promise;
+      }
+      await contendingRead?.(args, found);
+    };
+    const directRun = worker.run({
+      type: 'webhook-event', jobId, provider: 'dodo', providerEventId: event.providerEventId
+    }).catch((error: unknown) => error);
+    try {
+      await Promise.race([holdingLease.promise, directRun]);
+      await enqueueBackfill(fixture, HISTORY_END);
+      await duringBackfillQueueMark(fixture, async () => {
+        await spendDeliveriesBeforeCap(queue);
+        await expect(worker.runNext()).rejects.toMatchObject({ message: 'Reconciliation job is already running' });
+      });
+      expect((await deferredRetries(env))[0]).toMatchObject({ status: 'running', attempts: 1, deferredHistoryRetry: 'queued' });
     } finally {
       resume.resolve();
-      await expect(backfillRun).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+      await expect(directRun).resolves.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
     }
-    expect((await deferredRetries(env))[0]).toMatchObject({ id: jobId, status: 'running', deferredHistoryRetry: 'unqueued' });
-    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId });
+
+    // The cap discarded the only message. A backfill just inside the inactivity bound still leaves the job alone.
+    advance(2 * jobLease - 1);
+    await enqueueBackfill(fixture, HISTORY_END);
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    expect(await queue.peek(queueName, 1)).toEqual([]);
+
+    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId, waitMs: 1 });
   });
 
   it('keeps a contended history event in its own retry and advances the page', async () => {

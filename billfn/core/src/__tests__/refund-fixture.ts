@@ -250,14 +250,14 @@ export async function expectRefundReceiptSettled({ env, event }: PartialRefundRe
 
 export async function settleRefundReceiptAfterLease(
   fixture: PartialRefundReceipt,
-  { redeliver = false, backfill = false, runWorker = true, jobId }: {
-    redeliver?: boolean; backfill?: boolean; runWorker?: boolean; jobId?: string;
+  { redeliver = false, backfill = false, runWorker = true, jobId, waitMs = REFUND_RECEIPT_LEASE }: {
+    redeliver?: boolean; backfill?: boolean; runWorker?: boolean; jobId?: string; waitMs?: number;
   } = {}
 ) {
   const { env, event, worker, advance } = fixture;
   env.hooks.afterFindOne = undefined;
   env.hooks.beforeUpdateMany = undefined;
-  advance(REFUND_RECEIPT_LEASE);
+  advance(waitMs);
   if (redeliver) await env.deliver([event]);
   if (backfill) {
     await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });

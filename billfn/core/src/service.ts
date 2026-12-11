@@ -138,6 +138,7 @@ const WEBHOOK_RECEIPT_CLAIM_LEASE_MS = 15 * 60 * 1000;
 const WEBHOOK_RUN_CLAIM_SEPARATOR = ':attempt:';
 const WEBHOOK_DELIVERY_HANDOFF = 'webhookDeliveryHandedOff';
 const RECONCILIATION_JOB_CLAIM_LEASE_MS = 15 * 60 * 1000;
+const QUEUED_HISTORY_RETRY_STALE_MS = 2 * RECONCILIATION_JOB_CLAIM_LEASE_MS;
 const ENTITLEMENT_EVENT_GRANT_READ_TIMEOUT_MS = 500;
 /** Unlinked webhook events are kept this long for a later link to replay them. */
 const UNLINKED_WEBHOOK_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
@@ -906,24 +907,46 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * else runs them, so every backfill runs them first, whatever its cursor: a deferred or contended settlement, or a
    * held receipt, waits for the next. Settlement deferred while waiting for a refund answer retries until its
    * `settleBy` (`webhookRetryExhausted`), which no run count or later refund moves, so backfills close together spend
-   * none of it. A recorded missing receipt or missing event identity exhausts the job. With a queue, a backfill puts jobs
-   * recorded while there was none on it, keeping their budget.
+   * none of it. A recorded missing receipt or missing event identity exhausts the job. With a queue, a backfill dispatches
+   * unqueued jobs and recovers queued jobs that have had no run activity for two leases, keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
-    const retries = await deps.db.findMany<BillFnReconciliationJob>({
+    const query = {
       model: TABLES.reconciliationJobs,
+      orderBy: [{ field: 'updatedAt', direction: 'asc' as const }],
+      namespace: deps.namespace
+    };
+    const active: WhereClause[] = [
+      { field: 'provider', operator: 'eq', value: provider },
+      // A running one whose runner was interrupted is claimed again once its lease expires.
+      { field: 'status', operator: 'in', value: ['pending', 'failed', 'running'] }
+    ];
+    const retries = await deps.db.findMany<BillFnReconciliationJob>({
+      ...query,
       where: [
         deps.queue
           ? { field: 'deferredHistoryRetry', operator: 'eq', value: 'unqueued' }
           : { field: 'deferredHistoryRetry', operator: 'in', value: ['queued', 'unqueued'] },
-        { field: 'provider', operator: 'eq', value: provider },
-        // A running one whose runner was interrupted is claimed again once its lease expires.
-        { field: 'status', operator: 'in', value: ['pending', 'failed', 'running'] }
+        ...active
       ],
-      orderBy: [{ field: 'updatedAt', direction: 'asc' }],
-      limit: DEFERRED_HISTORY_RETRY_LIMIT,
-      namespace: deps.namespace
+      limit: DEFERRED_HISTORY_RETRY_LIMIT
     });
+    if (deps.queue) {
+      const staleBefore = toIsoString(new Date(deps.now().getTime() - QUEUED_HISTORY_RETRY_STALE_MS));
+      const stale = await deps.db.findMany<BillFnReconciliationJob>({
+        ...query,
+        where: [
+          { field: 'deferredHistoryRetry', operator: 'eq', value: 'queued' },
+          ...active,
+          { field: 'updatedAt', operator: 'lte', value: staleBefore }
+        ],
+        // Reserve room for unqueued jobs even when many queued jobs have gone stale.
+        limit: Math.floor(DEFERRED_HISTORY_RETRY_LIMIT / 2)
+      });
+      retries.splice(DEFERRED_HISTORY_RETRY_LIMIT - stale.length);
+      retries.push(...stale);
+      retries.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    }
     for (const retry of retries) {
       await assertLease();
       if (deps.queue) {
@@ -1030,9 +1053,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         { field: 'id', operator: 'eq', value: job.id },
         { field: 'status', operator: 'in', value: ['pending', 'running', 'failed'] },
         { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry ?? null },
-        // A delivery may run to its cap before the backfill that enqueued it resumes. Every run claim
-        // advances attempts, so that backfill cannot hide a job the delivery has since handed back.
-        ...(to === 'queued' ? [{ field: 'attempts', operator: 'eq' as const, value: job.attempts }] : [])
+        // A new run advances attempts and a renewing run updates its timestamp. A delayed enqueue
+        // mark must match the run state its dispatcher saw before enqueue.
+        ...(to === 'queued' ? [
+          { field: 'attempts', operator: 'eq' as const, value: job.attempts },
+          { field: 'updatedAt', operator: 'eq' as const, value: job.updatedAt }
+        ] : [])
       ],
       data: { deferredHistoryRetry: to },
       namespace: deps.namespace
