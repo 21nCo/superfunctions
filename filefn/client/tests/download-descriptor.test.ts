@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { createFileFnClient, FileFnHttpError } from '../src/index.js';
+import { createHttpClient } from '../src/client.js';
 import { createFileRoutes } from '../../server/src/files/routes.js';
 import { createRouter } from '../../server/src/router.js';
 
@@ -23,6 +24,9 @@ beforeEach(async () => {
   if(path.startsWith('/error/')){res.writeHead(403);res.end('secret-provider-body');return;}
   if(path.startsWith('/invalid/')){res.end(JSON.stringify({ok:true,data:{url:'/safe',headers:{x:'secret\r\nInjected: yes'}}}));return;}
   if(path.startsWith('/many/')){res.end(JSON.stringify({ok:true,data:{url:'/safe',headers:Object.fromEntries(Array.from({length:65},(_,i)=>['x-'+i,'v']))}}));return;}
+  if(path.startsWith('/bigerror/')){res.writeHead(403);res.end('secret-'+'x'.repeat(1024));return;}
+  if(path.startsWith('/stallerror/')){res.writeHead(503);res.write('secret-');return;}
+  if(path.startsWith('/marker/')){res.end(JSON.stringify({ok:true,data:{ok:false,url:'/proxy/test'}}));return;}
   if(path.startsWith('/malformed/')){res.end('secret-not-json');return;}
   const response=await router.handle(new Request(baseUrl+path,{headers:req.headers as Record<string,string>}));
   if(!response){res.writeHead(404);res.end();return;}
@@ -107,5 +111,40 @@ describe('bounded public download descriptor',()=>{
   const waiting=createFileFnClient({baseUrl,getAuthHeaders:()=>new Promise(r=>{resolve=r;})});
   await expect(waiting.downloadDescriptor('file_1',{timeoutMs:20})).rejects.toMatchObject({name:'TimeoutError'});
   resolve({authorization:'Bearer owned'});await pause(25);expect(requests).toEqual([]);
+ });
+
+ it('keeps the status of a refusal without reading its body',async()=>{
+  for(const name of ['bigerror','stallerror']){
+   const error=await client().downloadDescriptor(name,{maxResponseBytes:64,timeoutMs:2000}).catch(error=>error);
+   expect(error).toBeInstanceOf(FileFnHttpError);expect(error.status).toBe(name==='bigerror'?403:503);expect(error.message).not.toContain('secret');
+   await waitFor(()=>closed.has(`/${name}/download`));
+  }
+  const bodiless=createFileFnClient({baseUrl,fetch:async()=>new Response(null,{status:404})});
+  await expect(bodiless.downloadDescriptor('file_1')).rejects.toMatchObject({status:404});
+ });
+ it('refuses a success envelope whose payload carries a failure marker',async()=>{
+  await expect(client().downloadDescriptor('marker')).rejects.toThrow('Download descriptor request failed');
+ });
+ it('refuses IDs outside the client ID rule before transport',async()=>{
+  for(const id of ['v^1','a{b}','a`b','%2e%2e','x'.repeat(1025)])await expect(client().downloadDescriptor('file_1',{versionId:id})).rejects.toThrow('Invalid download descriptor identity');
+  expect(requests).toEqual([]);
+ });
+ it('settles on the deadline when a custom stream ignores the request signal',async()=>{
+  let cancelled=false;
+  const stuck=createFileFnClient({baseUrl,fetch:async()=>new Response(new ReadableStream<Uint8Array>({pull:()=>new Promise(()=>{}),cancel(){cancelled=true;}}),{status:200})});
+  await expect(stuck.downloadDescriptor('file_1',{timeoutMs:50})).rejects.toMatchObject({name:'TimeoutError'});
+  expect(cancelled).toBe(true);
+ });
+ it('sends nothing when a synchronous auth callback runs past the deadline',async()=>{
+  let sent=0;
+  const slow=createFileFnClient({baseUrl,fetch:async()=>{sent++;return new Response('{}');},getAuthHeaders:()=>{const end=Date.now()+40;while(Date.now()<end){}return {};}});
+  await expect(slow.downloadDescriptor('file_1',{timeoutMs:5})).rejects.toMatchObject({name:'TimeoutError'});
+  expect(sent).toBe(0);
+ });
+ it('bounds a pending send hook and prevents late transport',async()=>{
+  let release!:()=>void;let sent=0;
+  const http=createHttpClient({baseUrl,fetch:async()=>{sent++;return new Response('{}');}},{beforeSend:()=>new Promise<void>(r=>{release=r;})});
+  await expect(http.downloadDescriptor('file_1',{timeoutMs:20})).rejects.toMatchObject({name:'TimeoutError'});
+  release();await pause(25);expect(sent).toBe(0);
  });
 });

@@ -1,4 +1,4 @@
-import { descriptorOperation, descriptorHeaders, descriptorBody, descriptorIdentity, validateDescriptor, type DescriptorBounds } from "./download-descriptor.js";
+import { descriptorOperation, untilCancelled, discardBody, descriptorBody, descriptorIdentity, validateDescriptor, type DescriptorBounds } from "./download-descriptor.js";
 import type {
   ArtifactDescriptor,
   DownloadDescriptor,
@@ -677,11 +677,12 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
    * and the body read up to `bounds.maxResponseBytes`.
    */
   async function descriptorRequest(path: string, bounds: DescriptorBounds): Promise<unknown> {
-    bounds.signal.throwIfAborted();
-    const headers = mergeHeaders(await descriptorHeaders(readAuthHeaders(), bounds.signal));
-    bounds.signal.throwIfAborted();
-    await httpOptions.beforeSend?.();
-    bounds.signal.throwIfAborted();
+    bounds.check();
+    const headers = mergeHeaders(await untilCancelled(readAuthHeaders(), bounds));
+    bounds.check();
+    await untilCancelled(httpOptions.beforeSend?.(), bounds);
+    // Checked against the deadline itself: a synchronous callback can run past it before the timer fires.
+    bounds.check();
     const response = await transport.send(`${baseUrl}${path}`, {
       method: "GET",
       headers,
@@ -689,20 +690,26 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
       signal: bounds.signal,
       redirect: "error",
     });
+    // Only the status of a refusal is kept, so its body is never read.
+    if (!response.ok) {
+      discardBody(response);
+      throw new FileFnHttpError(`Download descriptor HTTP ${response.status}`, response.status);
+    }
+    if (response.redirected === true) {
+      discardBody(response);
+      throw new Error("Download descriptor request failed");
+    }
     const raw = await descriptorBody(response, bounds);
-    if (!response.ok) throw new FileFnHttpError(`Download descriptor HTTP ${response.status}`, response.status);
-    if (response.redirected === true) throw new Error("Download descriptor request failed");
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
       throw new Error("Invalid download descriptor JSON");
     }
-    if (isObject(parsed) && ("ok" in parsed || "error" in parsed)) {
-      if (parsed.ok !== true || "error" in parsed || !("data" in parsed)) throw new Error("Download descriptor request failed");
-      return parsed.data;
-    }
-    return parsed;
+    // The same envelope and failure-marker rules as the upload routes.
+    const decoded = decodeFileFnBody(parsed, isObject);
+    if (decoded.kind !== "ok") throw new Error("Download descriptor request failed");
+    return decoded.data;
   }
 
   return {

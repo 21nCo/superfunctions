@@ -1,6 +1,18 @@
+import { isWellFormedId } from './client.js';
 import type { DownloadDescriptor, DownloadDescriptorOptions } from './types.js';
 
-export interface DescriptorBounds { signal: AbortSignal; maxResponseBytes: number }
+export interface DescriptorBounds {
+  signal: AbortSignal;
+  maxResponseBytes: number;
+  /**
+   * Throws once the operation is cancelled or its deadline has passed, even
+   * when the deadline timer has not fired yet (a long synchronous callback
+   * holds timers back).
+   */
+  check(): void;
+}
+
+const monotonicNow = (): number => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
 
 export async function descriptorOperation<T>(options: DownloadDescriptorOptions, operation: (bounds: DescriptorBounds) => Promise<T>): Promise<T> {
   const signal = options.signal;
@@ -9,12 +21,18 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   const maximum = options.maxResponseBytes ?? 65536;
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2147483647 || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16777216) throw new TypeError('Invalid download descriptor bounds');
   const controller = new AbortController();
+  const deadline = monotonicNow() + timeout;
+  const expire = () => controller.abort(new DOMException('Download descriptor deadline exceeded', 'TimeoutError'));
   const abort = () => controller.abort(new DOMException('Download descriptor aborted', 'AbortError'));
-  const timer = setTimeout(() => controller.abort(new DOMException('Download descriptor deadline exceeded', 'TimeoutError')), timeout);
+  const timer = setTimeout(expire, timeout);
+  const check = () => {
+    if (!controller.signal.aborted && monotonicNow() >= deadline) expire();
+    controller.signal.throwIfAborted();
+  };
   try {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    return await operation({ signal: controller.signal, maxResponseBytes: maximum });
+    return await operation({ signal: controller.signal, maxResponseBytes: maximum, check });
   }
   catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
@@ -22,13 +40,24 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }
 
-/** Host auth callbacks cannot be forcibly stopped; no request starts after abort. */
-export async function descriptorHeaders<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) { void pending.catch(() => {}); throw signal.reason; }
+/**
+ * Waits for `pending` unless the operation is cancelled first. Host callbacks
+ * (auth headers, send hooks) cannot be forcibly stopped: a late result is
+ * ignored, a late rejection is consumed, and the caller checks the bounds
+ * again before sending anything.
+ */
+export async function untilCancelled<T>(pending: Promise<T> | T, bounds: DescriptorBounds): Promise<T> {
+  const work = Promise.resolve(pending);
+  if (bounds.signal.aborted) { void work.catch(() => {}); throw bounds.signal.reason; }
   let abort!: () => void;
-  const interrupted = new Promise<never>((_, reject) => { abort = () => reject(signal.reason); signal.addEventListener('abort', abort, { once: true }); });
-  try { return await Promise.race([pending, interrupted]); }
-  finally { signal.removeEventListener('abort', abort); }
+  const interrupted = new Promise<never>((_, reject) => { abort = () => reject(bounds.signal.reason); bounds.signal.addEventListener('abort', abort, { once: true }); });
+  try { return await Promise.race([work, interrupted]); }
+  finally { bounds.signal.removeEventListener('abort', abort); void work.catch(() => {}); }
+}
+
+/** Discards a response body without reading it and without waiting on its producer. */
+export function discardBody(response: Response): void {
+  try { void response.body?.cancel().catch(() => {}); } catch { /* already locked or released */ }
 }
 
 export async function descriptorBody(response: Response, bounds: DescriptorBounds): Promise<string> {
@@ -37,8 +66,9 @@ export async function descriptorBody(response: Response, bounds: DescriptorBound
   const chunks: Uint8Array[] = []; let size = 0;
   try {
     while (true) {
-      bounds.signal.throwIfAborted();
-      const item = await reader.read();
+      bounds.check();
+      // A custom fetch's stream may ignore the request signal: never wait on a read past cancellation.
+      const item = await untilCancelled(reader.read(), bounds);
       if (item.done) break;
       size += item.value.byteLength;
       if (size > bounds.maxResponseBytes) throw new Error('Download descriptor response exceeds byte limit');
@@ -48,22 +78,28 @@ export async function descriptorBody(response: Response, bounds: DescriptorBound
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
     try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
     catch { throw new Error('Invalid download descriptor encoding'); }
-  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+  } finally {
+    // Start cancellation but do not wait on the producer's cleanup, then release the lock
+    // (which also rejects a read still pending).
+    void reader.cancel().catch(() => {});
+    try { reader.releaseLock(); } catch { /* a runtime that refuses release with a pending read */ }
+  }
 }
 
+/**
+ * A file or version ID as the raw path segment the router matches: the
+ * client's fixed well-formed ID rule (1-1024 visible ASCII characters, no
+ * separators, no characters any URL parser rewrites, no dot segments).
+ */
 export function descriptorIdentity(value: string): string {
-  if (typeof value !== 'string' || !value || value.length > 4096 || /[\u0000-\u0020\u007f/\\?#]/.test(value)) throw new TypeError('Invalid download descriptor identity');
-  // Existing FileFn routes capture raw path segments without percent-decoding.
-  // Preserve literal custom IDs, but reject values the URL parser would rewrite.
-  const path = `/${value}/download`;
-  if (new URL(path, 'https://filefn.invalid').pathname !== path) throw new TypeError('Invalid download descriptor identity');
+  if (!isWellFormedId(value)) throw new TypeError('Invalid download descriptor identity');
   return value;
 }
 
 export function validateDescriptor(value: unknown): DownloadDescriptor {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid download descriptor');
   const { url, headers } = value as Record<string, unknown>;
-  if (typeof url !== 'string' || !url || url.length > 16384 || /[\u0000-\u0020\u007f]/.test(url)) throw new Error('Invalid download descriptor URL');
+  if (typeof url !== 'string' || !url || url.length > 16384 || /[\u0000- \u007f]/.test(url)) throw new Error('Invalid download descriptor URL');
   // Keep legitimate relative proxy URLs. Resolving/fetching the destination is the caller's responsibility.
   const output: DownloadDescriptor = { url };
   if (headers !== undefined) {

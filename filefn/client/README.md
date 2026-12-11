@@ -88,15 +88,16 @@ const descriptor = await files.downloadDescriptor('file_123', {
 // descriptor: { url: string; headers?: Record<string, string> }
 ```
 
-The URL may be a relative proxy path. The method only returns instructions and never fetches the destination: resolve a relative URL against your FileFn service and apply your own destination and credential policy before downloading bytes. Treat returned headers and signed URLs as secrets.
+The method only returns instructions and never fetches the destination. The URL is either absolute (for example a presigned storage URL, used as it is) or a root-relative FileFn proxy path such as `/proxy/files/...`. A proxy path is relative to where FileFn is mounted, not to the origin, so append it to your `baseUrl` the way part uploads do: with `baseUrl: 'https://api.example.com/files'`, `/proxy/files/f1/download` is fetched from `https://api.example.com/files/proxy/files/f1/download`. Apply your own destination and credential policy before downloading bytes, and treat returned headers and signed URLs as secrets.
 
 Limits and behavior:
 
 - One request, no retries. Redirects are refused, not followed.
-- A deadline (default 10 seconds, at most 2,147,483,647 ms) covers `getAuthHeaders`, the response headers and the body. On timeout or abort the request is cancelled and the response reader is released before the promise settles. A `getAuthHeaders` callback cannot be forcibly stopped, but if it finishes after the deadline no request is sent. A custom `fetch` must honor `AbortSignal` for the deadline to cancel it.
+- A deadline (default 10 seconds, at most 2,147,483,647 ms) covers `getAuthHeaders`, the response headers and the body. On timeout or abort the request is cancelled and the response reader is released before the promise settles, even when a custom `fetch`'s body stream ignores the signal. A `getAuthHeaders` callback cannot be forcibly stopped, but if it finishes after the deadline (synchronously or not) no request is sent. A custom `fetch` must honor `AbortSignal` for the deadline to cancel a request that is waiting for response headers.
 - The response body is limited to 64 KiB by default (at most 16 MiB).
 - Descriptor headers are limited to 64 entries and 16 KiB of UTF-8 names and values; the URL to 16,384 characters.
-- File and version IDs must be non-empty path segments of at most 4,096 characters that the URL parser keeps unchanged. Custom IDs such as `report:2026+final` are sent as they are; separators, control characters and dot segments are refused. Server routes do not percent-decode IDs, so an ID that would need URL encoding is refused rather than rewritten.
-- Errors keep the HTTP status (`FileFnHttpError`) but never include provider bodies, authentication errors or descriptor values.
+- File and version IDs are sent as one raw path segment, because server routes do not percent-decode IDs. They must be 1-1,024 visible ASCII characters, without `/`, `\`, `?`, `#`, the characters some URL parsers percent-encode (`"`, `<`, `>`, `` ` ``, `{`, `}`, `^`) or a dot segment. Custom IDs such as `report:2026+final` are sent as they are; any other ID is refused before a request is made.
+- A non-2xx answer throws `FileFnHttpError` with its status; its body is discarded unread. Errors never include provider bodies, authentication errors or descriptor values.
+- A success envelope must follow the same rules as the client's other FileFn answers: an `ok` other than `true`, an `error` member, or a payload carrying either, is refused.
 
 `downloadUrl` and `downloadArtifact` keep their behavior and do not take these bounds.
