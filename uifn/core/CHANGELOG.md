@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Keep the scoped and bare UIfn front doors aligned with the selection styles release.
+
 ## 0.0.24
 
 - Keep the scoped and bare UIfn front doors aligned.

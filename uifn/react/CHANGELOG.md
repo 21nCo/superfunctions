@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Use the current UIfn core, DOM and adapter-kit packages.
+
 ## 0.0.25
 
 - Align exact UIfn dependencies with the styled overlay update.

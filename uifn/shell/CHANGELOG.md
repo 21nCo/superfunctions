@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.2
+
+- Use the current UIfn core.
+
 ## 0.1.0-experimental.1
 
 - Add a shell layout controller with a resizable sidebar, an optional right panel, a configurable top bar, and storage-backed layout preferences.
