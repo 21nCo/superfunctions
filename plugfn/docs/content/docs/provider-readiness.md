@@ -27,7 +27,7 @@ their own subpath, such as `@plugfn/providers/github`, which keeps the others ou
 | Slack | experimental | |
 | Discord | experimental | |
 | Stripe | experimental | |
-| Outlook | inbound mail only | Microsoft Graph mail connector. |
+| Outlook | experimental | Microsoft Graph mail and calendar connector: syncs and reads mail, creates and sends drafts, sends mail and manages calendar events. Not in the tested release set. |
 | Yahoo | inbound mail only | OAuth IMAP connector. |
 | iCloud | inbound mail only | IMAP with an app password. |
 | IMAP (`imap-smtp`) | inbound mail only | Generic IMAP connector. |

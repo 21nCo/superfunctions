@@ -18,7 +18,7 @@
 - [@mailfn/client](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/client.md) — The typed HTTP client for the MailFn API.
 - [@mailfn/cloudflare](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md) — The Cloudflare Worker runtime for MailFn.
 - [@mailfn/core](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/core.md) — Domain types, store contracts and services behind every MailFn host.
-- [mailfn facade](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/facade.md) — The mailfn package: one import for the client and helpers.
+- [mailfn facade](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/facade.md) — The mailfn package: one import for the client and the core types.
 - [Reference](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/index.md) — Package guides, the operations guide and the threat model.
 - [@mailfn/mcp](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/mcp.md) — The MailFn MCP server for agents.
 - [Operations](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) — Cloudflare setup, monitoring, queues and recovery.

@@ -6,10 +6,14 @@ description: "Change UIFn's colours, radius and density, follow dark mode, and o
 The styled packages get their look from one stylesheet, `@uifn/components/styles.css`. It is
 built so you can restyle it without fighting specificity:
 
-- every rule is wrapped in `:where()`, so your own selectors always win;
+- every rule is wrapped in `:where()`, so your own selectors win over its normal declarations;
 - the rules sit in three cascade layers, `uifn.reset`, `uifn.components` and
   `uifn.preferences`, which come before any unlayered CSS of yours;
 - colours, radius, spacing and control sizes come from CSS custom properties.
+
+The one exception is hiding: closed overlays, closed accordion content and elements with the
+`hidden` attribute use `display: none !important`, so a closed part stays hidden even if your CSS
+sets `display` on it (including with `forceMount`).
 
 ## Set your colours
 
@@ -38,8 +42,11 @@ example `--uifn-component-accent` or `--uifn-component-radius-md`.
 
 ## Dark mode
 
-When a token is not set, the defaults use the browser's system colours (`Canvas` and
-`CanvasText`), so components follow the page's `color-scheme`. Set `color-scheme: light dark`
+When a token is not set, the surface, text and border defaults use the browser's system colours
+(`Canvas` and `CanvasText`), so they follow the page's `color-scheme`. The accent and danger
+defaults are fixed colours (a blue `#1d4ed8` and a red `#b42318`) that stay the same in both
+schemes, so set `--uifn-color-accent-solid` and `--uifn-color-danger-solid` per theme if you want
+them to change. Set `color-scheme: light dark`
 on `:root` to follow the operating system, or set the tokens yourself per theme:
 
 ```css
