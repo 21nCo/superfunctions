@@ -3294,8 +3294,9 @@
     content: "";
     inline-size: calc(var(--uifn-selection-box) * .3);
     block-size: calc(var(--uifn-selection-box) * .55);
-    border-inline-end: calc(var(--uifn-border-width-strong, 2px) * .9) solid currentColor;
-    border-block-end: calc(var(--uifn-border-width-strong, 2px) * .9) solid currentColor;
+    /* Physical sides: the glyph is rotated, so a logical side would mirror the check in RTL. */
+    border-right: calc(var(--uifn-border-width-strong, 2px) * .9) solid currentColor;
+    border-bottom: calc(var(--uifn-border-width-strong, 2px) * .9) solid currentColor;
     transform: translateY(-12%) rotate(45deg);
   }
 

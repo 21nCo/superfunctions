@@ -318,6 +318,12 @@ describe('styled presentation contract', () => {
     for (const component of ['select', 'combobox', 'listbox', 'command', 'checkbox-group']) {
       expect(sourceStyles).toContain(`[data-uifn-component="${component}"][data-uifn-part="itemIndicator"]:not([hidden], :has(svg, img))`);
     }
+    // The check is a rotated corner; physical sides keep it from mirroring in RTL.
+    const check = sourceStyles.match(/\[data-uifn-component="select"\]\[data-uifn-part="itemIndicator"\][^{]*\)::before \{([^}]*)\}/)?.[1] ?? '';
+    expect(check).toContain('rotate(45deg)');
+    expect(check).toMatch(/border-right: [^;]+ solid currentColor;/);
+    expect(check).toMatch(/border-bottom: [^;]+ solid currentColor;/);
+    expect(check).not.toMatch(/border-inline-(start|end):/);
   });
 
   it('keeps the default alert-dialog action text at 4.5:1 on the danger fill when only accent tokens are set', () => {
