@@ -204,7 +204,7 @@ type GrantCandidate = {
 };
 
 type GrantStore = Pick<Adapter, "findMany" | "updateMany"> &
-  Partial<Pick<Adapter, "id" | "rawSql" | "inspectSqliteModel">>;
+  Partial<Pick<Adapter, "id" | "rawSql">>;
 
 function isSweepCandidate(row: GrantRow, namespace: string, column: string | null): boolean {
   if (!column) return row.resourceNs === namespace;
@@ -234,7 +234,6 @@ function quoteIdentifier(identifier: string): string {
 }
 
 async function selectSqlGrants(
-  db: GrantStore,
   sql: NonNullable<Adapter["rawSql"]>,
   namespace: string,
   column: string | null,
@@ -245,10 +244,7 @@ async function selectSqlGrants(
   if (!sqlite && sql.dialect !== "postgres") {
     throw new TypeError("Grant classification requires SQLite or PostgreSQL raw storage");
   }
-  const customPartition = !storagePartitionColumn && column && column !== "__ns" && sqlite && db.inspectSqliteModel
-    ? await db.inspectSqliteModel({ model: GLOBAL_PERMISSIONS_TABLE, fields: [column] })
-    : null;
-  const physicalPartition = column && (storagePartitionColumn ?? customPartition?.columns[column] ?? column);
+  const physicalPartition = column && (storagePartitionColumn ?? column);
   if (
     physicalPartition && (
       /[?\0]/.test(physicalPartition) ||
@@ -261,9 +257,7 @@ async function selectSqlGrants(
     ...(column && physicalPartition && { [column]: physicalPartition }),
     ...(regionField && { [regionField]: "resource_region" }),
   };
-  const table = customPartition
-    ? `${quoteIdentifier(customPartition.schema)}.${quoteIdentifier(customPartition.table)}`
-    : quoteIdentifier(GLOBAL_PERMISSIONS_TABLE);
+  const table = quoteIdentifier(GLOBAL_PERMISSIONS_TABLE);
   // Keep comparisons independent of the column's collation and affinity. The
   // fingerprint also preserves SQL types that a driver could otherwise coerce.
   const fingerprint = (columns: string[]) => sqlite
@@ -325,7 +319,7 @@ async function selectGrantCandidates(
   regionField: GrantStorageOptions["regionField"],
   storagePartitionColumn?: string,
 ): Promise<GrantCandidate[]> {
-  if (db.rawSql) return selectSqlGrants(db, db.rawSql, namespace, column, regionField, storagePartitionColumn);
+  if (db.rawSql) return selectSqlGrants(db.rawSql, namespace, column, regionField, storagePartitionColumn);
   if (db.id !== "memory") throw new TypeError("Grant classification requires access to raw storage");
   // The memory adapter stores one physical row per id and uses exact equality.
   const target = { model: GLOBAL_PERMISSIONS_TABLE, namespace };
