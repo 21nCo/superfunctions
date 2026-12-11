@@ -29,4 +29,4 @@ assert.equal(options.stderrColor, true);
 assert.equal(options.nonInteractive, false);
 ```
 
-Wire `--yes` to `yes` and `--non-interactive` to `nonInteractive`. Either sets `ctx.nonInteractive`, just as JSON mode does. Have your handler use a flag or a documented default when input is unavailable. [Prompts and JSON pipes](interaction-and-stdio) shows how to pass the decision to the prompt service.
+Wire `--yes` to `yes` and `--non-interactive` to `nonInteractive`. Either sets `ctx.nonInteractive`, just as JSON mode does. Have your handler use a flag or a documented default when input is unavailable. [Prompts and JSON pipes](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md) shows how to pass the decision to the prompt service.

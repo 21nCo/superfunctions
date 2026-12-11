@@ -29,8 +29,8 @@ if (positionals[0] === "greet") {
 }
 ```
 
-In text mode, emit user-facing messages with `ctx.output`. With `resolveRunnerOptions({ json: true })`, returned `data` goes into a single [JSON result document](json-output). Use `onDiagnostics` or the action's output service when your text mode needs to show diagnostics. The runner's `exec` and `scaffold` services inherit its working directory, and `exec` also inherits its environment.
+In text mode, emit user-facing messages with `ctx.output`. With `resolveRunnerOptions({ json: true })`, returned `data` goes into a single [JSON result document](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md). Use `onDiagnostics` or the action's output service when your text mode needs to show diagnostics. The runner's `exec` and `scaffold` services inherit its working directory, and `exec` also inherits its environment.
 
 Return an `exitCode` to tell the shell about a handled result. The runner normalizes a negative or invalid returned exit code to zero. In document mode, throw a typed error to produce `ok: false`. The JSON guide describes failure codes and how to handle parse errors before an action starts.
 
-For Commander and cac, use the parser's command tree to [generate shell completions](completion). The [starter's Commander entry point](https://github.com/21nCo/superfunctions/blob/dev/clifn/create/template/src/cli.ts) shows how to pass global options, handle early exits and skip update checks for shell completion.
+For Commander and cac, use the parser's command tree to [generate shell completions](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md). The [starter's Commander entry point](https://github.com/21nCo/superfunctions/blob/dev/clifn/create/template/src/cli.ts) shows how to pass global options, handle early exits and skip update checks for shell completion.

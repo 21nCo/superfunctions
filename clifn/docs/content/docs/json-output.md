@@ -38,7 +38,7 @@ A thrown failure has shape `{ ok: false, error: { code, message, details? }, dia
 
 Use `ctx.output` for logs, which go to stderr as JSON lines in document mode. Put data in the return value. Direct writes, including `console.log` and parser help, go around the runner. If a parser failure or `--help` or `--version` ends the command before its action, handle that in the parser adapter. The starter routes these exits through the same document writer, using `USAGE_ERROR` for parse failures and successful data for help and version.
 
-Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. The [diagnostics guide](output-and-diagnostics) covers building reports.
+Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. The [diagnostics guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) covers building reports.
 
 ## Failure codes
 
