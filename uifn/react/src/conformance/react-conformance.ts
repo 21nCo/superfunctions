@@ -3,7 +3,7 @@ export const reactConformanceContract = Object.freeze({
   runtimeLines: Object.freeze(['18.3.x', '19.x']),
   packageName: '@uifn/react',
   primitiveCount: 69,
-  anatomyCount: 465,
+  anatomyCount: 466,
   conformanceSurface: 'actual-exported-public-compound-trees',
   traceSchemaVersion: 1,
   syntheticFixturesAccepted: false,

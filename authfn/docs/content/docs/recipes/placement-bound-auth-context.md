@@ -23,7 +23,12 @@ Issuance runs against the authoritative **regional** AuthFn database. Set `regio
 
 Derive subject, home region, and placement epoch **only after** AuthFn session validation succeeds. Strip every incoming `x-authfn-routing-*` header. Ignore client-supplied subject, region, epoch, issuer, and audience values.
 
-## TypeScript
+## Issue and verify a context
+
+The TypeScript and Python issuers produce the same context, with two differences. API-key `scopes` differ (see the Python tab and the claims table). And the Python issuer does not yet refuse a session whose user is disabled, whether it arrives as a cookie or a bearer token: the TypeScript issuer rejects both, but the Python one issues a context until the session expires or is revoked. With the Python issuer, check the authenticated user's disabled status yourself before issuing, for either kind of session. Revoking their sessions is not enough on its own: Python sign-in does not check the flag either, so the user can sign in again and get a new session. The Python issuer takes every argument shown explicitly; only the TypeScript issuer can take some of them from gateway configuration (see below).
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
 
 ```ts
 import {
@@ -71,34 +76,8 @@ const remote = createAuthFnPlacementContextVerifier({
 const verified = remote.verifySigned(assertion);
 ```
 
-The context is frozen and contains:
-
-| Claim | Meaning |
-| --- | --- |
-| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
-| `homeRegion` | Authoritative placement region. |
-| `placementEpoch` | Placement fence. Downstream grants should copy this. |
-| `issuer` | Canonical AuthFn public authority. |
-| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
-| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
-| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
-| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
-| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
-| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
-| `requestId` | Correlation id. |
-| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
-| `userId` | Omitted unless `includeUserId: true`. |
-
-Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
-
-### API-key actor shape
-
-For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
-
-Gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
-
-## Python
+</Tab>
+<Tab value="Python">
 
 ```python
 from authfn import create_placement_context_issuer, create_placement_context_verifier
@@ -125,6 +104,37 @@ verified = remote.verify_signed(issued["assertion"])
 ```
 
 The Python issuer does not apply the host scope registry yet: its `scopes` claim lists every stored string scope of the API key, or is omitted when the key has no stored scope list. Only the TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+) signs registry-filtered scopes. Re-check scopes against your registry before trusting a Python-signed claim.
+
+</Tab>
+</Tabs>
+
+The context is frozen and contains:
+
+| Claim | Meaning |
+| --- | --- |
+| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
+| `homeRegion` | Authoritative placement region. |
+| `placementEpoch` | Placement fence. Downstream grants should copy this. |
+| `issuer` | Canonical AuthFn public authority. |
+| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
+| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
+| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
+| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
+| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
+| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
+| `requestId` | Correlation id. |
+| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
+| `userId` | Omitted unless `includeUserId: true`. |
+
+Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
+
+### API-key actor shape
+
+For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
+
+In TypeScript, gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
+
 
 ## Opaque subject lifecycle
 

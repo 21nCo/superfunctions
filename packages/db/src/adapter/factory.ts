@@ -299,6 +299,9 @@ function wrapAdapter(
     createSchema: implementation.createSchema
       ? async (params) => implementation.createSchema!(params)
       : undefined,
+    ...(implementation.inspectSqliteModel && {
+      inspectSqliteModel: implementation.inspectSqliteModel.bind(implementation),
+    }),
 
     // Internal CRUD placeholder — overridden by each adapter via Object.assign
     internal: {

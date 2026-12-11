@@ -671,10 +671,10 @@ which provides Node built-ins such as `node:crypto` used by the official MCP
 SDK, and serve MCP through `createWebStandardHandler()`. Schema validation uses
 Ajv draft-07 on Node and `@cfworker/json-schema` with the same dialect on
 Cloudflare Workers and other runtimes that forbid runtime code generation. See
-[ADR-0001](https://github.com/21nCo/super-functions/blob/main/mcpfn/ADR-0001-COMPATIBILITY.md)
+[ADR-0001](https://github.com/21nCo/superfunctions/blob/main/mcpfn/ADR-0001-COMPATIBILITY.md)
 for the compatibility policy.
 
-See the [architecture](https://github.com/21nCo/super-functions/blob/main/mcpfn/ARCHITECTURE.md), [testing guide](https://github.com/21nCo/super-functions/blob/main/mcpfn/TESTING.md), and runnable [calculator example](https://github.com/21nCo/super-functions/blob/main/mcpfn/examples/calculator-server.ts).
+See the [architecture](https://github.com/21nCo/superfunctions/blob/main/mcpfn/ARCHITECTURE.md), [testing guide](https://github.com/21nCo/superfunctions/blob/main/mcpfn/TESTING.md), and runnable [calculator example](https://github.com/21nCo/superfunctions/blob/main/mcpfn/examples/calculator-server.ts).
 
 Profile hooks that consume initialization metadata require a sessionful HTTP
 handler (`sessionIdGenerator`). Stateless handlers accept only profiles explicitly

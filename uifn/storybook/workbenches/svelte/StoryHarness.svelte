@@ -37,6 +37,9 @@
         : {})}
       data-uifn-story-anatomy={part.id}
     />
+  {:else if part.element === 'select'}
+    <!-- A native select renders its own options from the items. -->
+    <Part data-uifn-story-anatomy={part.id} />
   {:else}
     <Part
       {...(part.many ? { value: part.value } : {})}

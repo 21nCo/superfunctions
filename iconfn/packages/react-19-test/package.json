@@ -1,0 +1,11 @@
+{
+  "name": "@iconfn/react-19-test",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Isolated React 19 peer dependencies for IconFn's generated consumer tests",
+  "dependencies": {
+    "@types/react": "19.2.14",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  }
+}

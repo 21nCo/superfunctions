@@ -1,6 +1,7 @@
 import { sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestServer } from './test-server.js';
+import { cookieHeaderFromSetCookies } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 import type { AuthFnRuntimeConfig } from '../index.js';
@@ -119,7 +120,7 @@ describe('authfn apple social oauth', () => {
     const callback = await auth.router.handle(
       new Request('https://account.example.com/auth/social/callback/apple', {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) },
         body: new URLSearchParams({
           code: 'apple_code',
           state: startBody.data.stateId
@@ -128,7 +129,7 @@ describe('authfn apple social oauth', () => {
     );
     expect(callback.status).toBe(303);
     expect(callback.headers.get('location')).toBe('https://app.example.com/apple-post-auth');
-    expect(callback.headers.getSetCookie()).toHaveLength(2);
+    expect(callback.headers.getSetCookie()).toHaveLength(3);
 
     const params = new URLSearchParams(capturedBody);
     expect(params.get('client_secret')).toBe('generated-apple-client-secret');
@@ -204,7 +205,7 @@ describe('authfn apple social oauth', () => {
     const callback = await auth.router.handle(
       new Request(
         `https://account.example.com/auth/social/callback/apple?code=apple_code&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
+        { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
       )
     );
     expect(callback.status).toBe(303);
@@ -263,7 +264,7 @@ describe('authfn apple social oauth', () => {
     const callback = await auth.router.handle(
       new Request('https://account.example.com/auth/social/callback/apple', {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) },
         body: new URLSearchParams({
           code: 'apple_code',
           state: startBody.data.stateId,
@@ -288,7 +289,7 @@ describe('authfn apple social oauth', () => {
 
     expect(callback.status).toBe(303);
     expect(callback.headers.get('location')).toBe('https://app.example.com/apple-post-auth');
-    expect(callback.headers.getSetCookie()).toHaveLength(2);
+    expect(callback.headers.getSetCookie()).toHaveLength(3);
     expect(tokenExchangeAttempted).toBe(false);
 
     const linked = await config.database.findOne({
@@ -566,7 +567,8 @@ describe('authfn apple social oauth', () => {
       }));
       const stateId = (await started.json()).data.stateId as string;
       const callback = await auth.router.handle(new Request(
-        `https://account.example.com/auth/social/callback/apple?code=apple_code&state=${encodeURIComponent(stateId)}`
+        `https://account.example.com/auth/social/callback/apple?code=apple_code&state=${encodeURIComponent(stateId)}`,
+        { headers: { cookie: cookieHeaderFromSetCookies(started.headers.getSetCookie()) } }
       ));
       expect(callback.status).toBe(303);
       const location = callback.headers.get('location')!;
@@ -574,11 +576,11 @@ describe('authfn apple social oauth', () => {
       expect(new URLSearchParams(location.slice(location.indexOf('?') + 1)).get('auth_error')).toBe('oauth_callback_failed');
     });
 
-    it('treats a relative target as a web target for allowWebSessionTokenHandoff', async () => {
+    it('requires a handoff challenge for a relative return target', async () => {
       const auth = createTestServer({
         database: memoryAdapter({ debug: false }),
         namespace: 'authfn',
-        plugins: [authFnSocialOAuthPlugin({ allowWebSessionTokenHandoff: false })],
+        plugins: [authFnSocialOAuthPlugin()],
         pluginRuntime: {
           socialOAuth: {
             providers: {
@@ -649,7 +651,7 @@ describe('authfn apple social oauth', () => {
       const stateId = (await started.json()).data.stateId as string;
       const callback = await auth.router.handle(new Request('https://account.example.com/auth/social/callback/apple', {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        headers: { cookie: cookieHeaderFromSetCookies(started.headers.getSetCookie()) },
         body: new URLSearchParams({ code: 'apple_code', state: stateId })
       }));
       expect(callback.status).toBe(303);
@@ -744,7 +746,7 @@ describe('authfn apple social oauth: email comes only from the verified identity
     return auth.router.handle(
       new Request('https://account.example.com/auth/social/callback/apple', {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) },
         body: new URLSearchParams({
           state: startBody.data.stateId,
           id_token: createIdToken({ iss: 'https://appleid.apple.com', aud: 'apple-client-id', nonce, ...claims }),

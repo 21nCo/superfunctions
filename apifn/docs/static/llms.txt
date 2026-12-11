@@ -1,0 +1,27 @@
+# ApiFn
+
+> Generate OpenAPI from your router, then run collections, diffs, mocks, snippets and an interactive reference from it.
+
+## Documentation
+
+- [Collections and tests](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/collections-and-tests.md) — Run portable request suites with assertions and reports.
+- [Diff and CI](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/diff-and-ci.md) — Gate spec drift, breaking contract changes and collection failures.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/getting-started.md) — Create an OpenAPI contract and exercise it locally.
+- [ApiFn](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/index.md) — Generate, check, test, mock, diff and document APIs from one contract.
+- [Interactive reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/interactive-reference.md) — Embed an explorer in React, Svelte, or DocsFn.
+- [Mocking an API](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/mocking.md) — Serve an OpenAPI contract before a backend is ready.
+- [OpenAPI from a router](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/openapi-from-router.md) — Use @apifn/core to derive and inspect a contract.
+- [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) — Use the separately versioned Python helpers.
+- [@apifn/cli](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) — The apifn command: generate, check, validate, diff, test, mock, serve, snippet and sdk.
+- [@apifn/collections](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) — Read, write and run OpenCollection YAML request suites.
+- [@apifn/contracts](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/contracts.md) — Operation catalog, release descriptor and client-failure event contracts.
+- [@apifn/core](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) — Route introspection, schema conversion, OpenAPI 3.1 generation and diff.
+- [@apifn/docsfn](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) — A DocsFn plugin that renders an OpenAPI document as an API reference.
+- [Package reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/index.md) — Package guides and public API details for the ApiFn npm packages.
+- [@apifn/mock](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/mock.md) — A framework-free mock server from any OpenAPI document.
+- [Overview](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/overview.md) — What ApiFn's packages do, how they fit together, CI setup and integrations.
+- [@apifn/react](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/react.md) — React components for an interactive API explorer.
+- [@apifn/sdk](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/sdk.md) — Generate installable SDKs from an operation catalog.
+- [@apifn/snippets](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/snippets.md) — Request code snippets for curl, fetch, Axios, Python, Go and more.
+- [@apifn/svelte](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/svelte.md) — Svelte components for an interactive API explorer.
+- [Request snippets](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/snippets.md) — Generate client request examples from operations.

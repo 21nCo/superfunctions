@@ -23,4 +23,4 @@ The `langfn` manifest exports the root package and these subpaths:
 | `langfn/mcp` | MCP server/client and transports. |
 | `langfn/utils` | Retry, cancellation, concurrency, and related utilities. |
 
-The root also exports common client, model, tool, orchestration, and HTTP contracts. The package does not include the Python SDK or an admin capability.
+The root also exports common client, model, tool, orchestration, and HTTP contracts.

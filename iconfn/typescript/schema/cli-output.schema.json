@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "IconFn CLI JSON output",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["missing", "unused", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "line", "kind", "name"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "$ref": "#/definitions/sourceFile" },
+              "line": { "$ref": "#/definitions/sourceLine" },
+              "kind": { "$ref": "#/definitions/sourceKind" },
+              "name": { "type": "string" }
+            }
+          }
+        },
+        "unused": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "anyOf": [
+              { "$ref": "#/definitions/icon" },
+              { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
+            ]
+          }
+        },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "line", "kind"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "$ref": "#/definitions/sourceFile" },
+              "line": { "$ref": "#/definitions/sourceLine" },
+              "kind": { "$ref": "#/definitions/sourceKind" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["added", "removed", "changed"],
+      "additionalProperties": false,
+      "properties": {
+        "added": { "$ref": "#/definitions/iconList" },
+        "removed": { "$ref": "#/definitions/iconList" },
+        "changed": { "$ref": "#/definitions/iconList" }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["results"],
+      "additionalProperties": false,
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["icon", "set", "licenseCategory"],
+            "additionalProperties": false,
+            "properties": {
+              "icon": { "$ref": "#/definitions/icon" },
+              "set": { "type": "string" },
+              "licenseCategory": { "enum": ["permissive", "attribution", "restricted", "refused"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["sets", "configuredIcons"],
+      "additionalProperties": false,
+      "properties": {
+        "sets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["prefix", "name", "package", "version", "iconCount", "license"],
+            "additionalProperties": false,
+            "properties": {
+              "prefix": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+              "name": { "type": "string" },
+              "package": { "type": "string" },
+              "version": { "type": "string", "minLength": 1 },
+              "iconCount": { "type": "integer", "minimum": 0 },
+              "license": {
+                "type": ["object", "null"],
+                "required": ["title", "spdx", "url"],
+                "additionalProperties": false,
+                "properties": {
+                  "title": { "type": "string" },
+                  "spdx": { "type": ["string", "null"] },
+                  "url": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        },
+        "configuredIcons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["icon", "componentName"],
+            "additionalProperties": false,
+            "properties": {
+              "icon": { "$ref": "#/definitions/icon" },
+              "componentName": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "sourceFile": { "type": "string", "minLength": 1 },
+    "sourceLine": { "type": "integer", "minimum": 1 },
+    "sourceKind": { "enum": ["import", "sprite", "prop"] },
+    "iconList": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/icon" },
+      "uniqueItems": true
+    },
+    "icon": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$" }
+  }
+}

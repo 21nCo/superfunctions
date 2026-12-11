@@ -403,7 +403,7 @@ function decide(journal: TaskJournal | undefined, revision: string, task: TaskSp
 }
 
 /** A task's scope lock is held for its whole retry budget, which is also how long a start waits for it. */
-const scopeLockTimeout = (task: TaskSpec) => (task.timeoutMs ?? 600_000) * (1 + (task.retries ?? 0)) + 60_000;
+export const scopeLockTimeout = (task: TaskSpec) => (task.timeoutMs ?? 600_000) * (1 + (task.retries ?? 0)) + 60_000;
 /**
  * A holder verified dead by its recorded birth signature is taken over after
  * this long, well within any waiter's timeout, so a start from another

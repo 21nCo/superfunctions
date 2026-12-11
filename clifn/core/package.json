@@ -1,6 +1,6 @@
 {
   "name": "@clifn/core",
-  "version": "0.11.0",
+  "version": "0.13.1",
   "description": "Reusable CLI primitives runtime for the Superfunctions ecosystem",
   "type": "module",
   "main": "./dist/index.js",
@@ -77,6 +77,14 @@
     "./completion": {
       "types": "./dist/completion.d.ts",
       "import": "./dist/completion.js"
+    },
+    "./openapi": {
+      "types": "./dist/openapi/index.d.ts",
+      "import": "./dist/openapi/index.js"
+    },
+    "./auth": {
+      "types": "./dist/auth/index.d.ts",
+      "import": "./dist/auth/index.js"
     }
   },
   "engines": {
@@ -108,7 +116,8 @@
     "terminal",
     "stdio",
     "update-check",
-    "completion"
+    "completion",
+    "openapi"
   ],
   "author": "21n",
   "license": "MIT",
@@ -140,5 +149,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "^2.1.2"
   }
 }

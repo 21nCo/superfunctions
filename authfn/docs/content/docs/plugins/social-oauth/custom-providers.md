@@ -20,7 +20,7 @@ A complete custom provider plugin generally:
 5. Calls into the kernel's user lookup / create / link logic.
 6. Issues a session.
 
-This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/super-functions/tree/dev/packages/oauth-providers) is the reference implementation.
+This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/superfunctions/tree/dev/packages/oauth-providers) is the reference implementation.
 
 ## Path 2: profileResolver on an aliased bundled provider
 
@@ -35,7 +35,7 @@ This path is supported but not recommended for production.
 1. Implementing `OAuthProviderPolicy` with the provider's authorization URL, token URL, scopes, and identity-resolution logic.
 2. Registering it in `createDefaultProviderPolicyRegistry()` (or by passing a custom registry).
 
-We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/super-functions/issues).
+We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/superfunctions/issues).
 
 ## When in doubt
 
@@ -51,4 +51,4 @@ The kernel's job is to issue sessions and broadcast events. Anything else is fai
 ## Related
 
 - [Plugins → Authoring](../authoring) — full plugin authoring guide.
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
