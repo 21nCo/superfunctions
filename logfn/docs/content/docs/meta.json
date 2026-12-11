@@ -2,12 +2,11 @@
   "title": "LogFn",
   "pages": [
     "index",
-    "entry-points",
     "quick-start",
+    "entry-points",
     "logger",
     "redaction",
     "sinks",
-    "other-stages",
-    "development"
+    "other-stages"
   ]
 }

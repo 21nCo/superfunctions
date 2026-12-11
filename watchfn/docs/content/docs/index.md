@@ -7,29 +7,12 @@ A small event runtime for development telemetry. You ingest events explicitly, t
 
 This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics or alerting.
 
-> These pages describe `@watchfn/core` on the `dev` branch. The version on npm (0.0.4) has a different API and no `./sqlite` or `./http` entry points. Use the source until the next release.
+**Status: not published yet.** The API on these pages is not on npm yet. `@watchfn/core` 0.0.4 on npm is an older monitoring API with alerts and anomaly detectors, and it has no `createWatch` and no `./sqlite` or `./http` entry points, so the examples here won't run against it. Once the new version is released, install it with `npm install @watchfn/core`. The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/watchfn/typescript).
 
-## Install
-
-Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then pack and install them together, as the package's own packed-install check does, so every package comes from the same `dev` checkout:
-
-```sh
-git clone https://github.com/21nCo/superfunctions.git
-cd superfunctions
-npm ci
-npx turbo run build --filter=@watchfn/core...
-npm pack --workspace @watchfn/core --workspace @superfunctions/http --workspace @superfunctions/observability --workspace @superfunctions/db
-# then, in your project:
-npm install /path/to/superfunctions/watchfn-core-*.tgz /path/to/superfunctions/superfunctions-http-*.tgz /path/to/superfunctions/superfunctions-observability-*.tgz
-# for the SQLite storage, also:
-npm install /path/to/superfunctions/superfunctions-db-*.tgz drizzle-orm better-sqlite3
-```
+Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0`) and a SQLite adapter; the [quick start](/docs/quick-start) uses `drizzle-orm` and `better-sqlite3`.
 
 ## Pages
 
-- [Entry points](/docs/entry-points)
-- [Quick start](/docs/quick-start)
-- [Behaviour](/docs/behaviour)
-- [Provenance and versions](/docs/provenance-and-versions)
-
-Source: [watchfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/watchfn).
+- [Quick start](/docs/quick-start): ingest and query events in memory, then switch to SQLite.
+- [Entry points](/docs/entry-points): what each import contains.
+- [Behaviour](/docs/behaviour): validation, storage, queries, lifecycle and HTTP routes.

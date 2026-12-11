@@ -21,8 +21,8 @@ const artifacts = [
 const trustPolicy = {
   schemaVersion: 1,
   github: {
-    repository: '21nCo/super-functions',
-    signerWorkflows: ['21nCo/super-functions/.github/workflows/uifn-phase-14-compat.yml'],
+    repository: '21nCo/superfunctions',
+    signerWorkflows: ['21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml'],
   },
 };
 const now = new Date('2026-07-18T12:00:00.000Z');
@@ -79,7 +79,7 @@ function observation(required) {
 
 function documentFor(required, runId) {
   const artifactSetSha256 = phase14ArtifactSetHash(artifacts);
-  const provenanceUri = `https://github.com/21nCo/super-functions/actions/runs/${runId}/attempts/1`;
+  const provenanceUri = `https://github.com/21nCo/superfunctions/actions/runs/${runId}/attempts/1`;
   const rawResult = {
     id: required.id,
     cellId: required.id,
@@ -188,7 +188,7 @@ test('TV-COMPAT-001-N rejects a content-valid document without a verified crypto
 test('TV-COMPAT-001-N rejects cross-repository and untrusted-workflow provenance', () => {
   const documents = completeDocuments();
   documents[0].signature.repository = 'attacker/repository';
-  documents[1].signature.signerWorkflow = '21nCo/super-functions/.github/workflows/other.yml';
+  documents[1].signature.signerWorkflow = '21nCo/superfunctions/.github/workflows/other.yml';
   const result = verify(documents);
   assert(result.issues.filter((issue) => issue.code === 'UIFN_COMPAT_ATTESTATION_UNTRUSTED').length >= 2);
 });

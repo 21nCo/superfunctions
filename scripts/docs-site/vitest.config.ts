@@ -26,5 +26,5 @@ export default {
   plugins: [docsSiteCorePlugin(pathToFileURL(sitePackagePath).href)],
   resolve: { alias: { $lib: resolve(dirname(sitePackagePath), "src/lib") } },
   esbuild: { tsconfigRaw: JSON.stringify({ compilerOptions: { target: "ES2022", verbatimModuleSyntax: true } }) },
-  test: { root: fileURLToPath(new URL(".", import.meta.url)), include: ["runtime.test.ts", "front-matter.test.mjs", "page.test.ts", "blog.test.ts", "llms.test.mjs", "vite.test.mjs", "dependency-owner.test.ts", "origin.test.mjs", "rails.test.ts", "tab-keys.test.ts", "highlight-fallback.test.ts"] },
+  test: { root: fileURLToPath(new URL(".", import.meta.url)), include: ["runtime.test.ts", "front-matter.test.mjs", "page.test.ts", "blog.test.ts", "llms.test.mjs", "vite.test.mjs", "dependency-owner.test.ts", "origin.test.mjs", "rails.test.ts", "tab-hash.test.ts", "code-focus.test.ts", "content.test.ts", "inline-code.test.ts"] },
 } satisfies ViteUserConfig;

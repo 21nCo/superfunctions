@@ -11,9 +11,8 @@ const config: DocsConfig = {
     description: "Self-hosted file uploads, storage, and processing for any stack. Multipart uploads, signed URLs, share links, OPFS offline, image/audio/video processing, and a typed SDK on every runtime.",
     basePath: "/docs",
     canonicalUrl: deploymentOrigin || "https://filefn.com",
-    showFooter: false,
     editLink: {
-      pattern: "https://github.com/21nCo/super-functions/edit/dev/filefn/docs/{path}",
+      pattern: "https://github.com/21nCo/superfunctions/edit/dev/filefn/docs/{path}",
     },
   },
   compat: { preset: "none" },
@@ -30,10 +29,10 @@ const config: DocsConfig = {
     topNav: [
       { label: "Docs", href: "/docs" },
       { label: "API Reference", href: "/docs/api" },
-      { label: "Blog", href: "/docs/blog" },
+      { label: "Blog", href: "/blog" },
       {
         label: "GitHub",
-        href: "https://github.com/21nCo/super-functions/tree/dev/filefn",
+        href: "https://github.com/21nCo/superfunctions/tree/dev/filefn",
         external: true,
       },
     ],
@@ -45,7 +44,7 @@ const config: DocsConfig = {
   search: {
     enabled: true,
     scopes: ["docs", "api", "blog"],
-    bodyIndexing: "summary",
+    bodyIndexing: "full",
     routeScopeOverrides: [
       { pattern: "/docs/api", scope: "api" },
       { pattern: "/docs/api/**", scope: "api" },
