@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import type { BigIntStats } from "node:fs";
 import { constants, lstat, open, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -164,68 +165,83 @@ async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
   }
 }
 
-// The runtime ignore file is opened once, never through a final link (CLI-24): a new file is created exclusively, an
-// existing one is opened without O_CREAT, so a dangling link is never created through. Windows has no O_NOFOLLOW, so
-// the open file is also compared with the entry at the path before anything is read or written, and an open that fails
-// for any other reason rechecks the entry, so a link swapped in for an unopenable file is reported as a link. The flags
-// are read at each call so tests can run without O_NOFOLLOW.
+// The runtime ignore file is never opened through a final link (CLI-24). A new file is created exclusively. An existing
+// one is opened read-only first, without O_CREAT so a dangling link is never created through, and opened for appending
+// only when it still lacks the entry, so a read-only file or mount that already lists it needs no write access. Windows
+// has no O_NOFOLLOW, so every open file is compared with the entry at the path before it is read or written, and an open
+// that fails for any other reason rechecks the entry, so a link swapped in for an unopenable file is reported as a link.
+// The flags are read at each call so tests can run without O_NOFOLLOW.
 const IGNORE_NOT_A_FILE = new Set(["ELOOP", "EMLINK", "ENXIO", "ENOENT", "EISDIR"]);
 
 function ignoreOpenFlags() {
   const noFollow = constants.O_NOFOLLOW ?? 0;
   // O_NONBLOCK keeps a FIFO at the path from blocking the open.
   const existing = noFollow | (constants.O_NONBLOCK ?? 0);
-  return { create: constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | noFollow, readWrite: constants.O_RDWR | existing, readOnly: constants.O_RDONLY | existing };
+  return { create: constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, read: constants.O_RDONLY | existing, append: constants.O_WRONLY | constants.O_APPEND | existing };
 }
 
 const ignoreNotAFile = () => new DevFnConfigError("DEVFN_CONFIG_INVALID", ".gitignore is a link or other entry that is not a regular file; init will not update it.");
 
 /**
- * Opens the runtime ignore file for update. When an existing regular file cannot be opened for writing, it is opened
- * read-only and `denied` holds the permission error, which is raised only if the file still needs the entry.
+ * Opens the existing runtime ignore file with `flags` and returns the handle only if it is the regular file now at the
+ * path and, when `expected` is given, the same file as that earlier one. A failed open is rethrown unless the path no
+ * longer holds a regular file.
  */
-async function openRuntimeIgnore(ignorePath: string): Promise<{ handle: FileHandle; denied?: Error }> {
-  const flags = ignoreOpenFlags();
+async function openIgnoreFile(ignorePath: string, flags: number, expected?: BigIntStats): Promise<{ handle: FileHandle; stats: BigIntStats }> {
+  let handle: FileHandle;
   try {
-    return { handle: await open(ignorePath, flags.create, 0o666) };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  try {
-    return { handle: await open(ignorePath, flags.readWrite) };
+    handle = await open(ignorePath, flags);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== undefined && IGNORE_NOT_A_FILE.has(code)) throw ignoreNotAFile();
-    if (code === "EACCES" || code === "EPERM") {
-      const handle = await open(ignorePath, flags.readOnly).catch(() => undefined);
-      if (handle !== undefined) return { handle, denied: error as Error };
-    }
     // Without O_NOFOLLOW the failed open may have followed a link swapped in for the file.
     if (!(await lstat(ignorePath).catch(() => undefined))?.isFile()) throw ignoreNotAFile();
     throw error;
   }
+  try {
+    const stats = await handle.stat({ bigint: true });
+    const atPath = await lstat(ignorePath, { bigint: true }).catch(() => undefined);
+    const same = (other: BigIntStats | undefined) => other?.isFile() === true && other.dev === stats.dev && other.ino === stats.ino;
+    if (!stats.isFile() || !same(atPath) || (expected !== undefined && !same(expected))) throw ignoreNotAFile();
+    return { handle, stats };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+/** Writes all of `bytes` through `handle`; a single write may be short. */
+async function writeAll(handle: FileHandle, bytes: Buffer, ignorePath: string): Promise<void> {
+  for (let offset = 0; offset < bytes.length;) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset);
+    if (bytesWritten === 0) throw new Error(`Could not append to ${ignorePath}.`);
+    offset += bytesWritten;
+  }
 }
 
 async function addRuntimeIgnore(ignorePath: string): Promise<void> {
-  const { handle, denied } = await openRuntimeIgnore(ignorePath);
+  const flags = ignoreOpenFlags();
+  let created: FileHandle | undefined;
   try {
-    const opened = await handle.stat({ bigint: true });
-    const atPath = await lstat(ignorePath, { bigint: true }).catch(() => undefined);
-    if (!opened.isFile() || !atPath?.isFile() || atPath.dev !== opened.dev || atPath.ino !== opened.ino) throw ignoreNotAFile();
-    const bytes = await handle.readFile();
-    const ignore = bytes.toString("utf8");
-    if (ignore.split(/\r?\n/).includes(".devfn/")) return;
-    if (denied !== undefined) throw denied;
-    const entry = Buffer.from(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, "utf8");
-    // A single write may be short; keep writing at the advancing end of the file.
-    for (let offset = 0; offset < entry.length;) {
-      const { bytesWritten } = await handle.write(entry, offset, entry.length - offset, bytes.length + offset);
-      if (bytesWritten === 0) throw new Error(`Could not append to ${ignorePath}.`);
-      offset += bytesWritten;
-    }
-  } finally {
-    await handle.close();
+    created = await open(ignorePath, flags.create, 0o666);
+  } catch (error) {
+    // A read-only mount or directory may refuse the create even though the file exists; only a missing one fails here.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" && !(await lstat(ignorePath).then(() => true, () => false))) throw error;
   }
+  if (created !== undefined) {
+    try { await writeAll(created, Buffer.from(".devfn/\n", "utf8"), ignorePath); }
+    finally { await created.close(); }
+    return;
+  }
+  const reader = await openIgnoreFile(ignorePath, flags.read);
+  let ignore: string;
+  try { ignore = (await reader.handle.readFile()).toString("utf8"); }
+  finally { await reader.handle.close(); }
+  if (ignore.split(/\r?\n/).includes(".devfn/")) return;
+  // O_APPEND writes at the end even if the file changed after the read; the newline is decided from the bytes read.
+  const writer = await openIgnoreFile(ignorePath, flags.append, reader.stats);
+  try { await writeAll(writer.handle, Buffer.from(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, "utf8"), ignorePath); }
+  finally { await writer.handle.close(); }
 }
 
 async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string, unknown>> {

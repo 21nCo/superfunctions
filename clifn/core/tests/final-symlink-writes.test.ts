@@ -220,28 +220,31 @@ describe("project config writes with a final symbolic link", () => {
     expect(() => writeVia(store, method)).toThrow(InvalidConfigError);
   });
 
-  it("updates a regular config file in place, keeping its inode and mode", () => {
-    const { configPath, store } = configFixture({ content: '{"keep":1}\n', mode: 0o600 });
+  // Seeds a regular config file, runs `set` through `around` and checks the merged content.
+  type ConfigFixture = ReturnType<typeof configFixture>["fx"];
+  function setOnSeededConfig(around: (fx: ConfigFixture, set: () => void) => void = (_fx, set) => set()) {
+    const { fx, configPath, store } = configFixture({ content: '{"keep":1}\n', mode: 0o600 });
     const before = lstatSync(configPath);
-
-    store.set("profile", "x");
-
+    around(fx, () => store.set("profile", "x"));
     expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ keep: 1, profile: "x" });
-    const after = lstatSync(configPath);
+    return { before, after: lstatSync(configPath) };
+  }
+
+  it("updates a regular config file in place, keeping its inode and mode", () => {
+    const { before, after } = setOnSeededConfig();
     expect(after.isFile()).toBe(true);
     expect(after).toMatchObject({ ino: before.ino, mode: before.mode });
   });
 
   it.skipIf(!posixPermissions)("updates a writable config file in a directory it cannot write to", () => {
-    const { fx, configPath, store } = configFixture({ content: '{"keep":1}\n', mode: 0o600 });
-    chmodSync(fx.project, 0o555);
-    try {
-      store.set("profile", "x");
-    } finally {
-      chmodSync(fx.project, 0o755);
-    }
-
-    expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ keep: 1, profile: "x" });
+    setOnSeededConfig((fx, set) => {
+      chmodSync(fx.project, 0o555);
+      try {
+        set();
+      } finally {
+        chmodSync(fx.project, 0o755);
+      }
+    });
   });
 });
 

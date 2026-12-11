@@ -14,9 +14,10 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 const tempDir = temporaryDirectories(afterEach);
 
 // Runs once, right after the CLI's own lstat of `path` or right after resolveContainedPath returns `path`, to plant an
-// entry while init runs (CLI-24). With `noFollow` false the CLI sees no O_NOFOLLOW, as on Windows.
+// entry while init runs (CLI-24). With `noFollow` false the CLI sees no O_NOFOLLOW, as on Windows. Opens for writing
+// of a path ending in `readOnlyMount` fail with EROFS, as on a read-only mount.
 const fsHook = vi.hoisted(() => {
-  const hook = { call: "lstat" as "lstat" | "resolveContainedPath", path: "", run: undefined as undefined | (() => Promise<void>), noFollow: true };
+  const hook = { call: "lstat" as "lstat" | "resolveContainedPath", path: "", run: undefined as undefined | (() => Promise<void>), noFollow: true, readOnlyMount: undefined as string | undefined };
   async function fire(call: typeof hook.call, target: unknown) {
     const run = hook.run;
     if (run === undefined || hook.call !== call || String(target) !== hook.path) return;
@@ -35,9 +36,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await fsHook.fire("lstat", args[0]);
     }
   }) as typeof actual.lstat;
+  const open = (async (...args: Parameters<typeof actual.open>) => {
+    const [target, flags] = args;
+    const writes = typeof flags === "number" && (flags & (actual.constants.O_WRONLY | actual.constants.O_RDWR)) !== 0;
+    if (writes && fsHook.readOnlyMount !== undefined && String(target).endsWith(fsHook.readOnlyMount)) {
+      throw Object.assign(new Error(`EROFS: read-only file system, open '${String(target)}'`), { code: "EROFS" });
+    }
+    return actual.open(...args);
+  }) as typeof actual.open;
   // The real constants are frozen, so a copy with a getter stands in for them.
   const constants = { ...actual.constants, get O_NOFOLLOW() { return fsHook.noFollow ? actual.constants.O_NOFOLLOW : undefined; } };
-  return { ...actual, constants, lstat, default: { ...actual, constants, lstat } };
+  return { ...actual, constants, lstat, open, default: { ...actual, constants, lstat, open } };
 });
 
 vi.mock("@devfn/config", async (importOriginal) => {
@@ -51,7 +60,7 @@ vi.mock("@devfn/config", async (importOriginal) => {
 });
 
 afterEach(() => {
-  Object.assign(fsHook, { run: undefined, noFollow: true });
+  Object.assign(fsHook, { run: undefined, noFollow: true, readOnlyMount: undefined });
 });
 
 // File permission cases need POSIX modes and a user that they apply to.
@@ -307,30 +316,22 @@ describe("devfn CLI", () => {
     if (before !== undefined) expect((await lstat(ignorePath)).ino).toBe(before.ino);
   });
 
-  it("refuses to update a runtime ignore symlink outside the repository", async () => {
-    const { cwd, plant, expectOutsideUntouched } = await initLinkFixture();
-    await plant(".gitignore");
-    expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: () => undefined, stderr: () => undefined })).toBe(1);
-    await expectOutsideUntouched();
-    await expect(access(path.join(cwd, "devfn.config.ts"))).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target, both
-  // when the checkout supplies the link and when it appears after the precheck, before the write. A link swapped in for
-  // .gitignore after its containment check is refused too, also without O_NOFOLLOW (as on Windows), and the manifest is
-  // rolled back (CLI-24).
+  // when the checkout supplies the link and when it appears after the precheck, before the write. A .gitignore link the
+  // checkout supplies fails its containment check; one swapped in after that check is refused too, also without
+  // O_NOFOLLOW (as on Windows), and the manifest is rolled back (CLI-24).
   type LinkName = "devfn.config.ts" | ".gitignore";
   type LinkKind = "existing" | "unopenable" | "dangling";
   type LinkWhen = "before init" | "after the precheck" | "after its containment check";
   type NoFollow = "O_NOFOLLOW" | "no O_NOFOLLOW";
-  async function expectInitRefusesLink(name: LinkName, kind: LinkKind, when: LinkWhen, noFollow: NoFollow) {
+  async function expectInitRefusesLink(name: LinkName, kind: LinkKind, when: LinkWhen, noFollow: NoFollow, code = "DEVFN_CONFIG_INVALID") {
     const { cwd, plant, expectOutsideUntouched } = await initLinkFixture(kind);
     fsHook.noFollow = noFollow === "O_NOFOLLOW";
     if (when === "before init") await plant(name);
     else if (when === "after the precheck") Object.assign(fsHook, { call: "lstat", path: path.join(cwd, name), run: () => plant(name) });
     // The contained path is under the repository's real path.
     else Object.assign(fsHook, { call: "resolveContainedPath", path: path.join(await realpath(cwd), name), run: () => plant(name) });
-    expect(await runInit(cwd)).toMatchObject({ code: 1, error: { code: "DEVFN_CONFIG_INVALID" } });
+    expect(await runInit(cwd)).toMatchObject({ code: 1, error: { code } });
     expect(fsHook.run).toBeUndefined();
     await expectOutsideUntouched();
     expect((await lstat(path.join(cwd, name))).isSymbolicLink()).toBe(true);
@@ -338,11 +339,12 @@ describe("devfn CLI", () => {
     await expect(access(path.join(cwd, other))).rejects.toMatchObject({ code: "ENOENT" });
   }
 
-  it.each<[LinkName, LinkKind, LinkWhen, NoFollow]>([
+  it.each<[LinkName, LinkKind, LinkWhen, NoFollow, string?]>([
     ["devfn.config.ts", "existing", "before init", "O_NOFOLLOW"],
     ["devfn.config.ts", "dangling", "before init", "O_NOFOLLOW"],
     ["devfn.config.ts", "existing", "after the precheck", "O_NOFOLLOW"],
     ["devfn.config.ts", "dangling", "after the precheck", "O_NOFOLLOW"],
+    [".gitignore", "existing", "before init", "O_NOFOLLOW", "DEVFN_CONFIG_PATH_ESCAPE"],
     [".gitignore", "existing", "after its containment check", "O_NOFOLLOW"],
     [".gitignore", "dangling", "after its containment check", "O_NOFOLLOW"],
     [".gitignore", "existing", "after its containment check", "no O_NOFOLLOW"],
@@ -355,22 +357,32 @@ describe("devfn CLI", () => {
     [".gitignore", "unopenable", "after its containment check", "no O_NOFOLLOW"],
   ])("refuses a %s link (%s, planted %s, %s) and leaves the outside target untouched", expectInitRefusesLink);
 
-  // A read-only runtime ignore that already lists .devfn/ needs no write; one that does not fails with its permission
-  // error, as before, and the manifest is rolled back.
-  it.skipIf(!posixNonRoot).each<[string, number, { code: string; message: string } | undefined]>([
-    ["dist\n.devfn/\n", 0, undefined],
-    ["dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EACCES") }],
-  ])("handles a read-only runtime ignore (seeded %j)", async (seed, exitCode, error) => {
+  // A read-only runtime ignore (by mode or on a read-only mount) that already lists .devfn/ needs no write; one that does
+  // not fails with its permission error, as before, and the manifest is rolled back.
+  type ReadOnly = "mode 0444" | "read-only mount";
+  type ReadOnlyRow = [ReadOnly, string, number, { code: string; message: string } | undefined];
+  async function expectReadOnlyIgnore(...[readOnly, seed, exitCode, error]: ReadOnlyRow) {
     const { cwd } = await initLinkFixture();
     const ignorePath = path.join(cwd, ".gitignore");
-    await writeFile(ignorePath, seed, { encoding: "utf8", mode: 0o444 });
+    await writeFile(ignorePath, seed, { encoding: "utf8", mode: readOnly === "mode 0444" ? 0o444 : 0o644 });
+    if (readOnly === "read-only mount") fsHook.readOnlyMount = path.sep + ".gitignore";
     const result = await runInit(cwd);
     expect(result.code).toBe(exitCode);
     expect(result.error).toEqual(error);
     expect(await readFile(ignorePath, "utf8")).toBe(seed);
     const manifest = access(path.join(cwd, "devfn.config.ts"));
     await (exitCode === 0 ? expect(manifest).resolves.toBeUndefined() : expect(manifest).rejects.toMatchObject({ code: "ENOENT" }));
-  });
+  }
+
+  it.skipIf(!posixNonRoot).each<ReadOnlyRow>([
+    ["mode 0444", "dist\n.devfn/\n", 0, undefined],
+    ["mode 0444", "dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EACCES") }],
+  ])("handles a read-only runtime ignore (%s, seeded %j)", expectReadOnlyIgnore);
+
+  it.each<ReadOnlyRow>([
+    ["read-only mount", "dist\n.devfn/\n", 0, undefined],
+    ["read-only mount", "dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EROFS") }],
+  ])("handles a read-only runtime ignore (%s, seeded %j)", expectReadOnlyIgnore);
 
   it("runs the local up, status, url, and down lifecycle with JSON receipts", async () => {
     const cwd = tempDir("devfn-lifecycle-");
