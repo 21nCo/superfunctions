@@ -2654,6 +2654,8 @@ interface AuthFnEvent {
 | `authfn.account_linking.conflict` | A link was attempted but the policy declined. |
 | `authfn.account.deleted` | A user was deleted. Carries cascade counts in `metadata`. |
 | `authfn.password.signup.rollback_failed` | A password sign-up failed mid-write and the rollback could not be completed cleanly. |
+| `authfn.password.hash_invalid` | A password sign-in found a stored hash AuthFn cannot read; the caller gets invalid credentials. |
+| `authfn.password.hash_upgrade_failed` | Writing an upgraded password hash failed; sign-in continued with the legacy hash. |
 | `authfn.session.issued` | A session was just issued. |
 | `authfn.session.revoked` | A session was just revoked. |
 | `authfn.otp.sent` | An OTP was generated and handed to delivery. |
@@ -6457,6 +6459,7 @@ authApp.createServer({
 | --- | --- | --- | --- |
 | `compromisedPasswordChecker` | factory | `undefined` | A function that checks the password against breach data (e.g. HIBP). Called on sign-up and reset. Throws `AuthFnValidationError` if compromised. |
 | `requireEmailVerifiedForSignIn` | factory | `false` | If `true`, sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. A wrong password or a missing account returns `AUTHFN_INVALID_CREDENTIALS` with no account id. |
+| `passwordHashCost` | factory | `'current'` | Choose `'legacy'` while deploying to a mix of old and updated servers. See [Rolling deployments](#rolling-deployments). |
 | `pluginRuntime.password.otp.delivery` | runtime | required for reset | Per-flow OTP delivery for password resets. |
 | `pluginRuntime.password.otp.challengeTtlSeconds` | runtime | `600` (10 min) | TTL for password-reset OTPs. |
 | `pluginRuntime.password.otp.maxAttempts` | runtime | `5` | Maximum verification attempts per challenge. |
@@ -6485,7 +6488,13 @@ Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments
 
 ## Hashing
 
-The TypeScript kernel uses **scrypt** with N=16384, r=8, p=1, a 16-byte salt and a 64-byte digest. New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Sign-in applies the byte limit and verifies the stored hash at that fixed cost. On Node.js, the derivation runs off the event loop. Each runtime allows up to four active operations and sixteen waiting operations. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
+The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash upgrades it when the credential still matches the record that was verified. Concurrent sign-ins can continue through that upgrade. A password reset invalidates an in-flight sign-in that verified the old credential, even when the new password is the same.
+
+New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Every sign-in applies the byte limit and runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
+
+### Rolling deployments
+
+Deploy the updated servers with `authFnPasswordPlugin({ passwordHashCost: 'legacy' })` first. This keeps sign-ups and password resets compatible with earlier TypeScript servers and disables upgrades on sign-in during the rollout. Once every server that reads or writes those credentials runs the updated version, switch the option to `'current'` or remove it to begin upgrading hashes. Updated servers can verify both costs in either mode. Once a current-cost hash is written, keep a version that can verify it available if you need to roll back. If you store `password_credentials.password_hash` in a column with a length limit instead of the schema's unbounded string, widen it to at least 160 characters (or use `TEXT`) before enabling upgrades: a legacy hash is 126 characters, and an upgraded one, which also records the salt it replaced, is 149.
 
 ## Sign-up flow
 
@@ -6581,6 +6590,8 @@ The `profile` sent to `/sign-up/password` (and to `/otp/verify` with purpose `si
 - `authfn.session.issued` — session issued (sign-up or sign-in).
 - `authfn.account_linked` — sign-up linked into an existing account.
 - `authfn.password.signup.rollback_failed` — sign-up failed mid-write and rollback was incomplete.
+- `authfn.password.hash_invalid` — sign-in found a stored hash it cannot read.
+- `authfn.password.hash_upgrade_failed` — writing an upgraded hash failed; sign-in continued.
 - `authfn.session.revoked` — covered by sign-out paths, not by this plugin specifically.
 
 ## Compromised password check
@@ -10510,6 +10521,8 @@ type AuthFnEvent = {
 | `authfn.account_linking.conflict` | The kernel refused to link two records and returned `AUTHFN_CONFLICT`. | failure | `existingUserId`, `attemptedVia` |
 | `authfn.account.deleted` | A user was cascade-deleted (self or admin). | success | `userId`, `actorId`, `counts.{table}` |
 | `authfn.password.signup.rollback_failed` | After a password sign-up cascade failed and the rollback also failed. Operator alarm. | failure | `userId`, `tableErrors` |
+| `authfn.password.hash_invalid` | A password sign-in found a stored hash AuthFn cannot read (corrupt, truncated or an unknown format). The caller gets `AUTHFN_INVALID_CREDENTIALS`. | error | `userId` |
+| `authfn.password.hash_upgrade_failed` | Writing the upgraded hash after a legacy-cost sign-in failed: the write threw (`reason` is the error name) left the legacy hash in place without an error (`reason` is `NotApplied`, for example a trigger that ignores the update), was cut short by a column that is too narrow (`reason` is `Truncated`; AuthFn restores the legacy hash), or could not be confirmed because the read after the write failed (`reason` is `Unconfirmed`; the sign-in fails, and AuthFn tries to put the legacy hash back if the stored value is a truncated upgrade). The sign-in continues and a later one retries; a persistent failure usually means the hash column is too short. | error | `userId`, `reason` |
 | `authfn.session.issued` | A new session was created. | success | `methods`, `regionId` |
 | `authfn.session.revoked` | A session was revoked (sign-out, manual revoke, expiry sweep). | success | `cause` |
 | `authfn.otp.sent` | An OTP was sent. | success / failure | `purpose`, `provider` |
