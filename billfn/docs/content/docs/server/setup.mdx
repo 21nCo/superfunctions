@@ -425,12 +425,21 @@ job is either run again or marked spent, never both; a new replay is its own job
 and runs) and records it as
 `refund.settlement.unmatched`, leaving its event unprocessed for an operator.
 
-When another runner holds a live receipt claim, a queued `webhook-event` or
-`webhook-replay` job records a `BILLFN_CONFLICT` and retries after the lease may have
-expired. A later delivery can take over the expired claim and finish the event.
-If the receipt is already finalized, `webhook-event` acknowledges the delivery
-without applying the event again. `webhook-replay` still needs its own claim
-and uses the queue's 40-delivery cap when either its job or receipt lease is held.
+BillFn acknowledges a duplicate webhook when its receipt is processed or a
+pending job for that receipt has a live claim and a recorded queue handoff.
+Otherwise a held receipt returns a retryable `409 BILLFN_CONFLICT` to the
+provider. A queued job retries after the lease may have expired, and a backfill
+saves the event in its own retry job before advancing its cursor. A later
+delivery can take over the expired claim. A `webhook-replay` still needs its own
+claim, including for a processed receipt.
+
+A contended refund ledger or refund row leaves the receipt unprocessed. Queued
+`webhook-event` and `webhook-replay` jobs retry settlement after 15 seconds,
+up to the 40-delivery cap. Backfills save a contended event in its own retry job
+and continue through the page. If the delivery at the cap could not record its
+own contention failure, the job is returned to backfills. Claim release and
+failed-run recording errors emit `billfn.reconciliation.job.cleanup_failed`
+and the original run error determines the retry.
 
 Without a queue, a run that records a missing receipt or missing provider event
 identity attempts to mark its deferred history retry `exhausted`. A successful

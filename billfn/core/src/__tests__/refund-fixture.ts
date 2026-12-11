@@ -1,0 +1,203 @@
+import { expect, vi } from 'vitest';
+import { memoryAdapter } from '@superfunctions/db/testing';
+import { createBillFn } from '../index.js';
+import type {
+  BillFnCatalog,
+  BillFnConfig,
+  BillFnParsedWebhookEvent,
+  BillFnProviderAdapter,
+  BillFnProviderRefundResult,
+  BillFnRefund,
+  BillFnRefundChargeInput
+} from '../types.js';
+
+const catalog: BillFnCatalog = {
+  plans: [
+    {
+      productKey: 'nucleus',
+      planKey: 'pro',
+      displayName: 'Pro',
+      features: { sync: true },
+      limits: {},
+      prices: [
+        {
+          priceId: 'price_pro_dodo_month',
+          provider: 'dodo',
+          providerProductId: 'pdt_pro_month',
+          currency: 'USD',
+          amount: 1200,
+          kind: 'subscription',
+          interval: 'month'
+        }
+      ]
+    }
+  ]
+};
+
+export const SUBJECT = { principalId: 'refund_user' };
+export const ADMITTED_AT = '2026-11-30T09:00:00.000Z';
+
+export type RefundImpl = (input: BillFnRefundChargeInput) => Promise<BillFnProviderRefundResult>;
+
+export type DbArgs = {
+  model: string;
+  data?: Record<string, any>;
+  where?: Array<{ field: string; value: unknown }>;
+  limit?: number;
+  orderBy?: unknown;
+};
+
+/** Pauses or interrupts the store's refund writes and reads, to place concurrent calls between them. */
+interface StoreHooks {
+  beforeCreate?: (args: DbArgs) => Promise<void> | void;
+  afterCreate?: (args: DbArgs) => Promise<void> | void;
+  afterFindOne?: (args: DbArgs, found: unknown) => Promise<void> | void;
+  afterFindMany?: (args: DbArgs) => Promise<void> | void;
+  beforeUpdateMany?: (args: DbArgs) => Promise<void> | void;
+  /** Returns the count the store reports instead of the one it wrote. */
+  afterUpdateMany?: (args: DbArgs, written: number) => number | void;
+}
+
+function hookedStore(hooks: StoreHooks) {
+  const store = memoryAdapter({ debug: false });
+  return new Proxy(store, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== 'function') {
+        return value;
+      }
+      const method = value.bind(target) as (args: DbArgs) => Promise<unknown>;
+      if (property === 'create') {
+        return async (args: DbArgs) => {
+          await hooks.beforeCreate?.(args);
+          const created = await method(args);
+          await hooks.afterCreate?.(args);
+          return created;
+        };
+      }
+      if (property === 'findOne') {
+        return async (args: DbArgs) => {
+          const found = await method(args);
+          await hooks.afterFindOne?.(args, found);
+          return found;
+        };
+      }
+      if (property === 'findMany') {
+        return async (args: DbArgs) => {
+          const found = await method(args);
+          await hooks.afterFindMany?.(args);
+          return found;
+        };
+      }
+      if (property === 'updateMany') {
+        return async (args: DbArgs) => {
+          await hooks.beforeUpdateMany?.(args);
+          const written = (await method(args)) as number;
+          return hooks.afterUpdateMany?.(args, written) ?? written;
+        };
+      }
+      return method;
+    }
+  });
+}
+
+export const HISTORY_END = 'history-end';
+
+export async function setupRefundTest(subjects = [SUBJECT], config: Partial<BillFnConfig> = {}) {
+  const hooks: StoreHooks = {};
+  const db = hookedStore(hooks);
+  let refundCount = 0;
+  const defaultRefund: RefundImpl = async () => ({
+    operationStatus: 'applied',
+    providerRefundId: `ref_${(refundCount += 1)}`
+  });
+  const refundCharge = vi.fn<RefundImpl>(defaultRefund);
+  let webhookEvents: BillFnParsedWebhookEvent[] = [];
+  const history: BillFnParsedWebhookEvent[] = [];
+  const provider: BillFnProviderAdapter = {
+    provider: 'dodo',
+    capabilities: {
+      createCheckout: true,
+      verifyCheckout: true,
+      cancelSubscription: false,
+      syncSubscription: false,
+      restorePurchases: false,
+      webhookIngestion: true,
+      refundCharge: true
+    },
+    async createCheckout(input) {
+      return {
+        status: 'requires_action',
+        checkoutUrl: 'https://billing.example.test/checkout',
+        providerCheckoutId: `checkout_${input.checkoutSessionId}`
+      };
+    },
+    async verifyCheckout(input) {
+      return {
+        subscriptionStatus: 'active',
+        checkoutStatus: 'succeeded',
+        providerSubscriptionId: `sub_${input.billingAccount.id}`,
+        providerChargeId: `pay_${input.billingAccount.id}`,
+        currentPeriodStart: '2026-11-01T00:00:00.000Z',
+        currentPeriodEnd: '2026-12-01T00:00:00.000Z',
+        autoRenew: true
+      };
+    },
+    refundCharge,
+    async parseWebhook() {
+      return webhookEvents;
+    },
+    async fetchNotificationHistory(input) {
+      // One page: a backfill that read it moves its cursor past it.
+      return input.cursor === HISTORY_END ? { events: [], nextCursor: HISTORY_END } : { events: history, nextCursor: HISTORY_END };
+    }
+  };
+  // Refunds are admitted at 09:00 unless a test moves the clock; provider events are dated 10:00 by default.
+  const billfnConfig: BillFnConfig = { db, catalog, providers: { dodo: provider }, now: () => new Date(ADMITTED_AT), ...config };
+  const billfn = createBillFn(billfnConfig);
+  const charges: string[] = [];
+  for (const subject of subjects) {
+    const created = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'dodo', interval: 'month' });
+    if (!created.ok) {
+      throw new Error('expected a checkout');
+    }
+    const verified = await billfn.verifyCheckout({ subject, checkoutSessionId: created.data.checkoutSession.checkoutSessionId });
+    if (!verified.ok || !verified.data.subscription.providerChargeId) {
+      throw new Error('expected a verified checkout');
+    }
+    charges.push(verified.data.subscription.providerChargeId);
+  }
+  const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
+  const deliver = async (events: BillFnParsedWebhookEvent[]) => {
+    webhookEvents = events;
+    const handled = await billfn.handleWebhook({ provider: 'dodo', headers: new Headers(), rawBody: '{}' });
+    expect(handled.ok).toBe(true);
+    return handled;
+  };
+  /** Delivers events the service cannot apply yet; resolves with the error that has the provider deliver them again. */
+  const deliverRetried = async (events: BillFnParsedWebhookEvent[]) => {
+    webhookEvents = events;
+    const handled = await billfn.handleWebhook({ provider: 'dodo', headers: new Headers(), rawBody: '{}' }).catch((error: unknown) => error);
+    expect(handled).not.toMatchObject({ ok: true });
+    return handled;
+  };
+  const rows = <T,>(model: string) => db.findMany<T>({ model, where: [], namespace: 'billfn' });
+  return { billfn, billfnConfig, db, rows, history, refundCharge, refunds, deliver, deliverRetried, hooks, charge: charges[0]!, charges };
+}
+
+export function refundEvent(
+  providerEventId: string,
+  providerChargeId: string | undefined,
+  refund: NonNullable<BillFnParsedWebhookEvent['refund']>,
+  occurredAt = '2026-11-30T10:00:00.000Z'
+): BillFnParsedWebhookEvent {
+  return {
+    providerEventId,
+    type: `refund.${refund.outcome}`,
+    signatureVerified: true,
+    occurredAt,
+    providerChargeId,
+    refund: { occurredAt, ...refund },
+    raw: { type: `refund.${refund.outcome}` }
+  };
+}
