@@ -8295,7 +8295,7 @@ targets: [
 The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle:
 
 ```bash
-npx @datafn/cli generate --schema shared/schema.ts --format json --out ios/schema.json
+npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify(schema, null, 2)))" > ios/schema.json
 ```
 
 Add `ios/schema.json` to the Xcode target.
@@ -21429,7 +21429,7 @@ targets: [
 Export the schema from your TypeScript codebase to a JSON file, then add it to your iOS bundle as `schema.json`:
 
 ```bash
-npx @datafn/cli generate --schema shared/schema.ts --format json --out ios/schema.json
+npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify(schema, null, 2)))" > ios/schema.json
 ```
 
 ## 3. Launch the runtime

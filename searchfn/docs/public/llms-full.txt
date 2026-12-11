@@ -9576,7 +9576,7 @@ URL: https://searchfn.com/docs/reference/adapters/sqlite
 Description: Server-side full-text search on SQLite FTS5 for Node, libSQL/Turso and Cloudflare D1.
 --------------------------------------------------------------------------------
 
-**Not released yet.** `@searchfn/adapter-sqlite` is not on npm, so the install command below fails until it is published. To try it now, build it from the repository (`searchfn/adapter-sqlite`).
+**Not released yet.** `@searchfn/adapter-sqlite` is not on npm, so the install command below fails until it is published. To try it now, use it from a clone of the repository (`searchfn/adapter-sqlite`), where npm workspaces link the SearchFn packages it needs: a packed copy still depends on `@searchfn/adapter-contracts` 0.5, which is not on npm yet either.
 
 The SQLite Adapter stores a SearchFn index in SQLite [FTS5](https://www.sqlite.org/fts5.html) tables inside a database you already have. It talks to SQLite through an injected driver, so the same package runs on Node with `better-sqlite3`, on libSQL or Turso with `@libsql/client`, and on Cloudflare Workers with a D1 binding.
 

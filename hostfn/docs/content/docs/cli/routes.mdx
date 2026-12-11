@@ -54,7 +54,8 @@ Set `CLOUDFLARE_ACCOUNT_ID` to look the zone up in one account only. Leave it un
 Preview, then apply:
 
 ```bash
-export CLOUDFLARE_API_TOKEN=...
+read -rs CLOUDFLARE_API_TOKEN  # paste the token: it is not shown or saved in shell history
+export CLOUDFLARE_API_TOKEN
 hostfn routes sync --config routes.json --dry-run
 hostfn routes sync --config routes.json
 ```
