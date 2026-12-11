@@ -1,0 +1,21 @@
+filefn/docs/content/docs/reference/routes.md
+  s_359c3ff55da2d5::t_41810277e3fe89 80
+filefn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_ff0d7f8e61bf63 8875
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4dceb4cf48fb86052b7e47c65a3e1c95b4484e37",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
