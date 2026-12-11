@@ -2902,7 +2902,15 @@
     "svelte|component|toggle-group|/components/toggle-group/qa/themes|themes|dark|1280x900|soft": "b0241c37403b40164c6b9b88fe0be69b51383b5cca4dbc9a02516c402ad1682c",
     "svelte|component|toggle-group|/components/toggle-group/qa/themes|themes|dark|390x844|soft": "bba8f487441de7a3002fdc9bfcc98e61360edf9fcbe727d80d60b0360c7cd86d",
     "svelte|component|toggle-group|/components/toggle-group/qa/themes|themes|light|1280x900|soft": "4aa4a9e3e0821fa71724adf670d0e1300b1e7f0f2dcbf4c4a6481d2fd243b5fa",
-    "svelte|component|toggle-group|/components/toggle-group/qa/themes|themes|light|390x844|soft": "40701cf055141b9b65ecc6a8ead8f76148371b646b1cbee82b656c309f1f8296"
+    "svelte|component|toggle-group|/components/toggle-group/qa/themes|themes|light|390x844|soft": "40701cf055141b9b65ecc6a8ead8f76148371b646b1cbee82b656c309f1f8296",
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|light|1280x900|soft|popup-open": "75cab4be33dec64440a68c48e1e486dc3ec09bc41a09e5bc97ff90a79310738a",
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|light|390x844|soft|popup-open": "fade0ec7e3e0901d43e2c67891b08b3a29a31185dcc6217991fa5a16e18c9bb6",
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|dark|1280x900|soft|popup-open": "e345b1bc67d869d69acb2c98c9c2f0a6ff81601650403ce50e8b759a73fb5ed9",
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|dark|390x844|soft|popup-open": "231cd2fd840dd8da47f45a19a20fd1956684b38b925e1d1966dd3852b150f471",
+    "svelte|component|select|/components/select/qa/themes|themes|light|1280x900|soft|popup-open": "503713305ec95147a2f97b923c7a77ad6b23f6ee61ad9b84ab8c002b470e2379",
+    "svelte|component|select|/components/select/qa/themes|themes|light|390x844|soft|popup-open": "0d4ed1a7fa213e7c84ec7aa13c65c4cb2dd435cd8ada8c0fdc50b319dcbd688a",
+    "svelte|component|select|/components/select/qa/themes|themes|dark|1280x900|soft|popup-open": "a1171a80e2c6dc56eb11d14f722181c4c5c6536bd28a164d4f114d8759af1303",
+    "svelte|component|select|/components/select/qa/themes|themes|dark|390x844|soft|popup-open": "844d02d4ad5f888b7aef2e311931b6f5351cb9b828ef0a9939c716e1f495afd7"
   },
   "robustHashes": {
     "react|component|accordion|/components/accordion/qa/themes|themes|dark|1280x900": [
@@ -20316,6 +20324,54 @@
       "ced544e6a9fedaa6d1c73f2f4ffc754c8f0fd01cac7b37ca20db6c2fbc6f4f60",
       "2e342ef2ab962a66330cba41164f15f6215ccedecb666c95ec2ea32fe9c0c3fe",
       "b94ae882476a203ca8b85a9ccc1023af423749793308ab99f42956da61c87def"
+    ],
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|light|1280x900|soft|popup-open": [
+      "2ece4e157ee4479419649f575e351ec2f67e5b88287b791d44f6fbfd7f85767b",
+      "9cc905fdef6edc5ba9c17d37d5b2848bbccd15f075d94fe8790d6bf298610d72",
+      "c4fb47bcaaa4be0c5c379cbe5f3444c46892314190e3adecd0b66cc5f0404344",
+      "dfe49f415bcffa3aebafa528d9a7adf6dfc2ae300c842014660f928eb20a34da"
+    ],
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|light|390x844|soft|popup-open": [
+      "0add72e621acef87f2c37812f499e15137d2704de2c3772642cde31825e589ef",
+      "7857dea21bb8eb85b528075d9aab162a916015b7f4fcf4a702d28847d58dd884",
+      "0a1e7432e5bcd8bfb9889dc0a3b6f51b003ddcc3a8a944a0df590ecb7caa8519",
+      "c44ddd9a956ef8e84c90609936267e5122130fc8ba380619e9d9c6f6a0a43d15"
+    ],
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|dark|1280x900|soft|popup-open": [
+      "63a77d4d3ee92a0419e2a903b4a01e95b26c53c9691172eb665c8ffd9bb59912",
+      "a2b325c2d4a0a9887b9b58627401b0d4bd2f89d0ea6757301d3da7f071fcdd86",
+      "3715007da2070a443a9f2cd5be0d86e6e74f779a1b7b17e12b74ffce5f1971b4",
+      "98536c7dc9c062d6a844e18d55175e2df33139fb7156097712f4f5b39deb9b58"
+    ],
+    "svelte|component|combobox|/components/combobox/qa/themes|themes|dark|390x844|soft|popup-open": [
+      "0332a38599e87f8195d43726e67b2f98fad3ab5c9948be6068cc395cfe2970cb",
+      "b536b9552b51c506987ed11f97d513aea72bf4f7c85740d743b4d26424e31c26",
+      "ab4bb6b86b1e96e685130fcca4779702015870ea0fd745a82f7de6e791e14d79",
+      "88d2519a1b3068510900f3ba53303f056602ea8a26bd9d80bb901ff8d6361866"
+    ],
+    "svelte|component|select|/components/select/qa/themes|themes|light|1280x900|soft|popup-open": [
+      "fe7f0e73f6b7f6fb84c830fc5bc2759495899161b4d375c573318dcaa8bcb401",
+      "1d51676f2a2edfa7ac869468f29229f6d8e2794cf28071bc511979f786faca49",
+      "d19b350b3ba540318b647b0799974e6cb81010eaf8fa3d93aaa5603760fa394e",
+      "f78b3c5e6a5052a443212cbaf44f754de9886c361916c718b86096c20b9abf2f"
+    ],
+    "svelte|component|select|/components/select/qa/themes|themes|light|390x844|soft|popup-open": [
+      "5e2c564e0e9440e9002a2841a05fb1d7761092a0c8048906a6722e4c0dbc5264",
+      "402d782c775fa167a99f3e5dc3a48b47c5cbb61eab172ac9cc37c681993c669d",
+      "930e4ac73ef62bb52d1663cbfb1eced22a20c34ad72ba55e2a4b55c971ca96b7",
+      "6fd7daf50734657c9681de42b6540f9a889782293c6a78084396e4eee0657d34"
+    ],
+    "svelte|component|select|/components/select/qa/themes|themes|dark|1280x900|soft|popup-open": [
+      "3f27870c94fe75546e2f6926a4a5e5ab06baf56abac90c51b2a65a68ee01ede7",
+      "c75b9775dcfd4647a4754f1e1b9eb32d89494776660c955cda20cb6742779181",
+      "0291337a332f4bebb72776039c1fe6461a08218267a734538e10c3386b001c00",
+      "92da200bd2bb0fd049c89506fc9038460d5af52bee166659a7f5981cbf951d8e"
+    ],
+    "svelte|component|select|/components/select/qa/themes|themes|dark|390x844|soft|popup-open": [
+      "66c9a30f56e2be218a2ba896699d882a27ee76b337fe3084f182a840ca0c9126",
+      "4bc0900e2ffa4fe23abebe0fc1b7e1a77973657b5149c9fcae896af7f9920737",
+      "d374fa6fd98d08a65a4fcaf309c9d32157ea41ea2e1d78264aca024c374e43c8",
+      "a6a7ec73e65b33df2ca69dd60e2cd0a864d5e499acbab401c9fe4ed57a3f2bda"
     ]
   }
 }
