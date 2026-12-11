@@ -140,7 +140,7 @@ When working with @searchfn/* packages:
   - Browser, offline-first → `@searchfn/adapter-indexeddb`
   - Existing Postgres → `@searchfn/adapter-postgres`
   - Dedicated search service → `@searchfn/adapter-meilisearch` (most cases) or `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` (large scale)
-- Always call `initialize()` with `resources` and `searchFields` before `index()` or `search()`.
+- With an adapter-backed client, call `await client.initialize?.({ resources: [{ name, searchFields }] })` before `index()` or `search()`. The standalone in-memory engine has no `initialize()`; it takes its fields in the constructor.
 - `search()` returns IDs only. Fetch full records from your store of truth.
 - Validation errors are `DFQL_INVALID`; rate/limit errors are `LIMIT_EXCEEDED`.
 - For DataFn integration use `@searchfn/datafn-provider`, never roll your own bridge.
@@ -188,10 +188,6 @@ SearchFn publishes two LLM-optimized feeds on every build:
 
 Or, when you self-host the docs, `<your-site>/llms.txt` and `<your-site>/llms-full.txt`.
 
-## How they're generated
-
-`scripts/generate-llms.mjs` walks `content/docs/`, parses MDX frontmatter, and emits both files into `public/` during `prebuild`. The script is self-contained (no Fumadocs runtime dependency) and runs before `next build`.
-
 ## Format
 
 ### `llms.txt`
@@ -229,33 +225,38 @@ Paste `llms.txt` into the agent's system prompt as a navigation aid; fetch speci
 ### Skills
 
 URL: https://searchfn.com/docs/ai-resources/skills
-Description: Factory Droid skills for SearchFn setup, indexing, and adapter selection.
+Description: A starter instruction file that teaches AI coding assistants how to use SearchFn in your project.
 --------------------------------------------------------------------------------
 
-If you use [Factory Droid](https://factory.ai), the following skills are available out of the box.
+SearchFn doesn't ship prebuilt skills for any assistant. A "skill" here is a short instruction file you commit next to your code, so the assistant follows SearchFn's conventions. Each assistant reads it from its own location:
 
-## Available skills
+| Assistant | Location | Format |
+| --- | --- | --- |
+| Cursor | `.cursor/rules/*.mdc` | Markdown with frontmatter |
+| Claude Code | `CLAUDE.md` at the project root | Markdown |
+| OpenAI Codex | `AGENTS.md` at the project root | Markdown |
 
-| Skill | Use when |
-| --- | --- |
-| `searchfn-setup` | Pick an adapter and bootstrap server+client+initialize in one pass |
-| `searchfn-indexing` | Generate batch indexing code for an existing data source (DB, CSV, API) |
-| `searchfn-relevance` | Tune BM25 weights, field boosts, and stop word lists for a specific corpus |
-| `searchfn-datafn` | Wire SearchFn as a DataFn search provider end-to-end |
-| `searchfn-migrate` | Migrate between adapters (Memory → Postgres, etc.) |
+The content can be the same in every format. For Cursor, paste it below the frontmatter of the `.mdc` template on [Cursor setup](/docs/ai-resources/cursor), which tells Cursor when to attach the rule. Start from this and adjust the adapter choice and fields to your project:
 
-## Invocation
+```markdown
+# SearchFn
 
-In a Droid session:
+When working with @searchfn/* packages:
 
+- Read https://searchfn.com/docs/llms-full.txt before generating code.
+- Pick the adapter:
+  - In-process, tests, CLI: `@searchfn/adapter-memory`
+  - Browser, offline-first: `@searchfn/adapter-indexeddb`
+  - Existing Postgres: `@searchfn/adapter-postgres`
+  - Dedicated search service: `@searchfn/adapter-meilisearch`, or `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` at large scale
+- With an adapter-backed client, call `await client.initialize?.({ resources: [{ name, searchFields }] })` before `index()` or `search()`. The standalone in-memory engine has no `initialize()`; it takes its fields in the constructor.
+- `search()` returns IDs only. Fetch full records from your own store.
+- For DataFn, use `@searchfn/datafn-provider` rather than a hand-written bridge.
 ```
-/skill searchfn-setup
-```
-
-The skill drives a short questionnaire (runtime, persistence, tenancy, scale) and produces the matching scaffold.
 
 ## See also
 
+- [Cursor setup](/docs/ai-resources/cursor) for the same rules as a Cursor `.mdc` file
 - [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Adapters reference](/docs/reference/adapters)
 
@@ -278,7 +279,7 @@ SearchFn ships first-class resources for AI coding tools. Everything on this sit
 ## What's here
 
 - **[llms.txt + llms-full.txt](/docs/ai-resources/llms-txt)** — the entire documentation as plain text, auto-generated at build time.
-- **[Skills](/docs/ai-resources/skills)** — Factory Droid skills for end-to-end SearchFn setup.
+- **[Skills](/docs/ai-resources/skills)** — a starter instruction file for Cursor, Claude Code and Codex.
 - **[Cursor setup](/docs/ai-resources/cursor)** — pin docs, prompt scaffolding, code-mode notes.
 - **[Claude setup](/docs/ai-resources/claude)** — Projects and Code instructions tuned for SearchFn.
 - **[Codex setup](/docs/ai-resources/codex)** — system prompts for OpenAI Codex / Codex CLI.
@@ -896,35 +897,18 @@ const browserClient = createIndexedDbSearchClient({
 
 ## Breaking Change and Migration
 
-The legacy aggregate adapters package has been removed. SearchFn now ships one package per adapter plus `@searchfn/adapter-contracts`.
+The legacy aggregate adapters package has been removed. SearchFn now ships one package per adapter plus `@searchfn/adapter-contracts`. If your code imported adapters from the aggregate `@searchfn/adapters` package, install `@searchfn/adapter-contracts` plus the package for each adapter you use, and import each adapter from its own package:
 
-### Package Mapping
-
-| Legacy package (aggregate) | New package(s) |
+| Adapter | Install and import from |
 | --- | --- |
-| `searchfn adapters aggregate` | `@searchfn/adapter-contracts` + one or more leaf adapter packages |
+| `MemoryAdapter` | `@searchfn/adapter-memory` |
+| `IndexedDbAdapter` | `@searchfn/adapter-indexeddb` |
+| `PostgresAdapter` | `@searchfn/adapter-postgres` |
+| `MeilisearchAdapter` | `@searchfn/adapter-meilisearch` |
+| `ElasticsearchAdapter` | `@searchfn/adapter-elasticsearch` |
+| `OpenSearchAdapter` | `@searchfn/adapter-opensearch` |
 
-### Import Mapping
-
-| Legacy import (aggregate package path) | New import |
-| --- | --- |
-| `import { MemoryAdapter } from "<legacy-adapters-package>"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
-| `import { IndexedDbAdapter } from "<legacy-adapters-package>"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
-| `import { PostgresAdapter } from "<legacy-adapters-package>"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
-| `import { MeilisearchAdapter } from "<legacy-adapters-package>"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
-| `import { ElasticsearchAdapter } from "<legacy-adapters-package>"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
-| `import { OpenSearchAdapter } from "<legacy-adapters-package>"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
-
-### Dependency Mapping
-
-| Legacy dependency (aggregate package) | New dependency |
-| --- | --- |
-| `searchfn adapters aggregate` | `@searchfn/adapter-memory` (if using `MemoryAdapter`) |
-| `searchfn adapters aggregate` | `@searchfn/adapter-indexeddb` (if using `IndexedDbAdapter`) |
-| `searchfn adapters aggregate` | `@searchfn/adapter-postgres` (if using `PostgresAdapter`) |
-| `searchfn adapters aggregate` | `@searchfn/adapter-meilisearch` (if using `MeilisearchAdapter`) |
-| `searchfn adapters aggregate` | `@searchfn/adapter-elasticsearch` (if using `ElasticsearchAdapter`) |
-| `searchfn adapters aggregate` | `@searchfn/adapter-opensearch` (if using `OpenSearchAdapter`) |
+For example, `import { MemoryAdapter } from "@searchfn/adapter-memory";`
 
 ## Next Steps
 
