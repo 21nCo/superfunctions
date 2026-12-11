@@ -98,7 +98,7 @@ if (!session) {
 }
 ```
 
-To authorize, call `requireScopes(session, 'notes:read')`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+To authorize, call `requireScopes(session, 'repo:read', { registry: scopes })`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## Placement-bound auth context
 

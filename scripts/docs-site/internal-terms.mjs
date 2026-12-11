@@ -24,7 +24,7 @@ export const INTERNAL_TERMS = [
   { id: "verify-script", pattern: /\bnpm run verify:[a-z0-9:-]+/i, hint: "repository verification commands belong in the repo README" },
   { id: "turbo", pattern: /\bturbo run\b/i, hint: "monorepo build commands belong in the repo README" },
   { id: "workspace-flag", pattern: /--workspaces?\b|\bnpm\b[^\n\x60]*\s-w\s/, hint: "monorepo workspace commands belong in the repo README" },
-  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+["']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)\/(?![\w-]+\/examples\/|examples\/)/, hint: "commands run inside the repository belong in the repo README; running an example app from a clone is fine" },
+  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+["']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)(?:\/(?![\w-]+\/examples\/|examples\/)|(?=["'\s]|$))/, hint: "commands run inside the repository belong in the repo README; running an example app from a clone is fine" },
   { id: "keep-aligned", pattern: /keep (?:the )?source and site copies aligned/i, hint: "maintainer note; remove it" },
   { id: "source-aligned", pattern: /\bsource-aligned\b/i, hint: "say what the page covers" },
   { id: "origin-dev", pattern: /\borigin\/dev\b/, hint: "document the published version, not a branch" },

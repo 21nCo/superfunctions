@@ -1077,7 +1077,7 @@ DataFn is split into small packages so you only install what you actually use.
 | Package | Language | What it does |
 | --- | --- | --- |
 | `@datafn/server` | TypeScript | `createDatafnServer()` — handlers for query / mutation / transact / sync, plus optional auto-generated REST and WebSocket broadcaster. Mount on Hono, Express, Bun, or anything fetch-compatible. |
-| `datafn` (PyPI) | Python | `create_datafn_server()` — same handler surface for FastAPI / Starlette / Flask, with a database adapter you provide (`datafn.db.Adapter`). |
+| `datafn` | Python | `create_datafn_server()` — same handler surface for FastAPI / Starlette / Flask, with a database adapter you provide (`datafn.db.Adapter`). |
 
 ### Web client
 
@@ -1364,7 +1364,7 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     For tests or short-lived sessions, swap `IndexedDbStorageAdapter` for `MemoryStorageAdapter`.
   </Tab>
   <Tab value="Swift">
-    The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout). In Xcode use **File → Add Package Dependencies… → Add Local…**; in `Package.swift`:
+    The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout). In Xcode use **File → Add Package Dependencies… → Add Local…**; in `Package.swift`:
 
     ```swift
     .package(path: "../superfunctions/datafn/swift"),
@@ -1574,7 +1574,7 @@ flowchart TB
         plugins["Plugins and search providers"]
     end
 
-    db[("Database<br/>PostgreSQL or SQLite through<br/>Drizzle or SQLAlchemy adapters")]
+    db[("Database<br/>PostgreSQL or SQLite through Drizzle,<br/>or your own Python adapter")]
 
     clients <-->|"query / mutate / transact"| routes
     clients <-->|"clone / pull / push"| sync
@@ -7915,7 +7915,7 @@ CloudKit is correct when your data is per-user and stays in Apple's ecosystem. D
 
 ## Quickstart
 
-The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout). Then add it to your `Package.swift`:
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout). Then add it to your `Package.swift`:
 
 ```swift
 .package(path: "../superfunctions/datafn/swift"),
@@ -16503,7 +16503,7 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```
   </Tab>
   <Tab value="Python">
-    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository.
+    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. `@dev` follows the latest code and can change between installs; put a commit SHA in its place for a reproducible install.
 
     ```bash
     pip install "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
@@ -20168,7 +20168,7 @@ If you're only running CloudKit (no DataFn server):
 bash datafn/examples/apple-webview-host/scripts/verify-topologies.sh
 ```
 
-Or individually:
+Or run the app's own tests individually (the script above also runs the Swift bridge, web client and Swift package tests):
 
 ```bash
 xcodebuild -project datafn/examples/apple-webview-host/DatafnAppleHost.xcodeproj \
@@ -20629,10 +20629,10 @@ DataFn's Python package returns a dictionary of route handlers keyed by `"METHOD
 mkdir fastapi-datafn && cd fastapi-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install fastapi uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python" sqlalchemy psycopg2-binary
+pip install fastapi uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
 
-The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't include a SQLAlchemy adapter yet, so the example below passes as `db` your own object that implements `datafn.db.Adapter` (`find_many`, `find_one`, `create`, `update`, `delete` and `transaction`), here `MyAdapter` in `my_adapter.py`.
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 
@@ -20741,10 +20741,10 @@ DataFn's Python handlers are async coroutines. Flask is synchronous by default, 
 mkdir flask-datafn && cd flask-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install "flask[async]" "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python" sqlalchemy psycopg2-binary
+pip install "flask[async]" "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
 
-The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't include a SQLAlchemy adapter yet, so the example below passes as `db` your own object that implements `datafn.db.Adapter` (`find_many`, `find_one`, `create`, `update`, `delete` and `transaction`), here `MyAdapter` in `my_adapter.py`.
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 
@@ -21150,10 +21150,10 @@ Starlette is the minimal substrate FastAPI is built on. The DataFn integration i
 mkdir starlette-datafn && cd starlette-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install starlette uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python" sqlalchemy psycopg2-binary
+pip install starlette uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
 
-The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't include a SQLAlchemy adapter yet, so the example below passes as `db` your own object that implements `datafn.db.Adapter` (`find_many`, `find_one`, `create`, `update`, `delete` and `transaction`), here `MyAdapter` in `my_adapter.py`.
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 

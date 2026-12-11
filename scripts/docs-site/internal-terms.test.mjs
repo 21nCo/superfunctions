@@ -34,6 +34,8 @@ test("flags maintainer and internal wording", () => {
   assert.deepEqual(ids("npm --prefix langfn/typescript test"), ["repo-prefix"]);
   assert.deepEqual(ids("npm --prefix ./langfn/typescript test"), ["repo-prefix"]);
   assert.deepEqual(ids('npm --prefix "langfn/typescript" test'), ["repo-prefix"]);
+  assert.deepEqual(ids("npm --prefix datafn run build"), ["repo-prefix"]);
+  assert.deepEqual(ids('npm --prefix "datafn"'), ["repo-prefix"]);
   assert.deepEqual(ids("git clone https://github.com/21nCo/super-functions.git"), ["old-repo"]);
   assert.deepEqual(ids("Ported from 21nCo/super-functions.next at abc."), ["next-repo"]);
   assert.deepEqual(ids("See https://github.com/21nCo/super-functions/tree/dev"), ["old-repo"]);

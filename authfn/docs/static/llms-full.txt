@@ -5280,7 +5280,7 @@ The plaintext follows `<secretPrefix><base64url(random)>`. Display it once, then
 
 ## Scopes
 
-A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `notes`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
+A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `account`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
 
 ```ts
 import { authfn, authFnPlugins, defineAuthFnScopes } from 'authfn';
@@ -11369,7 +11369,7 @@ if (!session) {
 }
 ```
 
-To authorize, call `requireScopes(session, 'notes:read')`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+To authorize, call `requireScopes(session, 'repo:read', { registry: scopes })`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## Placement-bound auth context
 

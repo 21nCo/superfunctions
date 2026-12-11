@@ -13,10 +13,10 @@ DataFn's Python handlers are async coroutines. Flask is synchronous by default, 
 mkdir flask-datafn && cd flask-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install "flask[async]" "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python" sqlalchemy psycopg2-binary
+pip install "flask[async]" "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
 
-The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't include a SQLAlchemy adapter yet, so the example below passes as `db` your own object that implements `datafn.db.Adapter` (`find_many`, `find_one`, `create`, `update`, `delete` and `transaction`), here `MyAdapter` in `my_adapter.py`.
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 

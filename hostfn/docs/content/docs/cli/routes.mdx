@@ -41,7 +41,7 @@ For each route in the file:
 - a route with that pattern already points at the same script: it's **ok** and left alone;
 - a route with that pattern points at another script: it's **updated** to the new script.
 
-Routes in the zone that aren't in the file are never changed or deleted. Patterns must be unique in the file, and a new pattern that differs from an existing route only in the case of its hostname is refused: keep the existing spelling.
+Routes in the zone that aren't in the file are never changed or deleted. Patterns must be unique in the file. A new pattern that differs only in the case of its hostname from an existing route, or from another new pattern in the file, is refused: keep one spelling.
 
 ## Credentials
 
@@ -70,6 +70,7 @@ ok example.com/api/* -> api-worker
 Use a different token variable and zone, and print JSON for a script. Cloudflare only accepts patterns on the zone's own hostnames, so `--zone` goes with a config whose patterns use that zone, here a `staging-routes.json` with patterns such as `example-staging.com/docs/*`:
 
 ```bash
+export CF_STAGING_TOKEN=<API token for example-staging.com>
 hostfn routes sync --config staging-routes.json --zone example-staging.com --token-env CF_STAGING_TOKEN --json
 ```
 

@@ -148,6 +148,7 @@ test('diagrams use the theme palette in each scheme, never Mermaid\'s default co
   assert.equal(light.themeVariables.background, '#ffffff');
   assert.equal(dark.themeVariables.background, '#0b0d0c');
   assert.equal(dark.themeVariables.primaryTextColor, '#e8e8e8');
+  assert.notEqual(light.themeVariables.clusterBkg, '#ffffde');
   assert.notEqual(dark.themeVariables.clusterBkg, '#ffffde');
 });
 

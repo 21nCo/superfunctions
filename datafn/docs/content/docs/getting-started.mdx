@@ -153,7 +153,7 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     For tests or short-lived sessions, swap `IndexedDbStorageAdapter` for `MemoryStorageAdapter`.
   </Tab>
   <Tab value="Swift">
-    The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout). In Xcode use **File → Add Package Dependencies… → Add Local…**; in `Package.swift`:
+    The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout). In Xcode use **File → Add Package Dependencies… → Add Local…**; in `Package.swift`:
 
     ```swift
     .package(path: "../superfunctions/datafn/swift"),

@@ -25,7 +25,7 @@ Every record carries an `installationId`, `workspaceId`, `projectId` and `enviro
 | Domains | List | Attach, detach |
 | Variables | List keys | Set, delete |
 
-Listing variables returns keys only, never values. Target server addresses are marked sensitive. `@hostfn/admin` declares a confirmation level for each write: MFA for destructive actions such as deleting a variable, recent authentication for setting one, and explicit confirmation for deploys and domain attachment. Your admin layer must enforce those, and record an audit event and an idempotency key for every write.
+Listing variables returns keys only, never values. Target server addresses are marked sensitive. `@hostfn/admin` declares a confirmation level for each write: MFA for destructive actions such as deleting a variable, recent authentication for setting one, and explicit confirmation for deploys and domain attachment. Your admin layer must enforce those, and record an audit event and an idempotency key for every write. A confirmation check that only returns yes or no enforces nothing by itself: verify the requested method (MFA, recent sign-in) and how long ago it happened, and make revoked or abandoned confirmations unusable. Check that the signed-in user may run each write before it reaches the service, separately from who may open the admin screens.
 
 ## Differences from the CLI
 

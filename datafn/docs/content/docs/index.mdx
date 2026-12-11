@@ -49,7 +49,7 @@ flowchart TB
         plugins["Plugins and search providers"]
     end
 
-    db[("Database<br/>PostgreSQL or SQLite through<br/>Drizzle or SQLAlchemy adapters")]
+    db[("Database<br/>PostgreSQL or SQLite through Drizzle,<br/>or your own Python adapter")]
 
     clients <-->|"query / mutate / transact"| routes
     clients <-->|"clone / pull / push"| sync
