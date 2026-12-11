@@ -1,0 +1,19 @@
+probefn/packages/core/test/fixtures/fake-macos-helper.mjs
+  s_4e2cc352206530::t_5736d0dd4b313c 39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6633760dcae4d38a6ef4a3edb40d116817b33c8b",
+  "prompts": {},
+  "sessions": {
+    "s_4e2cc352206530": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8029ebaa-4528-46b5-ba9d-3da902ec299a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
