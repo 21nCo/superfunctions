@@ -10,7 +10,7 @@ import { createMigrationPlan, diffTables, resolvePhysicalTableName, type Migrati
 type SQLiteObject = { type: string; name: string; tbl_name: string; sql: string | null };
 type SQLiteLocation = { schema: string; name: string };
 type SQLiteUpgrade = { namespace: string; version: number; tables: TableSchema[]; placementIndexId?: PlacementIndexId };
-const foldSQLite = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+export const foldSQLite = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 const sqliteString = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 const qualifiedSQLite = ({ schema, name }: SQLiteLocation) => `${quote(schema)}.${quote(name)}`;
 
@@ -23,9 +23,8 @@ function qualifiedSQLiteDefinition(schema: string, definition: string): string {
 
 async function openSQLiteSchemaCopy(): Promise<import('node:sqlite').DatabaseSync> {
   const builtin = await import('node:sqlite').catch(() => undefined);
-  if (builtin) return new builtin.DatabaseSync(':memory:');
-  const { default: Database } = await import('better-sqlite3');
-  return new Database(':memory:') as unknown as import('node:sqlite').DatabaseSync;
+  if (!builtin) throw new Error('Cannot verify the SQLite AuthFn upgrade without node:sqlite. Run the CLI with Node.js 22.13 or later and regenerate.');
+  return new builtin.DatabaseSync(':memory:');
 }
 
 function sqliteSnapshot(schema: string, tables: string[], indexes: string[] = []): string {
@@ -34,6 +33,7 @@ function sqliteSnapshot(schema: string, tables: string[], indexes: string[] = []
   return `SELECT json_group_array(json_array(type, name, tbl_name, sql)) FROM (
     SELECT o.* FROM ${sqliteCatalog(schema)} AS o
     WHERE tbl_name COLLATE NOCASE IN (${names(tables)}) OR name COLLATE NOCASE IN (${names(indexes)})
+      OR type IN ('view', 'trigger')
       OR (type = 'table' AND EXISTS (
         SELECT 1 FROM pragma_foreign_key_list(o.name, ${database}) WHERE "table" COLLATE NOCASE IN (${names(tables)})
       ))
@@ -44,12 +44,23 @@ function sqliteSnapshot(schema: string, tables: string[], indexes: string[] = []
 function assertSQLiteMarker(db: import('node:sqlite').DatabaseSync, target: SQLiteLocation, marker: string, probe: string) {
   const column = db.prepare('SELECT * FROM pragma_table_xinfo(?, ?) WHERE name = ? COLLATE NOCASE')
     .get(target.name, target.schema, marker);
+  const defaultSQL = column?.dflt_value == null ? undefined : `SELECT (${column.dflt_value}\n) IS NULL AS ok`;
+  // A function call could produce NULL only at verification time.
   if (!column || column.hidden || column.pk || column.notnull || /int/i.test(String(column.type)) ||
-      !/text|clob|char/i.test(String(column.type)) ||
-      (column.dflt_value !== null && !/^null$/i.test(String(column.dflt_value).trim()))) {
+      !/text|clob|char/i.test(String(column.type)) || (defaultSQL &&
+        (db.prepare(`EXPLAIN ${defaultSQL}`).all().some(({ opcode }) => opcode === 'Function' || opcode === 'PureFunc') ||
+          db.prepare(defaultSQL).get()?.ok !== 1))) {
     throw new Error('expected a nullable, writable text column with a NULL default');
   }
-  // Let SQLite resolve identifiers in CHECKs, generated expressions, indexes, and foreign keys.
+  // Implicit constraints need catalog inspection because the rename probe only sees SQL text.
+  const index = db.prepare(`SELECT i.name FROM pragma_index_list(?, ?) AS i
+    JOIN pragma_index_info(i.name, ?) AS c WHERE c.name = ? COLLATE NOCASE`)
+    .get(target.name, target.schema, target.schema, marker);
+  if (index) throw new Error(`dependent or unresolved schema object index ${index.name}`);
+  const foreignKey = db.prepare('SELECT "table" AS parent FROM pragma_foreign_key_list(?, ?) WHERE "from" = ? COLLATE NOCASE')
+    .get(target.name, target.schema, marker);
+  if (foreignKey) throw new Error(`dependent foreign key referencing ${foreignKey.parent}`);
+  // Let SQLite resolve identifiers in CHECKs, generated expressions, and other schema SQL.
   // A fresh identifier should appear exactly once in the rewritten catalog, in the declaration.
   db.exec('SAVEPOINT authfn_marker_probe');
   try {
@@ -69,7 +80,7 @@ function assertSQLiteMarker(db: import('node:sqlite').DatabaseSync, target: SQLi
 export async function planSQLiteAuthFnUpgrade(
   connection: unknown, adapter: AdapterConfig, library: SQLiteUpgrade, fromVersion: number,
 ): Promise<MigrationPlan | undefined> {
-  if (fromVersion >= library.version) return undefined;
+  if (fromVersion === 0 || fromVersion >= library.version) return undefined;
   const query = sqliteQuery(connection);
   const databases: Array<{ seq: number; name: string; file: string }> = await query.all('PRAGMA database_list');
   const order = ['temp', 'main', ...databases.filter(({ seq }) => Number(seq) > 1).map(({ name }) => name)];
@@ -98,6 +109,7 @@ export async function planSQLiteAuthFnUpgrade(
     throw new Error(`Cannot verify AuthFn marker ${qualifiedSQLite(token)}.${quote(marker)}: ${reason}. Correct the SQLite schema or migration plan and regenerate.`);
   };
   if (adapter.type === 'prisma' && !mappedMarker) refuse('the Prisma client does not expose the physical retirement marker column');
+  if (adapter.type === 'drizzle' && adapter.drizzle?.schema && !tokenModel) refuse('the Drizzle schema does not expose the token table mapping');
   assertPlacementId(library.placementIndexId, refuse);
 
   const trackerModel = sqlitePhysicalModel(adapter, '_superfunctions_schema_versions', adapter.prisma?.schemaVersionsTable);
@@ -136,15 +148,29 @@ export async function planSQLiteAuthFnUpgrade(
 
   const plan = createMigrationPlan(library.namespace, fromVersion, library.version, []);
   const affected: SQLiteLocation[] = [token, trackerTarget];
-  const temp: SQLiteObject[] = await query.all("SELECT * FROM temp.sqlite_schema WHERE type = 'trigger'");
+  const temp: SQLiteObject[] = await query.all("SELECT * FROM temp.sqlite_schema WHERE type IN ('view', 'trigger') ORDER BY type, name, tbl_name");
+  const markerSpellings = [marker, quote(marker), sqliteString(marker), '`' + marker.replaceAll('`', '``') + '`'].map(foldSQLite);
+  const tempDependency = temp.find(({ sql }) => sql && markerSpellings.some((spelling) => foldSQLite(sql).includes(spelling)));
+  if (tempDependency) refuse(`temporary ${tempDependency.type} ${tempDependency.name} may depend on the marker`);
+  const tempSelect = sqliteSnapshot('temp', []);
+  const tempSnapshot = JSON.stringify(temp.map(({ type, name, tbl_name, sql }) => [type, name, tbl_name, sql]));
+  const tempCheck = `(${tempSelect}) = ${sqliteString(tempSnapshot)}`;
   const snapshots: Array<{ select: string; before: unknown; after?: unknown; reverted?: unknown }> = [];
   const scratch = await openSQLiteSchemaCopy();
   try {
     for (const schema of new Set(locations.map(({ schema }) => schema))) {
       const catalog: SQLiteObject[] = await query.all(`SELECT type, name, tbl_name, sql FROM ${sqliteCatalog(schema)} ORDER BY rowid`);
       if (schema !== 'main') scratch.exec(`ATTACH DATABASE ':memory:' AS ${quote(schema)}`);
+      const tableKinds = new Map(relations.filter((relation) => relation.schema === schema).map(({ name, type }) => [name, type]));
       for (const { sql, name } of catalog) {
-        if (sql && !name.startsWith('sqlite_')) scratch.prepare(qualifiedSQLiteDefinition(schema, sql)).run();
+        if (!sql || name.startsWith('sqlite_') || tableKinds.get(name) === 'shadow') continue;
+        try {
+          scratch.prepare(qualifiedSQLiteDefinition(schema, sql)).run();
+        } catch (error) {
+          // A virtual table cannot be a migration target. If a needed object depends on it,
+          // the snapshot comparison or subsequent DDL and rename probe will reject the copy.
+          if (tableKinds.get(name) !== 'virtual' || !(error instanceof Error) || !/^no such module: /i.test(error.message)) throw error;
+        }
       }
       const current = await introspectSQLite(sqliteQuery(scratch), undefined, schema);
       const claims = new Set<string>();
@@ -224,8 +250,11 @@ export async function planSQLiteAuthFnUpgrade(
     `EXISTS (SELECT 1 FROM pragma_database_list AS target WHERE target.name = ${sqliteString(schema)} AND target.file <> ''
       AND NOT EXISTS (SELECT 1 FROM pragma_table_list AS relation JOIN pragma_database_list AS source ON source.name = relation.schema
         WHERE source.seq < target.seq AND relation.name = ${sqliteString(name)} COLLATE NOCASE))`);
-  const predicate = (phase: 'before' | 'after' | 'reverted') => [shadowCheck, ...lookupChecks, ...snapshots.map((snapshot) =>
+  const predicate = (phase: 'before' | 'after' | 'reverted') => [shadowCheck, tempCheck, ...lookupChecks, ...snapshots.map((snapshot) =>
     `(${snapshot.select}) = ${sqliteString(String(snapshot[phase]))}`)].join(' AND ');
-  plan.sqliteVerification = { before: predicate('before'), after: predicate('after'), reverted: predicate('reverted'), tracker };
+  plan.sqliteVerification = {
+    before: predicate('before'), after: predicate('after'), reverted: predicate('reverted'), tracker,
+    affectedTables: affected.map(({ name }) => foldSQLite(name)),
+  };
   return plan;
 }

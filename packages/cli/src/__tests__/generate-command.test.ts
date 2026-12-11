@@ -9,6 +9,7 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
 import { integer, pgSchema, pgTable, text } from 'drizzle-orm/pg-core';
+import { sqliteTable } from 'drizzle-orm/sqlite-core';
 import { FileMigrationProvider, Kysely, Migrator, PostgresDialect, type KyselyPlugin } from 'kysely';
 import { createPendingMigration } from '../commands/generate.js';
 import type { AdapterConfig } from '../index.js';
@@ -354,12 +355,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
   describe.skipIf(!sqlite)('SQLite retirement marker', () => {
     function sqliteFixture() {
       const db = new sqlite!.DatabaseSync(':memory:');
-      db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER);
-        INSERT INTO ${trackerName} VALUES ('${authNamespace}', 3);
+      db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
+        INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', 3);
         CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY, grant_id TEXT, legacy_id TEXT);`);
-      const version = () => Number(db.prepare(`SELECT version FROM ${trackerName}`).get()?.version);
+      const version = () => Number(db.prepare(`SELECT version FROM ${trackerName}`).get()?.version ?? 0);
       authFnCliTables = [tokenSchema];
-      connect.mockResolvedValue({ dialect: 'sqlite', adapter: { initialize, getSchemaVersion: async () => version() }, rawConnection: db, close });
+      connect.mockResolvedValue({
+        dialect: 'sqlite',
+        adapter: { initialize, getSchemaVersion: async (namespace: string) => namespace === authNamespace ? version() : 1 },
+        rawConnection: db,
+        close,
+      });
       return { db, version };
     }
 
@@ -370,13 +376,22 @@ describe('generate-migration AuthFn v4 preflight', () => {
       { setup: '', diagnostic: /dependent or unresolved schema object index/,
         tables: [{ ...tokenSchema, indexes: [{ name: tokenIndex, fields: [markerColumn], unique: true }] }] },
       { setup: '', diagnostic: /Cannot resolve AuthFn plugin declarations/, extraAuthConfig: ['plugins: pluginsFromElsewhere'] },
-    ])('refuses SQLite migration output for $diagnostic', async ({ setup, diagnostic, extraAuthConfig, tables }) => {
+      { setup: 'CREATE TABLE "OAuth Tokens" (id TEXT)', diagnostic: /unresolved runtime keys/,
+        drizzleSchema: { prefix_default_oauth_provider_tokenses: sqliteTable('OAuth Tokens', {}) } },
+      { setup: `ALTER TABLE ${tokenTable} ADD COLUMN ${markerColumn} TEXT`,
+        diagnostic: /pending migration for tenant also changes/, siblingNamespace: 'tenant',
+        sibling: { ...tokenSchema, modelName: tokenTable, indexes: [{ name: 'test_sibling_unique', fields: [markerColumn], unique: true }] } },
+      { setup: '', diagnostic: /share the tracker namespace/, siblingNamespace: authNamespace },
+    ])('refuses SQLite migration output for $diagnostic', async ({ setup, diagnostic, extraAuthConfig, tables, drizzleSchema, sibling, siblingNamespace }) => {
       const { db, version } = sqliteFixture();
       try {
         if (tables) authFnCliTables = tables;
+        if (sibling) plugFnCliTables = [sibling];
+        if (siblingNamespace === authNamespace) plugFnTargetVersion = 4;
+        if (drizzleSchema) postgresAdapter = { type: 'drizzle', drizzle: { dialect: 'sqlite', schema: drizzleSchema } };
         db.exec(setup);
         for (const args of [[], ['--dry-run']]) {
-          const result = await runCli({ mixed: false, args, extraAuthConfig });
+          const result = await runCli({ mixed: Boolean(siblingNamespace), plugNamespace: siblingNamespace, args, extraAuthConfig });
           expect(result.stderr).toMatch(diagnostic);
           expect(result.stdout).not.toMatch(/Generated:|File:|From version|Writing migration/);
           expect(fs.existsSync(migrationsDir)).toBe(false);
@@ -388,9 +403,10 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it('generates, applies, and reports the AuthFn SQLite upgrade as current on retry', async () => {
+    it.each([3, 0])('applies an AuthFn SQLite migration from v%s and reports it as current on retry', async (fromVersion) => {
       const { db, version } = sqliteFixture();
       try {
+        if (fromVersion === 0) db.exec(`DELETE FROM ${trackerName}; DROP TABLE ${tokenTable};`);
         const first = await runCli({ mixed: false });
         expect(first.stderr).toBe('');
         const files = fs.readdirSync(migrationsDir);

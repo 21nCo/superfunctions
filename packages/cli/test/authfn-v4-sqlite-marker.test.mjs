@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { register, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,15 +8,15 @@ import test from 'node:test';
 import { Kysely, SqliteDialect } from 'kysely';
 import { markerColumn, tokenIndex, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
-const cliSource = new URL('../src/', import.meta.url).href;
-registerHooks({
-  resolve(specifier, context, next) {
+register('data:text/javascript,' + encodeURIComponent(`
+  const cliSource = ${JSON.stringify(new URL('../src/', import.meta.url).href)};
+  export function resolve(specifier, context, next) {
     if (context.parentURL?.startsWith(cliSource) && specifier.startsWith('.') && specifier.endsWith('.js')) {
-      return next(specifier.replace(/\.js$/, '.ts'), context);
+      return next(specifier.slice(0, -3) + '.ts', context);
     }
     return next(specifier, context);
-  },
-});
+  }
+`), import.meta.url);
 const { planSQLiteAuthFnUpgrade } = await import('../src/utils/authfn-v4-sqlite-marker.ts');
 const { generateDrizzleMigration, generateKyselyMigration, generatePrismaMigration } = await import('../src/utils/generators.ts');
 
@@ -26,7 +26,7 @@ const indexId = 'é'.repeat(255);
 const config = { type: 'drizzle' };
 const auth = { namespace, version: 4, tables: [tokenSchema], placementIndexId: indexId };
 
-function fixture(t, { attachment, table = tokenTable, marker = '' } = {}) {
+function fixture(t, { attachment, table = tokenTable, marker = '', trackerColumns = '' } = {}) {
   const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: true });
   const schema = attachment ?? 'main';
   const dir = attachment && mkdtempSync(join(tmpdir(), 'authfn_t_749ab1bc-'));
@@ -37,8 +37,8 @@ function fixture(t, { attachment, table = tokenTable, marker = '' } = {}) {
   if (dir) db.prepare(`ATTACH DATABASE ? AS "${schema}"`).run(join(dir, 'authfn.sqlite'));
   const target = `"${schema}"."${table}"`;
   db.exec(`
-    CREATE TABLE ${tracker} (namespace TEXT PRIMARY KEY, version INTEGER NOT NULL);
-    INSERT INTO ${tracker} VALUES ('${namespace}', 3);
+    CREATE TABLE ${tracker} (namespace TEXT PRIMARY KEY, version INTEGER NOT NULL ${trackerColumns}) STRICT;
+    INSERT INTO ${tracker} (namespace, version) VALUES ('${namespace}', 3);
     CREATE TABLE ${target} (
       id TEXT NOT NULL PRIMARY KEY CONSTRAINT "${markerColumn}" CHECK(length(id) > 0 AND id <> '${markerColumn}'),
       grant_id TEXT REFERENCES parent(id),
@@ -51,11 +51,14 @@ function fixture(t, { attachment, table = tokenTable, marker = '' } = {}) {
   `);
   const version = () => db.prepare(`SELECT version FROM ${tracker}`).get().version;
   const plan = async (library = auth, adapter = config) => planSQLiteAuthFnUpgrade(db, adapter, library, version());
-  const assertProtected = () => {
-    assert.equal(version(), 3);
+  const assertUnrelatedConstraints = () => {
     assert.throws(() => db.exec(`INSERT INTO ${target}(id) VALUES ('')`), /CHECK constraint/);
     assert.throws(() => db.exec(`INSERT INTO ${target}(id, grant_id) VALUES ('test-invalid', 'test-missing')`), /FOREIGN KEY constraint/);
     assert.throws(() => db.exec(`INSERT INTO "${schema}".parent VALUES ('test-grant')`), /UNIQUE constraint/);
+  };
+  const assertProtected = () => {
+    assert.equal(version(), 3);
+    assertUnrelatedConstraints();
   };
   const apply = (migration) => db.exec(migration.content);
   const assertMarkerWrites = (column = markerColumn) => {
@@ -65,7 +68,7 @@ function fixture(t, { attachment, table = tokenTable, marker = '' } = {}) {
     db.prepare(`UPDATE ${target} SET "${column}" = ?`).run(indexId);
     assert.deepEqual(values(), [indexId, indexId]);
   };
-  return { db, target, version, plan, apply, assertProtected, assertMarkerWrites };
+  return { db, target, version, plan, apply, assertProtected, assertUnrelatedConstraints, assertMarkerWrites };
 }
 
 test('applies to the selected attached database and preserves unrelated constraints and indexes', async (t) => {
@@ -86,17 +89,17 @@ test('applies to the selected attached database and preserves unrelated constrai
   f.apply(migration);
   assert.equal(f.version(), 4);
   f.assertMarkerWrites();
-  assert.throws(() => f.db.exec(`INSERT INTO ${f.target}(id) VALUES ('')`), /CHECK constraint/);
-  assert.throws(() => f.db.exec(`INSERT INTO ${f.target}(id, grant_id) VALUES ('test-invalid', 'test-missing')`), /FOREIGN KEY constraint/);
+  f.assertUnrelatedConstraints();
   assert.equal(f.db.prepare('SELECT tbl_name FROM main.sqlite_schema WHERE name = ?').get(tokenIndex).tbl_name, 'parent');
   assert.equal(f.db.prepare('SELECT tbl_name FROM "test attachment".sqlite_schema WHERE name = ?').get(tokenIndex).tbl_name, tokenTable);
-  assert.throws(() => f.db.exec('INSERT INTO "test attachment".parent VALUES (\'test-grant\')'), /UNIQUE constraint/);
   assert.equal(await f.plan(), undefined);
 });
 
 for (const definition of [
   `/* inline comment */ TEXT DEFAULT (NULL)`,
   `"TEXT" DEFAULT NULL`,
+  `TEXT DEFAULT ((NULL))`,
+  `TEXT DEFAULT (/* comment */ NULL)`,
 ]) {
   test(`accepts the catalog marker with ${definition}`, async (t) => {
     const f = fixture(t, { marker: `, "${markerColumn.toUpperCase()}" ${definition}` });
@@ -110,6 +113,9 @@ for (const [label, marker, ddl, diagnostic] of [
   ['required marker', `TEXT NOT NULL DEFAULT 'test-id'`, '', /nullable, writable text/],
   ['integer affinity', 'INTEGER', '', /nullable, writable text/],
   ['generated marker', 'TEXT AS (id)', '', /nullable, writable text/],
+  ['implicit unique marker', 'TEXT UNIQUE', '', /dependent or unresolved schema object index/],
+  ['marker foreign key', 'TEXT REFERENCES parent(id)', '', /dependent foreign key/],
+  ['nonconstant default', 'TEXT DEFAULT (CASE WHEN random() = 0 THEN 1 ELSE NULL END)', '', /NULL default/],
   ['marker CHECK', `TEXT CHECK (length(${markerColumn}) < 10)`, '', /dependent or unresolved/],
   ['generated dependency', `TEXT, derived INT AS (length(${markerColumn}))`, '', /dependent or unresolved/],
   ['partial marker dependency', 'TEXT', `CREATE INDEX test_partial ON ${tokenTable}(id) WHERE ${markerColumn} IS NOT NULL`, /index test_partial/],
@@ -152,6 +158,29 @@ test('uses the physical Prisma table and field names', async (t) => {
   assert.equal(f.version(), 4);
 });
 
+test('preserves a strict Drizzle tracker timestamp and unrelated column diagnostics', async (t) => {
+  const f = fixture(t, { trackerColumns: ', updated_at INTEGER NOT NULL DEFAULT 42' });
+  f.db.exec(`ALTER TABLE ${f.target} ADD COLUMN test_extra TEXT;`);
+  const migration = generateDrizzleMigration(await f.plan(), auth.tables, 'sqlite');
+  f.apply(migration);
+  assert.equal(f.version(), 4);
+  assert.equal(f.db.prepare(`SELECT updated_at FROM ${tracker}`).get().updated_at, 42);
+  f.assertMarkerWrites();
+  assert.match(migration.content, /-- ALTER TABLE .* DROP COLUMN "test_extra"/);
+});
+
+test('preserves an unrelated FTS virtual table and its contents', async (t) => {
+  const f = fixture(t);
+  if (!f.db.prepare("SELECT 1 FROM pragma_module_list WHERE name = 'fts5'").get()) {
+    t.skip('This node:sqlite build has no FTS5 module');
+    return;
+  }
+  f.db.exec("CREATE VIRTUAL TABLE test_search USING fts5(body); INSERT INTO test_search VALUES ('test text');");
+  f.apply(generateDrizzleMigration(await f.plan(), auth.tables, 'sqlite'));
+  assert.equal(f.version(), 4);
+  assert.equal(f.db.prepare("SELECT body FROM test_search WHERE test_search MATCH 'text'").get().body, 'test text');
+});
+
 test('refuses a planned unique marker index before rendering', async (t) => {
   const f = fixture(t);
   const tables = [{ ...tokenSchema, indexes: [{ name: tokenIndex, fields: [markerColumn], unique: true }] }];
@@ -166,6 +195,8 @@ test('rolls back SQL that removes or constrains the marker after the addition', 
   for (const unsafe of [
     `ALTER TABLE ${f.target} DROP COLUMN "${markerColumn}";`,
     `CREATE UNIQUE INDEX test_unsafe ON "${tokenTable}"("${markerColumn}");`,
+    `CREATE TRIGGER test_external AFTER UPDATE ON parent BEGIN UPDATE ${tokenTable} SET "${markerColumn}" = NULL; END;`,
+    `CREATE VIEW test_external AS SELECT "${markerColumn}" FROM ${tokenTable};`,
   ]) {
     const content = migration.content.replace(`ADD COLUMN "${markerColumn}" TEXT;`, `ADD COLUMN "${markerColumn}" TEXT;\n${unsafe}`);
     assert.notEqual(content, migration.content);
@@ -176,6 +207,42 @@ test('rolls back SQL that removes or constrains the marker after the addition', 
   f.assertMarkerWrites();
   assert.equal(f.version(), 4);
 });
+
+for (const [label, drift, repair] of [
+  [
+    'an incompatible marker and ignored CHECKs',
+    (target) => `ALTER TABLE ${target} ADD COLUMN "${markerColumn}" INTEGER; PRAGMA ignore_check_constraints = ON;`,
+    (target) => `ALTER TABLE ${target} DROP COLUMN "${markerColumn}"; PRAGMA ignore_check_constraints = OFF;`,
+  ],
+  [
+    'a missing tracker',
+    () => `ALTER TABLE ${tracker} RENAME TO tracker_unavailable;`,
+    () => `ALTER TABLE tracker_unavailable RENAME TO ${tracker};`,
+  ],
+]) {
+  test(`rolls back after ${label} when the SQL runner continues after errors`, async (t) => {
+    const f = fixture(t);
+    const migration = generateDrizzleMigration(await f.plan(), auth.tables, 'sqlite');
+    f.db.exec(drift(f.target));
+    const errors = [];
+    const sql = migration.content.split('\n').filter((line) => !line.startsWith('--')).join('\n');
+    for (const statement of sql.split(/;\n|;$/).filter(Boolean)) {
+      try {
+        f.db.exec(statement);
+      } catch (error) {
+        errors.push(error.message);
+      }
+    }
+    assert.ok(errors.some((message) => message.includes('AuthFn SQLite migration verification failed')));
+    f.db.exec(repair(f.target));
+    f.assertProtected();
+    assert.equal(f.db.prepare('SELECT name FROM sqlite_schema WHERE name = ?').get(tokenIndex), undefined);
+    assert.equal(f.db.prepare('SELECT 1 FROM pragma_table_xinfo(?) WHERE name = ?').get(tokenTable, markerColumn), undefined);
+    f.apply(generateDrizzleMigration(await f.plan(), auth.tables, 'sqlite'));
+    assert.equal(f.version(), 4);
+    f.assertMarkerWrites();
+  });
+}
 
 test('refuses to remove a foreign-key parent key and allows a corrected retry', async (t) => {
   const f = fixture(t);

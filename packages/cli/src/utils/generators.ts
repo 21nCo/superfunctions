@@ -774,7 +774,7 @@ function postgresDo(body: string): string {
   return `DO ${delimiter}\n${body}\n${delimiter};`;
 }
 
-function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
+function versionStatements(plan: MigrationPlan, updateTimestamp = true, updateCondition?: string) {
   const tracker = plan.postgresTracker ?? plan.sqliteVerification?.tracker;
   const table = tracker
     ? [tracker.schema, tracker.table].map(quotePostgresIdentifier).join('.')
@@ -787,7 +787,8 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   const where = `WHERE ${key} = ${namespace}`;
   const timestampUpdate = timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : '';
   const timestampColumn = timestamp ? `, ${timestamp}` : '';
-  const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where};`;
+  const update = (value: number) =>
+    `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where}${updateCondition ? ` AND (${updateCondition})` : ''};`;
   return {
     up: [update(plan.toVersion),
       `INSERT INTO ${table} (${key}, ${version}${timestampColumn}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
@@ -809,33 +810,48 @@ export function sqliteUndoStatements(plan: MigrationPlan): string[] {
   });
 }
 
-function sqliteMigrationStatements(plan: MigrationPlan, ddl: string[], down = false, kysely = false): string[] {
+function sqliteMigrationStatements(
+  plan: MigrationPlan, ddl: string[], { updateTimestamp = true, down = false, kysely = false } = {},
+): string[] {
   const { before, after, reverted, tracker } = plan.sqliteVerification!;
   const [schema, table, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
   const namespace = escapeSqlString(plan.namespace, 'sqlite');
-  const current = `(SELECT ${version} FROM ${schema}.${table} WHERE ${key} = ${namespace})`;
-  const guard = '"_superfunctions_authfn_marker_guard"';
-  const verify = (catalog: string, expected: number) =>
-    `INSERT OR ${kysely ? 'ABORT' : 'ROLLBACK'} INTO temp.${guard} SELECT CASE WHEN (${catalog}) AND ${current} = ${expected} THEN 1 ELSE 0 END;`;
+  const tracked = (expected: number) =>
+    `(SELECT count(*) = 1 AND min(${version}) = ${expected} FROM ${schema}.${table} WHERE ${key} = ${namespace})`;
+  const fingerprint = createHash('sha256').update(JSON.stringify([plan.namespace, before, after])).digest('hex').slice(0, 16);
+  const guard = `temp."_superfunctions_authfn_marker_guard_${fingerprint}"`;
+  const message = '"AuthFn SQLite migration verification failed. Regenerate from the current schema"';
+  const createGuard = (ifNotExists = false) =>
+    `CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${guard} (phase INTEGER PRIMARY KEY, ${message} INTEGER NOT NULL);`;
+  const passed = (phase: number) => `EXISTS (SELECT 1 FROM ${guard} WHERE phase = ${phase})`;
+  const verify = (phase: number, predicate: string) =>
+    `INSERT OR ${kysely ? 'ABORT' : 'ROLLBACK'} INTO ${guard} VALUES (${phase}, CASE WHEN ${predicate} THEN 1 END);`;
   const initial = down ? plan.toVersion : plan.fromVersion;
   const final = down ? plan.fromVersion : plan.toVersion;
   const finalCatalog = down ? reverted : after;
-  const versionUpdate = versionStatements(plan);
+  const verified = `(${finalCatalog}) AND ${tracked(initial)} AND ${passed(1)}`;
+  const versionUpdate = versionStatements(plan, updateTimestamp, `${verified} AND ${passed(2)}`);
   return [
-    `CREATE TEMP TABLE ${guard} (ok INTEGER CONSTRAINT "AuthFn SQLite migration verification failed. Regenerate from the current schema" CHECK (ok = 1));`,
-    verify(down ? after : before, initial),
-    ...ddl.filter((statement) => statement && !statement.startsWith('--')),
-    verify(finalCatalog, initial),
+    createGuard(),
+    verify(1, `(${down ? after : before}) AND ${tracked(initial)}`),
+    // If a SQL runner continues after a rollback, keep its remaining DDL in a savepoint.
+    // A recreated guard has no phase-1 receipt, so that DDL will also be rolled back.
+    ...(kysely ? [] : ['SAVEPOINT superfunctions_authfn_v4_ddl;', createGuard(true)]),
+    ...ddl.filter(Boolean).map((statement) => statement.startsWith('--') ? statement.replace(/[\r\n\u2028\u2029]/g, ' ') : statement),
+    verify(2, verified),
     down ? versionUpdate.down : versionUpdate.up[0],
-    verify(finalCatalog, final),
-    `DROP TABLE temp.${guard};`,
+    verify(3, `changes() = 1 AND (${finalCatalog}) AND ${tracked(final)} AND ${passed(2)}`),
+    // Even if a catalog query could not be prepared, a continuing runner must not commit.
+    ...(kysely ? [] : [verify(4, passed(3))]),
+    `DROP TABLE ${guard};`,
+    ...(kysely ? [] : ['RELEASE superfunctions_authfn_v4_ddl;']),
   ];
 }
 
 function migrationSQL(plan: MigrationPlan, schemas: TableSchema[], dialect: Dialect, updateTimestamp: boolean): string[] {
   const ddl = generateMigrationStatements(plan, schemas, dialect);
   if (plan.sqliteVerification) {
-    return ['SAVEPOINT superfunctions_authfn_v4;', ...sqliteMigrationStatements(plan, ddl), 'RELEASE superfunctions_authfn_v4;'];
+    return ['SAVEPOINT superfunctions_authfn_v4;', ...sqliteMigrationStatements(plan, ddl, { updateTimestamp }), 'RELEASE superfunctions_authfn_v4;'];
   }
   return postgresBatchStatement(plan, [...ddl, '-- Update schema version', ...versionStatements(plan, updateTimestamp).up]);
 }
@@ -1059,7 +1075,9 @@ export function generateKyselyMigration(
     const render = (statements: string[]) => [
       '  await sql`SAVEPOINT superfunctions_authfn_v4`.execute(db);',
       '  try {',
-      ...statements.map((statement) => `    await sql\`${escapeJavaScriptTemplateLiteral(statement)}\`.execute(db);`),
+      ...statements.map((statement) => statement.startsWith('--')
+        ? `    // ${statement.slice(3)}`
+        : `    await sql\`${escapeJavaScriptTemplateLiteral(statement)}\`.execute(db);`),
       '    await sql`RELEASE superfunctions_authfn_v4`.execute(db);',
       '  } catch (error) {',
       '    await sql`ROLLBACK TO superfunctions_authfn_v4`.execute(db);',
@@ -1068,8 +1086,8 @@ export function generateKyselyMigration(
       '  }',
     ];
     usesRawSql = true;
-    upStatements.push(...render(sqliteMigrationStatements(plan, ddl, false, true)));
-    downStatements.push(...render(sqliteMigrationStatements(plan, sqliteUndoStatements(plan), true, true)));
+    upStatements.push(...render(sqliteMigrationStatements(plan, ddl, { kysely: true })));
+    downStatements.push(...render(sqliteMigrationStatements(plan, sqliteUndoStatements(plan), { down: true, kysely: true })));
     return migrationFile();
   }
 

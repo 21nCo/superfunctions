@@ -244,18 +244,21 @@ changes with the owning application. Apply in a transaction without concurrent s
 
 Run `superfunctions generate-migration authfn` against the v3 database with the
 same adapter mappings and persistent attachments used to apply the migration.
+Generate the upgrade with Node.js 22.13 or later and `node:sqlite` available.
 For Prisma, expose the mapped token model and marker field in the client used
-by the CLI. The marker must be writable, have text affinity and allow NULL
-with a NULL default. Use a statically known, nonempty placement ID without NUL.
+by the CLI. For Drizzle, supply an unambiguous runtime mapping if you configure
+a schema registry. The marker must be writable, have text affinity and allow
+NULL with a NULL default. Use a statically known, nonempty placement ID without NUL.
 
 Generation stops before previewing or writing files if the CLI finds a
 temporary shadow, a trigger on an affected table, an incompatible marker,
-an unresolved plugin or marker dependency, an index name already held by
-another schema object in the selected database, or an index replacement that
-would leave an incoming foreign key without a valid parent key. Correct the
-reported mapping or schema and regenerate from v3. Unrelated CHECK constraints
-stay in force. A Kysely rollback restores the original replaced index,
-including its uniqueness and partial predicate.
+an unresolved plugin or marker dependency, a competing plan on an affected
+table or tracker row, an occupied index name, or an index replacement that
+would leave an incoming foreign key without a valid parent key. Marker dependencies include
+implicit UNIQUE and foreign-key constraints. Correct the reported mapping,
+schema or plan and regenerate from v3. Unrelated CHECK constraints stay in
+force. A Kysely rollback restores the original replaced index, including its
+uniqueness and partial predicate.
 
 Apply the generated file in a transaction and stop on any error. Its catalog
 check runs after the DDL and before the version tracker advances. If the

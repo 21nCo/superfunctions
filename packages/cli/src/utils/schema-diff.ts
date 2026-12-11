@@ -202,7 +202,13 @@ export interface MigrationPlan {
   changes: TableDiff[];
   postgresTracker?: PostgresVersionTracker;
   postgresBatch?: PostgresMigrationBatch;
-  sqliteVerification?: { before: string; after: string; reverted: string; tracker: { schema: string; table: string; namespace: string; version: string; timestamp?: string } };
+  sqliteVerification?: {
+    before: string;
+    after: string;
+    reverted: string;
+    affectedTables: string[];
+    tracker: { schema: string; table: string; namespace: string; version: string; timestamp?: string };
+  };
 }
 
 /**

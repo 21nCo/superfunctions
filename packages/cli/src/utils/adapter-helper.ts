@@ -20,11 +20,25 @@ export function sqlitePhysicalModel(config: AdapterConfig, model: string, prisma
     return { table: definition.dbName ?? name, columns: new Map(definition.fields.map(({ name, dbName }) => [name, dbName ?? name])) };
   }
   if (config.type === 'drizzle') {
-    const definition = model === '_superfunctions_schema_versions' ? config.drizzle?.schemaVersionsTable : config.drizzle?.schema?.[model];
+    const tracker = model === '_superfunctions_schema_versions';
+    const registry = config.drizzle?.schema;
+    const definition = tracker ? config.drizzle?.schemaVersionsTable
+      : registry && Object.hasOwn(registry, model) ? registry[model] : undefined;
+    if (!tracker && registry) {
+      // CLI config provides the registry without the runtime's namespace and pluralization settings.
+      const alternatives = Object.keys(registry).filter((key) => key !== model &&
+        (key.endsWith(model) || key.endsWith(model + 's') || key.endsWith(model + 'es') ||
+          (model.endsWith('y') && key.endsWith(model.slice(0, -1) + 'ies'))));
+      if (alternatives.some((key) => registry[key] !== definition)) {
+        throw new Error(`Cannot verify SQLite Drizzle model mapping for ${model}: competing or unresolved runtime keys (${alternatives.join(', ')}). Provide one unambiguous mapping at ${model} and regenerate.`);
+      }
+    }
     if (definition === undefined) return undefined;
     const table = definition?.[Symbol.for('drizzle:Name')];
     const columns = definition?.[Symbol.for('drizzle:Columns')];
-    if (typeof table !== 'string' || !columns) throw new Error(`Cannot verify SQLite Drizzle model mapping for ${model}.`);
+    if (typeof table !== 'string' || !columns || definition[Symbol.for('drizzle:IsAlias')]) {
+      throw new Error(`Cannot verify SQLite Drizzle model mapping for ${model}.`);
+    }
     return { table, columns: new Map(Object.entries<{ name: string }>(columns).map(([key, column]) => [key, column.name])) };
   }
   return undefined;

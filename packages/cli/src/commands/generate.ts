@@ -9,6 +9,7 @@ import { loadConfig } from '../utils/config.js';
 import {
   createAdapterFromConfig,
   getRawConnection,
+  sqlitePhysicalModel,
   type AdapterConnection,
 } from '../utils/adapter-helper.js';
 import {
@@ -52,7 +53,7 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
-import { planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
+import { foldSQLite, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -708,6 +709,25 @@ export async function generateMigrations(
       }
 
       pendingMigrations.push({ plan, library: lib, tables: lib.tables, adapterType });
+    }
+
+    for (const { plan } of pendingMigrations) {
+      if (!plan.sqliteVerification) continue;
+      const affected = new Set(plan.sqliteVerification.affectedTables);
+      for (const { plan: sibling } of pendingMigrations) {
+        if (sibling === plan) continue;
+        if (foldSQLite(sibling.namespace.trimEnd()) === foldSQLite(plan.namespace.trimEnd())) {
+          throw new Error(`Cannot verify SQLite AuthFn upgrade: pending migrations share the tracker namespace ${plan.namespace}. Use distinct library namespaces and regenerate.`);
+        }
+        const overlap = sibling.changes.find(({ tableName, requiredTable }) => {
+          if (affected.has(foldSQLite(tableName))) return true;
+          const physical = requiredTable && sqlitePhysicalModel(config.adapter, requiredTable.modelName)?.table;
+          return physical !== undefined && affected.has(foldSQLite(physical));
+        });
+        if (overlap) {
+          throw new Error(`Cannot verify SQLite AuthFn upgrade: pending migration for ${sibling.namespace} also changes ${overlap.tableName}. Resolve the shared table plan before generating migrations.`);
+        }
+      }
     }
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
