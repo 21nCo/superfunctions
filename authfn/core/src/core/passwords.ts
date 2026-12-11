@@ -299,6 +299,15 @@ export async function signInWithPassword(
   const matchesCurrent = timingSafeEqual(currentKey, currentHash.digest);
   const matchesLegacy = timingSafeEqual(legacyKey, legacyHash.digest);
   if (!user || !credential || !stored || !(stored.cost === 'current' ? matchesCurrent : matchesLegacy)) {
+    if (user && credential && stored === undefined) {
+      // The caller gets the usual answer; operators learn the stored hash is unusable.
+      await emitAuthEvent(config, {
+        type: 'authfn.password.hash_invalid',
+        requestId: eventRequestId(options.request),
+        userId: user.id,
+        outcome: 'error'
+      });
+    }
     throw new AuthFnInvalidCredentialsError('Invalid email or password');
   }
 
@@ -311,7 +320,16 @@ export async function signInWithPassword(
     // credential below, including when a write throws or reports no outcome.
     await updateRowIfMatches(config, 'password_credentials', credential.id, [
       { field: 'passwordHash', operator: 'eq', value: credential.passwordHash }
-    ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch(() => false);
+    ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch(async (error: unknown) => {
+      await emitAuthEvent(config, {
+        type: 'authfn.password.hash_upgrade_failed',
+        requestId: eventRequestId(options.request),
+        userId: user.id,
+        outcome: 'error',
+        metadata: { reason: error instanceof Error ? error.name : 'UnknownError' }
+      });
+      return false;
+    });
   }
 
   const current = await getPasswordCredentialByUserId(config, user.id);

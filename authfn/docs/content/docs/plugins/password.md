@@ -175,6 +175,8 @@ The `profile` sent to `/sign-up/password` (and to `/otp/verify` with purpose `si
 - `authfn.session.issued` — session issued (sign-up or sign-in).
 - `authfn.account_linked` — sign-up linked into an existing account.
 - `authfn.password.signup.rollback_failed` — sign-up failed mid-write and rollback was incomplete.
+- `authfn.password.hash_invalid` — sign-in found a stored hash it cannot read.
+- `authfn.password.hash_upgrade_failed` — writing an upgraded hash failed; sign-in continued.
 - `authfn.session.revoked` — covered by sign-out paths, not by this plugin specifically.
 
 ## Compromised password check

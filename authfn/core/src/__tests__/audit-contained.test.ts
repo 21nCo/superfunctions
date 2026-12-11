@@ -581,6 +581,34 @@ describe('authfn contained audit fixes', () => {
     await expect(getPasswordCredentialByUserId(config, user.id)).resolves.toEqual(credential);
   });
 
+  it.each([
+    ['an unreadable stored hash', 'authfn.password.hash_invalid'],
+    ['a failed upgrade write', 'authfn.password.hash_upgrade_failed']
+  ] as const)('reports %s to observability', async (label, type) => {
+    const events: Array<{ type: string; userId?: string; outcome?: string }> = [];
+    const config: AuthFnRuntimeConfig = {
+      ...passwordConfig(memoryAdapter({ debug: false })),
+      observability: { events: { emit: async (event: { type: string }) => { events.push(event); } } } as never
+    };
+    const { user, credential } = await signUpLegacyUser(config);
+    if (label === 'an unreadable stored hash') {
+      await config.database.updateMany({
+        model: 'password_credentials',
+        where: [{ field: 'id', operator: 'eq', value: credential.id }],
+        data: { passwordHash: credential.passwordHash.slice(0, 100) },
+        namespace: 'authfn'
+      });
+      await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
+        .rejects.toMatchObject({ code: 'AUTHFN_INVALID_CREDENTIALS' });
+    } else {
+      vi.spyOn(config.database, 'updateMany').mockRejectedValueOnce(new RangeError('value too long'));
+      vi.spyOn(config.database, 'update').mockRejectedValueOnce(new RangeError('value too long'));
+      await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
+        .resolves.toMatchObject({ credential: { passwordHash: credential.passwordHash } });
+    }
+    expect(events).toContainEqual(expect.objectContaining({ type, userId: user.id, outcome: 'error' }));
+  });
+
   it('keeps a legacy-mode session when another server upgrades the hash during session issue', async () => {
     const config = passwordConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
