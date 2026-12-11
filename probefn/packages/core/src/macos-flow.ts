@@ -98,8 +98,14 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     manifestPath: runPaths.sessionManifestPath,
     artifacts: { tracePath: null },
   });
-  await artifactStore.writeRunManifest(runId, manifest);
-  await sessions.markRunning(sessionId);
+  try {
+    await artifactStore.writeRunManifest(runId, manifest);
+    await sessions.markRunning(sessionId);
+  } catch (error) {
+    // Do not leave a session pointing at a run that never started.
+    await sessions.markFailed(sessionId, { endedAt: now() }).catch(() => undefined);
+    throw error;
+  }
 
   const helper = new MacosHelperClient({
     helperPath: options.helperPath,
@@ -254,7 +260,7 @@ function stepFields(step: MacosFlowStep): Record<string, unknown> {
 function failedAction(action: string, error: unknown, durationMs: number, fixedMessage = false): Record<string, unknown> {
   const code = isProbefnError(error) ? error.code : 'E_INTERNAL';
   // A helper may echo rejected input in its message; typed text must not reach the log.
-  const message = action === 'type' || fixedMessage ? `type failed (${code})` : error instanceof Error ? error.message : String(error);
+  const message = action === 'type' || fixedMessage ? `${action} failed (${code})` : error instanceof Error ? error.message : String(error);
   return { action, durationMs, status: 'failed', errorCode: code, message };
 }
 

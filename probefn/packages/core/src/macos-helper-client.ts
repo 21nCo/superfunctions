@@ -81,13 +81,15 @@ export class MacosHelperClient {
     child.stdout.on('data', chunk => this.onStdout(chunk));
     child.stderr.on('data', chunk => { this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-2000); });
     child.stdin.on('error', () => { /* a dead helper is reported through exit */ });
-    child.on('error', error => { this.startFailure = error; this.onGone(); });
-    child.on('exit', (code, signal) => { this.exited = { code, signal }; this.onGone(); });
+    child.on('error', error => { if (this.child !== child) return; this.startFailure = error; this.onGone(); });
+    child.on('exit', (code, signal) => { if (this.child !== child) return; this.exited = { code, signal }; this.onGone(); });
     const ready = await this.send({ type: 'ping' });
     this.starting = undefined;
     const protocol = ready.protocol;
     if (protocol !== MACOS_HELPER_PROTOCOL_VERSION) {
-      await this.close();
+      // Stop it directly: a queued request must not delay (or be ahead of) this cleanup.
+      this.child = undefined;
+      child.kill('SIGKILL');
       throw createProbefnError({
         code: 'E_MACOS_HELPER_UNAVAILABLE',
         message: `macOS helper speaks protocol ${String(protocol)}; this client needs ${MACOS_HELPER_PROTOCOL_VERSION}.`,
@@ -204,8 +206,9 @@ export class MacosHelperClient {
       return;
     }
     const error = typeof response.error === 'object' && response.error !== null ? response.error as { code?: unknown; message?: unknown } : {};
-    const helperCode = typeof error.code === 'string' ? error.code : 'unknown';
-    const helperMessage = typeof error.message === 'string' ? error.message : 'The macOS helper reported a failure.';
+    if (typeof error.code !== 'string' || typeof error.message !== 'string') return this.protocolFailure('a failure response had no code and message');
+    const helperCode = error.code;
+    const helperMessage = error.message;
     this.settle(this.helperError(pending.type, helperCode, helperMessage));
   }
 
