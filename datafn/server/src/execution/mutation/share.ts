@@ -263,7 +263,7 @@ export async function snapshotDatafnPermissionGrantBeforeShare(
 function grantFieldsForRestore(record: Record<string, unknown>): Record<string, unknown> {
   const fields = { ...record };
   delete fields.id;
-  if (Object.hasOwn(fields, "grantIdentity")) fields.grantIdentity = null;
+  if (Object.prototype.hasOwnProperty.call(fields, "grantIdentity")) fields.grantIdentity = null;
   return fields;
 }
 
@@ -336,9 +336,9 @@ async function conditionallyRestoreGrantRecord(
   });
   // Old compensation payloads may only own a row that also predates issuance IDs.
   const fields = ownershipFields.filter(
-    (field) => field !== "resourceRegion" || Object.hasOwn(expected, field) || (current && Object.hasOwn(current, field)),
+    (field) => field !== "resourceRegion" || Object.prototype.hasOwnProperty.call(expected, field) || (current && Object.prototype.hasOwnProperty.call(current, field)),
   );
-  if (Object.hasOwn(expected, "grantIncarnation") || (current && Object.hasOwn(current, "grantIncarnation"))) {
+  if (Object.prototype.hasOwnProperty.call(expected, "grantIncarnation") || (current && Object.prototype.hasOwnProperty.call(current, "grantIncarnation"))) {
     fields.push("grantIncarnation");
   }
   if (!current && !desired) return true;
@@ -356,7 +356,7 @@ async function conditionallyRestoreGrantRecord(
     return (await db.deleteMany({ model, where, namespace })) > 0;
   }
   const update = grantFieldsForRestore(desired);
-  if (current && Object.hasOwn(current, "grantIdentity")) update.grantIdentity = null;
+  if (current && Object.prototype.hasOwnProperty.call(current, "grantIdentity")) update.grantIdentity = null;
   return (await db.updateMany({ model, where, data: update, namespace })) > 0;
 }
 
@@ -709,7 +709,7 @@ export async function executeShare(
     grantIncarnation,
     ...(multiRegionRuntime ? { resourceRegion: multiRegionRuntime.regionId } : {}),
   };
-  if (Object.hasOwn(permissionRecord, "grantIdentity")) permissionRecord.grantIdentity = null;
+  if (Object.prototype.hasOwnProperty.call(permissionRecord, "grantIdentity")) permissionRecord.grantIdentity = null;
 
   try {
     if (existingPermission) {
@@ -728,19 +728,19 @@ export async function executeShare(
           grantedAt: permissionRecord.grantedAt,
           revokedAt: permissionRecord.revokedAt,
           grantIncarnation,
-          ...(Object.hasOwn(permissionRecord, "grantIdentity") && { grantIdentity: null }),
+          ...(Object.prototype.hasOwnProperty.call(permissionRecord, "grantIdentity") && { grantIdentity: null }),
           ...(multiRegionRuntime ? { resourceRegion: permissionRecord.resourceRegion } : {}),
         },
         namespace,
       });
-      if (!Object.hasOwn(stored, "grantIncarnation")) delete permissionRecord.grantIncarnation;
+      if (!Object.prototype.hasOwnProperty.call(stored, "grantIncarnation")) delete permissionRecord.grantIncarnation;
     } else {
       const stored = await db.create<Record<string, unknown>>({
         model: permissionsTable,
         data: permissionRecord,
         namespace,
       });
-      if (!Object.hasOwn(stored, "grantIncarnation")) delete permissionRecord.grantIncarnation;
+      if (!Object.prototype.hasOwnProperty.call(stored, "grantIncarnation")) delete permissionRecord.grantIncarnation;
     }
 
     const mirrorLevel =

@@ -362,7 +362,7 @@ export async function backfillLegacyPermissionsToSpv2(
           grantedAt: row.grantedAt,
           revokedAt: null,
           grantIncarnation,
-          ...(existing && Object.hasOwn(existing, "grantIdentity") && { grantIdentity: null }),
+          ...(existing && Object.prototype.hasOwnProperty.call(existing, "grantIdentity") && { grantIdentity: null }),
           __ns: options.namespace,
         },
         namespace: options.namespace,
