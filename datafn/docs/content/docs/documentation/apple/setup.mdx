@@ -36,7 +36,7 @@ targets: [
 The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle:
 
 ```bash
-npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify(schema, null, 2)))" > ios/schema.json
+npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify({ relations: [], ...schema }, null, 2)))" > ios/schema.json
 ```
 
 Add `ios/schema.json` to the Xcode target.
