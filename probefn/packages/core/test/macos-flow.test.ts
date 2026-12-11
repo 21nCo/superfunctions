@@ -118,7 +118,7 @@ describe('macOS flow adapter', () => {
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_MACOS_HELPER_CRASHED');
     expect((error as any).details).toMatchObject({ failedStep: 1, request: 'read', exitCode: 3 });
-    expect((error as any).details.stderr).toContain('fake helper crashing');
+    expect((error as any).details.stderr).toBeUndefined();
     expect(await readJson(artifactStore.getRunPaths(`run_${id}`).sessionManifestPath)).toMatchObject({ status: 'failed' });
     expect((error as any).details.reportPath).toBe(artifactStore.getRunPaths(`run_${id}`).reportJsonPath);
   });

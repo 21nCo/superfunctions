@@ -293,6 +293,8 @@ function malformedResult(request: string, field: string): ProbefnError {
 
 function withFailureDetails(error: unknown, details: MacosFlowFailureDetails): unknown {
   if (!isProbefnError(error)) return error;
-  const merged: JsonObject = { ...(error.details ?? {}), runId: details.runId, sessionId: details.sessionId, failedStep: details.failedStep, reportPath: details.reportPath };
+  // Helper stderr spans the helper's whole life and may hold typed text or launch arguments from any earlier step.
+  const { stderr: _stderr, ...safeDetails } = error.details ?? {};
+  const merged: JsonObject = { ...safeDetails, runId: details.runId, sessionId: details.sessionId, failedStep: details.failedStep, reportPath: details.reportPath };
   return createProbefnError({ code: error.code, message: error.message, retryable: error.retryable, details: merged, cause: error });
 }
