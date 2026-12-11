@@ -8,9 +8,8 @@
 
 import { customType, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm/sqlite-core";
-import { getTableColumns, getTableName, is, SQL, sql } from "drizzle-orm";
+import { is, SQL, sql } from "drizzle-orm";
 import type { DatafnSchema } from "@datafn/core";
-import { __datafn_permissions_global as sharingAppGrantTable } from "../../../examples/sharing-app/server/src/datafn-schema.drizzle.js";
 
 export const conformanceSchema: DatafnSchema = {
   resources: [
@@ -164,32 +163,33 @@ export const schema = { __datafn_changes, __datafn_idempotency, __datafn_join_ta
 
 // END GENERATED
 
-const grantTableName = getTableName(sharingAppGrantTable);
-
-function legacyGrantColumns() {
-  // Use the shipping app's storage mapping for the migration rehearsal.
-  return Object.fromEntries(Object.entries(getTableColumns(sharingAppGrantTable))
-    .filter(([field]) => field !== "grantIdentity")
-    .map(([field, column]) => {
-      const builder = column.dataType === "number" ? integer(column.name) : text(column.name);
-      return [field, column.notNull ? builder.notNull() : builder];
-    }));
-}
+const grantTableName = "__datafn_permissions_global";
 
 const legacyGrantStorageColumns = () => ({
-  ...legacyGrantColumns(),
+  id: text("id").notNull(),
   __ns: text("__ns"),
-  resource_region: text("resource_region"),
   tenantPartition: text("tenant_key"),
+  resourceType: text("resource_type").notNull(),
+  resourceNs: text("resource_ns").notNull(),
+  resourceId: text("resource_id"),
+  resource_region: text("resource_region"),
+  principalId: text("principal_id").notNull(),
+  level: text("level").notNull(),
+  grantKind: text("grant_kind").notNull(),
+  sourceRef: text("source_ref"),
+  grantedBy: text("granted_by").notNull(),
+  grantedAt: integer("granted_at").notNull(),
+  revokedAt: integer("revoked_at"),
 });
 export const legacyGrantTable = sqliteTable(grantTableName, {
   ...legacyGrantStorageColumns(),
   id: text("id").primaryKey(),
 });
-export const partitionedLegacyGrantTable = sqliteTable(grantTableName, {
-  ...legacyGrantStorageColumns(),
-  id: text("id").notNull(),
-}, (table) => [primaryKey({ columns: [table.id, table.__ns] })]);
+export const partitionedLegacyGrantTable = sqliteTable(
+  grantTableName,
+  legacyGrantStorageColumns(),
+  (table) => [primaryKey({ columns: [table.id, table.__ns] })],
+);
 export const drizzleSchema = {
   ...schema,
   [grantTableName]: sqliteTable(grantTableName, {

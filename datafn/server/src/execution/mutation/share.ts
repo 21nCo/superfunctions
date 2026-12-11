@@ -346,7 +346,11 @@ async function conditionallyRestoreGrantRecord(
       (field) => field !== "resourceRegion" || Object.prototype.hasOwnProperty.call(expected, field) ||
         (current && Object.prototype.hasOwnProperty.call(current, field)),
     );
-    if (current && desired && fields.every((field) => (current[field] ?? null) === (desired[field] ?? null))) {
+    // A sweep can classify a restored legacy row while mirror cleanup is pending.
+    if (current && desired && fields.every((field) =>
+      (current[field] ?? null) === (desired[field] ?? null) ||
+      (field === "grantIncarnation" && desired[field] == null && isLegacyGrantIncarnation(current[field]))
+    )) {
       return true;
     }
     if (preUpgrade && !isLegacyGrantIncarnation(current?.grantIncarnation)) return false;
