@@ -105,12 +105,6 @@ function fileProfile(value: string): CredentialProfile {
   return { backend: fileBackend, key: Buffer.from(value, "utf8").toString("base64url") };
 }
 
-/** Whether a value stays in the private file: a file value that fits the shard limit was put there
- * because the keychain was unavailable, while an oversized one says nothing about the keychain. */
-function keepsFile(profile?: CredentialProfile): boolean {
-  return profile?.backend === fileBackend && !!splitNativeValue(Buffer.from(profile.key, "base64url").toString("utf8"));
-}
-
 function isActiveProfile(value: unknown): value is CredentialProfile & {
   backend: typeof fileBackend | typeof keychainBackend;
 } {
@@ -412,15 +406,10 @@ export function createSessionStore(
     });
   }
 
-  /** A value that stays in the private file. An oversized one is still reported when a keychain is available. */
-  async function keptFileProfile(value: string): Promise<CredentialProfile> {
-    if (await resolveKeychain()) nativeEntries(value);
-    return fileProfile(value);
-  }
-
   /** Store a value under a fresh native key, journaled for cleanup until the caller's state write
-   * switches to it, or in the private file when the keychain cannot hold it. A key whose write
-   * failed stays in the state's retired keys. */
+   * switches to it, or in the private file when the keychain is unavailable, the write fails or the
+   * value exceeds the shard limit. A previous file value does not keep it in the file. A key whose
+   * write failed stays in the state's retired keys. */
   async function freshProfile(state: StoredProfile, value: string): Promise<CredentialProfile> {
     const backend = await resolveKeychain();
     const entries = backend && nativeEntries(value);
@@ -449,7 +438,7 @@ export function createSessionStore(
   /** Write an entry's value under a fresh key, then commit the state that switches to it. */
   async function writeEntry(state: StoredProfile, entry: StagedGrant, value: CleanupGrant): Promise<void> {
     const encoded = JSON.stringify(value);
-    const profile = keepsFile(entry.profile) ? await keptFileProfile(encoded) : await freshProfile(state, encoded);
+    const profile = await freshProfile(state, encoded);
     // The previous value stays readable until the new one commits.
     retire(state, entry.profile);
     // The new value is complete; a partial previous write is deleted with its retired key.
@@ -474,13 +463,13 @@ export function createSessionStore(
     await writeEntry(state, entry, value);
   }
 
-  async function stageGrant(grant: CleanupGrant, preserveBackend: boolean, retained?: RetainedBearer): Promise<string> {
+  /** Journal a grant in the keychain when it is available and the value fits, whatever the active
+   * session's backend, or else in the private file. */
+  async function stageGrant(grant: CleanupGrant, retained?: RetainedBearer): Promise<string> {
     const state = readState();
     const value = JSON.stringify(grant);
-    const useFile = preserveBackend && keepsFile(state.active);
-    const available = await resolveKeychain();
-    const entries = available && nativeEntries(value);
-    const backend = useFile ? undefined : available;
+    const backend = await resolveKeychain();
+    const entries = backend && nativeEntries(value);
     const id = randomUUID();
     const bearer = retained ?? payloadIdentity(grant);
     const flags = { ...retained && { retained: true as const }, ...bearer && { bearer } };
@@ -531,14 +520,16 @@ export function createSessionStore(
       if (!session) throw new KeychainAccessError(true);
       return { profile, session };
     },
-    /** Journal a grant for cleanup, with the identity of the access token it holds. */
-    stage(grant: CleanupGrant, { preserveBackend = false } = {}) {
-      return stageGrant(grant, preserveBackend);
+    /** Journal a grant for cleanup, with the identity of the access token it holds. The CLI-18
+     * preserveBackend option no longer keeps a refresh grant in the file: a fitting value always
+     * tries the keychain. */
+    stage(grant: CleanupGrant, _options: { preserveBackend?: boolean } = {}) {
+      return stageGrant(grant);
     },
     /** Upsert the one record of a retained bearer, keyed by issuer, client and token hash: one
      * state write keeps the later deadline (unknown: until logout) and the value is rewritten with
      * the same bearer. An expired bearer needs no record. */
-    async retain(bearer: CleanupBearer, { preserveBackend = false } = {}) {
+    async retain(bearer: CleanupBearer, _options: { preserveBackend?: boolean } = {}) {
       const state = readState();
       // A journaled copy of the bearer, such as an interrupted reissue, may outlive this deadline.
       const key = state.pending.reduce((saved, { bearer: copy }) => sameIdentity(copy, saved)
@@ -548,7 +539,7 @@ export function createSessionStore(
       const { issuer, clientId, accessToken } = bearer;
       const value = { issuer, clientId, cleanupBearers: [{ issuer, clientId, accessToken, accessExpiryTick: key.expiryTick }] };
       if (!record) {
-        await stageGrant(value, preserveBackend, key);
+        await stageGrant(value, key);
         return;
       }
       record.bearer = key;
@@ -612,13 +603,14 @@ export function createSessionStore(
       return readValue(entry.profile, storedGrant);
     },
     saveStaged,
-    /** Replace the session: a keychain session is written under a fresh key before the pointer
-     * switches to it, and the cleanup retry deletes the previous key. The new session is stored
-     * before the old pointer is dropped, so in particular a completed rotation cannot be replayed. */
-    async update(profile: CredentialProfile, session: Session): Promise<CredentialProfile> {
+    /** Replace the session: it is written under a fresh keychain key (or to the file, as in
+     * freshProfile) before the pointer switches to it, and the cleanup retry deletes the previous
+     * key. The new session is stored before the old pointer is dropped, so in particular a completed
+     * rotation cannot be replayed. The current profile does not choose the backend. */
+    async update(_current: CredentialProfile, session: Session): Promise<CredentialProfile> {
       const value = JSON.stringify(session);
       const state = readState();
-      const next = keepsFile(profile) ? await keptFileProfile(value) : await freshProfile(state, value);
+      const next = await freshProfile(state, value);
       retire(state, state.active);
       await writeState({ ...state, active: next });
       return next;

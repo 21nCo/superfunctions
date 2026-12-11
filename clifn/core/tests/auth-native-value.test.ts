@@ -309,6 +309,51 @@ describe("OAuth sessions larger than one native credential value", () => {
     expect(journal().pending.find((entry) => entry.id === id)?.profile.backend).toBe("clifn-oauth-keychain-v1");
   });
 
+  it.each([
+    ["written without a keychain, as 0.13.0 did on Windows", false],
+    ["left by a one-shot keychain write failure", true],
+  ] as const)("moves a fitting file-backed session %s to the keychain on the next refresh", async (_, failOnce) => {
+    const { keychain, accounts } = limitedKeychain();
+    if (failOnce) keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
+    await login({ keychain: failOnce ? keychain : false });
+    expect(journal().active?.backend).toBe("clifn-oauth-file-base64-v1");
+    expect(accounts()).toEqual([]);
+    const { stderr } = captureOutput();
+    provider.state.refreshResponseOverrides = { access_token: rotatedAccessToken };
+    const auth = createCliAuth({ ...options, keychain });
+    await expect(auth.getAccessToken({ rejectedToken: largeAccessToken })).resolves.toBe(rotatedAccessToken);
+    // The refresh installs its staged grant as the session, so the grant was staged in the keychain.
+    await expectShardedSession(keychain, rotatedAccessToken);
+    expect(journal().pending.map(({ profile }) => profile.backend)).not.toContain("clifn-oauth-file-base64-v1");
+    expectNoOrphans(accounts());
+    expect(stderr).not.toHaveBeenCalled();
+    await auth.logout();
+    expect(credentials().listProfiles()).toEqual([]);
+    expect(accounts()).toEqual([]);
+  });
+
+  it("writes the next staged value and session update to the keychain after a one-shot write failure", async () => {
+    const { keychain } = limitedKeychain();
+    await login({ keychain });
+    const sessions = store(keychain);
+    const grant = { issuer: provider.issuer, clientId, accessToken: largeAccessToken };
+    keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
+    const id = await sessions.stage(grant, { preserveBackend: true });
+    const staged = () => journal().pending.find((entry) => entry.id === id)!.profile.backend;
+    expect(staged()).toBe("clifn-oauth-file-base64-v1");
+    await sessions.saveStaged(id, { ...grant, accessToken: rotatedAccessToken });
+    expect(staged()).toBe("clifn-oauth-keychain-v1");
+    await expect(sessions.readStaged(id)).resolves.toMatchObject({ accessToken: rotatedAccessToken });
+
+    const { profile, session } = (await sessions.load())!;
+    keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
+    const fallback = await sessions.update(profile, { ...session, refreshPending: true });
+    expect(fallback.backend).toBe("clifn-oauth-file-base64-v1");
+    const restored = await sessions.update(fallback, session);
+    expect(restored.backend).toBe("clifn-oauth-keychain-v1");
+    await expect(sessions.load()).resolves.toMatchObject({ profile: restored, session: { accessToken: session.accessToken } });
+  });
+
   it("warns once when an oversized replacement stays with a file-backed session", async () => {
     const { keychain } = limitedKeychain();
     keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
