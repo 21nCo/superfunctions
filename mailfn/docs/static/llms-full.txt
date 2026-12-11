@@ -196,9 +196,9 @@ Finally, send mail to the Worker. In the Cloudflare dashboard, open Email Routin
 enable it, and add a catch-all rule (or a rule for the `MAILFN_DOMAIN` addresses) whose action is
 **Send to a Worker** with this Worker selected. Email Routing is configured on the zone, not in
 `wrangler.jsonc`. MailFn rejects mail to addresses that aren't registered inboxes, so if the zone
-already has a catch-all that forwards mail somewhere else, replacing it stops that mail. Use a
-zone or subdomain of its own for MailFn, or add rules for the MailFn addresses and keep the
-existing catch-all.
+already has a catch-all that forwards mail somewhere else, replacing it stops that mail. Generated
+inbox addresses need the catch-all, so give MailFn a zone of its own rather than sharing one that
+already receives mail.
 
 `wrangler deploy` prints the Worker's URL. Save it and check the service is up:
 
@@ -679,7 +679,7 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 
 ## Before a public launch
 
-Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. Before you set `MAILFN_PRODUCTION_SECURITY_APPROVED`, also have domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks reviewed outside the team that built the deployment. The defaults in the code don't replace those reviews. See [Operations and limits](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until the deployment has had an independent review, outside the team that built it, of tenant isolation, webhook egress, abuse handling, domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks. The defaults in the code don't replace those reviews. See [Operations and limits](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
 
 ---
 

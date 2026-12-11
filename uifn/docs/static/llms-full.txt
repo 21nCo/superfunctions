@@ -130,7 +130,7 @@ yourself.
 | `Item` | `div` | One section. `value` names it. |
 | `Header` | `h2` | The heading that wraps the trigger. Change the level with the `render` snippet (Svelte) or composition props (React). |
 | `Trigger` | `button` | Opens and closes its section. |
-| `Content` | `div` | The section's panel. It stays in the DOM while closed, with the `hidden` attribute. With the headless parts, `forceMount` drops `hidden`, so a closed panel shows unless you hide it yourself (for example to animate it). The styled stylesheet still hides closed content (`display: none !important`), so a styled panel also needs your own CSS override to show it. |
+| `Content` | `div` | The section's panel. It stays in the DOM while closed, with the `hidden` attribute. With the headless parts, `forceMount` drops `hidden`, so a closed panel shows unless you hide it yourself (for example to animate it). The styled stylesheet hides closed content with `display: none !important` inside its cascade layer, and a layered `!important` rule beats `!important` in your unlayered CSS, so a styled panel stays hidden while closed even with `forceMount`. Use the headless parts if you need a closed panel to stay visible. |
 | `Indicator` | `span` | Optional chevron or icon that follows the open state. |
 
 Every part except `Root` takes the `value` of the item it belongs to.

@@ -71,9 +71,9 @@ Finally, send mail to the Worker. In the Cloudflare dashboard, open Email Routin
 enable it, and add a catch-all rule (or a rule for the `MAILFN_DOMAIN` addresses) whose action is
 **Send to a Worker** with this Worker selected. Email Routing is configured on the zone, not in
 `wrangler.jsonc`. MailFn rejects mail to addresses that aren't registered inboxes, so if the zone
-already has a catch-all that forwards mail somewhere else, replacing it stops that mail. Use a
-zone or subdomain of its own for MailFn, or add rules for the MailFn addresses and keep the
-existing catch-all.
+already has a catch-all that forwards mail somewhere else, replacing it stops that mail. Generated
+inbox addresses need the catch-all, so give MailFn a zone of its own rather than sharing one that
+already receives mail.
 
 `wrangler deploy` prints the Worker's URL. Save it and check the service is up:
 
