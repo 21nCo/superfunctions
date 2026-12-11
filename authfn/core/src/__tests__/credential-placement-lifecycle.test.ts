@@ -950,7 +950,9 @@ describe('AuthFn API key credential placements', () => {
       .toBe('test-index-b');
     expect(resolveAuthFnCredentialPlacement(withEnvironment({ index, identityKeyForUserId: idOf, indexId: 'test-index-\u{1F600}' }))?.indexId)
       .toBe('test-index-\u{1F600}');
-    for (const indexId of ['', 'x'.repeat(256), 7, 'index\0a', 'index-\uD800']) {
+    expect(resolveAuthFnCredentialPlacement(withEnvironment({ index, identityKeyForUserId: idOf, indexId: '\u{1F600}'.repeat(255) }))?.indexId)
+      .toBe('\u{1F600}'.repeat(255));
+    for (const indexId of ['', 'x'.repeat(256), '\u{1F600}'.repeat(256), 7, 'index\0a', 'index-\uD800']) {
       expect(() => resolveAuthFnCredentialPlacement(withEnvironment({ index, identityKeyForUserId: idOf, indexId })))
         .toThrow('indexId must be a well-formed string');
     }

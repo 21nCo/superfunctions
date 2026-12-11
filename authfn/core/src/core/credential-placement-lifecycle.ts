@@ -149,11 +149,12 @@ export function resolveAuthFnCredentialPlacement(
     );
   }
   const indexId = placement.indexId;
-  // The marker column stores the ID as text: PostgreSQL rejects U+0000 and
-  // lone surrogates have no UTF-8 form, so a write recording a retirement would fail.
+  // The marker column stores the ID as text of at most 255 characters (code
+  // points): PostgreSQL rejects U+0000 and lone surrogates have no UTF-8 form,
+  // so a write recording a retirement would fail.
   if (
     indexId !== undefined
-    && (typeof indexId !== 'string' || indexId.length === 0 || indexId.length > 255
+    && (typeof indexId !== 'string' || indexId.length === 0 || [...indexId].length > 255
       || indexId.includes('\0') || LONE_SURROGATE.test(indexId))
   ) {
     throw new AuthFnConfigError(
