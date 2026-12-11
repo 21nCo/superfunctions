@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/botfn-linear-integration",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -27,11 +27,11 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "botfn/linear-integration"
   },
   "publishConfig": {

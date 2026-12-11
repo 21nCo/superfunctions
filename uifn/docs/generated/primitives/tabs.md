@@ -132,6 +132,7 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-shape-tab-radius` (shared)
 
 ## Package install
 

@@ -4,6 +4,9 @@ import type { PortAllocation } from "@devfn/ports";
 import type { ManagedProcess } from "@devfn/processes";
 import type { ProxyRoute } from "@devfn/proxy";
 
+import type { ResourcePlan } from "./resources.js";
+import type { TaskReceipt } from "./tasks.js";
+
 export type LifecycleState = "planning" | "starting" | "ready" | "degraded" | "failed" | "stopped";
 
 export interface ProjectIdentity {
@@ -15,7 +18,11 @@ export interface ProjectIdentity {
   branch?: string;
 }
 
-export interface InstanceIdentity extends ProjectIdentity { instanceId: string }
+export interface InstanceIdentity extends ProjectIdentity {
+  instanceId: string;
+  /** Named runtime of the checkout; absent for the default runtime. */
+  runtime?: string;
+}
 export interface RoutingIdentity extends InstanceIdentity {
   isPrimaryWorktree: boolean;
   /**
@@ -24,11 +31,16 @@ export interface RoutingIdentity extends InstanceIdentity {
    * intact and shortens only the readable name to fit one DNS label.
    */
   readableWorktreeLabel: string;
+  /** Random identity of the DevFn state directory (readRuntimeId), present when the manifest declares resources. */
+  runtimeId?: string;
+  /** Canonical runtime directory of this instance, under which `artifacts: "runtime"` processes receive theirs. */
+  runtimeDir?: string;
 }
 
 export interface LifecyclePlan {
   profile: string;
-  nodes: Array<{ name: string; kind: "process" | "service"; dependencies: string[] }>;
+  /** Topological start order; a task node completes before any node after it starts. */
+  nodes: Array<{ name: string; kind: "process" | "service"; dependencies: string[]; task?: true }>;
   portNames: string[];
   proxy: boolean;
 }
@@ -39,6 +51,8 @@ export interface LifecycleReceipt {
   version: 1;
   projectId: string;
   instanceId: string;
+  /** Runtime name; absent in receipts of earlier releases, which all belong to the default runtime. */
+  runtime?: string;
   invocationId: string;
   profile: string;
   state: LifecycleState;
@@ -67,11 +81,28 @@ export interface LifecycleReceipt {
   tunnel?: { binding: string; hostnames: string[]; urlTiming?: "pre-start" | "post-start"; outstanding?: string[] };
   /** Public URLs by route name, present only after an explicitly public start: deterministic ones, or those the provider assigned once its connector ran. */
   publicUrls?: Record<string, string>;
+  /** Redacted resource selection, namespaces and value provenance; absent without resources. */
+  resources?: ResourcePlan;
+  /** Finite tasks of this invocation in start order, with their attempts; absent without tasks. */
+  tasks?: TaskReceipt[];
   cleanup?: CleanupResult;
   error?: { code: string; message: string };
 }
 
-export interface UpOptions { config: DevFnConfig; root: string; profile?: string; stateDir?: string; allowPublic?: boolean; replace?: boolean }
+export interface UpOptions {
+  config: DevFnConfig; root: string; profile?: string; stateDir?: string; allowPublic?: boolean; replace?: boolean;
+  /** Named runtime of the checkout; omitted selects the default runtime. */
+  runtime?: string;
+  /** Tasks to run on this start although their record would skip or block them. */
+  rerunTasks?: string[];
+  /** Aborting stops a running task and the startup, which then rolls back what it started. */
+  signal?: AbortSignal;
+  /**
+   * Wraps each task run, e.g. to route interrupts to signal only while a task
+   * runs and leave every other phase of the start to the default handling.
+   */
+  whileTaskRuns?: <T>(run: () => Promise<T>) => Promise<T>;
+}
 
 export class DevFnError extends Error {
   public constructor(
@@ -85,7 +116,13 @@ export class DevFnError extends Error {
       | "DEVFN_PREREQUISITE_MISSING"
       | "DEVFN_PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED"
       | "DEVFN_MANIFEST_UNTRUSTED"
-      | "DEVFN_URL_NOT_FOUND",
+      | "DEVFN_URL_NOT_FOUND"
+      | "DEVFN_RESOURCE_INVALID"
+      | "DEVFN_TASK_FAILED"
+      | "DEVFN_TASK_TIMEOUT"
+      | "DEVFN_TASK_RERUN_REQUIRED"
+      | "DEVFN_TASK_INPUT_CHANGED"
+      | "DEVFN_CANCELLED",
     message: string,
     public readonly details?: Record<string, unknown>,
   ) { super(message); this.name = "DevFnError"; }

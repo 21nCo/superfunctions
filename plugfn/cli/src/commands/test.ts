@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { loadConfigFile } from '../utils/load-config-file.js';
+import { extname, resolve } from 'node:path';
+import { loadConfigFile, TRUSTED_CONFIG_HINT, type ConfigFileOptions } from '../utils/load-config-file.js';
 
-export interface TestCommandOptions {
+export interface TestCommandOptions extends ConfigFileOptions {
   provider?: string;
   userId?: string;
   action?: string;
@@ -112,7 +112,6 @@ export interface DiagnosticDependencies {
   setExitCode?: (code: number) => void;
   readFile?: (path: string, encoding: BufferEncoding) => string;
   exists?: (path: string) => boolean;
-  loadConfig?: (configPath: string) => Promise<unknown>;
 }
 
 class DiagnosticCommandError extends Error {
@@ -138,13 +137,6 @@ class DiagnosticCommandError extends Error {
     this.exitCode = exitCode;
   }
 }
-
-const DEFAULT_CONFIG_FILES = [
-  'plugfn.config.ts',
-  'plugfn.config.js',
-  'plugfn.config.mjs',
-  'plugfn.config.cjs',
-] as const;
 
 export async function runProviderDiagnostics(
   options: TestCommandOptions,
@@ -188,7 +180,7 @@ export async function runProviderDiagnostics(
       );
     }
 
-    const runtimeResolution = await resolveRuntime(dependencies);
+    const runtimeResolution = await resolveRuntime(dependencies, options);
     metadata.configPath = runtimeResolution.configPath;
     const runtime = runtimeResolution.runtime;
 
@@ -449,7 +441,8 @@ interface WebhookFixture {
 }
 
 export async function resolveRuntime(
-  dependencies: DiagnosticDependencies
+  dependencies: DiagnosticDependencies,
+  options: ConfigFileOptions = {}
 ): Promise<{ runtime: DiagnosticRuntime; configPath?: string }> {
   if (dependencies.runtime) {
     return {
@@ -458,45 +451,19 @@ export async function resolveRuntime(
     };
   }
 
-  const cwd = dependencies.cwd ?? process.cwd();
-  const configPath = findConfigPath(cwd, dependencies.exists ?? existsSync);
-  if (!configPath) {
-    throw new DiagnosticCommandError(
-      'CLI_RUNTIME_LOAD_FAILED',
-      'plugfn.config.{ts,js,mjs,cjs} not found in the current workspace',
-      1
-    );
-  }
-
-  const loadConfig = dependencies.loadConfig ?? loadConfigFile;
-  const loaded = await loadConfig(configPath);
-  const runtime = normalizeRuntime(loaded);
+  const { config, path: configPath } = await loadConfigFile(options, dependencies.cwd);
+  const runtime = normalizeRuntime(config);
   if (!runtime) {
-    throw new DiagnosticCommandError(
-      'CLI_RUNTIME_LOAD_FAILED',
-      'config file did not export a usable PlugFn runtime',
-      1
-    );
+    const message = extname(configPath).toLowerCase() === '.json'
+      ? `${configPath} was read as JSON data. Runtime commands require a config module with runtime methods. ${TRUSTED_CONFIG_HINT}`
+      : `${configPath} did not export a usable PlugFn runtime.`;
+    throw new DiagnosticCommandError('CLI_RUNTIME_LOAD_FAILED', message, 1);
   }
 
   return {
     runtime,
     configPath,
   };
-}
-
-function findConfigPath(
-  cwd: string,
-  exists: (path: string) => boolean
-): string | undefined {
-  for (const filename of DEFAULT_CONFIG_FILES) {
-    const candidate = resolve(cwd, filename);
-    if (exists(candidate)) {
-      return candidate;
-    }
-  }
-
-  return undefined;
 }
 
 function normalizeRuntime(value: unknown): DiagnosticRuntime | null {

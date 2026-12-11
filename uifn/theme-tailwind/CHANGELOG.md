@@ -1,0 +1,67 @@
+# Changelog
+
+## 0.0.17
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.16
+
+- Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.15
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.12
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.11
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.10
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.9
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.8
+
+- Update `@uifn/theme` to 0.0.6, `@uifn/recipes` to 0.0.6.
+
+## 0.0.7
+
+- Expose scrim, focus ring and info color utilities, with an accent fallback for the focus ring.
+
+## 0.0.6
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.5
+
+- Update the exact workspace dependencies to `@uifn/recipes` 0.0.3 and `@uifn/theme` 0.0.3.
+
+## 0.0.4
+
+- Apply token-backed sizing to standalone and unstyled buttons with a size
+  class in markup. Authored Tailwind padding utilities override the defaults.
+
+## 0.0.3
+
+- Update the tokens, recipes, and theme runtime dependencies to 0.0.2.
+
+## 0.0.2
+
+- Expose theme-backed block size and padding custom properties on the small,
+  medium and large button utilities. Apps can consume these values in their CSS.

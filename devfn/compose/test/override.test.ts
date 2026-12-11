@@ -1,15 +1,30 @@
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
 import { checkReadinessNow, gatedLauncherStatus, processBirthSignature, runGatedCommand } from "@devfn/processes";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ComposeController, composeProjectName, type ComposeLaunch, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, renderComposeOverride, type ManagedComposeService } from "../src/index.js";
 import { assertComposeSourceGraphBounded } from "../src/source-files.js";
+import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
+
+// Removed after each test, whether it passes, fails or times out.
+const tempDir = temporaryDirectories(afterEach);
 
 const execFileAsync = promisify(execFile);
+/** The installed @devfn/processes build, which the spawned helper processes load directly. */
+const PROCESSES_DIST = installedPackageDist("@devfn/processes");
+
+/** Find a dependency's build directory the way Node would look it up from this test. */
+function installedPackageDist(name: string): string {
+  const packageDir = createRequire(import.meta.url).resolve.paths(name)?.map((base) => path.join(base, name)).find((candidate) => existsSync(path.join(candidate, "package.json")));
+  if (!packageDir) throw new Error(`${name} is not installed.`);
+  return path.join(packageDir, "dist");
+}
 const MOCK_COMPOSE_HASH = "a".repeat(64);
 // No such process or group exists, so it never signals anything real.
 const ABSENT_LAUNCHER = { pid: 2_147_483_646 };
@@ -50,7 +65,7 @@ async function launchFromDyingCli(): Promise<{ pid: number; birthSignature?: str
   try {
     const launcherFile = path.join(dir, "launcher.json");
     const command = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); setTimeout(() => {}, 60000);";
-    await writeFile(path.join(dir, "cli.mjs"), `import { runGatedCommand } from ${JSON.stringify(new URL("../../processes/dist/index.js", import.meta.url).href)};
+    await writeFile(path.join(dir, "cli.mjs"), `import { runGatedCommand } from ${JSON.stringify(pathToFileURL(path.join(PROCESSES_DIST, "index.js")).href)};
 import { writeFileSync } from "node:fs";
 await runGatedCommand(process.execPath, ["-e", ${JSON.stringify(command)}], { onLaunched: async (launcher) => {
   writeFileSync(${JSON.stringify(launcherFile)}, JSON.stringify(launcher));
@@ -148,6 +163,35 @@ describe("ComposeController", () => {
       expect(await read("web")).toEqual([]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+  it.skipIf(process.env.DEVFN_REAL_COMPOSE !== "1")("reports the other Docker DNS names a service answers or maps", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-dns-names-"));
+    const read = async (service: string) => {
+      const names = { networks: {}, overrides: [] };
+      const networks = await effectiveComposeServiceNetworks({ adapter: "compose", service }, root, "opaque/owner",
+        createComposeEnvironment({ adapter: "compose", service }), undefined, undefined, names);
+      return { networks, names };
+    };
+    try {
+      await writeFile(path.join(root, "compose.yaml"), "services:\n  redis:\n    image: busybox\n    container_name: shared-redis\n" +
+        "    networks:\n      shared:\n        aliases: [cache]\n      private: {}\n" +
+        "  worker:\n    image: busybox\n    links: [redis, 'redis:redis', 'redis:kv']\n    external_links: ['outside:ext']\n" +
+        "    extra_hosts: ['db:10.0.0.5', 'gateway:host-gateway']\n    networks: [shared]\n" +
+        "  host:\n    image: busybox\n    network_mode: host\n    extra_hosts: ['db:10.0.0.5']\n" +
+        "  mapped:\n    image: busybox\n    extra_hosts:\n      host.docker.internal: 127.0.0.1\n      v6.example: '::1'\n" +
+        "networks:\n  shared: {}\n  private:\n    external: true\n    name: fixture-private\n");
+      const redis = await read("redis");
+      const shared = redis.networks.find((network) => network !== "fixture-private")!;
+      expect(redis.names).toEqual({ networks: { [shared]: ["shared-redis", "cache"], "fixture-private": ["shared-redis"] }, overrides: [] });
+      const worker = await read("worker");
+      expect(worker.networks).toEqual([shared]);
+      // Each extra_hosts mapping keeps its address; a link names a container instead.
+      expect(worker.names).toEqual({ networks: { [shared]: [] }, overrides: [{ name: "kv" }, { name: "ext" },
+        { name: "db", address: "10.0.0.5" }, { name: "gateway", address: "host-gateway" }] });
+      expect((await read("mapped")).names.overrides).toEqual(expect.arrayContaining([{ name: "host.docker.internal", address: "127.0.0.1" }, { name: "v6.example", address: "::1" }]));
+      // Its own mappings apply even without a Compose DNS network.
+      expect(await read("host")).toEqual({ networks: [], names: { networks: {}, overrides: [{ name: "db", address: "10.0.0.5" }] } });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }, 30_000);
   it.skipIf(process.env.DEVFN_REAL_COMPOSE !== "1")("fingerprints effective Compose command and env_file inputs", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-fingerprint-"));
     const file = path.join(root, "compose.yaml");
@@ -522,7 +566,7 @@ describe("ComposeController", () => {
   });
 
   it("passes the effective environment to every Compose query and lifecycle command", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-"));
+    const root = tempDir("devfn-compose-");
     const calls: Array<{ args: readonly string[]; cwd?: string; appPort?: string; dockerHost?: string }> = [];
     const controller = stubbed(async (_file, args, options) => {
       calls.push({ args, cwd: options.cwd, appPort: options.env?.APP_PORT, dockerHost: options.env?.DOCKER_HOST });
@@ -569,7 +613,7 @@ describe("ComposeController", () => {
   });
 
   it("preserves user-owned services but reclaims abandoned DevFn containers", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-owner-"));
+    const root = tempDir("devfn-compose-owner-");
     const runCase = async (projectName: string | undefined) => {
       const calls: readonly string[][] = [];
       let psCalls = 0;
@@ -809,7 +853,7 @@ describe("ComposeController", () => {
   }, 90_000);
 
   it("restores only user-owned containers that DevFn started", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-mixed-"));
+    const root = tempDir("devfn-compose-mixed-");
     const calls: string[][] = [];
     let allCalls = 0;
     const controller = stubbed(async (_file, args) => {
@@ -847,7 +891,7 @@ describe("ComposeController", () => {
   });
 
   it("does not reclaim a container owned by another DevFn lifecycle", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-other-owner-"));
+    const root = tempDir("devfn-compose-other-owner-");
     const calls: string[][] = [];
     const controller = stubbed(async (_file, args) => {
       calls.push([...args]);
@@ -864,7 +908,7 @@ describe("ComposeController", () => {
   });
 
   it("cleans a replacement DevFn container when startup journaling fails", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-replace-"));
+    const root = tempDir("devfn-compose-replace-");
     const calls: string[][] = [];
     let psCalls = 0;
     const controller = stubbed(async (_file, args) => {
@@ -884,7 +928,7 @@ describe("ComposeController", () => {
   });
 
   it("journals Compose recovery when startup cleanup fails before container IDs are known", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-recovery-"));
+    const root = tempDir("devfn-compose-recovery-");
     const calls: string[][] = [];
     let psCalls = 0;
     let cleanupFails = true;
@@ -962,6 +1006,12 @@ describe("ComposeController", () => {
       "--format", '{{.ID}}\t{{.Label "devfn.lifecycle"}}\t{{.State}}']);
     expect(actions()).toEqual([["stop", "fresh-a", "fresh-b"], ["rm", "-f", "fresh-a", "fresh-b"]]);
     expect(scans()).toBe(2);
+
+    // A task attempt's launch scans only the one-off containers carrying its attempt label.
+    calls.length = 0;
+    await docker([]).stopLaunch({ ...base, preExisting: false, existingContainerIds: [], runningContainerIds: [], taskAttempt: "invocation.1" });
+    expect(calls[0]).toEqual(["ps", "-a", "--no-trunc", "--filter", "label=com.docker.compose.project=devfn-owner", "--filter", "label=com.docker.compose.service=db",
+      "--filter", "label=devfn.task-attempt=invocation.1", "--format", '{{.ID}}\t{{.Label "devfn.lifecycle"}}\t{{.State}}']);
 
     // A reused service keeps the container that ran before the launch, and
     // stops one the launch started.
@@ -1094,7 +1144,7 @@ describe("gated Compose launcher", () => {
     const root = await mkdtemp(path.join(tmpdir(), "devfn-ungated-"));
     const marker = path.join(root, "ran");
     try {
-      const wrapper = spawn(process.execPath, [fileURLToPath(new URL("../../processes/dist/wrapper.js", import.meta.url))], {
+      const wrapper = spawn(process.execPath, [path.join(PROCESSES_DIST, "wrapper.js")], {
         env: { ...process.env, DEVFN_WRAPPED_COMMAND: JSON.stringify([process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`]), DEVFN_REDACT_KEYS: "[]" },
         stdio: "ignore",
       });

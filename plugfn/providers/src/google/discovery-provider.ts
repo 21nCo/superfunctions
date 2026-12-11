@@ -5,7 +5,7 @@ import {
   type Action,
   type ActionContext,
   type Provider,
-} from "plugfn";
+} from "@plugfn/core";
 
 type Schema = {
   repeated?: boolean;

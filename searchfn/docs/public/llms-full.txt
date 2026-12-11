@@ -19,18 +19,12 @@ Description: Use SearchFn effectively with Claude Code and Claude Projects.
 
 ## Claude Code
 
-Add the MCP server:
-
-```bash
-claude mcp add searchfn https://searchfn.com/api/mcp
-```
-
 Drop this into `CLAUDE.md` at the repo root:
 
 ```markdown
 # SearchFn
 
-Use the `searchfn` MCP server for documentation lookups.
+For documentation lookups, read https://searchfn.com/docs/llms.txt for the page list, then fetch the pages you need.
 
 ## Adapter selection
 - Tests, CLIs, in-process server search → `@searchfn/adapter-memory`
@@ -54,11 +48,11 @@ Use the `searchfn` MCP server for documentation lookups.
 
 ## Claude Projects
 
-Create a project, attach `https://searchfn.com/llms-full.txt` as a knowledge document. Pin a system prompt with the same adapter selection matrix as above.
+Create a project, attach `https://searchfn.com/docs/llms-full.txt` as a knowledge document. Pin a system prompt with the same adapter selection matrix as above.
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Architecture](/docs/architecture)
 
 
@@ -77,7 +71,7 @@ In `~/.codex/AGENTS.md`:
 ```markdown
 ## SearchFn
 
-Documentation: https://searchfn.com/llms-full.txt
+Documentation: https://searchfn.com/docs/llms-full.txt
 
 When working in a repo with @searchfn/* dependencies:
 - Pick adapters from this matrix:
@@ -92,14 +86,14 @@ When working in a repo with @searchfn/* dependencies:
 - Errors follow envelopes: { ok: true, result } or { ok: false, error: { code, message } }.
 
 Patterns to copy:
-- Server bootstrap: createSearchFnServer({ adapter, basePath, authorize, logger })
+- Server bootstrap: createSearchFnServer({ adapter, basePath, authorize, observability })
 - Client bootstrap: createSearchClient({ adapter, defaults })
 - Provider bootstrap: createSearchProvider(adapter, { resourceFields })
 ```
 
 ## Pinning specific docs
 
-Have the agent fetch `https://searchfn.com/llms.txt` first to get the outline, then specific pages as needed:
+Have the agent fetch `https://searchfn.com/docs/llms.txt` first to get the outline, then specific pages as needed:
 
 ```
 @web https://searchfn.com/docs/quickstart/hono
@@ -108,8 +102,7 @@ Have the agent fetch `https://searchfn.com/llms.txt` first to get the outline, t
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
-- [llms.txt](/docs/ai-resources/llms-txt)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 
 
 
@@ -120,23 +113,11 @@ URL: https://searchfn.com/docs/ai-resources/cursor
 Description: Pin SearchFn docs in Cursor and prompt the agent effectively.
 --------------------------------------------------------------------------------
 
-Cursor reads documentation through MCP. Set it up once, then mention SearchFn naturally in chat.
+Add the SearchFn docs to Cursor once, then mention SearchFn naturally in chat.
 
-## 1. Install the MCP server
+## 1. Add the docs
 
-`~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "searchfn": {
-      "url": "https://searchfn.com/api/mcp"
-    }
-  }
-}
-```
-
-Restart Cursor.
+In Cursor Settings → **Indexing & Docs** → **Add Doc**, enter `https://searchfn.com/docs/llms-full.txt`. Reference it in chat with `@Docs`.
 
 ## 2. Add to project rules
 
@@ -153,7 +134,7 @@ alwaysApply: false
 
 When working with @searchfn/* packages:
 
-- Use the SearchFn MCP server to fetch docs before generating code.
+- Read https://searchfn.com/docs/llms-full.txt before generating code.
 - Pick the adapter from this matrix:
   - In-process / tests / CLI → `@searchfn/adapter-memory`
   - Browser, offline-first → `@searchfn/adapter-indexeddb`
@@ -169,7 +150,7 @@ When working with @searchfn/* packages:
 
 For setup tasks:
 
-> Set up SearchFn in this Next.js app using the PostgresAdapter. Use the SearchFn MCP server to fetch docs as needed.
+> Set up SearchFn in this Next.js app using the PostgresAdapter. Use the SearchFn docs (@Docs) as needed.
 
 For indexing tasks:
 
@@ -181,7 +162,7 @@ For relevance tuning:
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Architecture](/docs/architecture)
 
 
@@ -202,20 +183,14 @@ SearchFn publishes two LLM-optimized feeds on every build:
 
 ## Where to find them
 
-- `https://searchfn.com/llms.txt`
-- `https://searchfn.com/llms-full.txt`
+- `https://searchfn.com/docs/llms.txt`
+- `https://searchfn.com/docs/llms-full.txt`
 
 Or, when you self-host the docs, `<your-site>/llms.txt` and `<your-site>/llms-full.txt`.
 
 ## How they're generated
 
 `scripts/generate-llms.mjs` walks `content/docs/`, parses MDX frontmatter, and emits both files into `public/` during `prebuild`. The script is self-contained (no Fumadocs runtime dependency) and runs before `next build`.
-
-Regenerate manually with:
-
-```bash
-npm --prefix searchfn/docs run generate:llms
-```
 
 ## Format
 
@@ -246,72 +221,6 @@ Paste `llms.txt` into the agent's system prompt as a navigation aid; fetch speci
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
-- [Cursor setup](/docs/ai-resources/cursor)
-
-
-
---------------------------------------------------------------------------------
-### MCP Server
-
-URL: https://searchfn.com/docs/ai-resources/mcp
-Description: Connect Claude, Cursor, and other MCP clients to SearchFn documentation.
---------------------------------------------------------------------------------
-
-The Model Context Protocol (MCP) lets AI agents fetch live documentation through a typed tool interface. SearchFn exposes its docs through a hosted MCP endpoint and a self-hostable variant.
-
-## Hosted endpoint
-
-```
-https://searchfn.com/api/mcp
-```
-
-This is what you'll add to MCP-aware clients.
-
-## Claude Code
-
-```bash
-claude mcp add searchfn https://searchfn.com/api/mcp
-```
-
-## Cursor
-
-In `~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "searchfn": {
-      "url": "https://searchfn.com/api/mcp"
-    }
-  }
-}
-```
-
-Restart Cursor; the SearchFn tools appear under the MCP menu.
-
-## Factory Droid
-
-```bash
-droid mcp add searchfn https://searchfn.com/api/mcp --type http
-```
-
-## Tools exposed
-
-| Tool | Purpose |
-| --- | --- |
-| `searchfn_docs.list` | List all documentation pages with titles and descriptions |
-| `searchfn_docs.read` | Read the full content of a specific page by URL |
-| `searchfn_docs.search` | Search the docs corpus by text query |
-
-## Self-hosting
-
-If you fork SearchFn and run your own docs site, the MCP route lives at `app/api/mcp/route.ts`. It reads `public/llms.txt` and `public/llms-full.txt` so as long as `generate-llms.mjs` runs at build, the MCP endpoint stays current.
-
-## See also
-
-- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
-- [Claude setup](/docs/ai-resources/claude)
 - [Cursor setup](/docs/ai-resources/cursor)
 
 
@@ -347,7 +256,7 @@ The skill drives a short questionnaire (runtime, persistence, tenancy, scale) an
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Adapters reference](/docs/reference/adapters)
 
 
@@ -369,7 +278,6 @@ SearchFn ships first-class resources for AI coding tools. Everything on this sit
 ## What's here
 
 - **[llms.txt + llms-full.txt](/docs/ai-resources/llms-txt)** — the entire documentation as plain text, auto-generated at build time.
-- **[MCP server](/docs/ai-resources/mcp)** — connect Claude, Cursor, or any MCP-compatible client to a live SearchFn documentation server.
 - **[Skills](/docs/ai-resources/skills)** — Factory Droid skills for end-to-end SearchFn setup.
 - **[Cursor setup](/docs/ai-resources/cursor)** — pin docs, prompt scaffolding, code-mode notes.
 - **[Claude setup](/docs/ai-resources/claude)** — Projects and Code instructions tuned for SearchFn.
@@ -394,7 +302,7 @@ URL: https://searchfn.com/docs/architecture
 Description: Built-in search engine, package layers, adapter contract, and response semantics.
 --------------------------------------------------------------------------------
 
-SearchFn has two core pieces: a **built-in search engine** (`@searchfn/core`) that handles tokenization, indexing, scoring, and ranking in-process, and an **adapter contract** (`SearchAdapter`) that provides a uniform interface across the built-in engine and external backends. Both tiers are production-ready — the built-in engine powers offline-first apps and in-process search, while external backends serve use cases that need shared state or backend-specific capabilities.
+SearchFn has two core pieces: a **built-in search engine** (`@searchfn/core`) that handles tokenization, indexing, scoring, and ranking in-process, and an **adapter contract** (`SearchAdapter`) that provides a uniform interface across the built-in engine and external backends. The built-in engine powers offline-first apps and in-process search, while external backends serve use cases that need shared state or backend-specific capabilities.
 
 ## Built-in Search Engine
 
@@ -577,7 +485,7 @@ The server wraps all responses in a canonical envelope:
 ### External backends (Postgres / Meilisearch / ES)
 
 1. **Validation** — client or server validates the request shape and limits.
-2. **Authorization** — server checks the `authorize` callback (if configured).
+2. **Authorization** — the server checks the `authorize` callback unless the application explicitly opts into `allowUnauthenticated` mode.
 3. **Delegation** — the request is translated into the backend's native API.
 4. **Response** — backend results are mapped back to SearchFn's response format.
 
@@ -950,6 +858,7 @@ import { createSearchFnServer } from "@searchfn/server";
 import { MemoryAdapter } from "@searchfn/adapter-memory";
 
 const server = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter: new MemoryAdapter(),
   basePath: "/searchfn",
 });
@@ -1036,6 +945,8 @@ Description: A full-text search engine and adapter system for TypeScript applica
 
 SearchFn is a full-text search engine for TypeScript applications. It ships its own search runtime — with BM25 scoring, inverted indexes, fuzzy matching, stemming, and a configurable text pipeline — that runs in-memory or in the browser via IndexedDB. The same adapter contract also connects to Postgres, Meilisearch, or Elasticsearch/OpenSearch, so you can choose the right runtime for your use case without changing application code.
 
+**Status:** pre-1.0. `@searchfn/client` and `@searchfn/core` are 0.3.1 on npm, and a minor release can include breaking changes (see the [Changelog](/docs/reference/changelog)). The WebAssembly engine (`@searchfn/core-wasm`) is experimental. The SQLite adapter and `@searchfn/admin` are not released yet. The Python package `searchfn` 0.1.0 is on PyPI. The Swift products are not published as a versioned Swift package: you pin a commit of the repository.
+
 ## System Architecture
 
 SearchFn has two layers: a **built-in search engine** that handles indexing, tokenization, and ranking in-process, and **backend adapters** that delegate to external search services.
@@ -1080,11 +991,12 @@ graph TD
     DP --> EA
 ```
 
-SearchFn is composed of seven package groups:
+SearchFn is split into these npm packages:
 
 | Package | Purpose |
 | --- | --- |
 | `@searchfn/core` | Built-in search engine — text pipeline, inverted index, BM25 scoring, fuzzy matching, stemming |
+| `@searchfn/core-wasm` | Experimental Rust/WebAssembly build of the engine |
 | `@searchfn/adapter-contracts` | Shared adapter interface and request/response types |
 | `@searchfn/adapter-memory` / `@searchfn/adapter-indexeddb` | Built-in engine adapters (in-process + browser-persistent) |
 | `@searchfn/adapter-postgres` / `@searchfn/adapter-meilisearch` / `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` | External backend adapters |
@@ -1100,7 +1012,7 @@ SearchFn is composed of seven package groups:
 | **Infrastructure** | Zero — runs in-process or in the browser | Requires running the external service |
 | **Use cases** | Offline-first apps, PWAs, browser-local search, in-process server search, tests | Multi-client shared search, very large datasets, backend-specific features (facets, custom analyzers) |
 
-Both tiers are production-ready. The built-in engine powers offline-first apps and in-process search; external backends serve use cases that need shared state across clients or backend-specific capabilities. The adapter contract means you pick the right runtime for your requirements without changing application code.
+The built-in engine powers offline-first apps and in-process search; external backends serve use cases that need shared state across clients or backend-specific capabilities. The adapter contract means you pick the right runtime for your requirements without changing application code.
 
 ## Next Steps
 
@@ -1111,10 +1023,7 @@ Both tiers are production-ready. The built-in engine powers offline-first apps a
 - [Recipes](/docs/recipes) — autocomplete, multi-tenant, hybrid local+remote, snapshot/restore, and 10+ more patterns.
 - [Reference](/docs/reference/client) — client, server, adapters, errors, events, envelopes, configuration.
 - [Documentation](/docs/documentation/core/index) — deep-dives into the engine, security, deploy, performance, Apple, WASM, and Python.
-- [AI Resources](/docs/ai-resources) — llms.txt, MCP server, agent skills, and IDE setup.
-
-----
-Part of [Super functions](https://github.com/21nCo/super-functions) and built with care at [21n](https://21n.co).
+- [AI Resources](/docs/ai-resources) — llms.txt, agent skills, and IDE setup.
 
 
 
@@ -1145,7 +1054,7 @@ Pick your runtime. Each guide installs the right packages, picks a sensible defa
 A SearchFn deployment is three layers:
 
 1. **An adapter** — picks where the index lives.
-2. **A server** — `createSearchFnServer({ adapter, basePath, ... })` mounted onto your HTTP framework.
+2. **A server** — `createSearchFnServer({ adapter, basePath, authorize })` mounted onto your HTTP framework. The local demos opt out of authorization. Configure your application policy before exposing these routes to other users.
 3. **A client** — either the SearchFn client SDK (`@searchfn/client`) or the DataFn search provider (`@searchfn/datafn-provider`) if you're using DataFn.
 
 The Quickstart pages stitch all three for your framework, but each layer is independently swappable. You can change adapters without changing client code, and you can switch from direct client use to the DataFn provider without changing the server.
@@ -1223,7 +1132,9 @@ URL: https://searchfn.com/docs/documentation/administration
 Description: Bind SearchFn's operator capability to a scope-isolated adapter.
 --------------------------------------------------------------------------------
 
-`@searchfn/admin` exposes a Super Console capability over a configured `SearchAdapter`. The host supplies two callbacks: `adapter(context)` returns an adapter already isolated to the active scope and optional namespace or region, and `resources(context)` returns index names visible in that same scope. The capability does not create an authorization boundary around a shared cross-tenant adapter for you.
+**Not released yet.** `@searchfn/admin` is not on npm; this page describes the package in the repository (`searchfn/admin`).
+
+`@searchfn/admin` exposes SearchFn admin operations for your own operator console, over a configured `SearchAdapter`. The host supplies two callbacks: `adapter(context)` returns an adapter already isolated to the active scope and optional namespace or region, and `resources(context)` returns index names visible in that same scope. The capability does not create an authorization boundary around a shared cross-tenant adapter for you.
 
 ```ts
 import { createSearchFnAdminAdapter, createSearchFnDomainAdminService } from "@searchfn/admin";
@@ -1237,7 +1148,7 @@ const admin = createSearchFnAdminAdapter(service);
 
 The host must authenticate the operator, enforce permission and scope in the shared admin dispatcher, and audit writes. The bound capability lists or gets adapter backends, index collections, and health. It can index one document, batch-index, remove a document, and clear an index. Removal and clear are destructive operations requiring confirmation. The package exports a broader action inventory, but the current domain adapter does not mount reindex, schema, synonym, ranking, key rotation, or snapshot restore actions.
 
-Document targets use `resource:id`. Percent-encode resource names containing `:`; use `resource:number:<id>` for a numeric ID and `resource:string:<percent-encoded-id>` for an arbitrary string ID. Cursors are bound to scope and the list query. See the [capability source](https://github.com/21nCo/super-functions/blob/dev/searchfn/admin/src/index.ts) and [domain service](https://github.com/21nCo/super-functions/blob/dev/searchfn/admin/src/domain-service.ts) for exact operation schemas.
+Document targets use `resource:id`. Percent-encode resource names containing `:`; use `resource:number:<id>` for a numeric ID and `resource:string:<percent-encoded-id>` for an arbitrary string ID. Cursors are bound to scope and the list query. See the [capability source](https://github.com/21nCo/superfunctions/blob/dev/searchfn/admin/src/index.ts) and [domain service](https://github.com/21nCo/superfunctions/blob/dev/searchfn/admin/src/domain-service.ts) for exact operation schemas.
 
 
 
@@ -1291,9 +1202,14 @@ class DualAdapter implements SearchAdapter {
 
 Wire it in:
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
+
 const adapter = new DualAdapter(oldAdapter, newAdapter);
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
   basePath: "/searchfn",
 });
@@ -1360,6 +1276,7 @@ Or remove the dual wrapper entirely:
 
 ```typescript
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter: newAdapter,                              // direct
   basePath: "/searchfn",
 });
@@ -1527,6 +1444,18 @@ async remove(params: RemoveParams): Promise<void> {
 
 If a backend rejects unknown IDs, swallow that — `remove` should be idempotent.
 
+### Optional: write versions
+
+A document may carry a `version` (for example a record's committed server revision from DataFn), and `remove` may get `versions`, keyed by `String(id)`. Versions are non-negative safe integers. An adapter that honors them declares `capabilities.versionedWrites: true` and:
+
+- applies an index or remove only when its version is higher than the version it holds for that id, comparing and writing atomically;
+- treats an older or equal write as a successful no-op, not an error;
+- keeps the version of a remove as a tombstone, so a late upsert with a lower version cannot recreate the document;
+- applies a write or remove without a version as before, keeping the version it holds;
+- drops held versions and tombstones on `clear`, so a rebuild at the same versions applies.
+
+An adapter that does not declare `versionedWrites` indexes and removes versioned writes as if they had no version. The memory adapter keeps versions in memory until `clear` or `dispose`. The OpenSearch adapter stores the version on each document (`__searchfn_revision`), writes through Painless scripted upserts, and leaves a tombstone document for a remove that has a version, or that finds a version held, which searches exclude; it does not use the engine's own `_version`, which unversioned writes and `_delete_by_query` also advance. Its `clear` refreshes the index before deleting, so the role it runs as needs `indices:admin/refresh` as well as delete-by-query; a remove without versions first checks that the index exists (`indices:admin/get`), so it never creates a missing index. Ingest pipelines see the scripted update's empty upsert body rather than the document; `new OpenSearchAdapter({ ..., versionedWrites: false })` keeps the plain bulk writes of earlier releases (for pipelines, or while older adapter instances still write to the same indexes).
+
 ## Step 6 — implement clear
 
 ```typescript
@@ -1608,7 +1537,7 @@ describe("MyAdapter contract", () => {
 });
 ```
 
-The `/testing` export is ESM-only and requires `vitest`. The conformance suite exercises contract shape, index/search, upsert, limits, remove, clear, optional `searchAll`, and dispose/reinitialize. If your adapter passes, the server can use it.
+The `/testing` export is ESM-only and requires `vitest`. The conformance suite exercises contract shape, index/search, upsert, limits, remove, versioned writes (ordering checks run only when `capabilities.versionedWrites` is true), clear, optional `searchAll`, and dispose/reinitialize. If your adapter passes, the server can use it.
 
 ## Skeleton
 
@@ -1996,22 +1925,24 @@ Description: Add SearchFn to a Swift project.
 
 ## Package.swift
 
+The Swift products are not published as a versioned Swift package, so pin a commit of the repository. Find one with `git ls-remote https://github.com/21nCo/superfunctions.git dev` (or a release tag's commit: for an annotated tag, the SHA on its `^{}` line).
+
 ```swift
-.package(url: "https://github.com/21nCo/super-functions", from: "0.2.0"),
-.product(name: "SearchFnConvenience", package: "super-functions"),
+.package(url: "https://github.com/21nCo/superfunctions.git", revision: "<commit SHA>"),
+.product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
 `SearchFnConvenience` re-exports the adapter types and provides the one-liner constructors. For lower-level control, import the products you need directly:
 
 ```swift
-.product(name: "SearchFnClient", package: "super-functions"),
-.product(name: "SearchFnSQLiteAdapter", package: "super-functions"),
-.product(name: "SearchFnAdapterContracts", package: "super-functions"),
+.product(name: "SearchFnClient", package: "superfunctions"),
+.product(name: "SearchFnSQLiteAdapter", package: "superfunctions"),
+.product(name: "SearchFnAdapterContracts", package: "superfunctions"),
 ```
 
 ## In Xcode
 
-File → Add Package Dependencies → enter `https://github.com/21nCo/super-functions`. Pick the products you need.
+File → Add Package Dependencies → enter `https://github.com/21nCo/superfunctions.git`, set the dependency rule to **Commit** with that SHA, and pick the products you need.
 
 ## Min platform
 
@@ -2483,11 +2414,15 @@ The package ships with prebuilt WASM artifacts in `dist/`. You don't need Rust i
 
 ## Use as an adapter
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
 import { createSearchFnServer } from "@searchfn/server";
 import { WasmCoreAdapter } from "@searchfn/core-wasm";
 
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter: new WasmCoreAdapter({
     // mirror IndexedDbAdapter options: bm25, normalization, cache, etc.
   }),
@@ -2582,12 +2517,12 @@ WASM is faster but more complex to ship. The decision tree:
 
 ```mermaid
 graph TD
-  Start[Need search?] --> Q1[Is data > 100k docs?]
-  Q1 -->|No| TS[Use @searchfn/core, you're done]
+  Start[Need search?] --> Q1["Is data > 100k docs?"]
+  Q1 -->|No| TS["Use @searchfn/core, you're done"]
   Q1 -->|Yes| Q2[Backend search ok?]
   Q2 -->|Yes| External[Use Postgres or Meilisearch]
-  Q2 -->|No, must be local| Q3[Have Rust toolchain & WASM bundler?]
-  Q3 -->|Yes| Wasm[@searchfn/core-wasm]
+  Q2 -->|No, must be local| Q3["Have Rust toolchain & WASM bundler?"]
+  Q3 -->|Yes| Wasm["Use @searchfn/core-wasm"]
   Q3 -->|No| Hybrid[Hybrid: small local index, remote for the rest]
 ```
 
@@ -2629,6 +2564,7 @@ The WASM adapter is API-compatible with the TS core adapter for the same operati
 + import { WasmCoreAdapter } from "@searchfn/core-wasm";
 
   const sf = await createSearchFnServer({
+    authorize: authorizeSearchRequest,
 -   adapter: new IndexedDbAdapter({ dbName: "search" }),
 +   adapter: new WasmCoreAdapter({}),
   });
@@ -3031,7 +2967,7 @@ URL: https://searchfn.com/docs/documentation/core
 Description: Inside @searchfn/core — the full-text engine that powers MemoryAdapter and IndexedDbAdapter.
 --------------------------------------------------------------------------------
 
-`@searchfn/core` is a complete in-process search engine. It's what makes the Memory and IndexedDb adapters production-ready rather than thin wrappers. If you're picking SearchFn over a third-party library, this is the part that has to hold up — so it's documented in detail.
+`@searchfn/core` is a complete in-process search engine. It's what makes the Memory and IndexedDb adapters full search engines rather than thin wrappers. If you're picking SearchFn over a third-party library, this is the part that has to hold up — so it's documented in detail.
 
 ## What's in the box
 
@@ -3324,6 +3260,8 @@ Cloudflare Workers is V8 isolates, not Node. The adapter choices narrow signific
 
 ## What works on Workers
 
+- **`@searchfn/adapter-sqlite`** (not released on npm yet) — SQLite FTS5 search inside a [D1](https://developers.cloudflare.com/d1/) database through the `fromD1(env.DB)` binding. No external service. See [SQLite on D1](#sqlite-on-d1).
+- **`@searchfn/adapter-postgres`** — Postgres full-text search through [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) with an injected driver: `fromPostgresJs(sql)` or `fromPg(pool)`. See [Postgres through Hyperdrive](#postgres-through-hyperdrive).
 - **`@searchfn/adapter-meilisearch`** — talks to Meili over HTTP. Works on Workers.
 - **`@searchfn/adapter-elasticsearch`** / **`@searchfn/adapter-opensearch`** — same; HTTP-based.
 
@@ -3331,13 +3269,16 @@ Cloudflare Workers is V8 isolates, not Node. The adapter choices narrow signific
 
 - **`@searchfn/adapter-memory`** — RAM is reset between requests.
 - **`@searchfn/adapter-indexeddb`** — no IndexedDB on Workers.
-- **`@searchfn/adapter-postgres`** — node-postgres doesn't run on Workers. Use [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) + a compatible driver if you must.
+- **`@searchfn/adapter-postgres` with `connectionString`** — the adapter-owned `pg` Pool lives across requests, which Workers do not allow. Inject a per-request driver instead (below).
 
 ## Setup
+
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
 
 ```typescript
 // worker.ts
 import { createSearchFnServer } from "@searchfn/server";
+import { authorizeSearchRequest } from "./search-authorization.js";
 import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch";
 
 interface Env {
@@ -3354,6 +3295,7 @@ async function getServer(env: Env) {
       apiKey: env.MEILI_API_KEY,
     });
   sf = await createSearchFnServer({
+    authorize: authorizeSearchRequest,
     adapter,
     basePath: "/searchfn",
   });
@@ -3383,6 +3325,136 @@ MEILI_URL = "https://search.example.com"
 # MEILI_API_KEY set via `wrangler secret put`
 ```
 
+## SQLite on D1
+
+`@searchfn/adapter-sqlite` keeps the index in FTS5 tables in a D1 database, so search needs no service outside Cloudflare. It is not on npm yet; see [SQLite Adapter](/docs/reference/adapters/sqlite).
+
+```typescript
+// worker.ts
+import { createSearchFnServer } from "@searchfn/server";
+import { SqliteAdapter, fromD1 } from "@searchfn/adapter-sqlite";
+
+interface Env {
+  SEARCH_DB: D1Database;
+}
+
+let sf: Awaited<ReturnType<typeof createSearchFnServer>> | null = null;
+
+async function getServer(env: Env) {
+  if (sf) return sf;
+  const adapter = new SqliteAdapter({ driver: fromD1(env.SEARCH_DB) });
+  // Idempotent: creates the tables on first run and is a no-op afterwards.
+  await adapter.initialize({
+    resources: [{ name: "articles", searchFields: ["title", "body"] }],
+  });
+  sf = await createSearchFnServer({
+    adapter,
+    basePath: "/searchfn",
+    // This Worker serves reads only; index from your own authenticated code with adapter.index().
+    authorize: (_ctx, action) => action === "status" || action === "search" || action === "searchAll",
+  });
+  return sf;
+}
+
+export default {
+  async fetch(request: Request, env: Env) {
+    const server = await getServer(env);
+    return server.router.handle(request);
+  },
+};
+```
+
+`wrangler.toml`:
+
+```toml
+name = "searchfn-worker"
+main = "worker.ts"
+compatibility_date = "2026-03-01"
+
+[[d1_databases]]
+binding = "SEARCH_DB"
+database_name = "search"
+database_id = "<your-d1-database-id>"
+```
+
+With `@datafn/server`, pass `createSearchProvider(new SqliteAdapter({ driver: fromD1(env.DB) }))` as `searchProvider`; the index can share the database that holds your DataFn data.
+
+Notes:
+
+- Fuzzy search is not available; the adapter ignores `fuzzy` and logs a warning. Use `prefix: true` for search-as-you-type.
+- Every write is one `db.batch()` (one transaction). Large `index()` calls are split into transactions of `maxBatchSize` documents (default 500), and each statement binds a single parameter, well under D1's per-statement limit.
+- `wrangler dev` and `@cloudflare/vitest-pool-workers` run the same code against a local D1 database.
+
+See the [SQLite adapter reference](/docs/reference/adapters/sqlite) for query behavior and storage.
+
+## Postgres through Hyperdrive
+
+`@searchfn/adapter-postgres` runs every statement through an injected driver. On Workers, open a client on the [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) connection string and pass it to the adapter: `fromPostgresJs(sql)` for postgres.js, or `fromPg(pool)` for a `pg` Pool. The adapter loads `pg` itself only for the `connectionString` option, so a Worker that injects postgres.js does not use `pg`.
+
+```typescript
+// worker.ts
+import postgres from "postgres";
+import { PostgresAdapter, fromPostgresJs } from "@searchfn/adapter-postgres";
+
+interface Env {
+  HYPERDRIVE: Hyperdrive;
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    // Workers cannot reuse a connection across requests: create the client per request.
+    const sql = postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
+    const adapter = new PostgresAdapter({ driver: fromPostgresJs(sql), schema: "public" });
+    try {
+      const query = new URL(request.url).searchParams.get("q") ?? "";
+      const hits = await adapter.searchAll({ query, resources: ["memos", "notes"], prefix: true });
+      return Response.json(hits);
+    } finally {
+      ctx.waitUntil(sql.end());
+    }
+  },
+};
+```
+
+`wrangler.toml`:
+
+```toml
+name = "searchfn-worker"
+main = "worker.ts"
+compatibility_date = "2026-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "<your-hyperdrive-config-id>"
+```
+
+With `pg`, create the Pool per request in the same way and end it with `ctx.waitUntil(pool.end())`:
+
+```typescript
+import { Pool } from "pg";
+import { PostgresAdapter, fromPg } from "@searchfn/adapter-postgres";
+
+const pool = new Pool({ connectionString: env.HYPERDRIVE.connectionString, max: 5 });
+const adapter = new PostgresAdapter({ driver: fromPg(pool) });
+```
+
+Notes:
+
+- `nodejs_compat` is required: postgres.js and `pg` need it on Workers, and the adapter imports `node:crypto`.
+- `fromPostgresJs` runs every statement as a prepared statement, as Hyperdrive recommends for postgres.js. Do not create the client with `prepare: false`.
+- Run `initialize()` once from a deploy script or an authenticated admin route, not on every request: it issues `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` statements. `search()`, `index()`, `remove()` and `clear()` work on an adapter that was not initialized in the same request.
+- A per-request adapter has no declared resources, so pass `resources` to `searchAll()`.
+- `index()` deletes and re-inserts each batch inside `sql.begin()`, so a failed batch rolls back.
+- `index()` with `fromPg` runs each batch in `BEGIN` / `COMMIT` on one pooled client.
+- The adapter never ends the client. Call `ctx.waitUntil(sql.end())` (or `pool.end()`) yourself.
+- Set timeouts on the client (for example postgres.js `idle_timeout` and `connect_timeout`); `queryTimeoutMs` applies only to `connectionString`.
+- The adapter encodes its array parameters as Postgres array literals, so `fetch_types: false` (the setting Cloudflare recommends for Hyperdrive) works.
+
+The package's tests run the shared adapter contract with postgres.js and `pg` inside workerd through a local Hyperdrive binding (Miniflare connects straight to a Postgres 16 server). They do not exercise a live Hyperdrive configuration.
+
+See the [Postgres adapter reference](/docs/reference/adapters/postgres) for drivers and options.
+
 ## Caveats
 
 - Worker invocations are short. If `initialize()` takes more than a few seconds, the first invocation after a deploy may time out. Mitigation: hit `/searchfn/status` from a warmer cron after deploy.
@@ -3395,6 +3467,7 @@ For per-tenant isolation backed by Durable Objects:
 
 ```typescript
 import { DurableObject } from "cloudflare:workers";
+import { authorizeSearchRequest } from "./search-authorization.js";
 
 export class TenantSearch extends DurableObject {
   private sf: Awaited<ReturnType<typeof createSearchFnServer>> | null = null;
@@ -3407,6 +3480,7 @@ export class TenantSearch extends DurableObject {
           indexPrefix: `tenant-${this.ctx.id.toString()}_`,
         });
       this.sf = await createSearchFnServer({
+        authorize: authorizeSearchRequest,
         adapter,
         basePath: "/searchfn",
       });
@@ -3420,6 +3494,8 @@ Each tenant gets a dedicated DO instance, which gets a dedicated Meilisearch ind
 
 ## See also
 
+- [SQLite adapter](/docs/reference/adapters/sqlite)
+- [Postgres adapter](/docs/reference/adapters/postgres)
 - [Meilisearch adapter](/docs/reference/adapters/meilisearch)
 - [Scaling](/docs/documentation/deploy/scaling)
 
@@ -3613,7 +3689,7 @@ primary_region = "iad"
   timeout = "5s"
 ```
 
-The `status` endpoint doubles as the health check.
+The `status` endpoint doubles as the health check. Allow the Fly health check in your policy before deploying.
 
 ## Postgres
 
@@ -3624,8 +3700,11 @@ fly postgres attach my-searchfn-db --app my-searchfn
 
 Fly injects `DATABASE_URL` into the app. The example reads that variable directly; resource initialization must use the same database.
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
 import { createSearchFnServer } from "@searchfn/server";
+import { authorizeSearchRequest } from "./search-authorization.js";
 import express from "express";
 import { toExpress } from "@superfunctions/http-express";
 import { PostgresAdapter } from "@searchfn/adapter-postgres";
@@ -3634,7 +3713,7 @@ const adapter = new PostgresAdapter({
   connectionString: process.env.DATABASE_URL!,
 });
 
-const sf = await createSearchFnServer({ adapter, basePath: "/searchfn" });
+const sf = await createSearchFnServer({ adapter, basePath: "/searchfn", authorize: authorizeSearchRequest });
 await adapter.initialize({ resources: [{ name: "articles", searchFields: ["title", "body"] }] });
 
 const server = express();
@@ -3938,15 +4017,19 @@ Railway's templated Postgres + auto-deploy fit SearchFn well.
 
 ## Server code
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
 import { createServer } from "node:http";
 import { createSearchFnServer } from "@searchfn/server";
+import { authorizeSearchRequest } from "./search-authorization.js";
 import { PostgresAdapter } from "@searchfn/adapter-postgres";
 
 const adapter = new PostgresAdapter({
     connectionString: process.env.DATABASE_URL!,
   });
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
   basePath: "/searchfn",
 });
@@ -3999,7 +4082,7 @@ Railway has a one-click Meilisearch template. After deploying it:
 
 ## Health check
 
-In the Railway service settings, set the health check path to `/searchfn/status`. Railway auto-restarts unhealthy instances.
+In the Railway service settings, set the health check path to `/searchfn/status`. Allow this health check in your policy before deploying.
 
 ## See also
 
@@ -4140,9 +4223,12 @@ Vercel runs SearchFn well if you pick an external adapter (Postgres, Meilisearch
 
 ## Next.js App Router
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
 // app/searchfn/[...path]/route.ts
 import { createSearchFnServer } from "@searchfn/server";
+import { authorizeSearchRequest } from "../../../search-authorization";
 import { PostgresAdapter } from "@searchfn/adapter-postgres";
 
 let sfPromise: ReturnType<typeof createSearchFnServer> | null = null;
@@ -4153,6 +4239,7 @@ function getServer() {
         connectionString: process.env.SEARCH_DB_URL!,
       });
     sfPromise = createSearchFnServer({
+      authorize: authorizeSearchRequest,
       adapter,
       basePath: "/searchfn",
     }).then(async (sf) => {
@@ -4226,12 +4313,15 @@ Vercel's logs are Datadog-flavoured by default. Send structured JSON; Vercel par
 
 ```typescript
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
-  logger: {
-    info: (msg, ctx) => console.log(JSON.stringify({ level: "info", msg, ...ctx })),
-    warn: (msg, ctx) => console.warn(JSON.stringify({ level: "warn", msg, ...ctx })),
-    error: (msg, ctx) => console.error(JSON.stringify({ level: "error", msg, ...ctx })),
-    debug: () => {},
+  observability: {
+    logger: {
+      info: (msg, ctx) => console.log(JSON.stringify({ level: "info", msg, ...ctx })),
+      warn: (msg, ctx) => console.warn(JSON.stringify({ level: "warn", msg, ...ctx })),
+      error: (msg, ctx) => console.error(JSON.stringify({ level: "error", msg, ...ctx })),
+      debug: () => {},
+    },
   },
 });
 ```
@@ -4710,7 +4800,7 @@ for spec, handler in plugin["routes"].items():
 
 The handler returns an envelope with `ok`. Translate `ok: False` into an appropriate HTTP status, and keep the response body for callers. The handlers do not authenticate, rate-limit, or configure CORS. Gate indexing behind an operator permission and apply a read policy to search. Framework examples: [FastAPI](/docs/quickstart/fastapi), [Starlette](/docs/quickstart/starlette), and [Flask](/docs/quickstart/flask).
 
-The host must provision the index table; see [setup](/docs/documentation/python/setup). The [source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
+The host must provision the index table; see [setup](/docs/documentation/python/setup). The [source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
 
 
 
@@ -4949,26 +5039,16 @@ The query touched documents from other tenants. The scoring, IDF, and term frequ
 
 ## Authorize as the enforcement layer
 
-Even with resource-name isolation, the `authorize` callback must cross-check the resource against the caller's tenant:
+Check each target against the tenant's exact resource names in a trusted provisioning registry. Ensure the provisioned names map to distinct physical tables or indexes, or put tenants in separate backend namespaces.
 
 ```typescript
-async function authorize(ctx, action, payload) {
-  const session = await getSession(ctx.request);
-  if (!session) return false;
+async function authorize(_ctx, action, _payload, request, resources) {
+  const session = await getSession(request);
+  if (!session?.user.tenantId) return false;
+  if (action === "status") return false;
 
-  const resources = collectResources(payload);
-  return resources.every((r) => resourceBelongsToTenant(r, session.user.tenantId));
-}
-
-function collectResources(payload: any): string[] {
-  if (payload.resource) return [payload.resource];
-  if (payload.resources) return payload.resources;
-  return [];
-}
-
-function resourceBelongsToTenant(resource: string, tenantId: string): boolean {
-  const parts = resource.split(":");
-  return parts.length === 2 && parts[1] === tenantId;
+  const allowed = new Set(await getProvisionedSearchResources(session.user.tenantId));
+  return resources.every((resource) => allowed.has(resource));
 }
 ```
 
@@ -4976,27 +5056,23 @@ A malicious tenant who tries `resource: "articles:other-tenant"` gets `FORBIDDEN
 
 ## Logging
 
-Every cross-tenant attempt is a potential incident. Log them:
+Record denial events with `observability.logger`. Emit any tenant-specific audit record from the policy, where verified identity and the target list are both available.
 
 ```typescript
-logger: {
-  warn: (msg, ctx) => {
-    if (msg === "authorization.denied" && ctx.crossTenant) {
-      pagerduty.send({
-        severity: "high",
-        title: "Cross-tenant search attempt",
-        ...ctx,
-      });
-    }
+observability: {
+  logger: {
+    warn: (message, context) => {
+      if (message === "authorization.denied") audit({ operation: context?.operation });
+    },
   },
-}
+},
 ```
 
 ## Backend-specific notes
 
 ### Postgres
 
-`PostgresAdapter` writes resources to separate tables (`_searchfn_articles_tenant_a`, `_searchfn_articles_tenant_b`). Row-level security isn't needed — the rows are physically separate.
+`PostgresAdapter` derives physical table names from the resource name. Use resource names whose lowercase letters, digits, and underscores remain unique after normalization, or use separate databases or schemas for tenants.
 
 ### Meilisearch
 
@@ -5004,7 +5080,7 @@ Each resource becomes a Meili index. Indices are independent; an API key can be 
 
 ### Elasticsearch / OpenSearch
 
-Each resource becomes an ES index. Use ES's [API key with index-scoped privileges](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-api-create-api-key.html) for defense-in-depth.
+The adapters normalize resource names when deriving index names. Use names that stay unique after normalization, and scope credentials to the corresponding indexes with [index-scoped privileges](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-api-create-api-key.html).
 
 ### IndexedDB
 
@@ -5012,7 +5088,7 @@ Per-user isolation in the browser is implicit (different users = different brows
 
 ## Audit before launch
 
-- Search for `payload.resource` and `payload.resources` references in your `authorize` — make sure they're inspected.
+- Check every entry in the validated `resources` argument in your `authorize` callback.
 - Try a manual cross-tenant request in staging and confirm it returns `FORBIDDEN`.
 - Confirm the test catches a regression where someone removes the `authorize` check.
 
@@ -5046,8 +5122,13 @@ Without limits, a single malicious or buggy client can exhaust server memory by 
 
 ## Configuring
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
+
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
   limits: {
     maxQueryLength: 500,
@@ -5077,7 +5158,7 @@ If you need different limits per endpoint, run two SearchFn servers:
 const userSf = await createSearchFnServer({
   adapter,
   basePath: "/searchfn",
-  limits: { maxLimit: 50, maxIndexBatch: 0 }, // read-only for users
+  limits: { maxLimit: 50 },
   authorize: async (ctx, action) => action === "search" || action === "searchAll",
 });
 
@@ -5112,7 +5193,7 @@ Clients should treat this as a non-retryable client error — retrying won't hel
 
 ## HTTP framework limits
 
-SearchFn's `maxPayloadBytes` is checked **after** the request body has been read. To stop attacks before the body is read, configure your HTTP framework's body limit at the same value or slightly higher:
+SearchFn checks `maxPayloadBytes` while streaming the request body. Configure your HTTP framework's body limit too if it buffers requests before handing them to SearchFn:
 
 - Express: `express.json({ limit: "2mb" })`
 - Fastify: `Fastify({ bodyLimit: 2 * 1024 * 1024 })`
@@ -5120,7 +5201,7 @@ SearchFn's `maxPayloadBytes` is checked **after** the request body has been read
 
 ## Rate limiting
 
-Limits cap individual request size, not request rate. For per-user rate limits, use the `authorize` callback:
+For per-user rate limits on requests that pass parsing and resource validation, use the `authorize` callback:
 
 ```typescript
 import { Ratelimit } from "@upstash/ratelimit";
@@ -5128,15 +5209,16 @@ import { Ratelimit } from "@upstash/ratelimit";
 const indexLimiter = new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(10, "1 m") });
 const searchLimiter = new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(120, "1 m") });
 
-async function authorize(ctx, action) {
-  const userId = ctx.user?.id ?? ctx.ip;
+async function authorize(_ctx, action, _payload, request, resources) {
+  const session = await getSession(request);
+  if (!session || !(await passesAuth(session, action, resources))) return false;
   const limiter = action === "index" ? indexLimiter : searchLimiter;
-  const { success } = await limiter.limit(userId);
-  return success && passesAuth(ctx, action);
+  const { success } = await limiter.limit(session.user.id);
+  return success;
 }
 ```
 
-Rate-limit denials look like authorization failures (`FORBIDDEN`) — surface this as 429 if you want HTTP semantics correct.
+The callback returns `FORBIDDEN` on denial. Use a limiter before `router.handle` to count every request and return HTTP `429` when the limit is reached.
 
 ## See also
 
@@ -5250,14 +5332,16 @@ URL: https://searchfn.com/docs/documentation/security/request-authz
 Description: The authorize callback — how to write one, how to test it.
 --------------------------------------------------------------------------------
 
-`createSearchFnServer` accepts an `authorize` callback that's invoked before every action. It receives the request context, the action name, and the request payload:
+`createSearchFnServer` requires an `authorize` callback or an explicit `allowUnauthenticated: true` opt-in. Reserve the opt-in for local demos or deployments where an upstream service authorizes every operation. The callback receives the context, action, parsed payload, original request, and validated resource names.
+
+Define `authorizeSearchRequest` in your application using one of the policies below.
 
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
+
 const sf = await createSearchFnServer({
   adapter,
-  authorize: async (ctx, action, payload) => {
-    // return boolean
-  },
+  authorize: authorizeSearchRequest,
 });
 ```
 
@@ -5277,8 +5361,8 @@ When `authorize` returns `false`, the server responds with a `FORBIDDEN` envelop
 ## Worked example: role-based
 
 ```typescript
-async function authorize(ctx, action, payload) {
-  const session = await getSession(ctx.request);
+async function authorize(_ctx, action, _payload, request) {
+  const session = await getSession(request);
   if (!session) return action === "status";
 
   switch (action) {
@@ -5299,12 +5383,10 @@ async function authorize(ctx, action, payload) {
 ## Worked example: per-resource ACL
 
 ```typescript
-async function authorize(ctx, action, payload) {
-  const session = await getSession(ctx.request);
+async function authorize(_ctx, action, _payload, request, resources) {
+  const session = await getSession(request);
   if (!session) return false;
-
-  const resource = (payload as { resource?: string }).resource;
-  const resources = (payload as { resources?: string[] }).resources ?? (resource ? [resource] : []);
+  if (action === "status") return false;
 
   for (const r of resources) {
     if (!(await userCanAccess(session.user, r, action))) return false;
@@ -5313,7 +5395,7 @@ async function authorize(ctx, action, payload) {
 }
 ```
 
-This handles both single-resource (`search`, `index`, etc.) and multi-resource (`searchAll`).
+The same policy checks every effective target for single-resource operations and `searchAll`. With authorization configured, `/search-all` requires a non-empty list of `resources`. Single-resource routes accept `resource`. The server rejects requests containing a scope field that the route does not use.
 
 ## Worked example: rate limiting
 
@@ -5325,8 +5407,8 @@ const limiter = new Ratelimit({
   limiter: Ratelimit.slidingWindow(60, "1 m"), // 60 req/min per user
 });
 
-async function authorize(ctx, action, payload) {
-  const session = await getSession(ctx.request);
+async function authorize(_ctx, action, _payload, request) {
+  const session = await getSession(request);
   if (!session) return false;
 
   const { success } = await limiter.limit(session.user.id);
@@ -5336,26 +5418,25 @@ async function authorize(ctx, action, payload) {
 }
 ```
 
-`authorize` is a flexible enough hook to be the only auth/limit layer if you want it to be.
+This limiter counts requests that pass body parsing and resource validation. Apply a request-wide limiter before `router.handle` to also count rejected requests.
 
-## ctx contents
+## Request and context
 
 ```typescript
-interface AuthorizeCtx {
-  request: Request;            // The original Request object
-  ip?: string;                 // Source IP, if your framework provides it
-  headers: Headers;            // Request headers
-  user?: unknown;              // Whatever you populated upstream
-  requestId?: string;
-}
+const sf = await createSearchFnServer({
+  adapter,
+  context: async (request) => ({ session: await getSession(request) }),
+  authorize: (ctx, action) => action === "status" || ctx.session?.user.role === "admin",
+});
 ```
 
-Anything that runs before SearchFn (auth middleware, CORS, etc.) can populate `ctx.user` for the callback to read.
+The optional `context` factory runs before the policy and can load verified identity from request headers or cookies. Its result is passed directly to the policy as `ctx`. The router's middleware and custom routes receive the route parameters, parsed URL and query parameters from the HTTP router. Without a factory, the policy also receives this router context. Read POST body fields from `payload` because the server has already read the request body. `status` receives `null` and an empty resource list.
 
 ## Failure modes
 
 - **`authorize` returns `false`** → `FORBIDDEN` (403).
-- **`authorize` throws** → the `authorization.error` event is logged, then `INTERNAL` (500). The original error doesn't leak.
+- **`context` or `authorize` throws** → the server logs `authorization.error`, emits `searchfn.authorization.failed`, and returns `FORBIDDEN` (403). The response and event omit the underlying error details.
+- **A POST uses a non-JSON media type** → `UNSUPPORTED_MEDIA_TYPE` (415) before authorization. Send `Content-Type: application/json`.
 
 Treat `authorize` like any other async function — handle your own errors.
 
@@ -5371,12 +5452,11 @@ const sf = await createSearchFnServer({
   authorize: async (ctx, action) => action === "search",
 });
 
-const res = await sf.router.handle({
+const res = await sf.router.handle(new Request("http://test/searchfn/index", {
   method: "POST",
-  url: "http://test/searchfn/index",
-  headers: new Headers({ "content-type": "application/json" }),
-  body: JSON.stringify({ resource: "x", documents: [] }),
-});
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ resource: "docs", documents: [{ id: "doc-1", fields: { title: "Sample" } }] }),
+}));
 expect(res.status).toBe(403);
 ```
 
@@ -5385,19 +5465,15 @@ Inject the request directly into `router.handle` — no HTTP server needed.
 ## What to log on denial
 
 ```typescript
-logger: {
-  warn: (msg, ctx) => {
-    if (msg === "authorization.denied") {
-      audit({
-        userId: ctx.userId ?? "anonymous",
-        action: ctx.action,
-        resource: ctx.resource,
-        ip: ctx.ip,
-        at: Date.now(),
-      });
-    }
+observability: {
+  logger: {
+    warn: (message, context) => {
+      if (message === "authorization.denied") {
+        audit({ operation: context?.operation, adapter: context?.adapter, at: Date.now() });
+      }
+    },
   },
-}
+},
 ```
 
 Patterns like "100 denied search requests from one IP in 1 minute" are signals for a security alert.
@@ -5453,7 +5529,10 @@ logger.info("request.start", {
 
 For these you have to extend the redactor:
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
 import { createRedactor } from "@searchfn/server";
 
 const customRedactor = createRedactor({
@@ -5462,10 +5541,13 @@ const customRedactor = createRedactor({
 });
 
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
-  logger: {
-    info: (msg, ctx) => console.log(msg, customRedactor(ctx)),
-    // ... etc
+  observability: {
+    logger: {
+      info: (msg, ctx) => console.log(msg, customRedactor(ctx)),
+      // ... etc
+    },
   },
 });
 ```
@@ -5936,16 +6018,23 @@ Description: Structured logging, health checks, and failure classification for S
 
 ## Structured Logging
 
-Pass a `logger` to `createSearchFnServer` to receive structured log events for every operation:
+Pass `observability.logger` to `createSearchFnServer` to receive structured log events for every operation:
+
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
 
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
+
 const server = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
-  logger: {
-    info: (msg, ctx) => console.log(JSON.stringify({ level: "info", msg, ...ctx })),
-    warn: (msg, ctx) => console.warn(JSON.stringify({ level: "warn", msg, ...ctx })),
-    error: (msg, ctx) => console.error(JSON.stringify({ level: "error", msg, ...ctx })),
-    debug: (msg, ctx) => console.debug(JSON.stringify({ level: "debug", msg, ...ctx })),
+  observability: {
+    logger: {
+      info: (msg, ctx) => console.log(JSON.stringify({ level: "info", msg, ...ctx })),
+      warn: (msg, ctx) => console.warn(JSON.stringify({ level: "warn", msg, ...ctx })),
+      error: (msg, ctx) => console.error(JSON.stringify({ level: "error", msg, ...ctx })),
+      debug: (msg, ctx) => console.debug(JSON.stringify({ level: "debug", msg, ...ctx })),
+    },
   },
 });
 ```
@@ -6030,12 +6119,13 @@ Description: Authorization, secret handling, and credential management for Searc
 
 ## Authorization
 
-`createSearchFnServer` supports a per-action `authorize` callback. It is called before every operation with the request context, action name, and payload:
+`createSearchFnServer` requires a per-action `authorize` callback unless you explicitly set `allowUnauthenticated: true`. The callback receives the request context, action name, parsed payload, original request, and validated resource list.
 
 ```typescript
 const server = await createSearchFnServer({
   adapter,
-  authorize: async (ctx, action, payload) => {
+  context: async (request) => ({ user: await getVerifiedUser(request) }),
+  authorize: (ctx, action) => {
     if (action === "status") return true;
     if (action === "search" || action === "searchAll") return !!ctx.user;
     return ctx.user?.role === "admin";
@@ -6096,7 +6186,10 @@ Description: Deploy SearchFn in production with proper configuration, limits, an
 4. **Create the server** — use `createSearchFnServer()` to expose search over HTTP.
 5. **Mount the router** — attach the server router to your HTTP framework using a `@superfunctions/http` adapter.
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
 import { createSearchFnServer } from "@searchfn/server";
 import { PostgresAdapter } from "@searchfn/adapter-postgres";
 
@@ -6107,6 +6200,7 @@ await adapter.initialize({
   resources: [{ name: "tasks", searchFields: ["title", "description"] }],
 });
 const server = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
   basePath: "/searchfn",
 });
@@ -6129,6 +6223,7 @@ The server enforces these limits by default. Override them in the `limits` confi
 
 ```typescript
 const server = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
   limits: {
     maxQueryLength: 500,
@@ -6297,9 +6392,9 @@ See [configuration reference](/docs/reference/configuration).
 Your `authorize` returned `false` or threw. Add structured logging:
 
 ```typescript
-authorize: async ({ method, resource, request }) => {
-  const result = await myAuthCheck(...);
-  if (!result) console.warn("denied", { method, resource });
+authorize: async (_ctx, action, _payload, request, resources) => {
+  const result = await myAuthCheck(request, action, resources);
+  if (!result) console.warn("denied", { action });
   return result;
 },
 ```
@@ -6400,6 +6495,7 @@ import { MemoryAdapter } from "@searchfn/adapter-memory";
 
 const adapter = new MemoryAdapter();
 const sf = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter,
   basePath: "/searchfn",
 });
@@ -6410,6 +6506,7 @@ await adapter.initialize({
 
 Bun.serve({
   port: 3000,
+  hostname: "127.0.0.1",
   fetch: async (req) => {
     if (new URL(req.url).pathname.startsWith("/searchfn/")) {
       return sf.router.handle(req);
@@ -6439,6 +6536,7 @@ For Bun on Fly or Railway:
 
 - Use `@searchfn/adapter-postgres` for persistence (in-memory loses state on every cold start).
 - Set up a tiny startup script to call `initialize()` against your resource list.
+- Replace the demo opt-in with an [authorization policy](/docs/documentation/security/request-authz).
 
 ## Next steps
 
@@ -6470,6 +6568,7 @@ import { MemoryAdapter } from "@searchfn/adapter-memory";
 
 const adapter = new MemoryAdapter();
 const sf = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter,
   basePath: "/searchfn",
 });
@@ -6482,7 +6581,7 @@ const app = express();
 app.use(express.raw({ type: "*/*", limit: "2mb" }));
 app.use(toExpress(sf.router));
 
-app.listen(3000);
+app.listen(3000, "127.0.0.1");
 ```
 
 ## 3. Index + search
@@ -6555,7 +6654,7 @@ Run `uvicorn myapp.app:app` (adjust to your module), then POST JSON to `/searchf
 
 An empty index request forwards `{}` and indexes all configured resources. Malformed JSON and non-object payloads return a 400 error envelope.
 
-The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md).
+The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md).
 
 See [Python setup](/docs/documentation/python/setup) and [HTTP mount](/docs/documentation/python/http-mount).
 
@@ -6584,6 +6683,7 @@ import { MemoryAdapter } from "@searchfn/adapter-memory";
 
 const adapter = new MemoryAdapter();
 const sf = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter,
   basePath: "/searchfn",
 });
@@ -6596,7 +6696,7 @@ const app = Fastify({ bodyLimit: 2 * 1024 * 1024 });
 
 await app.register(toFastify(sf.router));
 
-await app.listen({ port: 3000 });
+await app.listen({ port: 3000, host: "127.0.0.1" });
 ```
 
 ## 3. Smoke test
@@ -6663,7 +6763,7 @@ For a synchronous Flask host, the wrapper runs each async handler in its own eve
 
 An empty index request forwards `{}` and indexes all configured resources. Malformed JSON and non-object payloads return a 400 error envelope.
 
-The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md).
+The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md).
 
 See [Python setup](/docs/documentation/python/setup) and [HTTP mount](/docs/documentation/python/http-mount).
 
@@ -6700,6 +6800,7 @@ import { MemoryAdapter } from "@searchfn/adapter-memory";
 
 const adapter = new MemoryAdapter();
 const sf = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter,
   basePath: "/searchfn",
 });
@@ -6713,10 +6814,10 @@ await adapter.initialize({
 const app = new Hono();
 
 app.all("/searchfn/*", (c) => sf.router.handle(c.req.raw));
-serve({ fetch: app.fetch, port: 3000 });
+serve({ fetch: app.fetch, port: 3000, hostname: "127.0.0.1" });
 ```
 
-The router consumes a Web `Request` and returns a Web `Response`; Hono exposes its incoming request as `c.req.raw`. This example starts a Node server explicitly. On Bun, use `Bun.serve({ fetch: app.fetch, port: 3000 })` instead of the Node server adapter.
+The router consumes a Web `Request` and returns a Web `Response`. Hono exposes its incoming request as `c.req.raw`. On Bun, use `Bun.serve({ fetch: app.fetch, port: 3000, hostname: "127.0.0.1" })`.
 
 ## 3. Run
 
@@ -6765,10 +6866,12 @@ const adapter = new PostgresAdapter({
 await adapter.initialize({
   resources: [{ name: "articles", searchFields: ["title", "body"] }],
 });
-const sf = await createSearchFnServer({ adapter, basePath: "/searchfn" });
+const sf = await createSearchFnServer({ adapter, basePath: "/searchfn", allowUnauthenticated: true });
 ```
 
 Initialize the same adapter instance passed to the server, before accepting requests. Keep the Hono routes and server startup from above. See the [Postgres adapter](/docs/reference/adapters/postgres) for provisioning details.
+
+On Cloudflare Workers, the adapter cannot own a long-lived Pool: inject a per-request postgres.js or `pg` client on Hyperdrive instead. See [Postgres through Hyperdrive](/docs/documentation/deploy/cloudflare-workers#postgres-through-hyperdrive).
 
 ## Next steps
 
@@ -6801,6 +6904,7 @@ import { PostgresAdapter } from "@searchfn/adapter-postgres";
 
 const adapter = new PostgresAdapter({ connectionString: process.env.SEARCH_DB_URL! });
 const sf = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter,
   basePath: "/searchfn",
 });
@@ -6875,7 +6979,7 @@ For a tighter loop, call the server adapter directly from a server action instea
 
 ## Edge runtime
 
-The MemoryAdapter and PostgresAdapter both work on Node.js. For Edge runtimes (Vercel Edge, Cloudflare Workers), use Meilisearch or Elasticsearch via HTTP — direct DB drivers don't run on Edge. See [Deploy: Cloudflare Workers](/docs/documentation/deploy/cloudflare-workers).
+The MemoryAdapter and PostgresAdapter both work on Node.js. On Vercel Edge, use Meilisearch or Elasticsearch via HTTP — direct DB drivers don't run there. On Cloudflare Workers, PostgresAdapter runs through Hyperdrive with an injected postgres.js or `pg` driver; see [Postgres through Hyperdrive](/docs/documentation/deploy/cloudflare-workers#postgres-through-hyperdrive).
 
 ## Next steps
 
@@ -6930,7 +7034,7 @@ Run `uvicorn myapp.app:app` (adjust to your module). Authenticate search request
 
 An empty index request forwards `{}` and indexes all configured resources. Malformed JSON and non-object payloads return a 400 error envelope.
 
-The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md).
+The host must provision `<table_prefix>index` (default `_searchfn_index`) and authorize both routes. `searchfn` does not import DataFn or set up database tables. For a standalone adapter example, see the [Python source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md).
 
 See [Python setup](/docs/documentation/python/setup) and [HTTP mount](/docs/documentation/python/http-mount).
 
@@ -6963,6 +7067,7 @@ import { SEARCH_DB_URL } from "$env/static/private";
 
 const adapter = new PostgresAdapter({ connectionString: SEARCH_DB_URL });
 const sf = await createSearchFnServer({
+  allowUnauthenticated: true, // Local demo only.
   adapter,
   basePath: "/searchfn",
 });
@@ -7038,14 +7143,16 @@ The Swift package is standalone — it doesn't require the SearchFn TypeScript s
 
 ## 1. Add the package
 
+The Swift products are not published as a versioned Swift package, so pin a commit of the repository. Find one with `git ls-remote https://github.com/21nCo/superfunctions.git dev` (or a release tag's commit: for an annotated tag, the SHA on its `^{}` line).
+
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions", from: "0.2.0"),
-.product(name: "SearchFnConvenience", package: "super-functions"),
+.package(url: "https://github.com/21nCo/superfunctions.git", revision: "<commit SHA>"),
+.product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
-Or in Xcode → File → Add Packages → `https://github.com/21nCo/super-functions`.
+Or in Xcode → File → Add Package Dependencies → `https://github.com/21nCo/superfunctions.git`, with the dependency rule set to **Commit**.
 
 ## 2. In-memory client
 
@@ -7155,79 +7262,50 @@ SearchFn's `authorize` callback is the gate between an HTTP request and the sear
 
 ```typescript
 import { createSearchFnServer } from "@searchfn/server";
-import { authFn } from "@authfn/server";
+import { hasScopes } from "authfn";
 
 const sf = await createSearchFnServer({
   adapter,
   basePath: "/searchfn",
-  authorize: async (ctx, action, payload) => {
-    const session = await authFn.getSession(ctx.request);
-    if (!session) return action === "status";
-
-    switch (action) {
-      case "status":
-      case "search":
-      case "searchAll":
-        return true; // any authenticated user
-      case "index":
-      case "remove":
-        return session.user.role === "editor" || session.user.role === "admin";
-      case "clear":
-        return session.user.role === "admin";
-      default:
-        return false;
-    }
+  authorize: async (_ctx, action, _payload, request) => {
+    if (action === "status") return true;
+    const session = await auth.provider.authenticate(request);
+    return !!session && canUseSearchAction(session, action);
   },
 });
 ```
 
-The `ctx.request` shape depends on your HTTP framework adapter — pass it through as-is so AuthFn can read cookies / Authorization headers.
+Use your configured AuthFn server as `auth` and implement `canUseSearchAction` with your application roles or permissions. The fourth argument is the original `Request`, including cookies and authorization headers.
 
 ## Per-resource authz
 
 If different resources have different access rules:
 
 ```typescript
-authorize: async (ctx, action, payload) => {
-  const session = await authFn.getSession(ctx.request);
-  if (!session) return false;
-
-  const resource = (payload as any).resource ?? (payload as any).resources?.[0];
-
-  if (resource === "admin_logs") {
-    return session.user.role === "admin";
+authorize: async (_ctx, action, _payload, request, resources) => {
+  const session = await auth.provider.authenticate(request);
+  if (!session || action === "status") return false;
+  for (const resource of resources) {
+    if (!(await canAccess(session, action, resource))) return false;
   }
-
-  // Default: any authenticated user
   return true;
 },
 ```
 
-For multi-resource `searchAll`, all requested resources have to pass:
-
-```typescript
-authorize: async (ctx, action, payload) => {
-  if (action === "searchAll") {
-    const resources = (payload as SearchAllParams).resources;
-    return resources.every((r) => canAccess(session, r));
-  }
-  // ...
-},
-```
+Define `canAccess` in your application. It must check the requested action for every resource.
 
 ## Per-tenant authz
 
 When resource names encode tenant (`articles:tenant-1`):
 
 ```typescript
-authorize: async (ctx, action, payload) => {
-  const session = await authFn.getSession(ctx.request);
-  if (!session) return false;
-
-  const resource = (payload as any).resource;
-  if (!resource) return false;
-  const [, tenantId] = resource.split(":");
-  return session.user.tenantId === tenantId;
+authorize: async (_ctx, action, _payload, request, resources) => {
+  const session = await auth.provider.authenticate(request);
+  if (!session || action === "status") return false;
+  const tenantId = await lookupTenantForSession(session);
+  if (!tenantId || !(await canUseSearchAction(session, action))) return false;
+  const allowed = new Set(await getProvisionedSearchResources(tenantId));
+  return resources.every((resource) => allowed.has(resource));
 },
 ```
 
@@ -7238,42 +7316,29 @@ This pairs with the [multi-tenant pattern](/docs/recipes/multi-tenant).
 For service accounts (background indexers, CI pipelines), pass a different credential:
 
 ```typescript
-authorize: async (ctx, action, payload) => {
-  const apiKey = ctx.request.headers.get("x-service-key");
-  if (apiKey === process.env.INDEXER_SERVICE_KEY && action === "index") {
-    return true;
-  }
-
-  const session = await authFn.getSession(ctx.request);
-  // ...
+authorize: async (_ctx, action, _payload, request) => {
+  if (action !== "index") return false;
+  const session = await auth.provider.authenticate(request);
+  return session?.type === "api-key" && hasScopes(session, "search:index", { registry: scopes });
 },
 ```
 
-Treat service keys as long-lived secrets — rotate, store in a secret manager, scope to specific actions.
+Use the `scopes` registry from your AuthFn configuration, register `search:index`, and grant it to the indexer's key. Rotate service keys and store them in a secret manager.
 
 ## Logging denied requests
 
-Failed authz attempts surface as `authorization.denied` events:
+Log policy denials through `observability.logger`:
 
 ```typescript
 const sf = await createSearchFnServer({
   adapter,
   authorize,
-  logger: {
-    warn: (msg, ctx) => {
-      if (msg === "authorization.denied") {
-        log({
-          level: "warn",
-          msg,
-          action: ctx.action,
-          userId: ctx.userId ?? "anonymous",
-          ip: ctx.ip,
-        });
-      }
+  observability: {
+    logger: {
+      warn: (msg, ctx) => {
+        if (msg === "authorization.denied") log({ msg, operation: ctx?.operation });
+      },
     },
-    info: () => {},
-    error: () => {},
-    debug: () => {},
   },
 });
 ```
@@ -7285,13 +7350,13 @@ Track repeated denies per IP as a signal for an alert.
 Mock the AuthFn session in your test setup:
 
 ```typescript
-import { authFn } from "@authfn/server";
-
-beforeEach(() => {
-  vi.spyOn(authFn, "getSession").mockResolvedValue({
-    user: { id: "u1", role: "editor", tenantId: "t1" },
-  });
-});
+vi.spyOn(auth.provider, "authenticate").mockResolvedValue(null);
+const response = await sf.router.handle(new Request("https://test.example/searchfn/search", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ resource: "docs", query: "sample" }),
+}));
+expect(response.status).toBe(403);
 ```
 
 ## See also
@@ -7793,7 +7858,7 @@ When the client and server both have a SearchFn-backed provider, you can pick wh
 - **`source: "remote"`** — server search; always current; needs a network round-trip.
 - **`source: "auto"`** (default) — local first; remote fallback.
 
-See [DataFn's search docs](https://datafn.21n.co/docs/dfql/search) for the source toggle.
+See [DataFn's search docs](https://datafn.dev/docs/dfql/search) for the source toggle.
 
 ## Multi-tenancy
 
@@ -7814,7 +7879,7 @@ const provider = createSearchProvider(adapter, {
 
 - [DataFn integration reference](/docs/integrations/datafn)
 - [Multi-tenant search](/docs/recipes/multi-tenant)
-- [Apple WebView bridge](https://datafn.21n.co/docs/documentation/apple/webview-bridge)
+- [Apple WebView bridge](https://datafn.dev/docs/documentation/apple/webview-bridge)
 
 
 
@@ -8062,7 +8127,7 @@ In those cases, just go to the server and skip the local layer.
 
 ## DataFn note
 
-If you're on DataFn, the search provider already manages this — `client.search(...)` does local-first execution with server fallback by default. See the [DataFn search docs](https://datafn.21n.co/docs/dfql/search) for the source/auto/local/remote toggle.
+If you're on DataFn, the search provider already manages this — `client.search(...)` does local-first execution with server fallback by default. See the [DataFn search docs](https://datafn.dev/docs/dfql/search) for the source/auto/local/remote toggle.
 
 ## See also
 
@@ -8139,7 +8204,7 @@ Captures all SearchFn tables (`_searchfn_articles`, `_searchfn_vocab`, etc.) in 
 
 ## Meilisearch — snapshots API
 
-Meilisearch has [first-class snapshots](https://www.meilisearch.com/docs/learn/configuration/snapshots):
+Meilisearch has [first-class snapshots](https://www.meilisearch.com/docs/resources/self_hosting/data_backup/snapshots):
 
 ```typescript
 await meili.createSnapshot();
@@ -8392,17 +8457,17 @@ On the server, the `authorize` callback enforces which resources a caller can to
 ```typescript
 const sf = await createSearchFnServer({
   adapter,
-  authorize: async (ctx, action, payload) => {
-    const requestedResource = payload.resource as string | undefined;
-    if (!requestedResource) return false;
-    const [base, tenantId] = requestedResource.split(":");
-    if (!tenantId) return false;
-    return ctx.user?.tenantId === tenantId;
+  context: async (request) => ({ session: await getSession(request) }),
+  authorize: async (ctx, action, _payload, _request, resources) => {
+    const tenantId = ctx.session?.user.tenantId;
+    if (!tenantId || action === "status") return false;
+    const allowed = new Set(await getProvisionedSearchResources(tenantId));
+    return resources.every((resource) => allowed.has(resource));
   },
 });
 ```
 
-This pairs with the per-tenant resource name pattern: the resource itself encodes the tenant, and `authorize` cross-references it against the session.
+Load the exact resource names registered for the tenant from a trusted provisioning registry. Provision distinct physical indexes or tables for each resource. See [multi-tenant isolation](/docs/documentation/security/multi-tenant-isolation).
 
 ## DataFn integration
 
@@ -8630,7 +8695,7 @@ Application code keeps using resource `"articles"`; the underlying tables are sw
 
 ### Meilisearch
 
-Meilisearch has a native [index swap API](https://www.meilisearch.com/docs/reference/api/indexes#swap-indexes):
+Meilisearch has a native [index swap API](https://www.meilisearch.com/docs/reference/api/indexes/swap-indexes):
 
 ```typescript
 await meili.swapIndexes([{ indexes: ["articles", "articles_v2"] }]);
@@ -9028,7 +9093,7 @@ URL: https://searchfn.com/docs/reference/adapters
 Description: Choose the right search adapter — built-in engine or external backend.
 --------------------------------------------------------------------------------
 
-SearchFn ships five adapters that all implement the `SearchAdapter` contract. Two use SearchFn's **built-in search engine** (tokenization, BM25 scoring, inverted index, fuzzy matching). Three delegate to **external search backends**. Swap between them without changing your application code.
+SearchFn ships six adapters that all implement the `SearchAdapter` contract. Two use SearchFn's **built-in search engine** (tokenization, BM25 scoring, inverted index, fuzzy matching). Four delegate to **external search backends**. Swap between them without changing your application code.
 
 ## Adapter Comparison
 
@@ -9048,6 +9113,7 @@ These adapters are thin wrappers that translate the `SearchAdapter` contract int
 | Adapter | Environment | Persistent | Fuzzy | Field Boosts | Best for |
 | --- | --- | --- | --- | --- | --- |
 | [PostgresAdapter](/docs/reference/adapters/postgres) | Server | Yes | Yes | No | Production apps already using Postgres |
+| [SqliteAdapter](/docs/reference/adapters/sqlite) | Node / Workers (D1) / libSQL | Yes | No | Yes | Search inside SQLite, Turso or D1, including Cloudflare Workers |
 | [MeilisearchAdapter](/docs/reference/adapters/meilisearch) | Server | Yes | Yes | No | Dedicated search with typo tolerance and faceting |
 | [Elasticsearch/OpenSearch](/docs/reference/adapters/elastic-opensearch) | Server | Yes | Yes | Yes | Large-scale search with advanced relevance tuning |
 
@@ -9057,12 +9123,14 @@ These adapters are thin wrappers that translate the `SearchAdapter` contract int
 
 **IndexedDbAdapter** is for browser and offline-first apps. It uses the same built-in engine as MemoryAdapter, but persists the inverted index in IndexedDB with LRU caches — search survives page reloads and works offline.
 
-Both built-in engine adapters are production-ready. **Use an external backend** when your use case specifically needs:
+**Use an external backend** when your use case specifically needs:
 - Shared search state across multiple clients or servers
 - Datasets that exceed process or browser memory
-- Backend-specific features (Postgres `tsvector` tuning, Meilisearch facets, Elasticsearch analyzers)
+- Backend-specific features (Postgres `tsvector` tuning, SQLite FTS5 on D1, Meilisearch facets, Elasticsearch analyzers)
 
 **PostgresAdapter** is the simplest external option if you already run Postgres. It uses native `tsvector` full-text search with no additional infrastructure.
+
+**SqliteAdapter** keeps the index in SQLite FTS5 tables in your own database through an injected driver: `better-sqlite3` on Node, `@libsql/client` for libSQL or Turso, or a D1 binding on Cloudflare Workers. It ranks with BM25 and supports prefix search and field boosts, but not fuzzy matching.
 
 **MeilisearchAdapter** gives you a dedicated search engine with built-in typo tolerance and fast indexing. Good for user-facing search with high relevance requirements.
 
@@ -9376,22 +9444,27 @@ This is the same search engine that powers the [IndexedDB Adapter](/docs/referen
 ### Postgres Adapter
 
 URL: https://searchfn.com/docs/reference/adapters/postgres
-Description: Production-grade full-text search using Postgres tsvector.
+Description: Production-grade full-text search using Postgres tsvector, on Node or Cloudflare Workers.
 --------------------------------------------------------------------------------
 
-The Postgres Adapter uses native Postgres full-text search (`tsvector`/`tsquery`) for production-grade search with no additional infrastructure beyond your existing database.
+The Postgres Adapter uses native Postgres full-text search (`tsvector`/`tsquery`), so search needs no additional infrastructure beyond your existing database. Give it a connection string and it manages a `pg` Pool, or inject a driver: `fromPg(pool)` for a `pg` Pool you own, or `fromPostgresJs(sql)` for postgres.js, which is how it runs on Cloudflare Workers through Hyperdrive.
 
 ## When to Use
 
 - Production apps already running Postgres
 - Server-side search that needs SQL-level durability and transactions
 - Moderate document volumes where a dedicated search engine is unnecessary
+- Cloudflare Workers backed by Postgres through [Hyperdrive](/docs/documentation/deploy/cloudflare-workers#postgres-through-hyperdrive)
 
 ## Installation
 
 ```bash
 npm install @searchfn/adapter-postgres
+# Only for fromPostgresJs:
+npm install postgres
 ```
+
+`pg` is a dependency of the package, but it is imported only when you pass `connectionString`.
 
 ## Setup
 
@@ -9422,18 +9495,60 @@ await adapter.index({
 const ids = await adapter.search({ resource: "tasks", query: "docs" });
 ```
 
+## Drivers
+
+Pass `driver` instead of `connectionString` to run statements on a client you own:
+
+| Binding | Client | Transactions for `index()` |
+| --- | --- | --- |
+| `fromPg(pool)` | `pg` `Pool` | `pool.connect()` + `BEGIN` / `COMMIT` / `ROLLBACK` |
+| `fromPostgresJs(sql)` | postgres.js `sql` instance | `sql.begin()` |
+
+`fromPostgresJs` runs statements with `sql.unsafe(text, params, { prepare: true })`, so they are prepared, as Hyperdrive requires. A client created with `prepare: false` still sends unprepared statements.
+
+```typescript
+import postgres from "postgres";
+import { PostgresAdapter, fromPostgresJs } from "@searchfn/adapter-postgres";
+
+const sql = postgres(process.env.SEARCH_DB_URL!);
+const adapter = new PostgresAdapter({ driver: fromPostgresJs(sql) });
+// ...
+await adapter.dispose(); // does not end `sql`
+await sql.end();
+```
+
+The adapter never closes an injected driver; the code that created the client owns it. `queryTimeoutMs` is rejected with `driver`: set timeouts on the client instead. Passing both `driver` and `connectionString` throws.
+
+### Custom drivers
+
+Any object with this shape works:
+
+```typescript
+interface PostgresDriver {
+  query<Row>(sql: string, params?: readonly unknown[]): Promise<{ rows: Row[] }>;
+  transaction?<T>(fn: (tx: { query: PostgresDriver["query"] }) => Promise<T>): Promise<T>;
+}
+```
+
+Statements use `$1`, `$2`, ... placeholders. Parameters are only strings and numbers: the adapter encodes array parameters as Postgres array literals, so a driver does not need to serialize arrays.
+
+`transaction(fn)` must run `fn` on one connection inside one transaction, committing when it resolves and rolling back when it rejects. Without it, `index()` deletes and re-inserts each batch as separate statements: a failure can leave documents missing from the index until the call is retried, and concurrent writes to the same document can interleave. Both bindings above provide it.
+
+Errors with SQLSTATE codes for connection failures, serialization failures, deadlocks, cancelled queries and too many connections are retried, as are postgres.js `CONNECT_TIMEOUT` and `CONNECTION_CLOSED`. Expose the SQLSTATE as `error.code` so retries and the missing-table handling work.
+
 ## Configuration
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `connectionString` | `string` | — | Required. Postgres connection string (DSN). |
+| `connectionString` | `string` | — | Postgres connection string (DSN). The adapter creates a `pg` Pool and ends it on `dispose()`. Pass this or `driver`. |
+| `driver` | `PostgresDriver` | — | Caller-owned driver, for example `fromPostgresJs(sql)` or `fromPg(pool)`. Pass this or `connectionString`. |
 | `schema` | `string` | `"public"` | Target database schema. |
-| `queryTimeoutMs` | `number` | `30000` | Timeout for individual queries. |
+| `queryTimeoutMs` | `number` | `30000` | `statement_timeout` for the Pool created from `connectionString`. Not allowed with `driver`. |
 | `maxBatchSize` | `number` | `10000` | Maximum documents per index batch. |
 | `retry.maxRetries` | `number` | `2` | Retry attempts for transient failures. |
 | `retry.baseDelayMs` | `number` | `100` | Base delay between retries (with jitter). |
 | `retry.maxDelayMs` | `number` | `5000` | Maximum delay between retries. |
-| `logger` | `PostgresAdapterLogger` | — | Optional adapter-level logger. |
+| `observability` | `ObservabilityInput` | — | Optional logger/observability hooks; retries are logged as `adapter.retry`. |
 
 ## Capabilities
 
@@ -9443,6 +9558,7 @@ const ids = await adapter.search({ resource: "tasks", query: "docs" });
 | `searchAll` | Yes |
 | `fuzzy` | Yes |
 | `fieldBoosts` | No |
+| `prefix` | Yes |
 
 ## Behavior
 
@@ -9450,6 +9566,200 @@ const ids = await adapter.search({ resource: "tasks", query: "docs" });
 - Supports bounded retries with exponential backoff and jitter for transient database failures.
 - `index` operations use batch inserts up to `maxBatchSize`.
 - Keep connection strings in a secure secret store — never hardcode them.
+
+
+
+--------------------------------------------------------------------------------
+### SQLite Adapter
+
+URL: https://searchfn.com/docs/reference/adapters/sqlite
+Description: Server-side full-text search on SQLite FTS5 for Node, libSQL/Turso and Cloudflare D1.
+--------------------------------------------------------------------------------
+
+**Not released yet.** `@searchfn/adapter-sqlite` is not on npm, so the install command below fails until it is published. To try it now, use it from a clone of the repository (`searchfn/adapter-sqlite`), where npm workspaces link the SearchFn packages it needs: a packed copy still depends on `@searchfn/adapter-contracts` 0.5, which is not on npm yet either.
+
+The SQLite Adapter stores a SearchFn index in SQLite [FTS5](https://www.sqlite.org/fts5.html) tables inside a database you already have. It talks to SQLite through an injected driver, so the same package runs on Node with `better-sqlite3`, on libSQL or Turso with `@libsql/client`, and on Cloudflare Workers with a D1 binding.
+
+## When to Use
+
+- Server-side search without running a separate search service
+- Cloudflare Workers apps that keep their data in D1
+- Apps on SQLite, libSQL or Turso that want search next to their data
+- `@datafn/server` deployments on any of those backends
+
+For the on-device Swift SQLite index, see [Apple: SQLite adapter](/docs/documentation/apple/sqlite-adapter).
+
+## Installation
+
+```bash
+npm install @searchfn/adapter-sqlite
+```
+
+Install the driver you use as well. `better-sqlite3` and `@libsql/client` are optional peer dependencies; D1 needs no package. The package is ESM-only: load it with `import`, not `require()`.
+
+## Drivers
+
+| Binding | Driver | Transactions |
+| --- | --- | --- |
+| `fromBetterSqlite3(db)` | `better-sqlite3` `Database` | `db.transaction()` |
+| `fromLibsql(client)` | `@libsql/client` `Client` (file, embedded replica or Turso URL) | `client.batch(..., "write")` |
+| `fromD1(env.DB)` | Cloudflare D1 binding | `db.batch()` |
+
+The adapter never closes the driver: the code that opened the database owns it.
+
+### Custom drivers
+
+Any object with this shape works:
+
+```typescript
+interface SqliteDriver {
+  exec(sql: string): Promise<void>;
+  all<T>(sql: string, params?: readonly (string | number | null)[]): Promise<T[]>;
+  run(sql: string, params?: readonly (string | number | null)[]): Promise<{ changes?: number }>;
+  batch?(statements: { sql: string; params?: readonly (string | number | null)[] }[]): Promise<void>;
+}
+```
+
+`batch()` must run its statements in one transaction. The adapter checks the index generation in the same batch as the writes, rebuild and cleanup that depend on it, which is what keeps several adapter instances on one database consistent. All three bindings above provide it.
+
+Without `batch()` the adapter runs statements one by one. That gives no protection against concurrent use: every operation on the database must then be serialized by the caller (one adapter instance, no overlapping calls), otherwise a write that overlaps a rebuild can be lost from the index. An error part-way through a write can also leave the index out of step with the stored documents; call `rebuild(resource)` to repair it.
+
+## Usage
+
+### Node (better-sqlite3)
+
+```typescript
+import Database from "better-sqlite3";
+import { SqliteAdapter, fromBetterSqlite3 } from "@searchfn/adapter-sqlite";
+
+const adapter = new SqliteAdapter({ driver: fromBetterSqlite3(new Database("app.db")) });
+
+await adapter.initialize({
+  resources: [{ name: "bookmarks", searchFields: ["title", "notes"] }],
+});
+
+await adapter.index({
+  resource: "bookmarks",
+  documents: [
+    { id: "b1", fields: { title: "Subset bookmarks", notes: "sync design" }, metadata: { __ns: "team-a" } },
+  ],
+});
+
+const ids = await adapter.search({
+  resource: "bookmarks",
+  query: "subs book",
+  prefix: true,
+  fieldBoosts: { title: 3 },
+  namespaceFilter: ["team-a"],
+});
+```
+
+### libSQL / Turso
+
+```typescript
+import { createClient } from "@libsql/client";
+import { SqliteAdapter, fromLibsql } from "@searchfn/adapter-sqlite";
+
+const client = createClient({ url: process.env.TURSO_URL!, authToken: process.env.TURSO_TOKEN });
+const adapter = new SqliteAdapter({ driver: fromLibsql(client) });
+```
+
+### Cloudflare D1
+
+```typescript
+import { SqliteAdapter, fromD1 } from "@searchfn/adapter-sqlite";
+
+export default {
+  async fetch(request: Request, env: { DB: D1Database }) {
+    const adapter = new SqliteAdapter({ driver: fromD1(env.DB) });
+    const ids = await adapter.search({ resource: "bookmarks", query: "subset", prefix: true });
+    return Response.json(ids);
+  },
+};
+```
+
+See [Deploy: Cloudflare Workers](/docs/documentation/deploy/cloudflare-workers) for a full Worker.
+
+### With DataFn
+
+```typescript
+import { createDatafnServer } from "@datafn/server";
+import { createSearchProvider } from "@searchfn/datafn-provider";
+import { SqliteAdapter, fromD1 } from "@searchfn/adapter-sqlite";
+
+const server = await createDatafnServer({
+  schema,
+  database,
+  searchProvider: createSearchProvider(new SqliteAdapter({ driver: fromD1(env.DB) })),
+});
+```
+
+The server calls `initialize()` with each resource's `indices.search` fields at startup, updates the index after mutations, and passes the request namespace as `namespaceFilter` on search queries. The server sends every mutation to the search provider, including mutations of resources without `indices.search`; the adapter ignores those, so their records are never stored or returned by cross-resource search.
+
+## Configuration
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `driver` | `SqliteDriver` | — | Required. Use `fromBetterSqlite3`, `fromLibsql`, `fromD1` or your own driver. |
+| `tablePrefix` | `string` | `"searchfn"` | Prefix for adapter-owned tables. Letters, digits and underscores, up to 48 characters. |
+| `maxBatchSize` | `number` | `500` | Documents per write transaction. Larger `index()` calls are split into several transactions. |
+| `defaults` | `SearchDefaults` | — | `prefix` and `fieldBoosts` used when a query omits them. |
+| `observability` | `ObservabilityInput` | — | Logger and instrumentation. |
+
+## Capabilities
+
+| Capability | Supported |
+| --- | --- |
+| `persistent` | Yes |
+| `searchAll` | Yes |
+| `fuzzy` | No |
+| `prefix` | Yes |
+| `fieldBoosts` | Yes |
+| `metadataFilters` | Yes |
+
+## Behavior
+
+### Queries
+
+- Text is tokenized with FTS5's `unicode61 remove_diacritics 2` tokenizer, so matching ignores case and diacritics (`cafe` matches `Café`).
+- Every query term must match (terms are ANDed). A term may match in any searched field.
+- With `prefix: true`, every term matches as a prefix (`subs` matches `subset`).
+- Query text is always matched literally. FTS5 operators and syntax in user input (`AND`, `NEAR`, quotes, `*`, `column:`) are not interpreted. Only the first 32 distinct terms are used.
+- `fields` limits matching to those declared fields. Unknown field names are ignored; if none are known, the result is empty. An empty `fields` list selects no fields and returns no results, as does an empty `resources` list in `searchAll()`; omit either option to search every field or the default resources.
+- Results are ordered by BM25 (`bm25()`), highest first, with ties broken by resource name (in `searchAll()`) and then document id, both in JavaScript string order (`<`, UTF-16 code units), the order the SearchFn client and `@datafn/server` use when they merge results. The same order applies before every `limit` and `limitPerResource` cut, so a smaller limit always returns a prefix of a larger one, also through those consumers. `fieldBoosts` sets the per-field BM25 weight (default `1`); weights must be finite and `>= 0`.
+- `namespaceFilter` and `regionFilter` match the `__ns` and `__region` document metadata. When a filter is set, documents without that metadata are excluded.
+
+### Fuzzy search
+
+Fuzzy search is not supported. The adapter reports `fuzzy: false` and ignores the `fuzzy` option (or a `fuzzy` default) instead of failing: the query runs as an exact or prefix match. The first such query logs a warning once per adapter instance, through the `observability` logger when one is configured and `console.warn` otherwise. Use `prefix: true` for search-as-you-type.
+
+### Storage
+
+For a table prefix `searchfn`, the adapter creates:
+
+- `searchfn_resources`: one row per resource with its declared fields and current index generation.
+- `searchfn_r<id>_docs`: the stored documents (id, an id sort key, id type, namespace, region and all fields as JSON).
+- `searchfn_r<id>_fts_<generation>`: the FTS5 index, one column per declared search field.
+
+Table names come from an internal integer id, so resource and field names are never used as SQL identifiers. Every value is a bound parameter; each write binds one JSON parameter, which keeps D1 below its per-statement parameter limit. Writes are split so that no bound JSON value exceeds 512 KiB, and a single document or id that does not fit on its own is rejected with `DFQL_INVALID` before anything in the call is written.
+
+### Writes and idempotency
+
+- `initialize()` creates tables idempotently. Calling it again with the same fields, in any order, changes nothing.
+- When the declared fields change, `initialize()` rebuilds the FTS index from the stored documents in one transaction, including fields that were stored but not indexed before. Every write checks the published index generation in the same transaction, and every search reads it with the results, so other adapter instances on the same database detect the new generation on their next operation and reload. They never read or write a retired index, even if its table still exists.
+- `index()` upserts. Re-indexing a document replaces its fields and metadata; within one call the last document with a given id wins. Number ids come back as numbers. Documents are keyed by the string form of their id, so `5` and `"5"` are the same document and the last write sets the returned type.
+- After `initialize()`, the adapter registers and searches only the resources it declared: `search()` returns no results for any other resource, `searchAll()` searches declared resources only (and drops undeclared names from `resources`), and `clear()` and `rebuild()` on them are no-ops. `index()` and `remove()` on an undeclared resource are no-ops unless the resource is already registered in the database (by another instance or an earlier declaration); then they still apply, so its index never misses a change and declaring it again cannot return stale or deleted records. Each `initialize()` call replaces the declared set.
+- On an instance that was never initialized, `index()` registers an unknown resource with the field names in that call, and `searchAll()` without `resources` searches every resource in the database.
+- `remove()` and `clear()` are idempotent, and both are no-ops for unknown resources.
+- `rebuild(resource)` recreates the FTS index from the stored documents in one transaction, using the field list stored in the database (not one cached by this instance), and drops every older index generation, plus any table left behind by an interrupted rebuild from a driver without `batch()`. That cleanup runs in the same transaction, after the generation check, so it never drops an index another instance published. It is idempotent.
+
+### Lifecycle
+
+`dispose()` makes the adapter reject further calls until `initialize()` is called again and succeeds; a failed `initialize()` leaves it disposed. It does not close the driver, and the stored index persists.
+
+## Testing
+
+The package runs the shared adapter conformance suite against `better-sqlite3`, `@libsql/client` and D1 inside workerd (`@cloudflare/vitest-pool-workers`). The D1 tests use a local database and need no Cloudflare account.
 
 
 
@@ -9493,6 +9803,7 @@ interface SearchAdapterCapabilities {
 | `MemoryAdapter` | no | yes | yes | yes | yes | yes | 10_000 |
 | `IndexedDbAdapter` | yes (browser) | yes | yes | yes | yes | yes | 10_000 |
 | `PostgresAdapter` | yes | yes | partial (`pg_trgm`) | no | no | partial | 10_000 |
+| `SqliteAdapter` | yes | yes | no | yes | yes | partial | 500 (per transaction) |
 | `MeilisearchAdapter` | yes | yes | yes | partial | yes | yes | 10_000 |
 | `ElasticsearchAdapter` | yes | yes | yes | yes | yes | yes | 10_000 |
 | `OpenSearchAdapter` | yes | yes | yes | yes | yes | yes | 10_000 |
@@ -9503,6 +9814,7 @@ interface SearchAdapterCapabilities {
 
 - `PostgresAdapter` fuzzy requires the `pg_trgm` extension and uses similarity rather than Levenshtein.
 - `PostgresAdapter` multi-language uses Postgres's built-in language configs (`english`, `simple`, etc.), not the SearchFn pipeline.
+- `SqliteAdapter` multi-language folds case and diacritics with FTS5's `unicode61` tokenizer; it has no stemming or stop words. It ignores `fuzzy` and logs a warning once.
 - `MeilisearchAdapter` fieldBoosts use Meili's `attributesToSearchOn`/`rankingRules`, which aren't the same as in-engine boosts.
 - Swift multi-language ships English stemming and stop words; ES/FR/DE require custom pipelines.
 
@@ -9535,13 +9847,19 @@ URL: https://searchfn.com/docs/reference/changelog
 Description: Release notes for SearchFn packages.
 --------------------------------------------------------------------------------
 
-SearchFn ships a coordinated set of packages. Each release notes which packages changed.
+SearchFn is a set of packages that version independently. For per-package release notes, see [GitHub releases](https://github.com/21nCo/superfunctions/releases).
+
+## Current versions
+
+On npm: `@searchfn/core` and `@searchfn/client` 0.3.1, `@searchfn/server` 0.2.0, `@searchfn/adapter-contracts` and `@searchfn/datafn-provider` 0.4.1, `@searchfn/adapter-postgres` 0.2.0, and `@searchfn/adapter-memory`, `@searchfn/adapter-indexeddb`, `@searchfn/adapter-meilisearch`, `@searchfn/adapter-elasticsearch`, `@searchfn/adapter-opensearch` and `@searchfn/core-wasm` 0.1.1. `@searchfn/adapter-sqlite` and `@searchfn/admin` are not released yet.
+
+The entries below cover only the 0.2.0 package split; later releases are listed on GitHub.
 
 ## 0.2.0 — 2026-03-11
 
 ### Breaking
 
-- Removed the legacy aggregate adapters package.
+- Removed the aggregate `@searchfn/adapters` package.
 - Split adapters into dedicated packages:
   - `@searchfn/adapter-contracts`
   - `@searchfn/adapter-memory`
@@ -9557,23 +9875,23 @@ SearchFn ships a coordinated set of packages. Each release notes which packages 
 
 | Old | New |
 | --- | --- |
-| legacy aggregate | `@searchfn/adapter-memory` |
-| legacy aggregate | `@searchfn/adapter-indexeddb` |
-| legacy aggregate | `@searchfn/adapter-postgres` |
-| legacy aggregate | `@searchfn/adapter-meilisearch` |
-| legacy aggregate | `@searchfn/adapter-elasticsearch` |
-| legacy aggregate | `@searchfn/adapter-opensearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-memory` |
+| `@searchfn/adapters` | `@searchfn/adapter-indexeddb` |
+| `@searchfn/adapters` | `@searchfn/adapter-postgres` |
+| `@searchfn/adapters` | `@searchfn/adapter-meilisearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-elasticsearch` |
+| `@searchfn/adapters` | `@searchfn/adapter-opensearch` |
 
 #### Import mapping
 
 | Old | New |
 | --- | --- |
-| `import { MemoryAdapter } from "<legacy>"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
-| `import { IndexedDbAdapter } from "<legacy>"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
-| `import { PostgresAdapter } from "<legacy>"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
-| `import { MeilisearchAdapter } from "<legacy>"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
-| `import { ElasticsearchAdapter } from "<legacy>"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
-| `import { OpenSearchAdapter } from "<legacy>"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
+| `import { MemoryAdapter } from "@searchfn/adapters"` | `import { MemoryAdapter } from "@searchfn/adapter-memory"` |
+| `import { IndexedDbAdapter } from "@searchfn/adapters"` | `import { IndexedDbAdapter } from "@searchfn/adapter-indexeddb"` |
+| `import { PostgresAdapter } from "@searchfn/adapters"` | `import { PostgresAdapter } from "@searchfn/adapter-postgres"` |
+| `import { MeilisearchAdapter } from "@searchfn/adapters"` | `import { MeilisearchAdapter } from "@searchfn/adapter-meilisearch"` |
+| `import { ElasticsearchAdapter } from "@searchfn/adapters"` | `import { ElasticsearchAdapter } from "@searchfn/adapter-elasticsearch"` |
+| `import { OpenSearchAdapter } from "@searchfn/adapters"` | `import { OpenSearchAdapter } from "@searchfn/adapter-opensearch"` |
 
 ## Versioning policy
 
@@ -9583,19 +9901,19 @@ SearchFn ships a coordinated set of packages. Each release notes which packages 
 
 SearchFn is in 0.x — minor versions may include breaking changes when called out in this changelog.
 
-## Coordinated releases
+## Mixing versions
 
-`@searchfn/*` packages share a version. Upgrading is per-package, but the same version across packages is the supported configuration. Mixing major versions across packages is not supported.
+Each `@searchfn/*` package has its own version. Upgrade them together and keep every package at its latest release.
 
 ## Upgrade guides
 
 - Major bumps include a `### Migration` section above with package/import/dependency mappings.
-- Run `npm ls @searchfn/*` after an upgrade to confirm versions match across the tree.
+- Run `npm ls @searchfn/*` after an upgrade to check that each package resolves to one version.
 
 ## See also
 
 - [Configuration](/docs/reference/configuration)
-- [GitHub releases](https://github.com/21nCo/super-functions/releases)
+- [GitHub releases](https://github.com/21nCo/superfunctions/releases)
 
 
 
@@ -9816,8 +10134,10 @@ This page is the canonical reference. The same fields appear in narrower pages w
 | `adapter` | `SearchAdapter` | — | Required. Backing adapter |
 | `basePath` | `string` | `"/searchfn"` | URL prefix for endpoints |
 | `limits` | `Partial<ServerLimits>` | see below | Override default limits |
-| `authorize` | `(ctx, action, payload) => boolean \| Promise<boolean>` | — | Authorization callback |
-| `logger` | `SearchFnLogger` | — | Structured logger (info/warn/error/debug) |
+| `authorize` | `(ctx, action, payload, request, resources) => boolean \| Promise<boolean>` | — | Authorization callback. Required unless `allowUnauthenticated` is `true` |
+| `allowUnauthenticated` | `boolean` | `false` | Explicitly allow operations without a SearchFn authorization callback |
+| `context` | `(request: Request) => TContext \| Promise<TContext>` | — | Build per-request context for the callback |
+| `observability` | `ObservabilityInput<SearchFnEvent>` | — | Structured logs and events |
 
 ### Server limits
 
@@ -10092,7 +10412,8 @@ Every SearchFn response is an envelope. Failures look like:
 | `LIMIT_EXCEEDED` | 400 | Query/limit/batch size above the server's configured max | Reduce request size or increase `limits` in `createSearchFnServer` | No |
 | `DFQL_ABORTED` | 499 | The caller aborted via `AbortSignal` before the operation completed | None — this is the expected outcome of cancellation | No |
 | `DFQL_UNSUPPORTED` | 400 | The adapter doesn't implement the requested operation or option | Check adapter capabilities; use a different adapter; drop the unsupported option | No |
-| `FORBIDDEN` | 403 | The `authorize` callback returned false | Verify credentials / role | No |
+| `FORBIDDEN` | 403 | The `authorize` callback denied the request or threw | Verify credentials and policy | No |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | The POST request did not declare JSON | Send `Content-Type: application/json` | No |
 | `INTERNAL` | 500 | Unexpected backend failure | Inspect logs; check backend health; retry with backoff | Yes |
 | `SEARCH_ADAPTER_DISPOSED` | 500 | Called any method after `dispose()` | Re-initialize the adapter before use | No |
 | `SEARCH_TIMEOUT` | 504 | Adapter operation exceeded its timeout | Increase the adapter's `queryTimeoutMs`; check backend latency | Yes |
@@ -10178,16 +10499,23 @@ SearchFn emits structured events from two surfaces: the TypeScript server's `log
 
 ## TypeScript server events
 
-Pass a `logger` to `createSearchFnServer`:
+Pass `observability.logger` to `createSearchFnServer`:
+
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
 
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
+
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
-  logger: {
-    info: (msg, ctx) => console.log(JSON.stringify({ level: "info", msg, ...ctx })),
-    warn: (msg, ctx) => console.warn(JSON.stringify({ level: "warn", msg, ...ctx })),
-    error: (msg, ctx) => console.error(JSON.stringify({ level: "error", msg, ...ctx })),
-    debug: (msg, ctx) => console.debug(JSON.stringify({ level: "debug", msg, ...ctx })),
+  observability: {
+    logger: {
+      info: (msg, ctx) => console.log(JSON.stringify({ level: "info", msg, ...ctx })),
+      warn: (msg, ctx) => console.warn(JSON.stringify({ level: "warn", msg, ...ctx })),
+      error: (msg, ctx) => console.error(JSON.stringify({ level: "error", msg, ...ctx })),
+      debug: (msg, ctx) => console.debug(JSON.stringify({ level: "debug", msg, ...ctx })),
+    },
   },
 });
 ```
@@ -10265,12 +10593,15 @@ Counts and metadata: resource names, query length, document count per index batc
 const dd = new TracingApi();
 
 const sf = await createSearchFnServer({
+  authorize: authorizeSearchRequest,
   adapter,
-  logger: {
-    info: (msg, ctx) => dd.send({ message: msg, ...ctx, service: "searchfn" }),
-    warn: (msg, ctx) => dd.send({ message: msg, level: "warn", ...ctx, service: "searchfn" }),
-    error: (msg, ctx) => dd.send({ message: msg, level: "error", ...ctx, service: "searchfn" }),
-    debug: () => {},
+  observability: {
+    logger: {
+      info: (msg, ctx) => dd.send({ message: msg, ...ctx, service: "searchfn" }),
+      warn: (msg, ctx) => dd.send({ message: msg, level: "warn", ...ctx, service: "searchfn" }),
+      error: (msg, ctx) => dd.send({ message: msg, level: "error", ...ctx, service: "searchfn" }),
+      debug: () => {},
+    },
   },
 });
 ```
@@ -10310,7 +10641,7 @@ plugin = create_searchfn_server({
 
 `index_data(schema, db, model=None, table_prefix="_searchfn_")` scans string fields and replaces term rows for each source record. `search_index(schema, db, query, model=None, limit=20, table_prefix="_searchfn_")` ranks by matching index-row count. Hits contain `id`, `model`, `score`, and sorted `matches`. Ties sort by model and record ID. The host provisions the `<table_prefix>index` table, authorizes routes, and decides when to reindex.
 
-Read [setup](/docs/documentation/python/setup), [indexing](/docs/documentation/python/indexing), [search](/docs/documentation/python/search), and [HTTP mount](/docs/documentation/python/http-mount) for integration details. The [source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
+Read [setup](/docs/documentation/python/setup), [indexing](/docs/documentation/python/indexing), [search](/docs/documentation/python/search), and [HTTP mount](/docs/documentation/python/http-mount) for integration details. The [source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
 
 
 
@@ -10325,7 +10656,10 @@ Description: Expose SearchFn as an HTTP API with authorization, logging, and sec
 
 Use `createSearchFnServer()` to wrap any adapter behind HTTP endpoints.
 
+Define `authorizeSearchRequest` in your application using the [authorization guide](/docs/documentation/security/request-authz).
+
 ```typescript
+import { authorizeSearchRequest } from "./search-authorization.js";
 import { createSearchFnServer } from "@searchfn/server";
 import { PostgresAdapter } from "@searchfn/adapter-postgres";
 
@@ -10334,9 +10668,7 @@ const server = await createSearchFnServer({
     connectionString: process.env.SEARCH_DB_URL!,
   }),
   basePath: "/searchfn",
-  authorize: async (ctx, action, payload) => {
-    return ctx.user?.role === "admin" || action === "search" || action === "status";
-  },
+  authorize: authorizeSearchRequest,
 });
 
 // Mount server.router with your HTTP framework adapter
@@ -10349,8 +10681,10 @@ const server = await createSearchFnServer({
 | `adapter` | `SearchAdapter` | — | Required. The search adapter to use. |
 | `basePath` | `string` | `"/searchfn"` | URL prefix for all endpoints. |
 | `limits` | `Partial<ServerLimits>` | See below | Override default validation limits. |
-| `authorize` | `(ctx, action, payload) => boolean \| Promise<boolean>` | — | Per-action authorization callback. |
-| `logger` | `SearchFnLogger` | — | Custom structured logger. |
+| `authorize` | `(ctx, action, payload, request, resources) => boolean \| Promise<boolean>` | — | Per-action authorization callback. Required unless `allowUnauthenticated` is `true`. |
+| `allowUnauthenticated` | `boolean` | `false` | Explicitly allow operations without a SearchFn authorization callback. |
+| `context` | `(request: Request) => TContext \| Promise<TContext>` | — | Populate per-request context for the callback. |
+| `observability` | `ObservabilityInput<SearchFnEvent>` | — | Structured logs and events. |
 
 ### Server Limits
 
@@ -10365,7 +10699,7 @@ const server = await createSearchFnServer({
 
 ## Endpoints
 
-All endpoints are prefixed with the configured `basePath`.
+All endpoints are prefixed with the configured `basePath`. POST requests require `Content-Type: application/json`.
 
 ### `GET /searchfn/status`
 
@@ -10425,7 +10759,7 @@ Search a single resource.
 
 ### `POST /searchfn/search-all`
 
-Search across multiple resources.
+Search across multiple resources. When `authorize` is configured, send a non-empty `resources` list.
 
 **Request:**
 ```json
@@ -10479,12 +10813,13 @@ Clear all documents from a resource.
 
 ## Authorization
 
-The `authorize` callback is called before every operation. It receives the request context, action name, and request payload:
+The `authorize` callback receives the request context, action name, parsed payload snapshot, original request, and validated resource names before the adapter runs. Use the [authorization guide](/docs/documentation/security/request-authz) to check access to each target.
 
 ```typescript
 const server = await createSearchFnServer({
   adapter,
-  authorize: async (ctx, action, payload) => {
+  context: async (request) => ({ user: await getVerifiedUser(request) }),
+  authorize: (ctx, action) => {
     if (action === "status") return true;
     if (action === "search" || action === "searchAll") return !!ctx.user;
     return ctx.user?.role === "admin";
@@ -10505,16 +10840,14 @@ Denied requests return a `FORBIDDEN` error envelope.
 
 ## Structured Logging
 
-Pass a `logger` to receive structured log events for every operation:
+Pass an `observability.logger` to receive structured log events:
 
 ```typescript
 const server = await createSearchFnServer({
   adapter,
-  logger: {
-    info: (msg, ctx) => console.log(msg, ctx),
-    warn: (msg, ctx) => console.warn(msg, ctx),
-    error: (msg, ctx) => console.error(msg, ctx),
-    debug: (msg, ctx) => console.debug(msg, ctx),
+  authorize: authorizeSearchRequest,
+  observability: {
+    logger: console,
   },
 });
 ```

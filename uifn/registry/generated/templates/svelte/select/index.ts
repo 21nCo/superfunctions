@@ -13,6 +13,7 @@ import SelectItemIndicatorComponent from './SelectItemIndicator.svelte';
 import SelectGroupComponent from './SelectGroup.svelte';
 import SelectGroupLabelComponent from './SelectGroupLabel.svelte';
 import SelectHiddenInputComponent from './SelectHiddenInput.svelte';
+import SelectNativeComponent from './SelectNative.svelte';
 
 export const SelectRoot = SelectRootComponent;
 export const SelectLabel = SelectLabelComponent;
@@ -28,5 +29,6 @@ export const SelectItemIndicator = SelectItemIndicatorComponent;
 export const SelectGroup = SelectGroupComponent;
 export const SelectGroupLabel = SelectGroupLabelComponent;
 export const SelectHiddenInput = SelectHiddenInputComponent;
+export const SelectNative = SelectNativeComponent;
 
-export const Select = Object.assign(SelectRoot, { Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput });
+export const Select = Object.assign(SelectRoot, { Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput, Native: SelectNative });

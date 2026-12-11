@@ -6,7 +6,7 @@ import {
   type PlugFnWebhookReceipt,
   type Provider,
   type Workflow,
-} from "plugfn";
+} from "@plugfn/core";
 import {
   AdminError,
   decodeAdminCursor,

@@ -2,6 +2,7 @@
  * Push implementation - upload local mutations with change tracking
  */
 
+import { runBounded } from "../../routes/query/batch-executor.js";
 import type { DatafnSchema } from "../../core-types.js";
 import {
   coerceDateFieldsToEpoch,
@@ -12,14 +13,21 @@ import {
 import type { Adapter } from "@superfunctions/db";
 import {
   isRetryableMutationResult,
+  replayedRevision,
+  scopeIdempotencyStore,
   type IdempotencyStore,
   type MutationResult,
 } from "../idempotency.js";
 import type { SequenceStore } from "./sequence-store.js";
-import { ChangeTrackingService, recordChangeWithRetry } from "./change-tracking.js";
+import { ChangeTrackingService, recordWriteChangesWithRetry } from "./change-tracking.js";
+import { canonicalRow, issuesRevisions, recordedRevision, recordIdMismatch, REVISION_FIELD, withWriteEvidence } from "../revisions.js";
+import type { ChangeEntryInput } from "./change-tracking.js";
+import { canReadEveryField, isPrivateShareableResource, resolveAccessLevel } from "../../validation/authz.js";
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  publicReplayErrors,
+  logRelationRefusal,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -29,6 +37,13 @@ import {
   extractRelationRecordDeltasFromDB,
 } from "../mutation/relations.js";
 import { executeSchemaAwareMerge } from "../mutation/merge-decision.js";
+import {
+  isKvMergeUnsupportedError,
+  isKvResource,
+  isKvValueMerge,
+  snapshotKvChange,
+  updateKvRecordMerging,
+} from "../mutation/kv-merge.js";
 import { stripReadonlyCapabilityFields } from "../mutation/execute.js";
 import {
   executeShare,
@@ -40,6 +55,7 @@ import {
 import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
+import type { DatafnPushRevision } from "@datafn/core";
 import {
   deferFailedShareCompensation,
   discardPermissionDirectorySync,
@@ -67,6 +83,12 @@ export interface PushResult {
   cursor: string;
   cursorBefore?: string; // global seq before this push started; absent on early-exit error paths
   cursors?: Record<string, string>; // per-resource max serverSeq after this push
+  /**
+   * DATA-41: per applied mutation id, the mutated record's revision after the
+   * write, with its complete post-write row when the caller may read every
+   * field (or `deleted` for a delete). Present only when revisions are on.
+   */
+  revisions?: Record<string, DatafnPushRevision>;
 }
 
 function formatUnknownError(error: unknown): string {
@@ -225,6 +247,19 @@ function hasArchivableCapability(resolvedCapabilities: unknown[]): boolean {
 }
 
 /**
+ * DATA-41: reads records back through the caller's own `/query` route, with
+ * all of its admission (route tickets, plugin and host authorization, query
+ * hooks), and returns the rows that query returned by id. Rows it withholds
+ * or returns without `$rev` are absent or unrevisioned in the result.
+ */
+export type PostWriteRowReader = (
+  resource: string,
+  ids: readonly string[],
+  /** The namespace the push wrote in, as already resolved for the write. */
+  namespace: string,
+) => Promise<ReadonlyMap<string, Record<string, unknown>>>;
+
+/**
  * Execute push operation - apply mutations with change tracking
  */
 export async function executePush(
@@ -238,7 +273,11 @@ export async function executePush(
   actorId?: string,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  postWriteRead?: { read: PostWriteRowReader; concurrency: number },
 ): Promise<PushResult> {
+  const readPostWriteRows = postWriteRead?.read;
+  // DFN-01: idempotency records belong to the request's namespace and actor.
+  idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
   // Validate clientId at request level - this is a critical error
   if (!request.clientId || typeof request.clientId !== "string") {
     // Return error structure that handler will convert to error response
@@ -290,12 +329,15 @@ export async function executePush(
 
   // Create change tracking service with user/tenant namespace and optional sequence store
   const changeTracking = new ChangeTrackingService(db, namespace, sequenceStore, onChange);
+  changeTracking.useRevisionsOf(schema);
   // Capture the global sequence counter BEFORE any mutations are processed so the client
   // can determine whether foreign changes exist (cursorBefore == localCursor → no foreign changes)
   const cursorBeforeSeq = await changeTracking.getCurrentServerSeq();
   let latestSeq = 0;
   // Track per-resource max serverSeq so the client can advance per-table cursors (FIX-B)
   const resourceSeqs: Record<string, number> = {};
+  // DATA-41: set once a write outside a transaction sends its change rows.
+  let recordingAttempted = false;
 
   if (
     multiRegionRuntime &&
@@ -336,6 +378,7 @@ export async function executePush(
   } else {
     await changeTracking.ensureReady();
   }
+  await changeTracking.ensureRevisionsReady();
 
   type SequenceAllocationState = {
     initialBatchAllocated: boolean;
@@ -362,6 +405,45 @@ export async function executePush(
     return allocation.pool.shift()!;
   }
 
+  /**
+   * The serverSeq, op and record to store for a pending change.
+   *
+   * Clients apply a record's highest-serverSeq change as its state, but seqs
+   * in the reserved pool were allocated before the writes that use them, so:
+   * - A change on a KV record takes a fresh serverSeq after its write and then
+   *   records the stored state (snapshotKvChange), so the record's latest
+   *   change reflects its stored state across concurrent requests too.
+   * - Taking a fresh serverSeq drops the rest of the reserved pool: no later
+   *   change in this request may take a reserved seq below it, so serverSeqs
+   *   stay increasing in write order within the request.
+   * Changes on other resources keep using the reserved pool, as before.
+   */
+  async function sequenceChange(
+    change: PendingChange,
+    allocation: SequenceAllocationState,
+    targetDb: Adapter,
+    targetChangeTracking = changeTracking,
+  ): Promise<{ seq: number; op: PendingChange["op"]; record: Record<string, unknown> | null }> {
+    if (!isKvResource(change.resource)) {
+      return {
+        seq: await takeNextServerSeq(allocation, targetChangeTracking),
+        op: change.op,
+        record: change.record,
+      };
+    }
+    allocation.initialBatchAllocated = true;
+    allocation.pool = [];
+    const seq = await targetChangeTracking.getNextServerSeq();
+    const snapshot = await snapshotKvChange({
+      db: targetDb,
+      id: change.id,
+      namespace,
+      op: change.op,
+      record: change.record,
+    });
+    return { seq, ...snapshot };
+  }
+
   // Pending change entries for a mutation that executed successfully
   type PendingChange = {
     resource: string;
@@ -384,6 +466,121 @@ export async function executePush(
       op: change.op,
       record: change.record,
     }));
+  }
+
+  // Keyed by client mutation ids, so no inherited keys (`__proto__`).
+  const revisions: Record<string, DatafnPushRevision> = Object.create(null);
+  /**
+   * DATA-41: the highest revision each record reached in this push, across
+   * every committed mutation's changes, its side effects (cascades, setNull,
+   * inherited-inactive updates) included.
+   */
+  const batchRevisions = new Map<string, number>();
+  const revisionKey = (resource: string, id: string) => JSON.stringify([resource, id]);
+  const noteBatchRevisions = (recorded: ChangeEntryInput[]) => {
+    for (const entry of recorded) {
+      if (entry.rev === undefined) continue;
+      const key = revisionKey(entry.resource, entry.id);
+      batchRevisions.set(key, Math.max(batchRevisions.get(key) ?? 0, entry.rev));
+    }
+  };
+  /**
+   * DATA-41: a mutation's post-write row (or tombstone) is returned only when
+   * no later mutation of this push changed the record again, so the client
+   * never installs a state a later write of its own batch replaced; a
+   * superseded entry keeps only its revision.
+   */
+  /**
+   * DATA-41: a mutation id the batch used for more than one record; its
+   * single response slot cannot say which record a revision belongs to,
+   * so it carries none.
+   */
+  const revisionTargets = new Map<string, string>();
+  const ambiguousRevisionIds = new Set<string>();
+  /**
+   * DATA-41: a post-write row is disclosed only when the caller's own query
+   * of that record, run after every write of the push (so no write of the
+   * batch can make the decision stale) and outside any write transaction,
+   * returns exactly that row at the same revision.
+   * Without a reader (direct handler use, where no host read policy applies)
+   * the row read in the write's transaction is returned.
+   */
+  const settledRevisions = async (): Promise<Record<string, DatafnPushRevision>> => {
+    const settled: Record<string, DatafnPushRevision> = Object.create(null);
+    const readBackIds = new Map<string, Set<string>>();
+    for (const [mutationId, revision] of Object.entries(revisions)) {
+      if (ambiguousRevisionIds.has(mutationId)) continue;
+      const latest = batchRevisions.get(revisionKey(revision.resource, revision.id)) ?? revision.rev;
+      settled[mutationId] = latest > revision.rev
+        ? { resource: revision.resource, id: revision.id, rev: revision.rev }
+        : revision;
+      if (latest <= revision.rev && revision.record && readPostWriteRows) {
+        const ids = readBackIds.get(revision.resource) ?? new Set<string>();
+        readBackIds.set(revision.resource, ids.add(revision.id));
+      }
+    }
+    if (!readPostWriteRows || readBackIds.size === 0) return settled;
+    const readBack = new Map<string, ReadonlyMap<string, Record<string, unknown>>>();
+    // Bounded like a batch query (limits.maxBatchQueryConcurrency).
+    await runBounded([...readBackIds].map(([resource, ids]) => async () => {
+      try {
+        readBack.set(resource, await readPostWriteRows(resource, [...ids], namespace));
+      } catch {
+        // Fail closed: the revision is returned without a row.
+      }
+    }), postWriteRead?.concurrency ?? 20);
+    // The query proves only that the caller may read the row: the row
+    // returned is the one read in the write's transaction, and only when the
+    // query returned exactly that row (a hook that redirects, rewrites or
+    // trims it leaves the revision alone).
+    for (const [mutationId, revision] of Object.entries(settled)) {
+      if (!revision.record) continue;
+      const row = readBack.get(revision.resource)?.get(revision.id);
+      if (!row || canonicalRow(row) !== canonicalRow(revision.record)) {
+        settled[mutationId] = { resource: revision.resource, id: revision.id, rev: revision.rev };
+      }
+    }
+    return settled;
+  };
+
+  /**
+   * DATA-41: the mutated record's revision and complete row after the write,
+   * read on `targetDb` (the write's transaction when there is one). Without
+   * a transaction (`inTransaction` false) the write and its revision commit
+   * separately, so another write may land between them and the row read
+   * here: the result carries the revision alone, with no row or tombstone.
+   */
+  async function postWriteRevision(
+    mut: any,
+    targetDb: Adapter,
+    recorded: ChangeEntryInput[],
+    inTransaction: boolean,
+  ): Promise<DatafnPushRevision | undefined> {
+    if (typeof mut.id !== "string" || !issuesRevisions(schema, mut.resource)) return undefined;
+    const rev = recordedRevision(recorded, mut.resource, mut.id);
+    if (rev === undefined) return undefined;
+    const base = { resource: mut.resource as string, id: mut.id as string, rev };
+    if (!inTransaction) return base;
+    const last = [...recorded].reverse().find((entry) => entry.resource === mut.resource && entry.id === mut.id);
+    if (last?.op === "delete") return { ...base, deleted: true };
+    const row = (await targetDb.findOne({
+      model: mut.resource,
+      where: [{ field: "id", operator: "eq", value: mut.id }],
+      namespace,
+    })) as Record<string, unknown> | null;
+    if (!row || !canReadEveryField(schema, mut.resource, row)) return base;
+    // Record-level access was checked before the write; a grant revoked
+    // since then must not let the reply disclose the row, so it is checked
+    // again in the write's transaction.
+    if (
+      isPrivateShareableResource(schema, mut.resource) &&
+      !(await resolveAccessLevel(targetDb, schema, mut.resource, mut.id, actorId, namespace))
+    ) {
+      return base;
+    }
+    // The row carries its revision as `$rev` metadata, so a host filter that
+    // trims the row and drops `$rev` leaves the client without a revision.
+    return { ...base, record: { ...row, [REVISION_FIELD]: rev } };
   }
 
   // Local dedup: track mutations processed in this batch (clientId:mutationId → ok)
@@ -409,6 +606,14 @@ export async function executePush(
           code: "DFQL_INVALID",
           message: `Field is read-only: ${systemField} on ${mut.resource}`,
           path: `record.${systemField}`,
+        };
+      }
+      if (recordIdMismatch(schema, mut)) {
+        return {
+          ok: false,
+          code: "DFQL_INVALID",
+          message: `Invalid DFQL: record.id must equal the mutation id on ${mut.resource}`,
+          path: "record.id",
         };
       }
     }
@@ -483,9 +688,24 @@ export async function executePush(
         );
         const strictUpdateNotFound =
           targetDb.capabilities?.operations?.strictUpdateNotFound === true;
+        const kvValueMerge = isKvValueMerge(mut);
+        // The complete stored KV record written by a KV value merge, which
+        // the change record must carry so a pull never applies a bare patch.
+        let kvMergedData: Record<string, unknown> | undefined;
         const mergeResult = await executeSchemaAwareMerge({
           schema, resource: mut.resource, id: mut.id, delta: createData,
           update: async () => {
+            if (kvValueMerge) {
+              kvMergedData = await updateKvRecordMerging({
+                db: targetDb,
+                resource: mut.resource,
+                id: mut.id,
+                namespace,
+                data: updateData,
+                inTransaction: hasTransaction,
+              });
+              return;
+            }
             const updated = await targetDb.update({ model: mut.resource, where: [{ field: "id", operator: "eq", value: mut.id }], data: updateData, namespace });
             if (strictUpdateNotFound && updated === undefined) {
               throw { name: "NotFoundError", message: "Record not found after update" };
@@ -502,7 +722,7 @@ export async function executePush(
         });
         if (mergeResult.ok) {
           const changeRecordData =
-            mergeResult.mode === "create" ? createData : updateData;
+            mergeResult.mode === "create" ? createData : kvMergedData ?? updateData;
           const propagationChanges = await collectPropagationChanges(
             targetDb,
             [{ resource: mut.resource, id: mut.id }],
@@ -510,12 +730,21 @@ export async function executePush(
           return {
             ok: true,
             changes: [
-              { resource: mut.resource, id: mut.id, op: "merge", record: { id: mut.id, ...changeRecordData } },
+              {
+                resource: mut.resource,
+                id: mut.id,
+                op: "merge",
+                record: { id: mut.id, ...changeRecordData },
+              },
               ...propagationChanges,
             ],
           };
         }
         if (mergeResult.code === "NOT_FOUND") return { ok: false, code: "NOT_FOUND", message: `Record not found: ${mut.id}`, path: "id" };
+        if (isKvMergeUnsupportedError(mergeResult.error)) {
+          // Retrying cannot help an adapter that cannot run the KV merge.
+          return { ok: false, code: "DFQL_UNSUPPORTED", message: (mergeResult.error as Error).message, path: "record.value" };
+        }
         logger?.error("Push merge failed", { error: String(mergeResult.error), operation: mut.operation, resource: mut.resource, id: mut.id });
         return { ok: false, code: "INTERNAL", message: "Internal error", path: "$" };
       }
@@ -575,6 +804,14 @@ export async function executePush(
           namespace,
         );
         if (!relationPolicyResult.ok) {
+          // The restricted row's identity goes to the server's logs only, and a
+          // failing logger cannot change the refusal.
+          logRelationRefusal(
+            logger,
+            "Push delete refused by a relation policy",
+            { operation: "delete", resource: mut.resource, code: relationPolicyResult.code },
+            relationPolicyResult,
+          );
           return relationPolicyResult;
         }
         await targetDb.delete({ model: mut.resource, where: [{ field: "id", operator: "eq", value: mut.id }], namespace });
@@ -972,11 +1209,13 @@ export async function executePush(
   /**
    * Record a mutation as successfully applied.
    */
-  async function recordMutationSuccess(mut: any) {
+  async function recordMutationSuccess(mut: any, revision?: DatafnPushRevision) {
     applied.push(mut.mutationId);
     const result: MutationResult = {
       ok: true, mutationId: mut.mutationId, affectedIds: [mut.id], errors: [], deduped: false,
+      ...(revision ? { rev: revision.rev, revTarget: { resource: revision.resource, id: revision.id } } : {}),
     };
+    if (revision) revisions[mut.mutationId] = revision;
     await idempotencyStore.set(mut.clientId, mut.mutationId, result);
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
   }
@@ -1051,6 +1290,10 @@ export async function executePush(
     }
 
     const batchKey = `${mut.clientId}:${mut.mutationId}`;
+    // A mutation without a record id (a scope operation) never matches a record's key.
+    const target = JSON.stringify([mut.resource ?? null, typeof mut.id === "string" ? mut.id : null]);
+    if ((revisionTargets.get(mut.mutationId) ?? target) !== target) ambiguousRevisionIds.add(mut.mutationId);
+    revisionTargets.set(mut.mutationId, target);
 
     // Intra-batch dedup
     if (batchLocalSeen.has(batchKey)) {
@@ -1063,13 +1306,22 @@ export async function executePush(
     if (cached) {
       if (cached.ok) {
         applied.push(mut.mutationId);
+        // A deduplicated reply carries the stored revision without a row, so
+        // it discloses nothing the caller cannot read now, and only to a
+        // retry of the record that revision belongs to.
+        const replayRev = replayedRevision(cached, mut);
+        if (replayRev !== undefined && issuesRevisions(schema, mut.resource)) {
+          revisions[mut.mutationId] = { resource: mut.resource, id: mut.id, rev: replayRev };
+        }
         batchLocalSeen.set(batchKey, true);
         continue;
       } else if (
         cached.errors?.length &&
         !isRetryableMutationResult(cached)
       ) {
-        errors.push({ mutationId: mut.mutationId, code: cached.errors[0].code, message: cached.errors[0].message, path: cached.errors[0].path || "$", retryable: false });
+        // A refusal stored by an earlier release may name a private row.
+        const [error] = publicReplayErrors(schema, cached.errors);
+        errors.push({ mutationId: mut.mutationId, code: error.code, message: error.message, path: error.path || "$", retryable: false });
         batchLocalSeen.set(batchKey, false);
         continue;
       }
@@ -1136,10 +1388,14 @@ export async function executePush(
         pool: [...sequenceAllocation.pool],
       };
       let mutationLatestSeq = 0;
+      let mutationRevision: DatafnPushRevision | undefined;
+      let mutationRecorded: ChangeEntryInput[] = [];
       const mutationResourceSeqs: Record<string, number> = {};
       const pendingChangeEvents: number[] = [];
       try {
-        await (db as any).transaction(async (txDb: Adapter) => {
+        await (db as any).transaction(async (txAdapter: Adapter) => {
+          // DATA-41: the write's own statements decide which revisions it raises.
+          const txDb = withWriteEvidence(txAdapter, true);
           // Execute operation inside transaction
           const opResult = await executeMutationOp(mut, txDb);
           if (!opResult.ok) {
@@ -1159,20 +1415,29 @@ export async function executePush(
           const changes = opResult.changes;
           // Change notifications describe committed state, so suppress the
           // transaction-bound service callback and publish only after commit.
-          const txChangeTracking = changeTracking.withDb(txDb, false);
+          const txChangeTracking = changeTracking.withDb(txDb, false, true);
+          const recorded: ChangeEntryInput[] = [];
+          mutationRecorded = recorded;
           for (const change of changes) {
-            const seq = await takeNextServerSeq(txSequenceAllocation, txChangeTracking);
+            const { seq, op, record } = await sequenceChange(
+              change,
+              txSequenceAllocation,
+              txDb,
+              txChangeTracking,
+            );
             mutationLatestSeq = Math.max(mutationLatestSeq, seq);
             mutationResourceSeqs[change.resource] = Math.max(
               mutationResourceSeqs[change.resource] || 0,
               seq,
             );
-            // FIX-REL-002: retry within transaction
-            await recordChangeWithRetry(txChangeTracking, {
-              serverSeq: seq, resource: change.resource, id: change.id, op: change.op, record: change.record,
-            }, 2, logger);
+            recorded.push({ serverSeq: seq, resource: change.resource, id: change.id, op, record });
             pendingChangeEvents.push(seq);
           }
+          // DATA-41: the mutation is one write: each record it changes gets
+          // one revision, on its last change row. Inside the transaction a
+          // failure rolls the whole write back (no retry in an aborted one).
+          await recordWriteChangesWithRetry(txChangeTracking, recorded, txDb, 2, logger);
+          mutationRevision = await postWriteRevision(mut, txDb, recorded, true);
         });
         sequenceAllocation.initialBatchAllocated = txSequenceAllocation.initialBatchAllocated;
         sequenceAllocation.pool = txSequenceAllocation.pool;
@@ -1195,23 +1460,28 @@ export async function executePush(
         }
         mutationSucceeded = true;
       } catch (err: any) {
-        if (err?.__opFailed) {
-          await recordMutationFailure(mut, err.code, err.message, err.path);
-        } else {
-          logger?.error("Push atomic mutation failed", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
-          await recordMutationFailure(mut, "MUTATION_FAILED", "Mutation failed", `mutations[${mut.mutationId}]`);
-        }
-        if (mut.operation === "unshare") {
-          await reconcilePermissionDirectoryAfterSettlement(true);
+        try {
+          if (err?.__opFailed) {
+            await recordMutationFailure(mut, err.code, err.message, err.path);
+          } else {
+            logger?.error("Push atomic mutation failed", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
+            await recordMutationFailure(mut, "MUTATION_FAILED", "Mutation failed", `mutations[${mut.mutationId}]`);
+          }
+        } finally {
+          if (mut.operation === "unshare") {
+            await reconcilePermissionDirectoryAfterSettlement(true);
+          }
         }
       }
 
       if (mutationSucceeded) {
+        noteBatchRevisions(mutationRecorded);
         await reconcilePermissionDirectoryAfterSettlement(true);
-        await recordMutationSuccess(mut);
+        await recordMutationSuccess(mut, mutationRevision);
       }
     } else {
       // Non-transaction path: execute operation, then record changes separately (best-effort)
+      const writeDb = withWriteEvidence(db, false);
       let opResult: ExecuteMutationResult;
       let failedShareCompensationDeferred = false;
       try {
@@ -1227,7 +1497,7 @@ export async function executePush(
             { pending: true },
           );
         }
-        opResult = await executeMutationOp(mut, db);
+        opResult = await executeMutationOp(mut, writeDb);
       } catch (error) {
         const failedShareCompensation = getFailedShareCompensation(error);
         if (
@@ -1259,15 +1529,44 @@ export async function executePush(
         // Record changes (non-atomic — best-effort with retry)
         const changes = opResult.changes;
         let changeTrackingFailed = false;
+        let mutationRevision: DatafnPushRevision | undefined;
         try {
+          const entries: ChangeEntryInput[] = [];
+          const sequenced = new Set<ChangeEntryInput>();
+          let sequencingFailure: { error: unknown } | undefined;
           for (const change of changes) {
-            const seq = await takeNextServerSeq(sequenceAllocation);
-            latestSeq = Math.max(latestSeq, seq);
-            resourceSeqs[change.resource] = Math.max(resourceSeqs[change.resource] || 0, seq);
-            await recordChangeWithRetry(changeTracking, {
-              serverSeq: seq, resource: change.resource, id: change.id, op: change.op, record: change.record,
-            }, 2, logger);
+            try {
+              // Changes after a failed one are not sequenced: a sequence taken
+              // later could follow a concurrent foreign change in the cursors.
+              if (sequencingFailure) throw sequencingFailure.error;
+              const { seq, op, record } = await sequenceChange(change, sequenceAllocation, db);
+              const entry = { serverSeq: seq, resource: change.resource, id: change.id, op, record };
+              entries.push(entry);
+              sequenced.add(entry);
+            } catch (error) {
+              // DATA-41: the write has committed. The changes already
+              // sequenced are recorded, and a change left without a sequence
+              // still raises its record's revision, before the failure is
+              // reported.
+              sequencingFailure ??= { error };
+              entries.push({ serverSeq: 0, resource: change.resource, id: change.id, op: change.op, record: change.record });
+            }
           }
+          // DATA-41: revisions and change rows are retried on these entries,
+          // never replaying the write. The cursors cover only stored changes.
+          const recorded: ChangeEntryInput[] = [];
+          recordingAttempted = true;
+          await recordWriteChangesWithRetry(changeTracking, entries, writeDb, 2, logger, {
+            record: sequenced,
+            onRecorded: (entry) => {
+              recorded.push(entry);
+              latestSeq = Math.max(latestSeq, entry.serverSeq);
+              resourceSeqs[entry.resource] = Math.max(resourceSeqs[entry.resource] || 0, entry.serverSeq);
+            },
+          });
+          if (sequencingFailure) throw sequencingFailure.error;
+          noteBatchRevisions(recorded);
+          mutationRevision = await postWriteRevision(mut, db, recorded, false);
         } catch (error) {
           logger?.error("Change tracking failed in push after retries", { error: String(error), operation: "push.changeTracking" });
           changeTrackingFailed = true;
@@ -1277,7 +1576,7 @@ export async function executePush(
         if (changeTrackingFailed) {
           await recordMutationFailure(mut, "INTERNAL", "Change tracking failed", "$");
         } else {
-          await recordMutationSuccess(mut);
+          await recordMutationSuccess(mut, mutationRevision);
         }
       } else {
         if (mut.operation === "share" && !failedShareCompensationDeferred) {
@@ -1317,9 +1616,12 @@ export async function executePush(
     }
   }
 
-  // Retrieve latest cursor if not updated during loop (e.g. all deduped or empty)
+  // Retrieve latest cursor if not updated during loop (e.g. all deduped or empty).
+  // DATA-41: when a write's changes were sent but none was stored, the
+  // allocator's current value is not this push's progress: keep the cursor
+  // this push started from, so concurrent foreign changes stay pullable.
   if (latestSeq === 0) {
-    latestSeq = await changeTracking.getCurrentServerSeq();
+    latestSeq = recordingAttempted ? cursorBeforeSeq : await changeTracking.getCurrentServerSeq();
   }
 
   // Build per-resource cursors map for client to advance per-table cursors (FIX-B)
@@ -1335,5 +1637,6 @@ export async function executePush(
     cursor: String(latestSeq),
     cursorBefore: String(cursorBeforeSeq),
     cursors,
+    ...(Object.keys(revisions).length > 0 ? { revisions: await settledRevisions() } : {}),
   };
 }

@@ -1,8 +1,9 @@
 /* Generated detached registry signature. */
 export const REGISTRY_SIGNATURE = {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "algorithm": "Ed25519",
-  "keyId": "af26384964522699ef39dd80",
-  "catalogSha256": "7ae7efc26b69564ece5b488bc1cbec398106ef43cbe18026e066962602b135d5",
-  "signatureBase64": "GTzK/LpBeBu9N6GMXxYPpyVaiRIonyRS/a1mPgBF1bTCLb0KeOPJTS8azphqbBDAuv1OWLoXykp47sbPLn88AQ=="
+  "domain": "uifn-registry-v2",
+  "keyId": "a72cc93c0e85e7af79cf582c",
+  "catalogSha256": "22602ede59cd08881c8737229a2765451ab466b27d9d155ef98fb48bce1ef484",
+  "signatureBase64": "1u4uLqYhz7Fpv9udbdh6x9422+hivHQ9B+HqxKgbhG/w8Tl+ycvTUWSylTHS/S/CGIicBQ6vq5zbt+QVvgE7DQ=="
 } as const;

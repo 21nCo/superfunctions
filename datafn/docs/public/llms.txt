@@ -138,11 +138,12 @@ This document is intended for large language models and agentic developer tools.
 - [Sync Overview](https://datafn.dev/docs/documentation/sync/overview): Understand the DataFn synchronization architecture.
 - [Pull and Push](https://datafn.dev/docs/documentation/sync/pull-push): Incremental synchronization between client and server.
 - [Retry and Backoff](https://datafn.dev/docs/documentation/sync/retry-and-backoff): How the DataFn client retries failed sync operations, and how to tune it.
+- [Record revisions](https://datafn.dev/docs/documentation/sync/revisions): A server-managed revision for every record, returned on clone, pull, push and versioned queries, and the steps to upgrade an existing deployment.
 - [Schema Migration](https://datafn.dev/docs/documentation/sync/schema-migration): Evolving the schema while clients are connected — adding, renaming, deprecating fields.
 - [Sequence Store](https://datafn.dev/docs/documentation/sync/sequence-store): Where serverSeq lives, why it matters, and how to pick the right backend.
 - [Sharing Sync Lifecycle](https://datafn.dev/docs/documentation/sync/sharing-sync-lifecycle): How offline clients observe grant, revoke, backfill, push, and pull behavior in Sharing Permissions V2.
 - [Troubleshooting](https://datafn.dev/docs/documentation/troubleshooting): The 15 failure modes you'll hit in production — and how to fix them.
-- [Sharing Patterns](https://datafn.dev/docs/documentation/use-cases/sharing-patterns): Canonical namespace, visibility, grant, and sync patterns for Collections, Memotron, Selftron, Pointron, Finatron, Feedtron, and Compoundum.
+- [Sharing Patterns](https://datafn.dev/docs/documentation/use-cases/sharing-patterns): Namespace, visibility, grant, and sync patterns for common app domains: collections, family notes, journals, team analytics, finance, communities, and partner workspaces.
 
 ## Examples
 
@@ -154,7 +155,7 @@ This document is intended for large language models and agentic developer tools.
 
 - [Quickstart: Bun](https://datafn.dev/docs/quickstart/bun): Mount DataFn directly on Bun.serve in 5 minutes.
 - [Quickstart: Express](https://datafn.dev/docs/quickstart/express): Mount DataFn on Express with Postgres in 5 minutes.
-- [Quickstart: FastAPI](https://datafn.dev/docs/quickstart/fastapi): Mount DataFn on FastAPI with SQLAlchemy in 5 minutes.
+- [Quickstart: FastAPI](https://datafn.dev/docs/quickstart/fastapi): Mount DataFn on FastAPI in 5 minutes.
 - [Quickstart: Flask](https://datafn.dev/docs/quickstart/flask): Mount DataFn on Flask in 5 minutes.
 - [Quickstart: Hono](https://datafn.dev/docs/quickstart/hono): Mount DataFn on Hono with SQLite in 5 minutes.
 - [Quickstart: Next.js](https://datafn.dev/docs/quickstart/nextjs): Full-stack DataFn on Next.js App Router with the official adapter.

@@ -1,6 +1,6 @@
 {
   "name": "@apifn/cli",
-  "version": "0.0.2",
+  "version": "0.1.4",
   "description": "CLI tools for ApiFn",
   "type": "module",
   "main": "dist/index.cjs",
@@ -23,16 +23,19 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@apifn/collections": "0.0.2",
-    "@apifn/core": "0.0.3",
-    "@apifn/mock": "0.0.2",
-    "@apifn/snippets": "0.0.3",
+    "@apifn/collections": "0.0.8",
+    "@apifn/contracts": "0.1.4",
+    "@apifn/core": "0.3.0",
+    "@apifn/mock": "0.0.8",
+    "@apifn/sdk": "0.1.4",
+    "@apifn/snippets": "0.0.9",
     "cac": "^6.7.14",
     "jiti": "^2.4.2",
     "picocolors": "^1.1.1",
     "yaml": "^2.8.1"
   },
   "devDependencies": {
+    "@superfunctions/http": "0.3.1",
     "@types/node": "^20.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.3.0",
@@ -41,11 +44,11 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "apifn/cli"
   },
   "publishConfig": {

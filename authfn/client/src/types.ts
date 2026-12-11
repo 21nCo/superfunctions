@@ -30,6 +30,13 @@ export interface AuthFnSession {
   regionId?: string;
   resourceIds: string[];
   methods: AuthFnAuthMethod[];
+  /**
+   * Scopes the session grants, as `requireScopes` checks them on the server.
+   * The client only receives user sessions (`getSession` returns `null` for
+   * an API-key credential), and authfn 0.6.0+ servers send them with
+   * `['*']`. Servers before authfn 0.6.0 omit it.
+   */
+  scopes?: string[];
   primaryEmail?: string;
   expiresAt?: Date | string;
   metadata?: Record<string, unknown>;
@@ -125,11 +132,20 @@ export interface AuthFnApiKeyRecord {
 
 export interface AuthFnRegionLookupResult {
   identifier: string;
+  /** Sent only by servers that predate region lookups without user ids. */
   userId?: string;
   regionId: string;
   authority: string;
   domain?: string;
   continueLocally: boolean;
+  /**
+   * True when the identifier belongs to an account owned by another region
+   * than the one answering. On a server with a configured region, an account
+   * it serves gets the same answer as an unknown identifier, so this is not
+   * set for one (the Python SDK also sets it for an account of its own region
+   * stored under another authority, which it cannot sign in).
+   */
+  ownedElsewhere?: boolean;
   redirectTo?: string;
 }
 
@@ -173,7 +189,12 @@ export interface AuthFnEnvironment {
 
 export interface AuthFnClient {
   createTransportAuth(input?: AuthFnTransportAuthOptions): HttpTransportAuthProvider;
-  getSession(): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  /**
+   * `signal` aborts the request; an aborted request, while its bearer token
+   * resolves or before or after the response headers arrived, settles as a
+   * retryable `AUTHFN_NETWORK_ERROR` without waiting further.
+   */
+  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;
   deleteAccount(): Promise<AuthFnDeleteAccountEnvelope | AuthFnErrorEnvelope>;
   signUpWithPassword(input: {
@@ -204,6 +225,14 @@ export interface AuthFnClient {
     code: string;
     profile?: Record<string, unknown>;
     sessionMode?: 'cookie' | 'bearer' | 'hybrid';
+    /**
+     * For `verify-email`: set it when the signed-in holder verifies their own
+     * address. The server then refuses the request, leaving the code unused,
+     * unless it comes from the account's own live session, so an expired
+     * session cannot turn it into a mailbox claim that removes the
+     * account's earlier setup.
+     */
+    requireAccountHolder?: boolean;
   }): Promise<AuthFnSessionEnvelope | AuthFnVerifyOtpEnvelope | AuthFnErrorEnvelope>;
   completePasswordReset(input: {
     email: string;
@@ -215,6 +244,8 @@ export interface AuthFnClient {
     returnTo?: string;
     callbackMode?: 'redirect' | 'json';
     handoffMode?: 'none' | 'session-token';
+    /** Base64url SHA-256 of a verifier the client keeps; the callback then returns a one-time code. */
+    handoffChallenge?: string;
   }): Promise<AuthFnSuccessEnvelope<{
     provider: AuthFnSocialProviderId;
     redirectTo: string;
@@ -227,6 +258,20 @@ export interface AuthFnClient {
     disconnected: boolean;
     provider: AuthFnSocialProviderId;
   }> | AuthFnErrorEnvelope>;
+  /** Exchanges a one-time social sign-in handoff code and its verifier for a bearer session. */
+  exchangeSocialHandoff?(input: {
+    code: string;
+    verifier: string;
+  }): Promise<AuthFnSuccessEnvelope<{
+    session: AuthFnSession;
+    handoff: {
+      type: 'session-token';
+      token: string;
+      sessionId: string;
+      regionId: string | null;
+      expiresAt: string | null;
+    };
+  }> | AuthFnErrorEnvelope>;
   startNativeHandoff(): Promise<AuthFnSuccessEnvelope<{
     code: string;
     regionId: string;
@@ -234,6 +279,11 @@ export interface AuthFnClient {
   }> | AuthFnErrorEnvelope>;
   startWebHandoff(input?: {
     returnTo?: string;
+    /**
+     * Base64url SHA-256 of a verifier the app keeps; the app must then load
+     * the consume URL with the verifier in the `x-authfn-handoff-verifier` header.
+     */
+    verifierChallenge?: string;
   }): Promise<AuthFnSuccessEnvelope<{
     consumeUrl: string;
     code: string;
@@ -310,6 +360,11 @@ export interface AuthFnRegionalClientOptions {
     authority: string;
   }): void;
   clientOptions?: Omit<AuthFnClientOptions, 'baseUrl'>;
+}
+
+/** The built-in clients always provide the social handoff exchange. */
+export interface AuthFnSocialHandoffClient {
+  exchangeSocialHandoff: NonNullable<AuthFnClient['exchangeSocialHandoff']>;
 }
 
 export interface AuthFnRegionalClient extends AuthFnClient {

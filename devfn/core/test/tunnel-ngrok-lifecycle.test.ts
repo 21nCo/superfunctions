@@ -146,15 +146,15 @@ it("keeps one worktree ready with its current ephemeral URLs across another owne
   const other = `web-other-0123456789abcdef0123.${binding.domain}`;
   const service = { ...overrides, stateDir, binding, ownerMayRun: async (ownerId: string) => await Promise.resolve(ownerId === started.instanceId || ownerId === "other-worktree") };
   const current = async () => `${(await readTunnelState(stateDir, "eph")).connector!.urls![hostname]}/app`;
-  const expectReady = async () => {
-    const status = await orchestrator.status({ config, root });
-    expect(status).toMatchObject({ state: "ready", publicUrls: { web: await current() } });
-    return status;
+  const expectReady = async (extra: { publicUrlsChanged?: boolean } = {}) => {
+    const web = await current();
+    await expect.poll(() => orchestrator.status({ config, root }), { timeout: 5_000 })
+      .toMatchObject({ state: "ready", publicUrls: { web }, ...extra });
   };
   // Each restart of the shared connector reassigns this worktree's URL, without ending its exposure or its readiness.
   await publishTunnelRoutes(service, "other-worktree", [other]);
   expect(await current()).not.toBe(started.publicUrls!.web);
-  expect(await expectReady()).toMatchObject({ publicUrlsChanged: true });
+  await expectReady({ publicUrlsChanged: true });
   await withdrawTunnelRoutes(service, "other-worktree");
   await expectReady();
   await publishTunnelRoutes(service, "other-worktree", [other]);

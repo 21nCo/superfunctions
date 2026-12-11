@@ -46,6 +46,26 @@ export interface AuthFnSocialProviderConfig extends Partial<AuthFnSocialProvider
 
 export interface SocialOAuthPluginConfig extends AuthFnBundledPluginConfig {
   defaultHandoffMode?: AuthFnSocialHandoffMode;
+  /**
+   * Binds callbacks that issue session cookies to the browser that started the
+   * sign-in (default `true`). Code handoffs use the verifier instead.
+   * Set `false` for native shells that cannot carry the browser binding cookie.
+   */
+  bindBrowserState?: boolean;
+  /**
+   * @deprecated Remove this option. Web redirects only support code handoff.
+   * `false` is accepted for compatibility.
+   */
+  allowWebSessionTokenHandoff?: false;
+  /**
+   * Requires native session-token handoffs to send `handoffChallenge` (the
+   * base64url SHA-256 of a client-held verifier). The callback then returns a
+   * one-time code instead of a session token, and only the holder of the
+   * verifier can exchange it at `/social/handoff/exchange`.
+   */
+  requireHandoffChallenge?: boolean;
+  /** Lifetime of a one-time social handoff code, in seconds (default 60, at most 300). */
+  handoffCodeTtlSeconds?: number;
 }
 
 export interface SocialOAuthPluginRuntimeConfig {

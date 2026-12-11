@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/http",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Framework-agnostic HTTP abstraction layer for Superfunctions libraries",
   "type": "module",
   "main": "./dist/index.js",
@@ -42,18 +42,18 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "packages/http"
   },
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
-    "@superfunctions/observability": "0.0.1"
+    "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -1,6 +1,6 @@
 {
   "name": "@uifn/dom",
-  "version": "0.0.1",
+  "version": "0.0.23",
   "description": "Owned DOM platform boundary for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -25,21 +25,25 @@
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
-    "@uifn/core": "0.0.2",
+    "@uifn/core": "0.0.24",
     "tabbable": "^6.5.0"
   },
   "devDependencies": {
     "@playwright/test": "1.57.0",
+    "@sveltejs/vite-plugin-svelte": "4.0.3",
+    "solid-js": "^1.9.13",
+    "svelte": "^5.55.7",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
     "vite": "5.4.21",
+    "vite-plugin-solid": "2.11.12",
     "vitest": "^3.2.4"
   },
-  "files": ["dist", "README.md", "DEPENDENCIES.md"],
+  "files": ["dist", "README.md", "DEPENDENCIES.md", "CHANGELOG.md"],
   "author": "21n",
   "license": "MIT",
   "engines": { "node": ">=20 <25" },
-  "repository": { "type": "git", "url": "git+https://github.com/21nCo/super-functions.git", "directory": "uifn/dom" },
+  "repository": { "type": "git", "url": "git+https://github.com/21nCo/superfunctions.git", "directory": "uifn/dom" },
   "publishConfig": { "access": "public" },
   "uifn": { "status": "ga-candidate", "layer": "dom", "schemaVersion": 1, "sourcePolicy": "clean-room" }
 }

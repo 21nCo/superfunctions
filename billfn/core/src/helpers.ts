@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { createBillFnError } from './errors.js';
 import type {
   BillFnCatalog,
   BillFnPlanDefinition,
@@ -58,16 +59,27 @@ export function resolvePlan(catalog: BillFnCatalog, planKey: string): BillFnPlan
   return catalog.plans.find((plan) => plan.planKey === planKey);
 }
 
+/** Whether a catalog price carries an `eligibility` tag, so only an approving host hook may sell it. */
+export function isRestrictedPrice(price: BillFnPriceDefinition): boolean {
+  return price.eligibility !== undefined && price.eligibility !== null;
+}
+
+/**
+ * The plan's default price for a provider and optional interval: its first
+ * matching price without an `eligibility` tag, so a discount listed first is
+ * never sold by default.
+ */
 export function resolvePrice(
   plan: BillFnPlanDefinition,
   provider: BillFnPriceDefinition['provider'],
   interval: BillFnPriceDefinition['interval'] | undefined
 ): BillFnPriceDefinition | undefined {
-  if (interval) {
-    return plan.prices.find((price) => price.provider === provider && price.interval === interval);
-  }
-
-  return plan.prices.find((price) => price.provider === provider);
+  return plan.prices.find(
+    (price) =>
+      price.provider === provider &&
+      (interval === undefined || price.interval === interval) &&
+      !isRestrictedPrice(price)
+  );
 }
 
 export function getSubjectFromQuery(url: URL): BillableSubject {
@@ -86,17 +98,35 @@ export function getSubjectFromQuery(url: URL): BillableSubject {
   };
 }
 
+export interface RequestSubjectAuth {
+  resolveSubject?: (request: Request) => Promise<BillableSubject | null> | BillableSubject | null;
+  allowClientSubject?: boolean;
+}
+
+/**
+ * The subject a router request acts for. With `auth.resolveSubject`, only its
+ * result counts. Without it, a body or query-string subject is used only when
+ * the host opted in with `auth.allowClientSubject`; otherwise the request is
+ * refused, because any caller could name any account.
+ */
 export async function resolveRequestSubject(
   request: Request,
-  configResolver?: (request: Request) => Promise<BillableSubject | null> | BillableSubject | null,
+  auth: RequestSubjectAuth | undefined,
   bodySubject?: BillableSubject
 ): Promise<BillableSubject> {
-  if (configResolver) {
-    const resolved = await configResolver(request);
+  if (auth?.resolveSubject) {
+    const resolved = await auth.resolveSubject(request);
     if (resolved && hasSomeSubjectField(resolved)) {
       return resolved;
     }
     return {};
+  }
+
+  if (auth?.allowClientSubject !== true) {
+    throw createBillFnError({
+      code: 'BILLFN_UNAUTHENTICATED',
+      message: 'BillFn subject routes need auth.resolveSubject, or auth.allowClientSubject for trusted callers'
+    });
   }
 
   if (bodySubject && hasSomeSubjectField(bodySubject)) {

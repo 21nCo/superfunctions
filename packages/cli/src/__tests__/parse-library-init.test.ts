@@ -20,6 +20,28 @@ describe('parseLibraryInitializations', () => {
     }
   });
 
+  it('resolves local config and namespace bindings through a non-canonical absolute path', () => {
+    const registry = { authfn: 'authfn' };
+    const config = { namespace: 'test_namespace' };
+    const filePath = path.join(testDir, 'auth.ts');
+    fs.writeFileSync(filePath, `const namespace = '${config.namespace}'; const config = { namespace }; authfn(config);`);
+    const nonCanonical = [testDir, '..', path.basename(testDir), 'auth.ts'].join(path.sep);
+    const parsed = parseLibraryInitializations(nonCanonical, registry);
+    expect(parsed[0]?.config).toEqual(config);
+    expect(parsed).toEqual(parseLibraryInitializations(filePath, registry));
+  });
+
+  it.each(['__proto__', '...{ __proto__ }'])(
+    'evaluates %s as own data without changing the config prototype', (entry) => {
+      const filePath = path.join(testDir, 'plug.ts');
+      fs.writeFileSync(filePath, `const __proto__ = { namespace: 'test-namespace' }; plugFn({ ${entry} });`);
+      const [{ config }] = parseLibraryInitializations(filePath, { plugFn: 'plugfn' });
+      expect(Object.getPrototypeOf(config)).toBe(Object.prototype);
+      expect(Object.hasOwn(config, '__proto__')).toBe(true);
+      expect(config.namespace).toBeUndefined();
+    },
+  );
+
   it('preserves function-call descriptors and evaluated arguments for authfn plugins', () => {
     const filePath = path.join(testDir, 'auth.ts');
     fs.writeFileSync(

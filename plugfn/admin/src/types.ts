@@ -4,7 +4,7 @@ import type {
   PlugFnOwnerKind,
   PlugFnSyncJob,
   WorkflowStatus,
-} from "plugfn";
+} from "@plugfn/core";
 import type { AdminOperationContext } from "@superfunctions/admin";
 
 export type PlugFnAdminJson<T> =

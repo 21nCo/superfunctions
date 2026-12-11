@@ -1,6 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as events from 'node:events';
 import { AwsSesAdapter } from '../src/email/aws-ses-adapter';
 
 const message = { from: 'from@example.test', to: ['to@example.test'], subject: 'test', text: 'body' };
@@ -92,5 +93,61 @@ describe('owned SES transport', () => {
     const base = { region: 'us-east-1', accessKeyId: 'local', secretAccessKey: 'local' };
     for (const timeoutMs of [0, -1, NaN, Infinity, 0.1]) expect(() => new AwsSesAdapter({ ...base, timeoutMs })).toThrow();
     expect(() => new AwsSesAdapter({ ...base, endpoint: 'file:///tmp/ses' })).toThrow();
+    expect(() => new AwsSesAdapter({ ...base, endpoint: 'http://127.0.0.1:9#' })).toThrow();
+  });
+  it('a close() started while the request is read still drains that send', async () => {
+    const f = await fixture(res => res.end(xml));
+    let closing: Promise<void> | undefined;
+    const request = { ...message, get from() { closing ??= f.provider.close(); return 'from@example.test'; } };
+    expect((await f.provider.sendEmail(request)).success).toBe(false);
+    await closing;
+    await expect.poll(f.sockets).toBe(0);
+    expect(f.requests()).toBe(0);
+  });
+  it('a caller abort that another listener stopped still cancels a stalled response', async () => {
+    let received!: () => void;
+    const ready = new Promise<void>(resolve => { received = resolve; });
+    const f = await fixture(res => { res.writeHead(200); res.write('<SendEmailResponse>'); received(); }, { timeoutMs: 5000 });
+    const controller = new AbortController();
+    controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
+    const pending = f.provider.sendEmail(message, { signal: controller.signal });
+    await ready;
+    const started = Date.now();
+    controller.abort();
+    expect((await pending).success).toBe(false);
+    // Cancelled promptly where the runtime can protect the listener (Node 20.3+);
+    // older runtimes fall back to the attempt timeout.
+    const protectedAbort = typeof (AbortSignal as { any?: unknown }).any === 'function' || typeof (events as { addAbortListener?: unknown }).addAbortListener === 'function';
+    if (protectedAbort) expect(Date.now() - started).toBeLessThan(2000);
+    await expect.poll(f.sockets).toBe(0);
+    expect(f.requests()).toBe(1);
+  }, 10_000); // Above the 5 s attempt timeout that ends it on fallback runtimes.
+  it('a close() started from an options getter still drains the send', async () => {
+    const f = await fixture(res => res.end(xml));
+    let closing: Promise<void> | undefined;
+    const options = { get signal() { closing ??= f.provider.close(); return undefined; } };
+    expect((await f.provider.sendEmail(message, options)).success).toBe(false);
+    await closing;
+    expect(f.requests()).toBe(0);
+  });
+  it('a hostile thrown value becomes a failure response', async () => {
+    const f = await fixture(res => res.end(xml));
+    const hostile = new Proxy({}, { getPrototypeOf() { throw new Error('hostile'); } });
+    const request = { ...message, get from(): string { throw hostile; } };
+    const result = await f.provider.sendEmail(request);
+    expect(result.success).toBe(false);
+    expect(f.requests()).toBe(0);
+  });
+  it('close() drains a send that rejects and still destroys the client', async () => {
+    const f = await fixture(res => res.end(xml));
+    const internals = f.provider as unknown as { handleError: (error: unknown) => unknown; sesClient: { destroy: () => void } };
+    vi.spyOn(internals, 'handleError').mockImplementationOnce(() => { throw new Error('normalization failed'); });
+    const destroy = vi.spyOn(internals.sesClient, 'destroy');
+    const request = { ...message, get from(): string { throw new Error('bad request'); } };
+    const pending = f.provider.sendEmail(request);
+    const rejected = expect(pending).rejects.toThrow('normalization failed');
+    await f.provider.close();
+    await rejected;
+    expect(destroy).toHaveBeenCalledTimes(1);
   });
 });

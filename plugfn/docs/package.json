@@ -7,24 +7,22 @@
     "dev": "vite dev --port 6023",
     "build": "vite build",
     "preview": "vite preview --port 6023",
-    "test": "npm run check:references && npm run check:llms && node --test ../../scripts/docs-site/check-built-site.test.mjs ../../scripts/docs-site/atomic-write.test.mjs && vitest run --config ../../scripts/docs-site/vitest.config.ts",
+    "test": "npm run check:llms && node --test ../../scripts/docs-site/check-built-site.test.mjs ../../scripts/docs-site/atomic-write.test.mjs && vitest run --config ../../scripts/docs-site/vitest.config.ts",
     "generate:llms": "node scripts/generate-llms.mjs",
-    "prebuild": "npm run generate:references && npm run generate:llms",
-    "check:llms": "node scripts/generate-llms.mjs --check",
-    "generate:references": "node scripts/sync-references.mjs",
-    "check:references": "node scripts/sync-references.mjs --check"
+    "prebuild": "npm run generate:llms",
+    "check:llms": "node scripts/generate-llms.mjs --check"
   },
   "dependencies": {
     "@21n/fonts": "^1.0.1",
-    "@docsfn/core": "0.0.5",
-    "@docsfn/provider-fs": "0.0.2",
-    "@docsfn/svelte": "0.0.3",
-    "@docsfn/sveltekit": "0.0.2",
-    "gray-matter": "^4.0.3",
-    "@searchfn/client": "0.3.0"
+    "@docsfn/core": "0.0.8",
+    "@docsfn/provider-fs": "0.0.5",
+    "@docsfn/svelte": "0.0.6",
+    "@docsfn/sveltekit": "0.0.5",
+    "@searchfn/client": "0.3.1",
+    "gray-matter": "^4.0.3"
   },
   "devDependencies": {
-    "@docsfn/cli": "0.0.2",
+    "@docsfn/cli": "0.0.5",
     "@sveltejs/adapter-auto": "^3.0.0",
     "@sveltejs/adapter-cloudflare": "^7.0.0",
     "@sveltejs/kit": "^2.0.0",

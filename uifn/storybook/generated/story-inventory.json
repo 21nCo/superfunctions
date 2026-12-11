@@ -11,9 +11,9 @@
   "primitiveCount": 69,
   "scenarioCountPerFramework": 705,
   "storyCount": 2115,
-  "definitionSha256": "60103e6e83f3ea4255dfd854c1d3e711f81f7a10548561856ee8cd360159f64c",
+  "definitionSha256": "977a5181697ee65c4dd578652f06207a2e201f636208ab5d189b4410c5a26b37",
   "generatorSha256": "17fbc15ea8bb9955f6a63e2d2fef3be8d4cdda0ad03047e86fd8b58979955a95",
-  "registryCatalogSha256": "894f528c60f97b21cbb0ff76b67b0b19b8e8cb6785a7619072e5c6cc4e734805",
+  "registryCatalogSha256": "fd3a5c4aac11a0dc19190ea026e793fa0743a9c3c7cb8dc3939bd79d9e9d0117",
   "stories": [
     {
       "id": "stable-accordion--default",
@@ -16366,7 +16366,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "default",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16378,7 +16378,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "controlled",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16390,7 +16390,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "uncontrolled",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16402,7 +16402,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "disabled-readonly-invalid",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16414,7 +16414,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "keyboard-focus",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16426,7 +16426,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "rtl",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16438,7 +16438,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "forced-colors",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16450,7 +16450,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "reduced-motion",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16462,7 +16462,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "responsive",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16474,7 +16474,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "edge-cases",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16486,7 +16486,7 @@
       "framework": "react",
       "primitive": "select",
       "scenario": "anatomy",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-react",
       "publicImport": "@uifn/components-react/select"
@@ -16498,7 +16498,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "default",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16510,7 +16510,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "controlled",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16522,7 +16522,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "uncontrolled",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16534,7 +16534,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "disabled-readonly-invalid",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16546,7 +16546,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "keyboard-focus",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16558,7 +16558,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "rtl",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16570,7 +16570,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "forced-colors",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16582,7 +16582,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "reduced-motion",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16594,7 +16594,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "responsive",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16606,7 +16606,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "edge-cases",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16618,7 +16618,7 @@
       "framework": "svelte",
       "primitive": "select",
       "scenario": "anatomy",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-svelte",
       "publicImport": "@uifn/components-svelte/select"
@@ -16630,7 +16630,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "default",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16642,7 +16642,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "controlled",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16654,7 +16654,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "uncontrolled",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16666,7 +16666,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "disabled-readonly-invalid",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16678,7 +16678,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "keyboard-focus",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16690,7 +16690,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "rtl",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16702,7 +16702,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "forced-colors",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16714,7 +16714,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "reduced-motion",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16726,7 +16726,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "responsive",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16738,7 +16738,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "edge-cases",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"
@@ -16750,7 +16750,7 @@
       "framework": "solid",
       "primitive": "select",
       "scenario": "anatomy",
-      "anatomyPartCount": 14,
+      "anatomyPartCount": 15,
       "compoundRootPart": "root",
       "publicPackage": "@uifn/components-solid",
       "publicImport": "@uifn/components-solid/select"

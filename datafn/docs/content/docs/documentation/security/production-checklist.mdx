@@ -9,6 +9,8 @@ Don't ship DataFn to production without ticking every item below. They're indepe
 
 ## Server configuration
 
+The server and schema items below apply to `@datafn/server` (TypeScript). The Python server SDK does not enforce most of them; see [Python server SDK](#python-server-sdk).
+
 - [ ] `authorize` requires a verified authenticated session for protected actions. Selector extraction does not authenticate callers.
 
 - [ ] Resource gating in `authorize` uses `extractStructuralResourceSelectors` rather than reading `payload.resource` or recursively searching JSON.
@@ -90,3 +92,14 @@ Don't ship DataFn to production without ticking every item below. They're indepe
 - [Structural resource selectors](/docs/documentation/security/resource-selectors)
 - [Server Setup](/docs/documentation/server/setup)
 - [Production / Deploy](/docs/documentation/deploy)
+
+## Python server SDK
+
+The Python server SDK (`datafn` on PyPI) is not at parity with `@datafn/server` and should not face untrusted clients yet:
+
+- An ordinary resource without `permissions` can be read and written; there is no deny-by-default. Resources whose `shareable` capability (in the resource's own `capabilities`; schema-level capabilities are not read) sets `default: "private"` are the exception: queries and mutations that name them need explicit `permissions`, but a relation mutation on another resource can still change their rows, so authorize relation targets yourself (the Python SDK reads `default`, not `visibilityDefault`).
+- `permissions.read.fields` only rejects a query that names other fields in `select`, `filters` or `sort`; it never removes fields from a response, so a query with `omit` or without `select`, and clone and pull, can return them. The `authorize` callback runs before the request and cannot redact its response. If fields must stay hidden, allow only row queries with a nonempty `select` of approved top-level fields (an empty `select` returns whole rows, an object-valued field comes back whole, and `id` is always returned) and approved `filters` and `sort` fields (a paginated query's `nextCursor` carries the values of its effective sort fields: `id` under the default sort, and a request that passes a cursor adds `id` as a tiebreaker); if `id` itself must stay hidden, always remove it from rows in your host route, and also either remove every `nextCursor` from responses (a first page returns one too) or replace each `nextCursor` with an opaque token your host maps back to it. Either way, reject raw `cursor` values in incoming requests, because the SDK compares them with `id` to choose rows, and reject any `filters` key (including inside `$and` and `$or`) or `sort` term that names `id`, because the field check always allows `id`. The SDK orders rows by `id` when a request has no `sort` and breaks ties by `id`, so if the order of ids must stay private too, require a sort on a unique field you expose. Mutation responses can also carry internal ids in `affectedIds` (for example an id the adapter assigned to an inserted record, or the id of a permission row a `share` created), so remove `affectedIds` from every mutation, batch and transaction response. Filter clone and pull responses in your host route too (or don't expose those routes).
+- Queries and clones load whole tables and filter in memory.
+- There is no rate limit, payload limit, REST or search.
+
+Use `@datafn/server` for anything exposed to end users, or put the Python server behind your own authorization and request limits.

@@ -15,6 +15,7 @@ import { issueSessionCookies } from '../core/cookies.js';
 import { createPasswordCredential, hashPassword } from '../core/passwords.js';
 import { hashSecret, issueSession, revokeSessionById } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
+import { deleteAccountForUser } from '../core/account.js';
 
 function createConfig(): AuthFnRuntimeConfig {
   return {
@@ -115,13 +116,14 @@ describe('authfn sessions', () => {
   it('authenticates api keys through the shared auth provider contract', async () => {
     const config = createConfig();
     const auth = createTestServer(config);
+    const owner = await createUser(config, { primaryEmail: 'owner@example.com' });
 
     await config.database.create({
       model: 'api_keys',
       namespace: 'authfn',
       data: {
         id: 'key_01',
-        userId: 'user_owner',
+        userId: owner.id,
         name: 'server',
         secretHash: hashSecret('secret_123'),
         scopes: ['read'],
@@ -139,8 +141,9 @@ describe('authfn sessions', () => {
     );
 
     expect(authenticated?.type).toBe('api-key');
-    expect(authenticated?.actorType).toBe('api-key');
-    expect(authenticated?.actorId).toBe('key_01');
+    expect(authenticated?.actorType).toBe('user');
+    expect(authenticated?.actorId).toBe(owner.id);
+    expect(authenticated?.credential).toEqual({ type: 'api-key', id: 'key_01' });
   });
 
   it('authenticates bearer-backed user sessions through the shared auth provider contract', async () => {
@@ -632,5 +635,23 @@ describe('authfn sessions', () => {
     expect(sessionsBody.data.sessions.map((session: { id: string }) => session.id)).toEqual([
       current.session.id
     ]);
+  });
+});
+
+describe('account deletion counts', () => {
+  it('reports a count the adapter could not read as 0, never NaN', async () => {
+    const base = memoryAdapter({ debug: false });
+    const config: AuthFnRuntimeConfig = {
+      // Drizzle's SQLite proxy can report a delete's count as NaN.
+      database: { ...base, deleteMany: async (params) => { await base.deleteMany(params); return Number.NaN; } },
+      namespace: 'authfn',
+      plugins: [authFnPasswordPlugin()]
+    };
+    const user = await createUser(config, { primaryEmail: 'nan-delete@example.com' });
+    const result = await deleteAccountForUser(config, {}, { user });
+    for (const count of Object.values(result.counts)) {
+      expect(Number.isFinite(count)).toBe(true);
+    }
+    expect(JSON.parse(JSON.stringify(result.counts)).users).toBe(0);
   });
 });

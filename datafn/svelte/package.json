@@ -1,6 +1,6 @@
 {
   "name": "@datafn/svelte",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Svelte adapter for DataFn signals",
   "main": "./dist/index.cjs",
@@ -19,7 +19,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@datafn/core": "0.1.0"
+    "@datafn/core": "0.2.0"
   },
   "devDependencies": {
     "svelte": "^4.0.0",
@@ -36,11 +36,11 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "datafn/svelte"
   },
   "publishConfig": {

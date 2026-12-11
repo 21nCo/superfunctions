@@ -1,6 +1,6 @@
 {
   "name": "@billfn/provider-apple",
-  "version": "0.0.1",
+  "version": "0.11.0",
   "description": "Apple provider adapter for billfn",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,23 +12,31 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "npm run clean && tsc",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
   "author": "21n",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "billfn/provider-apple"
+  },
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
-    "@billfn/core": "^0.0.1"
+    "@billfn/core": "^0.9.0"
   },
   "devDependencies": {
+    "@superfunctions/db": "0.3.4",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"

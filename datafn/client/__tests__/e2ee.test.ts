@@ -14,6 +14,8 @@ import {
 } from "../src/e2ee.js";
 import { createDatafnClient } from "../src/client.js";
 import { DefaultHttpTransport } from "../src/transport/http.js";
+import { createPasswordWrappedKeyProvider } from "../src/index.js";
+import { MemoryKeyEnvelopeStore } from "./helpers/password-wrapped-key-store.js";
 
 const schema: DatafnSchema = {
   capabilities: ["timestamps", "audit", "trash"],
@@ -66,6 +68,34 @@ function createProvider(keyRef = "test-key"): DatafnE2eeProvider {
 describe("DataFn E2EE client transforms", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("decrypts a record written before password rewrap on a fresh client", async () => {
+    const options = { namespace: "example-records", store: new MemoryKeyEnvelopeStore() };
+    const writer = createPasswordWrappedKeyProvider(options);
+    const firstPassword = "test-original-password";
+    const newPassword = "test-rotated-password";
+    const metadata = await writer.create(firstPassword);
+    const id = "task:before-rewrap";
+    const record = { id, notes: "Keep this record after the device retires" };
+    const encrypted = await encryptMutationPayloadForE2ee(
+      schema,
+      { enabled: true, provider: writer },
+      { operation: "insert", resource: "task", id, record },
+    ) as { record: Record<string, unknown> };
+    expect(isDatafnE2eeEnvelope(encrypted.record.notes)).toBe(true);
+
+    await expect(writer.rewrap(newPassword)).resolves.toEqual(metadata);
+    writer.dispose();
+    const reader = createPasswordWrappedKeyProvider(options);
+    await expect(reader.unlock(firstPassword)).rejects.toMatchObject({ code: "unlock-failed" });
+    await reader.unlock(newPassword);
+    const result = await decryptCloneResultForE2ee(
+      schema,
+      { enabled: true, provider: reader },
+      { ok: true, data: { task: [JSON.parse(JSON.stringify(encrypted.record))] }, cursors: {}, next: {} },
+    );
+    expect(result.data.task?.[0]).toEqual(record);
   });
 
   it("encrypts data fields while leaving capability and relationship fields plain", async () => {
@@ -156,6 +186,7 @@ describe("DataFn E2EE client transforms", () => {
 
   it("does not reuse an envelope across provider key contexts", async () => {
     const firstProvider = createProvider();
+    const decrypt = vi.spyOn(firstProvider, "decrypt");
     const first = (await encryptMutationPayloadForE2ee(
       schema,
       { enabled: true, provider: firstProvider },
@@ -181,8 +212,16 @@ describe("DataFn E2EE client transforms", () => {
     )) as { record: Record<string, unknown> };
 
     expect(encrypt).toHaveBeenCalledOnce();
+    expect(decrypt).toHaveBeenCalledOnce();
     expect(reencrypted.record.notes).not.toBe(first.record.notes);
     expect((reencrypted.record.notes as { keyRef: string }).keyRef).toBe("next-key");
+
+    const decrypted = await decryptCloneResultForE2ee(
+      schema,
+      { enabled: true, provider: nextProvider },
+      { ok: true, data: { task: [reencrypted.record] }, cursors: {}, next: {} },
+    );
+    expect(decrypted.data.task?.[0]?.notes).toBe("secret");
   });
 
   it("blocks direct remote query and search while allowing plaintext KV query", () => {

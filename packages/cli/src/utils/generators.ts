@@ -2,7 +2,12 @@
  * Migration file generators for different ORMs
  */
 
+import { createHash } from 'node:crypto';
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
+import {
+  postgresBatchComment, postgresBatchTable, postgresHistoryReceiptColumns, postgresHistoryReceiptComment,
+  postgresHistoryReceiptMismatch, postgresHistoryReceiptTable, quotePostgresIdentifier,
+} from './introspection.js';
 import {
   resolvePhysicalTableName,
   type MigrationPlan,
@@ -22,18 +27,16 @@ export type Dialect = 'postgres' | 'mysql' | 'sqlite';
 /**
  * Map FieldSchema type to SQL type for given dialect
  */
-function fieldTypeToSQL(field: FieldSchema, dialect: Dialect): string {
+function fieldTypeToSQL(field: FieldSchema, dialect: Dialect, scoped = false): string {
   const baseType = field.type;
 
   if (isDateField(field)) {
-    return dateFieldToSQL(field, dialect);
+    return dateFieldToSQL(field, dialect, scoped);
   }
 
   switch (dialect) {
     case 'postgres':
       switch (baseType) {
-        case 'string':
-          return 'TEXT';
         case 'number':
           return 'INTEGER';
         case 'bigint':
@@ -41,9 +44,9 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect): string {
         case 'boolean':
           return 'BOOLEAN';
         case 'json':
-          return 'JSONB';
+          return scoped ? 'pg_catalog.jsonb' : 'JSONB';
         default:
-          return 'TEXT';
+          return scoped ? 'pg_catalog.text' : 'TEXT';
       }
 
     case 'mysql':
@@ -83,14 +86,15 @@ function fieldTypeToSQL(field: FieldSchema, dialect: Dialect): string {
   }
 }
 
-function dateFieldToSQL(field: FieldSchema, dialect: Dialect): string {
+function dateFieldToSQL(field: FieldSchema, dialect: Dialect, scoped: boolean): string {
   switch (resolveDateStorageType(field)) {
     case 'timestamp':
       return dialect === 'mysql' ? 'DATETIME' : dialect === 'sqlite' ? 'INTEGER' : 'TIMESTAMP';
     case 'timestamptz':
-      return dialect === 'postgres' ? 'TIMESTAMPTZ' : dialect === 'sqlite' ? 'INTEGER' : 'TIMESTAMP';
+      if (dialect === 'postgres') return scoped ? 'pg_catalog.timestamptz' : 'TIMESTAMPTZ';
+      return dialect === 'sqlite' ? 'INTEGER' : 'TIMESTAMP';
     case 'iso-text':
-      return 'TEXT';
+      return scoped && dialect === 'postgres' ? 'pg_catalog.text' : 'TEXT';
     case 'epoch-ms-integer':
       return dialect === 'sqlite' ? 'INTEGER' : 'BIGINT';
     case 'epoch-ms-bigint':
@@ -137,9 +141,14 @@ function escapeSqlString(value: string, dialect: Dialect): string {
   return `'${escaped}'`;
 }
 
+function postgresString(value: string): string {
+  return `E${escapeSqlString(value.replaceAll('\\', '\\\\'), 'postgres')}`;
+}
+
 function escapeJavaScriptTemplateLiteral(value: string): string {
   return value
-    .replace(/\\/g, '\\\\')
+    .replaceAll('\\', String.raw`\\`)
+    .replace(/\r/g, '\\r')
     .replace(/`/g, '\\`')
     .replace(/\$\{/g, '\\${');
 }
@@ -294,28 +303,125 @@ function mysqlCurrentColumnDefinition(
 }
 
 /**
+ * Quote all identifiers in scoped PostgreSQL migrations, including keywords.
+ * For unscoped PostgreSQL DDL, preserve the existing quoting for names that
+ * PostgreSQL would fold or cannot parse as bare identifiers.
+ */
+function sqlIdentifier(name: string, dialect: Dialect, scoped = false): string {
+  if (dialect !== 'postgres' || (!scoped && /^[a-z_][a-z0-9_$]*$/.test(name))) return name;
+  return quotePostgresIdentifier(name);
+}
+
+function sqlTableName(table: string | TableDiff): string {
+  if (typeof table === 'string') return table;
+  return table.tableSchema
+    ? `${quotePostgresIdentifier(table.tableSchema)}.${quotePostgresIdentifier(table.tableName)}`
+    : table.tableName;
+}
+
+/** The name PostgreSQL stores for an unquoted identifier (ASCII A-Z folded). */
+function foldPostgresIdentifier(name: string): string {
+  return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * A CLI before 0.2.5 emitted PostgreSQL column names unquoted, so a table it
+ * created holds a camelCase column such as idempotencyKey as idempotencykey,
+ * and the diff reports the camelCase column missing and the folded one extra.
+ * Adding the quoted column would strand the data in an empty duplicate, and
+ * a rename cannot be proven to match the field's definition, so stop with
+ * the rename for the operator to check and run. When the folded column is
+ * also a schema field in the table, or more than one missing column folds to
+ * it, no single rename is right, so stop without suggesting one.
+ */
+function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | undefined, dialect: Dialect): void {
+  if (dialect !== 'postgres') return;
+  const missing = diff.missingColumns ?? [];
+  const extra = new Set(diff.extraColumns ?? []);
+  const present = new Set(
+    Object.entries(schema?.fields ?? {})
+      .map(([name, field]) => field.fieldName ?? name)
+      .filter((column) => !missing.includes(column)),
+  );
+  const claims = new Map<string, string[]>();
+  for (const column of missing) {
+    const folded = foldPostgresIdentifier(column);
+    if (folded === column || !(extra.has(folded) || present.has(folded))) continue;
+    claims.set(folded, [...(claims.get(folded) ?? []), column]);
+  }
+  const conflicts = [...claims].filter(([folded, columns]) => present.has(folded) || columns.length > 1);
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Cannot generate PostgreSQL migration for ${diff.tableName}: ` +
+        conflicts
+          .map(([folded, columns]) => `fields ${[...columns, ...(present.has(folded) ? [folded] : [])].join(', ')} all fold to the existing column ${folded}`)
+          .join('; ') +
+        '. An earlier CLI may have stored any of them there unquoted; move the data and rename the columns by hand, then generate again.',
+    );
+  }
+  const table = diff.tableSchema ? sqlTableName(diff) : `public.${sqlIdentifier(diff.tableName, dialect)}`;
+  const renames = [...claims].map(
+    ([folded, [column]]) =>
+      `ALTER TABLE ${table} RENAME COLUMN ${sqlIdentifier(folded, dialect)} TO ${sqlIdentifier(column, dialect)};`,
+  );
+  if (renames.length === 0) return;
+  throw new Error(
+    `Cannot generate PostgreSQL migration for ${diff.tableName}: an earlier CLI created columns unquoted, so PostgreSQL folded their names. ` +
+      `Check each column's type, nullability, uniqueness and indexes against the schema, rename it, then generate again: ${renames.join(' ')}`,
+  );
+}
+
+export function postgresConstraintIndexName(table: string, column?: string, limit = 63): string {
+  const suffix = column === undefined ? '_pkey' : '_key';
+  let tableBytes = Buffer.byteLength(table);
+  let columnBytes = column === undefined ? 0 : Buffer.byteLength(column);
+  const budget = limit - suffix.length - (column === undefined ? 0 : 1);
+  // PostgreSQL shortens the longer name component first, keeping the suffix.
+  while (tableBytes + columnBytes > budget) {
+    if (tableBytes > columnBytes) tableBytes--;
+    else columnBytes--;
+  }
+  const prefix = (name: string, bytes: number) => {
+    let result = '';
+    for (const character of name) {
+      bytes -= Buffer.byteLength(character);
+      if (bytes < 0) break;
+      result += character;
+    }
+    return result;
+  };
+  const tablePrefix = prefix(table, tableBytes);
+  return column === undefined ? tablePrefix + suffix : `${tablePrefix}_${prefix(column, columnBytes)}${suffix}`;
+}
+
+function postgresConstraintPrefix(diff: TableDiff, column?: string): string {
+  return diff.tableSchema === undefined ? '' :
+    `CONSTRAINT ${quotePostgresIdentifier(postgresConstraintIndexName(diff.tableName, column, diff.postgresIdentifierLimit))} `;
+}
+
+/**
  * Generate CREATE TABLE statement
  */
 function generateCreateTableSQL(
   schema: TableSchema,
   dialect: Dialect,
-  ifNotExists: boolean = true,
-  tableName: string = schema.modelName
+  diff: TableDiff,
 ): string {
   const columns: string[] = [];
+  const scoped = diff.tableSchema !== undefined;
 
   // Add columns
   for (const [fieldName, field] of Object.entries(schema.fields)) {
     const colName = field.fieldName ?? fieldName;
-    const sqlType = fieldTypeToSQL(field, dialect);
-    const parts = [colName, sqlType];
+    const sqlType = fieldTypeToSQL(field, dialect, scoped);
+    const parts = [sqlIdentifier(colName, dialect, scoped), sqlType];
 
     if (field.required) {
       parts.push('NOT NULL');
     }
 
     if (field.unique) {
-      parts.push('UNIQUE');
+      parts.push(`${postgresConstraintPrefix(diff, colName)}UNIQUE`);
     }
 
     if (field.defaultValue !== undefined) {
@@ -332,22 +438,23 @@ function generateCreateTableSQL(
   // Add primary key (assume 'id' field is primary)
   const idField = Object.keys(schema.fields).find((f) => f === 'id');
   if (idField) {
-    columns.push(`  PRIMARY KEY (${schema.fields[idField].fieldName ?? 'id'})`);
+    columns.push(`  ${postgresConstraintPrefix(diff)}PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect, scoped)})`);
   }
 
-  const ifNotExistsClause = ifNotExists ? 'IF NOT EXISTS ' : '';
-  return `CREATE TABLE ${ifNotExistsClause}${tableName} (\n${columns.join(',\n')}\n);`;
+  const ifNotExistsClause = scoped ? '' : 'IF NOT EXISTS ';
+  return `CREATE TABLE ${ifNotExistsClause}${sqlTableName(diff)} (\n${columns.join(',\n')}\n);`;
 }
 
 function findSchemaForTable(
   schemas: TableSchema[],
   namespace: string,
-  tableName: string
+  diff: TableDiff
 ): TableSchema | undefined {
+  if (diff.tableSchema) return diff.requiredTable;
   return schemas.find((schema) => {
     return (
-      schema.modelName === tableName
-      || resolvePhysicalTableName(namespace, schema.modelName) === tableName
+      schema.modelName === diff.tableName
+      || resolvePhysicalTableName(namespace, schema.modelName) === diff.tableName
     );
   });
 }
@@ -361,15 +468,19 @@ function generateAlterTableSQL(
   dialect: Dialect
 ): string[] {
   const statements: string[] = [];
+  const table = sqlTableName(diff);
+  const scoped = diff.tableSchema !== undefined;
 
   if (dialect === 'mysql') {
     for (const index of diff.changedIndexes ?? []) {
-      statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
+      statements.push(generateDropIndexSQL(diff, index.name, dialect));
     }
   }
   for (const index of diff.rebuiltIndexes ?? []) {
-    statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
+    statements.push(generateDropIndexSQL(diff, index.name, dialect));
   }
+
+  assertNoLegacyFoldedColumns(diff, schema, dialect);
 
   // Add missing columns
   if (diff.missingColumns) {
@@ -379,16 +490,12 @@ function generateAlterTableSQL(
       )?.[1];
       if (!field) continue;
 
-      const sqlType = fieldTypeToSQL(field, dialect);
+      const sqlType = fieldTypeToSQL(field, dialect, scoped);
       const parts = [sqlType];
       if (field.required) parts.push('NOT NULL');
-      if (field.unique) parts.push('UNIQUE');
+      if (field.unique) parts.push(`${postgresConstraintPrefix(diff, colName)}UNIQUE`);
 
-      if (dialect === 'mysql') {
-        statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${colName} ${parts.join(' ')};`);
-      } else {
-        statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${colName} ${parts.join(' ')};`);
-      }
+      statements.push(`ALTER TABLE ${table} ADD COLUMN ${sqlIdentifier(colName, dialect, scoped)} ${parts.join(' ')};`);
     }
   }
 
@@ -398,7 +505,7 @@ function generateAlterTableSQL(
       `-- WARNING: The following columns exist but are not in the schema:`
     );
     for (const colName of diff.extraColumns) {
-      statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${colName};`);
+      statements.push(`-- ALTER TABLE ${table} DROP COLUMN ${sqlIdentifier(colName, dialect, scoped)};`);
     }
   }
 
@@ -425,19 +532,21 @@ function generateAlterTableSQL(
   }
 
   for (const index of diff.missingIndexes ?? []) {
-    statements.push(generateCreateIndexSQL(diff.tableName, index, dialect, schema));
+    // On PostgreSQL a mixed-case name is quoted, so it never matches an index
+    // an earlier CLI folded and the required definition is always created.
+    statements.push(generateCreateIndexSQL(diff, index, dialect, schema));
   }
   for (const index of diff.changedIndexes ?? []) {
     if (dialect !== 'mysql') {
-      statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
+      statements.push(generateDropIndexSQL(diff, index.name, dialect));
     }
-    statements.push(generateCreateIndexSQL(diff.tableName, {
+    statements.push(generateCreateIndexSQL(diff, {
       name: index.name,
       ...index.required,
     }, dialect, schema));
   }
   for (const index of diff.rebuiltIndexes ?? []) {
-    statements.push(generateCreateIndexSQL(diff.tableName, {
+    statements.push(generateCreateIndexSQL(diff, {
       name: index.name,
       ...index.required,
     }, dialect, schema));
@@ -447,7 +556,7 @@ function generateAlterTableSQL(
 }
 
 function generateCreateIndexSQL(
-  tableName: string,
+  table: string | TableDiff,
   index: { name: string; columns: string[]; unique: boolean; indexType?: string },
   dialect: Dialect,
   schema?: TableSchema,
@@ -455,7 +564,8 @@ function generateCreateIndexSQL(
   knownPrefixLengths: readonly (number | null)[] = [],
   knownColumnMetadata: readonly (MySqlIndexColumnMetadata | null)[] = [],
 ): string {
-  const ifNotExists = dialect === 'mysql' ? '' : 'IF NOT EXISTS ';
+  const scoped = typeof table !== 'string' && table.tableSchema !== undefined;
+  const ifNotExists = dialect === 'mysql' || scoped ? '' : 'IF NOT EXISTS ';
   const mysqlIndexType = dialect === 'mysql' && index.indexType
     ? index.indexType.toUpperCase()
     : '';
@@ -478,7 +588,7 @@ function generateCreateIndexSQL(
       );
     }
     const keyword = mysqlIndexType === 'FULLTEXT' ? 'FULLTEXT' : 'SPATIAL';
-    return `CREATE ${keyword} INDEX ${index.name} ON ${tableName} (${index.columns.join(', ')});`;
+    return `CREATE ${keyword} INDEX ${index.name} ON ${sqlTableName(table)} (${index.columns.join(', ')});`;
   }
   const mysqlTextColumns = new Set(knownTextColumns);
   const mysqlPrefixLengths = new Map<string, number>();
@@ -571,23 +681,27 @@ function generateCreateIndexSQL(
     }
   }
   const columns = index.columns.map((column) => {
-    if (dialect !== 'mysql') return column;
+    if (dialect !== 'mysql') return sqlIdentifier(column, dialect, scoped);
     const preservedPrefixLength = mysqlPrefixLengths.get(column);
     if (preservedPrefixLength) return `${column}(${preservedPrefixLength})`;
     return mysqlTextColumns.has(column) ? `${column}(191)` : column;
   });
   const mysqlUsing = mysqlIndexType ? ` USING ${mysqlIndexType}` : '';
-  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${index.name}${mysqlUsing} ON ${tableName} (${columns.join(', ')});`;
+  const name = scoped ? quotePostgresIdentifier(index.name) : sqlIdentifier(index.name, dialect);
+  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${name}${mysqlUsing} ON ${sqlTableName(table)} (${columns.join(', ')});`;
 }
 
 function generateDropIndexSQL(
-  tableName: string,
+  table: string | TableDiff,
   indexName: string,
   dialect: Dialect,
 ): string {
+  if (typeof table !== 'string' && table.tableSchema) {
+    return `DROP INDEX ${quotePostgresIdentifier(table.tableSchema)}.${quotePostgresIdentifier(indexName)};`;
+  }
   return dialect === 'mysql'
-    ? `DROP INDEX ${indexName} ON ${tableName};`
-    : `DROP INDEX IF EXISTS ${indexName};`;
+    ? `DROP INDEX ${indexName} ON ${sqlTableName(table)};`
+    : `DROP INDEX IF EXISTS ${sqlIdentifier(indexName, dialect)};`;
 }
 
 function schemaIndexes(schema: TableSchema): Array<{ name: string; columns: string[]; unique: boolean }> {
@@ -622,6 +736,166 @@ function generateDropTableSQL(tableName: string, ifExists: boolean = true): stri
   return `-- DROP TABLE ${ifExistsClause}${tableName}; -- Commented out for safety`;
 }
 
+function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[], dialect: Dialect): string[] {
+  const statements: string[] = [];
+  for (const diff of plan.changes) {
+    if (diff.action === 'create') {
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
+      if (schema) {
+        statements.push(
+          generateCreateTableSQL(schema, dialect, diff),
+          ...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, dialect, schema)),
+          '',
+        );
+      }
+    } else if (diff.action === 'alter') {
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
+      if (schema) {
+        const alterStatements = generateAlterTableSQL(diff, schema, dialect);
+        statements.push(...alterStatements);
+        statements.push('');
+      }
+    } else if (diff.action === 'drop') {
+      statements.push(generateDropTableSQL(sqlTableName(diff)));
+      statements.push('');
+    }
+  }
+  return statements;
+}
+
+function postgresDo(body: string): string {
+  let delimiter = '$migration$';
+  while (body.includes(delimiter)) delimiter = delimiter.replace(/\$$/, '_$');
+  return `DO ${delimiter}\n${body}\n${delimiter};`;
+}
+
+function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
+  const tracker = plan.postgresTracker;
+  const table = tracker
+    ? [tracker.schema, tracker.table].map(quotePostgresIdentifier).join('.')
+    : '_superfunctions_schema_versions';
+  const key = tracker ? quotePostgresIdentifier(tracker.namespace) : 'namespace';
+  const version = tracker ? quotePostgresIdentifier(tracker.version) : 'version';
+  const timestamp = tracker ? tracker.timestamp && quotePostgresIdentifier(tracker.timestamp) : 'updated_at';
+  const namespace = tracker ? postgresString(plan.namespace) : `'${plan.namespace}'`;
+  const where = `WHERE ${key} = ${namespace}`;
+  const timestampUpdate = timestamp && updateTimestamp ? `, ${timestamp} = CURRENT_TIMESTAMP` : '';
+  const timestampColumn = timestamp ? `, ${timestamp}` : '';
+  const update = (value: number) => `UPDATE ${table} SET ${version} = ${value}${timestampUpdate} ${where};`;
+  return {
+    up: [update(plan.toVersion),
+      `INSERT INTO ${table} (${key}, ${version}${timestampColumn}) SELECT ${namespace}, ${plan.toVersion}${timestamp ? ', CURRENT_TIMESTAMP' : ''} WHERE NOT EXISTS (SELECT 1 FROM ${table} ${where});`],
+    down: update(plan.fromVersion),
+  };
+}
+
+function kyselyPostgresHistoryReceipt(
+  plan: MigrationPlan, statements: string[], down: boolean,
+  target: { table: string; key: string; schema: string; record: string; comment: string; error: string; pending: string; atDestination: string },
+) {
+  const { postgresTracker: tracker, postgresBatch: batch } = plan;
+  if (!tracker || !batch) throw new Error('A Kysely migration receipt requires a PostgreSQL batch and tracker.');
+  const { table, key, schema, record, comment, error, pending, atDestination } = target;
+  const receipts = `${schema}.${quotePostgresIdentifier(postgresHistoryReceiptTable(tracker))}`;
+  const oid = `pg_catalog.to_regclass(${postgresString(receipts)})`;
+  const namespace = postgresString(plan.namespace);
+  const digest = postgresString(createHash('sha256').update(JSON.stringify([batch, plan.namespace, down, statements])).digest('hex'));
+  const batchId = postgresString(batch.id);
+  const operation = `(${batchId} || ':' || application_oid || ':' || tracker_oid || ':' || ${digest})`;
+  const sameBatch = `pg_catalog.split_part(operation, ':', 1) = ${batchId}`;
+  const binding = `pg_catalog.split_part(operation, ':', 2) = application_oid AND pg_catalog.split_part(operation, ':', 3) = tracker_oid`;
+  const signature = postgresString(postgresHistoryReceiptComment);
+  const receiptError = postgresString(`Cannot verify PostgreSQL migration history receipts at ${receipts}`);
+  const columns = postgresHistoryReceiptColumns.map((column) => `${column} pg_catalog.text NOT NULL`).join(', ');
+  // The writing transaction survives physical row relocation. A later write
+  // of the same version has a different xmin.
+  const writer = `(SELECT pg_catalog.format('%s/%s', tableoid, xmin) FROM ${table} WHERE ${key} = ${namespace})`;
+  return {
+    check: `
+  IF ${oid} IS NULL THEN
+    CREATE TABLE ${receipts} (${columns});
+    COMMENT ON TABLE ${receipts} IS ${signature};
+  ELSE
+    SELECT ${postgresHistoryReceiptMismatch(oid)} INTO receipt_mismatch;
+    IF receipt_mismatch IS NOT NULL OR NOT EXISTS (
+      SELECT FROM pg_catalog.pg_class WHERE oid = ${oid} AND relkind = 'r' AND relpersistence = 'p'
+        AND pg_catalog.obj_description(oid, 'pg_class') = ${signature}) THEN
+      RAISE EXCEPTION USING MESSAGE = ${receiptError} || COALESCE(': incompatible ' || receipt_mismatch, '');
+    END IF;
+  END IF;
+  IF EXISTS (SELECT FROM ${receipts} WHERE ${sameBatch} AND NOT (${binding}))
+     ${down ? `OR NOT EXISTS (SELECT FROM ${receipts} WHERE ${sameBatch})` : ''} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+  IF ${atDestination}
+     AND EXISTS (SELECT FROM ${receipts} WHERE namespace = ${namespace} AND operation = ${operation} AND tracker_row = ${writer})
+     AND ((pg_catalog.to_regclass(${postgresString(record)}) IS NULL AND NOT ${pending})
+       OR pg_catalog.obj_description(pg_catalog.to_regclass(${postgresString(record)}), 'pg_class') = ${comment}) THEN
+    RETURN;
+  END IF;`,
+    write: `
+  DELETE FROM ${receipts} WHERE namespace = ${namespace} AND ${sameBatch};
+  INSERT INTO ${receipts} (namespace, operation, tracker_row) VALUES (${namespace}, ${operation}, ${writer});`,
+  };
+}
+
+function postgresBatchStatement(plan: MigrationPlan, statements: string[], down = false, recoverKyselyHistory = false): string[] {
+  const { postgresBatch: batch, postgresTracker: tracker } = plan;
+  if (!batch || !tracker) return statements;
+  const [schema, trackerName, key, version] = [tracker.schema, tracker.table, tracker.namespace, tracker.version].map(quotePostgresIdentifier);
+  const table = `${schema}.${trackerName}`;
+  const record = `${schema}.${quotePostgresIdentifier(postgresBatchTable(tracker))}`;
+  const comment = `(${postgresString(postgresBatchComment(tracker) + JSON.stringify(batch) + ':')} || application_oid || ':' || tracker_oid)`;
+  const schemaOid = `pg_catalog.to_regnamespace(${postgresString(quotePostgresIdentifier(batch.schema))})::pg_catalog.oid::pg_catalog.text`;
+  const recordOid = `pg_catalog.to_regclass(${postgresString(record)})`;
+  const current = (namespace: string) => `COALESCE((SELECT ${version} FROM ${table} WHERE ${key} = ${namespace}), 0)`;
+  const anyVersion = (predicate: (before: number, after: number) => string) => '(' + batch.members.map(
+    ({ namespace, fromVersion, toVersion }) => `${current(postgresString(namespace))} ${down ? predicate(toVersion, fromVersion) : predicate(fromVersion, toVersion)}`,
+  ).join(' OR ') + ')';
+  const error = postgresString(`Cannot apply PostgreSQL migration batch ${batch.id} for ${plan.namespace} in ${batch.schema} (tracker ${table}): ` +
+    'the application schema, batch record or tracker versions changed. Inspect the tracker and regenerate before retrying.');
+  const pending = anyVersion((_before, after) => `<> ${after}`);
+  const ownVersion = current(postgresString(plan.namespace));
+  const before = down ? plan.toVersion : plan.fromVersion;
+  const after = down ? plan.fromVersion : plan.toVersion;
+  const receipt = recoverKyselyHistory
+    ? kyselyPostgresHistoryReceipt(plan, statements, down, { table, key, schema, record, comment, error, pending, atDestination: `${ownVersion} = ${after}` })
+    : undefined;
+  // One statement works both in autocommit and in a runner's existing transaction.
+  const body = `DECLARE
+  application_oid pg_catalog.text;
+  tracker_oid pg_catalog.text;
+  ${receipt ? 'receipt_mismatch pg_catalog.text;' : ''}
+BEGIN
+  LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE;
+  application_oid := ${schemaOid};
+  tracker_oid := pg_catalog.to_regclass(${postgresString(table)})::pg_catalog.oid::pg_catalog.text;
+  IF application_oid IS NULL OR tracker_oid IS NULL
+     OR (${recordOid} IS NOT NULL AND pg_catalog.obj_description(${recordOid}, 'pg_class') IS DISTINCT FROM ${comment})
+     OR ${anyVersion((before, after) => `NOT IN (${before}, ${after})`)} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;${receipt?.check ?? ''}
+  IF ${ownVersion} <> ${before} THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+  IF ${recordOid} IS NULL THEN
+    IF ${anyVersion((before) => `<> ${before}`)} THEN
+      RAISE EXCEPTION USING MESSAGE = ${error};
+    END IF;
+    CREATE TABLE ${record} ();
+    EXECUTE pg_catalog.format('COMMENT ON TABLE %s IS %L', ${postgresString(record)}, ${comment});
+  END IF;
+${statements.join('\n')}
+  IF ${ownVersion} <> ${after} OR ${schemaOid} IS DISTINCT FROM application_oid THEN
+    RAISE EXCEPTION USING MESSAGE = ${error};
+  END IF;
+  IF NOT ${pending} THEN
+    DROP TABLE ${record};
+  END IF;${receipt?.write ?? ''}
+END;`;
+  return [postgresDo(body)];
+}
+
 // ============================================================================
 // Drizzle Migration Generator
 // ============================================================================
@@ -642,40 +916,11 @@ export function generateDrizzleMigration(
   const timestamp = Date.now();
   const filename = `${timestamp}_${plan.namespace}_v${plan.toVersion}.sql`;
 
-  const statements: string[] = [];
-  statements.push(`-- Migration for ${plan.namespace}`);
-  statements.push(`-- From version ${plan.fromVersion} to ${plan.toVersion}`);
-  statements.push('');
-
-  for (const diff of plan.changes) {
-    if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        statements.push(generateCreateTableSQL(schema, dialect, true, diff.tableName));
-        statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff.tableName, index, dialect, schema)));
-        statements.push('');
-      }
-    } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        const alterStatements = generateAlterTableSQL(diff, schema, dialect);
-        statements.push(...alterStatements);
-        statements.push('');
-      }
-    } else if (diff.action === 'drop') {
-      statements.push(generateDropTableSQL(diff.tableName));
-      statements.push('');
-    }
-  }
-
-  // Add schema version update
-  statements.push(`-- Update schema version`);
-  statements.push(
-    `UPDATE _superfunctions_schema_versions SET version = ${plan.toVersion} WHERE namespace = '${plan.namespace}';`
-  );
-  statements.push(
-    `INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at) SELECT '${plan.namespace}', ${plan.toVersion}, CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = '${plan.namespace}');`
-  );
+  const statements = [
+    `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
+    ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
+      '-- Update schema version', ...versionStatements(plan, false).up]),
+  ];
 
   return {
     filename,
@@ -703,40 +948,11 @@ export function generatePrismaMigration(
   const timestamp = Date.now();
   const filename = `${timestamp}_${plan.namespace}_v${plan.toVersion}`;
 
-  const statements: string[] = [];
-  statements.push(`-- Migration for ${plan.namespace}`);
-  statements.push(`-- From version ${plan.fromVersion} to ${plan.toVersion}`);
-  statements.push('');
-
-  for (const diff of plan.changes) {
-    if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        statements.push(generateCreateTableSQL(schema, dialect, true, diff.tableName));
-        statements.push(...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff.tableName, index, dialect, schema)));
-        statements.push('');
-      }
-    } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
-      if (schema) {
-        const alterStatements = generateAlterTableSQL(diff, schema, dialect);
-        statements.push(...alterStatements);
-        statements.push('');
-      }
-    } else if (diff.action === 'drop') {
-      statements.push(generateDropTableSQL(diff.tableName));
-      statements.push('');
-    }
-  }
-
-  // Add schema version update
-  statements.push(`-- Update schema version`);
-  statements.push(
-    `UPDATE _superfunctions_schema_versions SET version = ${plan.toVersion}, updated_at = CURRENT_TIMESTAMP WHERE namespace = '${plan.namespace}';`
-  );
-  statements.push(
-    `INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at) SELECT '${plan.namespace}', ${plan.toVersion}, CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = '${plan.namespace}');`
-  );
+  const statements = [
+    `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
+    ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
+      '-- Update schema version', ...versionStatements(plan).up]),
+  ];
 
   return {
     filename: `${filename}/migration.sql`,
@@ -753,6 +969,26 @@ export interface KyselyMigrationFile {
   content: string;
 }
 
+function scopedPostgresKyselyStatements(diff: TableDiff, schema: TableSchema): { up: string[]; down: string[] } {
+  const table = sqlTableName(diff);
+  if (diff.action === 'create') {
+    return {
+      up: [generateCreateTableSQL(schema, 'postgres', diff),
+        ...schemaIndexes(schema).map((index) => generateCreateIndexSQL(diff, index, 'postgres', schema))],
+      down: [`DROP TABLE ${table};`],
+    };
+  }
+  const down = [
+    ...(diff.missingIndexes ?? []).map((index) => generateDropIndexSQL(diff, index.name, 'postgres')),
+    ...(diff.changedIndexes ?? []).flatMap(({ name, current }) => [
+      generateDropIndexSQL(diff, name, 'postgres'),
+      generateCreateIndexSQL(diff, { name, ...current }, 'postgres', schema),
+    ]),
+    ...(diff.missingColumns ?? []).map((column) => `ALTER TABLE ${table} DROP COLUMN ${quotePostgresIdentifier(column)};`),
+  ];
+  return { up: generateAlterTableSQL(diff, schema, 'postgres'), down };
+}
+
 /**
  * Generate Kysely TypeScript migration file from migration plan
  */
@@ -766,10 +1002,29 @@ export function generateKyselyMigration(
 
   const upStatements: string[] = [];
   const downStatements: string[] = [];
+  const batchDown: string[] = [];
+  let usesRawSql = dialect === 'mysql';
 
   for (const diff of plan.changes) {
+    if (dialect === 'postgres' && diff.tableSchema && diff.action !== 'drop') {
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
+      if (schema) {
+        const { up, down } = scopedPostgresKyselyStatements(diff, schema);
+        const render = (sql: string) => sql.startsWith('--')
+          ? `  // ${sql.slice(3).replace(/[\r\n]/g, ' ')}`
+          : `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
+        if (plan.postgresBatch) {
+          batchDown.push(...down);
+        } else {
+          upStatements.push(...up.map(render));
+          downStatements.push(...down.map(render));
+        }
+        usesRawSql = true;
+      }
+      continue;
+    }
     if (diff.action === 'create') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       if (schema) {
         // Up: create table
         upStatements.push(
@@ -801,10 +1056,11 @@ export function generateKyselyMigration(
         downStatements.push(`  await db.schema.dropTable('${diff.tableName}').execute();`);
       }
     } else if (diff.action === 'alter') {
-      const schema = findSchemaForTable(schemas, plan.namespace, diff.tableName);
+      const schema = findSchemaForTable(schemas, plan.namespace, diff);
       const dropAddedColumns: string[] = [];
       const revertChangedColumns: string[] = [];
       const restoreRebuiltIndexes: string[] = [];
+      assertNoLegacyFoldedColumns(diff, schema, dialect);
       if (schema && diff.missingColumns) {
         for (const colName of diff.missingColumns) {
           const field = Object.entries(schema.fields).find(
@@ -926,6 +1182,19 @@ export function generateKyselyMigration(
   }
 
   // Add schema version updates
+  if (plan.postgresTracker) {
+    const { up, down } = versionStatements(plan);
+    const render = (sql: string) => `  await sql\`${escapeJavaScriptTemplateLiteral(sql)}\`.execute(db);`;
+    if (plan.postgresBatch) {
+      upStatements.push(...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect), '-- Update schema version', ...up], false, true).map(render));
+      downStatements.push(...postgresBatchStatement(plan, [...batchDown, down], true, true).map(render));
+    } else {
+      upStatements.push('', '  // Update schema version', ...up.map(render));
+      downStatements.push('', '  // Revert schema version', render(down));
+    }
+    usesRawSql = true;
+    return migrationFile();
+  }
   upStatements.push(``);
   upStatements.push(`  // Update schema version`);
   upStatements.push(`  await db.insertInto('_superfunctions_schema_versions')`);
@@ -955,8 +1224,10 @@ export function generateKyselyMigration(
   downStatements.push(`    .set({ version: ${plan.fromVersion}, updated_at: new Date() })`);
   downStatements.push(`    .where('namespace', '=', '${plan.namespace}')`);
   downStatements.push(`    .execute();`);
+  return migrationFile();
 
-  const content = `import { Kysely${dialect === 'mysql' ? ', sql' : ''} } from 'kysely';
+  function migrationFile(): KyselyMigrationFile {
+    const content = `import { Kysely${usesRawSql ? ', sql' : ''} } from 'kysely';
 
 export async function up(db: Kysely<any>): Promise<void> {
 ${upStatements.join('\n')}
@@ -967,8 +1238,6 @@ ${downStatements.join('\n')}
 }
 `;
 
-  return {
-    filename,
-    content,
-  };
+    return { filename, content };
+  }
 }

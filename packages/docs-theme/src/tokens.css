@@ -1,3 +1,116 @@
+/*
+ * Superfunctions theme for the fumadocs (v15, Tailwind v4) docs sites:
+ * billfn, datafn, hostfn and searchfn. Import after "fumadocs-ui/css/neutral.css"
+ * and "fumadocs-ui/css/preset.css". Same tokens as the product sites and the
+ * docsfn theme: white / near-black, hairline borders, square corners, one green
+ * accent. fumadocs switches dark mode with the `.dark` class on <html>.
+ *
+ * The design source is superfunctions-landing/shared/src/docs/fumadocs-theme.css
+ * in 21nCo/21n; keep the two in step.
+ */
 :root {
   --fd-layout-width: 1600px;
+  --color-fd-background: #ffffff;
+  --color-fd-foreground: #1a1a1a;
+  --color-fd-muted: #f7f7f7;
+  --color-fd-muted-foreground: #666666;
+  --color-fd-popover: #ffffff;
+  --color-fd-popover-foreground: #1a1a1a;
+  --color-fd-card: #ffffff;
+  --color-fd-card-foreground: #1a1a1a;
+  --color-fd-border: #e5e5e5;
+  --color-fd-primary: #000000;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-secondary: #f7f7f7;
+  --color-fd-secondary-foreground: #1a1a1a;
+  --color-fd-accent: rgba(16, 185, 129, 0.1);
+  --color-fd-accent-foreground: #000000;
+  --color-fd-ring: #10b981;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --font-sans: "Twenty One Native", Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.dark {
+  --color-fd-background: #0b0d0c;
+  --color-fd-foreground: #e8e8e8;
+  --color-fd-muted: #131615;
+  --color-fd-muted-foreground: #a3a3a3;
+  --color-fd-popover: #0b0d0c;
+  --color-fd-popover-foreground: #e8e8e8;
+  --color-fd-card: #0b0d0c;
+  --color-fd-card-foreground: #e8e8e8;
+  --color-fd-border: #2f2f2f;
+  --color-fd-primary: #ffffff;
+  --color-fd-primary-foreground: #000000;
+  --color-fd-secondary: #131615;
+  --color-fd-secondary-foreground: #e8e8e8;
+  --color-fd-accent: rgba(56, 245, 155, 0.08);
+  --color-fd-accent-foreground: #ffffff;
+  --color-fd-ring: #38f59b;
+}
+
+/* Headings in the site's light display weight. */
+article h1,
+#nd-page h1 {
+  font-weight: 300;
+  letter-spacing: -0.025em;
+}
+
+/* Active sidebar item: hairline accent instead of a filled pill. */
+#nd-sidebar a[data-active="true"],
+#nd-sidebar-mobile a[data-active="true"] {
+  background: var(--color-fd-muted);
+  color: var(--color-fd-foreground);
+  box-shadow: inset 2px 0 0 var(--color-fd-ring);
+}
+
+/* Code blocks as hairline panels. */
+figure.shiki,
+pre.shiki {
+  border: 1px solid var(--color-fd-border);
+  box-shadow: none;
+}
+
+/* Touchpad overscroll stops at the page edge, and the canvas past it (if any
+   shows) is the theme background in light and dark, not the browser default. */
+html,
+body {
+  overscroll-behavior: none;
+  background: var(--color-fd-background);
+}
+
+/* Header links back to the product landing and Superfunctions, and the sidebar footer.
+   Plain class names: the docs apps' Tailwind doesn't scan this package. */
+.sf-docs-link {
+  font-size: 0.875rem;
+  color: var(--color-fd-muted-foreground);
+  text-decoration: none;
+}
+.sf-docs-link:hover {
+  color: var(--color-fd-foreground);
+}
+.sf-docs-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem 0.75rem;
+  padding: 1.5rem 0.5rem 0;
+  font-size: 0.875rem;
+  text-align: center;
+  color: var(--color-fd-muted-foreground);
+}
+
+/* Mermaid diagrams keep their natural size and scroll sideways in a narrow column. */
+.sf-docs-diagram {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+}
+.sf-docs-diagram > svg {
+  display: block;
+  margin: 0 auto;
 }

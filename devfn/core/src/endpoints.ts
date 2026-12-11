@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { isCredentialKey, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
+import { isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
 import { createProcessEnvironment, resolveHttpReadinessUrl } from "@devfn/processes";
 import { composeProjectName, createComposeEnvironment } from "@devfn/compose";
 
 import { domainAliases } from "./identity.js";
+import { taskScope } from "./tasks.js";
+import { resourceEnvironment, resourceOwner, resourceServiceEnvironment, type ResourcePlan } from "./resources.js";
 import { DevFnError, type LifecyclePlan, type RoutingIdentity } from "./types.js";
 
 export interface EndpointResolutionInput {
@@ -25,6 +27,13 @@ export interface EndpointResolutionInput {
   publicUrls?: Readonly<Record<string, string>>;
   /** Public tunnel routes whose URLs the provider assigns only after start; any reference to theirs is rejected. */
   postStartPublicRoutes?: readonly string[];
+  /**
+   * Selected resource targets and namespaces (planResources), planned with the
+   * same ports and Compose networks. Their values join the generated values.
+   */
+  resources?: ResourcePlan;
+  /** The DevFn-owned directory of each selected `artifacts: "runtime"` process, which it receives as DEVFN_ARTIFACT_DIR. */
+  artifactDirectories?: Readonly<Record<string, string>>;
 }
 
 export interface ResolvedNodeStartup {
@@ -36,6 +45,8 @@ export interface ResolvedNodeStartup {
   command?: string[];
   script?: string;
   healthCommand?: string[];
+  /** A task's generated values: only the resources it declares, so its process sees nothing its input revision omits. */
+  generated?: Record<string, string>;
 }
 
 export interface EndpointResolution {
@@ -49,6 +60,8 @@ export interface EndpointResolution {
   /** URLs reachable by sibling services on the same Compose project network. */
   composeUrls: Record<string, string>;
   nodes: Record<string, ResolvedNodeStartup>;
+  /** The redacted resource plan these values came from. */
+  resources?: ResourcePlan;
 }
 
 const REFERENCE = /\{\{env\.([A-Za-z_]\w*)\}\}/g;
@@ -822,6 +835,25 @@ function generatedPublicUrls(input: EndpointResolutionInput, generated: Record<s
   }
 }
 
+function generatedResourceValues(input: EndpointResolutionInput, generated: Record<string, string>): void {
+  if (input.resources && (input.resources.profile !== input.plan.profile ||
+    input.resources.owner !== resourceOwner(input.ownerId))) {
+    invalid("resources", "resource plan belongs to another profile or lifecycle owner.");
+  }
+  for (const [key, value] of Object.entries(resourceEnvironment(input.resources))) {
+    if (Object.hasOwn(generated, key)) invalid("resources", `resource key ${key} collides with another generated key.`);
+    // Generated values skip template expansion, so apply its decoded URL
+    // credential checks whether or not a template references them.
+    rejectUrlCredentials(value, `resources.${key}`);
+    generated[key] = value;
+  }
+  for (const node of input.plan.nodes) {
+    for (const [key, located] of resourceServiceEnvironment(input.resources, node.name)) {
+      if ("value" in located) rejectUrlCredentials(located.value, `resources.${key}`);
+    }
+  }
+}
+
 /**
  * A public URL the provider assigns only after start cannot configure
  * anything before it: a reference to one, in any selected template source,
@@ -877,11 +909,54 @@ interface NodeResolutionContext {
   budget: { remaining: number };
 }
 
+/**
+ * A task observes only the resources it declares, which its input revision
+ * and completion scope are derived from. A reference to another resource's
+ * value, in anything the task receives (the profile and node environment, its
+ * command or script, its Compose interpolation), fails before any mutation,
+ * and no other resource's generated value reaches it.
+ */
+function restrictTaskResources(node: LifecyclePlan["nodes"][number], context: NodeResolutionContext, field: string, generated: CheckedValues): void {
+  const { input, config } = context;
+  const spec = node.kind === "process" ? config.processes![node.name] : config.services![node.name];
+  if (!spec.task) return;
+  const declared = new Set(spec.resources ?? []);
+  const owners = new Map<string, string>();
+  for (const [name, resource] of Object.entries(config.resources ?? {})) for (const key of resourceEnvironmentKeys(name, resource)) owners.set(key, name);
+  // A task completed once for every worktree observes no per-worktree value (instance id, profile, ports, URLs): only the project id and its declared resources.
+  const perInstance = (name: string) => name !== "DEVFN_PROJECT_ID" && !owners.has(name) && Object.hasOwn(context.generated, name) && taskScope(config, "", node, input.resources).scope === "shared";
+  const check = (name: string, location: string, profileKey?: string) => {
+    if (perInstance(name)) invalid(location, `task ${node.name} completes once for every worktree, so it cannot reference ${name}, which differs per worktree.${profileKey === undefined ? "" : ` Move ${profileKey} from the profile environment to the env of the nodes that use it.`}`);
+    const owner = owners.get(name);
+    if (owner !== undefined && !declared.has(owner)) {
+      // Every task receives the profile environment, so declaring the resource is not always possible (another task may need a resource of the other scope).
+      invalid(location, `task ${node.name} references ${name} of resource ${owner}, which it does not declare; a task observes only the resources it declares. ${profileKey === undefined ? `Add ${owner} to ${field}.resources.`
+        : `Every task receives the profile environment: add ${owner} to ${field}.resources, or move ${profileKey} from the profile environment to the env of the nodes that use it.`}`);
+    }
+  };
+  const values = (source: Record<string, string> | readonly string[] | undefined, location: string) => {
+    for (const value of Object.values(source ?? {})) for (const match of value.matchAll(REFERENCE)) check(match[1], location);
+  };
+  for (const [key, value] of Object.entries(config.profiles[input.plan.profile]?.environment ?? {})) {
+    for (const match of value.matchAll(REFERENCE)) check(match[1], `profiles.${input.plan.profile}.environment.${key}`, key);
+  }
+  values(spec.env, `${field}.env`);
+  if (node.kind === "process") {
+    values(config.processes![node.name].command, `${field}.command`);
+    values(config.processes![node.name].script === undefined ? undefined : [config.processes![node.name].script!], `${field}.script`);
+  }
+  for (const name of input.composeReferences?.[node.name] ?? []) check(name, `${field}.compose`);
+  const allowed = new Set([...declared].flatMap((name) => config.resources && Object.hasOwn(config.resources, name) ? resourceEnvironmentKeys(name, config.resources[name]) : []));
+  for (const key of Object.keys(generated.values)) {
+    if (key.startsWith("DEVFN_RESOURCE_") ? !allowed.has(key) : perInstance(key)) { delete generated.values[key]; delete generated.checked[key]; }
+  }
+}
+
 function serviceGeneratedValues(node: LifecyclePlan["nodes"][number], context: NodeResolutionContext, field: string): CheckedValues {
   const { input, config, directUrls, composeUrls, checkedGenerated } = context;
   const generated: CheckedValues = { values: { ...context.generated }, checked: { ...checkedGenerated.checked } };
-  if (node.kind !== "service") return generated;
-  const unreachable = new Set<string>();
+  if (node.kind !== "service") { restrictTaskResources(node, context, field, generated); return generated; }
+  const unreachable = new Map<string, string | undefined>();
   for (const producer of input.plan.nodes) {
     const producerPorts = producer.kind === "service" ? config.services![producer.name].ports ?? {} :
       Object.fromEntries((config.processes![producer.name].ports ?? []).map((port) => [port, true]));
@@ -891,10 +966,15 @@ function serviceGeneratedValues(node: LifecyclePlan["nodes"][number], context: N
       if (composeSiblingReachable(producer, node, context)) {
         generated.values[key] = composeUrls[port];
         generated.checked[key] = composeUrls[port];
-      } else { delete generated.values[key]; delete generated.checked[key]; unreachable.add(key); }
+      } else { delete generated.values[key]; delete generated.checked[key]; unreachable.set(key, undefined); }
     }
   }
-  rejectUnreachableReferences(node, context, field, unreachable);
+  for (const [key, located] of resourceServiceEnvironment(input.resources, node.name)) {
+    if ("unreachable" in located) { delete generated.values[key]; delete generated.checked[key]; unreachable.set(key, located.unreachable); }
+    else { generated.values[key] = located.value; generated.checked[key] = located.value; }
+  }
+  restrictTaskResources(node, context, field, generated);
+  rejectUnreachableReferences(node, context, field, unreachable, generated.values);
   return generated;
 }
 
@@ -910,19 +990,25 @@ function composeSiblingReachable(producer: LifecyclePlan["nodes"][number], consu
 }
 
 function assertReachableReference(name: string, plan: LifecyclePlan, config: DevFnConfig,
-  field: string, unreachable: ReadonlySet<string>): void {
+  field: string, unreachable: ReadonlyMap<string, string | undefined>): void {
   if (!unreachable.has(name)) return;
-  invalid(field, producerIsNative(plan, config, name) ?
+  invalid(field, unreachable.get(name) ?? (producerIsNative(plan, config, name) ?
     `reference ${name} points to a native loopback process unreachable from Compose.` :
-    `reference ${name} has no shared effective Compose network.`);
+    `reference ${name} has no shared effective Compose network.`));
 }
 
-function rejectUnreachableReferences(node: LifecyclePlan["nodes"][number], context: NodeResolutionContext, field: string, unreachable: ReadonlySet<string>): void {
+function rejectUnreachableReferences(node: LifecyclePlan["nodes"][number], context: NodeResolutionContext, field: string,
+  unreachable: ReadonlyMap<string, string | undefined>, available: Readonly<Record<string, string>>): void {
   const { input, config } = context;
   const profile = config.profiles[input.plan.profile];
   const spec = config.services![node.name];
   for (const name of input.composeReferences?.[node.name] ?? []) {
     assertReachableReference(name, input.plan, config, field, unreachable);
+    // Compose interpolates an unset name as empty, so a resource value this
+    // service does not receive (a typo, an unselected resource, or a URL of a
+    // scheme-less target) fails like a missing template reference. Fallback
+    // forms such as ${NAME:-default} are not references while NAME is unset.
+    if (name.startsWith("DEVFN_RESOURCE_") && !Object.hasOwn(available, name)) invalid(`${field}.compose`, `missing reference ${name}.`);
   }
   for (const value of [...Object.values(profile.environment ?? {}), ...Object.values(spec.env ?? {})]) {
     for (const match of value.matchAll(REFERENCE)) assertReachableReference(match[1], input.plan, config, field, unreachable);
@@ -972,9 +1058,15 @@ function resolveNodeStartup(node: LifecyclePlan["nodes"][number], context: NodeR
   const profile = config.profiles[input.plan.profile];
   assertNodeEnvironmentCasing(spec, profile, field);
   const processSpec = node.kind === "process" ? config.processes![node.name] : undefined;
-  const nativeBind: Record<string, string> = processSpec && processSpec.exposure !== "public" ? { HOST: "127.0.0.1", DEVFN_HOST: "127.0.0.1" } : {};
+  const artifactDirectory = processSpec?.artifacts === "runtime" ? input.artifactDirectories?.[node.name] : undefined;
+  if (processSpec?.artifacts === "runtime" && !artifactDirectory) invalid(`${field}.artifacts`, "needs the runtime directory of its lifecycle instance.");
+  const nativeBind: Record<string, string> = {
+    ...(processSpec && processSpec.exposure !== "public" ? { HOST: "127.0.0.1", DEVFN_HOST: "127.0.0.1" } : {}),
+    ...(artifactDirectory ? { DEVFN_ARTIFACT_DIR: artifactDirectory } : {}),
+  };
   const nodeGenerated = serviceGeneratedValues(node, context, field);
-  const profileEnvironment = node.kind === "service" ? resolveValues(profile.environment ?? {}, nodeGenerated, nodeGenerated, `profiles.${input.plan.profile}.environment`, budget) : environment;
+  // A Compose service sees its container-side values, and a task only its declared resources, so each resolves the profile environment from its own.
+  const profileEnvironment = node.kind === "service" || spec.task ? resolveValues(profile.environment ?? {}, nodeGenerated, nodeGenerated, `profiles.${input.plan.profile}.environment`, budget) : environment;
   const nodeEnvironment = resolveValues(spec.env ?? {},
     { values: { ...profileEnvironment.values, ...nativeBind }, checked: { ...profileEnvironment.checked, ...nativeBind } },
     { values: { ...nodeGenerated.values, ...nativeBind }, checked: { ...nodeGenerated.checked, ...nativeBind } }, `${field}.env`, budget);
@@ -986,7 +1078,7 @@ function resolveNodeStartup(node: LifecyclePlan["nodes"][number], context: NodeR
     else createComposeEnvironment({ ...config.services![node.name], env: nodeEnvironment.values });
   } catch (error) { invalid(field, error instanceof Error ? error.message : "environment keys collide after case folding."); }
   return { environment: nodeEnvironment.values, readinessEnvironment: readinessEnvironment.values,
-    ...(healthUrls.has(node.name) ? { healthUrl: healthUrls.get(node.name) } : {}), ...commands };
+    ...(healthUrls.has(node.name) ? { healthUrl: healthUrls.get(node.name) } : {}), ...commands, ...(spec.task ? { generated: { ...nodeGenerated.values } } : {}) };
 }
 
 type SelectedProxyPath = { path: string; match: "exact" | "prefix"; stripPrefix: boolean };
@@ -1118,12 +1210,13 @@ export function resolveEndpointTemplates(input: EndpointResolutionInput): Endpoi
   }
   const { directUrls, composeUrls } = generatedPortValues(input, config, generated, httpPorts, httpSchemes);
   generatedPublicUrls(input, generated);
+  generatedResourceValues(input, generated);
   const checkedGenerated: CheckedValues = { values: generated, checked: { ...generated, DEVFN_INSTANCE_ID: "devfnopaqueowner" } };
   const environment = resolveValues(profile.environment ?? {}, checkedGenerated, checkedGenerated, `profiles.${plan.profile}.environment`, budget);
   const nodes: Record<string, ResolvedNodeStartup> = Object.create(null);
   const context: NodeResolutionContext = { input, config, generated, checkedGenerated, environment, directUrls, composeUrls, healthUrls, budget };
   for (const node of plan.nodes) nodes[node.name] = resolveNodeStartup(node, context);
-  return { ownerId, generated, environment: environment.values, directUrls, composeUrls, nodes };
+  return { ownerId, generated, environment: environment.values, directUrls, composeUrls, nodes, ...(input.resources ? { resources: input.resources } : {}) };
 }
 
 function producerIsNative(plan: LifecyclePlan, config: DevFnConfig, key: string): boolean {

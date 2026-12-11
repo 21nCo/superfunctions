@@ -1,6 +1,6 @@
 # @uifn/svelte
 
-Catalog-complete, permanently headless Svelte 5 compounds for uifn. The package exposes all 69 stable primitives and all 465 catalog anatomy parts as concrete typed Svelte components.
+Catalog-complete, permanently headless Svelte 5 compounds for uifn. The package exposes all 69 stable primitives and all 466 catalog anatomy parts as concrete typed Svelte components.
 
 This package never ships visual CSS, tokens, themes, or component styling. Use
 it to build a design system; use `@uifn/components-svelte` plus
@@ -47,12 +47,54 @@ Every catalog part is also a named export, such as `AccordionRoot` and `Accordio
 - A render snippet receives merged props, the Svelte action and its parameters, the current state/actions/status, and the bridge. Apply the supplied action when replacing the default element.
 - User event callbacks run before internal behavior. `event.preventDefault()` cancels cancelable internal behavior while protected accessibility invariants remain intact.
 - Components use `$props.id()` plus the injected environment to keep IDs stable across SSR and hydration.
+- A `SveltePrimitiveBridge` wires only the `@uifn/dom` bindings its definition lists in `domBindings`, so an app bundles only the bindings of the primitives it imports. A hand-built `SveltePrimitiveDefinition` must list them too. To keep the bundle to one primitive, list the `@uifn/dom` adapter installers with that primitive's parts, as generated definitions do (for example `createUIFnRovingFocusAdapterBinding({ stateKey: 'focusedItem', parts: ['trigger'] })` for Tabs). For convenience, `@uifn/svelte/dom-bindings` exports installers (`overlayDomBinding`, `rovingFocusDomBinding` and so on) and `svelteDomBindingsFor({ name, family })`, which look the definition's parts up by its catalog `name`; importing that subpath bundles every primitive's bindings. A hand-built Menubar definition also sets `commitFocus: svelteMenubarCommitFocus` from that subpath, so focus moves after Svelte commits the new active item.
 
 ## SSR and packaging
 
 The npm package exports only `dist` entries. JavaScript helpers and declarations are compiled, component sources are preprocessed by the standard Svelte library packager, and no repository TypeScript path is an npm entrypoint.
 
 SSR renders deterministic semantic HTML. Hydration activates the live controller and DOM services once, preserves server IDs, and synchronously tears down controller subscriptions, actions, portals, and DOM leases on unmount.
+
+## Native select
+
+`Select.Native` renders Select as the platform's own `<select>`, which phones show as the system picker:
+
+```svelte
+<Select.Root {items} bind:value name="duration">
+  <Select.Label>Duration</Select.Label>
+  <Select.Native />
+</Select.Root>
+```
+
+Render it in place of `Select.Trigger` and `Select.Content`; Select never switches to it on its own, so an app that wants the native picker on touch devices decides that itself. It shares Select's items, value, `multiple`, `name`, `form`, `required`, `disabled` and invalid state. `Select.Label` names it and points at it with `for` once it mounts, so tapping the label opens the picker. On a form reset, the element first returns to the selection it first showed, then, on the next task, shows Select's own reset result: the same reset `Select.Root` applies with a custom trigger, reported through `onValueChange` for a bound select, which shows whatever value the app keeps. Without children it renders one `<option>` per item and an `<optgroup>` per group; a single select leads with an empty option while nothing is chosen or while the value can be cleared (`nullable`). The element takes part in the form itself, so do not render `Select.HiddenInput` beside it. Typeahead, clear, item indicators and custom item rendering do not apply in native mode.
+
+To render the options yourself, pass `<option>` children whose `value` is each item's serialized value. Select puts them on the current selection once mounted, including options added later. Server-rendered HTML carries the selection for the options Select renders itself; Select puts your own options on the selection only once mounted, so mark the selected `<option>` yourself when the page must show it before hydration.
+
+## ARIA id references
+
+Parts reference other parts of the same primitive by id: `aria-labelledby`, `aria-describedby`, `aria-errormessage` and `aria-controls`. After mount, a generated reference is set only while an element with that id is rendered. A `Dialog.Content` without a `Dialog.Description` has no `aria-describedby`, and a `SegmentGroup.Root` without a `SegmentGroup.Label` has no `aria-labelledby`. When the referenced part mounts later, the reference comes back, and it goes away again when the part unmounts. A part rendered through a portal into a container the app has not attached yet counts as rendered: references to it, and between parts inside that container, are kept while it is detached and after it is attached.
+
+An app's own value is kept when the part accepts it. A non-blank `aria-label` without `aria-labelledby` also removes the generated `aria-labelledby`, unless the part requires that reference (for example `Accordion.Content`). A part that protects an attribute keeps its own reference, which is then pruned like any other generated reference. Ids the app passes through `descriptionId` or `errorId` are the app's to render and are never removed from `aria-describedby` or `aria-errormessage`. These rules apply during SSR too.
+
+SSR output keeps the generated references, because the server cannot know whether a later child renders that part. Hydration removes the ones whose target is missing.
+
+## Field controls
+
+An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the field's control, with no ids written by the app:
+
+```svelte
+<Field.Root invalid>
+  <Field.Label>Name</Field.Label>
+  <Input.Root />
+  <Field.Error>Enter a name.</Field.Error>
+</Field.Root>
+```
+
+- The input takes the field's control id, so `Field.Label` names it.
+- The field's `disabled`, `readOnly`, `required` and `invalid` state reaches it (a flag set on either the field or the input is set; the native `readonly` spelling counts as `readOnly`), and so does the field's `name` unless the input has its own.
+- Its `aria-describedby` names the `Field.Description` when it is rendered and, while the field is invalid, the rendered `Field.Error`; its `aria-errormessage` names that error while the field is invalid.
+- An explicit `id` on the input is kept, and the label's `for` follows it. During SSR the label still names the generated id; it follows the input's own id after hydration.
+- `Field.Control` stays available for custom controls. A field has one control: the first one rendered (a `Field.Control` or an input) is it, and when it unmounts the next one takes over, so swapping an `Input.Root` for a `Textarea.Root` or remounting it keeps the label working. A control that still shares the field once rendering settles is reported through the environment's `warn` with the code `UIFN_FIELD_CONTROL_DUPLICATE`, and on the console when the field's environment `mode` is `development`. A `Field.Control` that is not the field's control renders without the control id and references. An `Input.Root` whose `type` is `hidden` (in any letter case) is not a field control; one that changes to `hidden` hands the field on, and one that stops being hidden joins the end of the line. A control leaving with an outro transition stays the field's control until the transition ends.
 
 ## Forms and portals
 
@@ -71,8 +113,31 @@ npm run verify:uifn-browser -- --framework svelte
 
 ## Verification
 
+Run these from the repository root. On a fresh checkout, first install dependencies, build the packages this adapter depends on, and install the Playwright browsers:
+
 ```bash
-npm --workspace @uifn/svelte run typecheck
+npm ci
+npx turbo run build --filter=@uifn/svelte^...
+npm --workspace @uifn/dom exec -- playwright install chromium firefox webkit
+npx playwright install chromium firefox webkit
 ```
 
-The phase gate covers the full catalog inventory, Svelte diagnostics, source and packed production builds, SSR/hydration equivalence, Chromium/Firefox/WebKit behavior, lifecycle counters, forms, portals, exact negative mutation codes, and clean npm tarballs.
+The two installs serve different Playwright versions. `@uifn/dom` pins its own `@playwright/test`, and the first install fetches that version's browsers for `test:browser` and for the browser stage of `verify:uifn-stable`. The second install fetches the browsers for the repository root's `playwright`, which `verify:uifn-phase-12` uses to hydrate the Svelte consumer.
+
+Then run:
+
+```bash
+npm --workspace @uifn/svelte run typecheck
+npm --workspace @uifn/svelte run test
+npm --workspace @uifn/svelte run build
+npm --workspace @uifn/dom run test:browser -- --project=chromium --project=firefox --project=webkit browser/adapters
+npm run verify:uifn-phase-12
+npm run verify:uifn-stable
+```
+
+- `typecheck` runs `svelte-check` over the package.
+- `test` runs the Vitest suites in `tests/` under jsdom, not a real browser. They render all 69 catalog compound roots, drive core behavior through compound parts and `bind:value`, update controller inputs without recreating the live service, and check DOM-owned portals, native form participation, and Menubar focus movement and restoration. They also mount, operate, and clean up every catalog public tree, and cover part-action reconciliation and hook cleanup.
+- `build` packages `lib/` into `dist/` with `svelte-package`.
+- `test:browser … browser/adapters` builds the adapters, then mounts the built package's Svelte fixtures in Chromium, Firefox, and WebKit. At present that covers Tabs selection under arrow-key, Home, and End navigation with wraparound, focus that follows the selection, pointer selection, and a clean unmount. The `uifn browser tests` CI workflow runs the full `@uifn/dom` browser suite in these three engines on every pull request to `dev`, `next`, or `main` that changes `uifn/**`, and on every push to `dev`.
+- `verify:uifn-phase-12` runs `typecheck`, `test`, and `build`, then the generated-inventory and negative mutation-code contract (`scripts/verify-uifn-phase-12-contract.mjs`). It also builds an Accordion consumer from source and from the packed tarballs, renders it on the server, and hydrates it in Chromium, Firefox, and WebKit with matching IDs and no console diagnostics (`scripts/verify-uifn-svelte-consumer.mjs`). Finally it checks the packed contents (`scripts/verify-uifn-pack.mjs`).
+- `verify:uifn-stable` runs the Svelte `typecheck`, `test` (and reports its test count), and `build`, along with the other stable packages and the `@uifn/dom` browser suite. It prints one JSON report and exits non-zero if any check fails.

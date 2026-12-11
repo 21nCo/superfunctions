@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Accordion, Dialog, RatingGroup, Slider } from '@uifn/react';
+import { Accordion, ContextMenu, Dialog, RatingGroup, Slider } from '@uifn/react';
 
 interface Phase11State {
   readonly accordionChanges: number;
@@ -95,6 +95,37 @@ function setup(): DOMRect {
   return document.querySelector('[data-phase11-slider]')?.getBoundingClientRect() ?? new DOMRect();
 }
 
+function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
+  warnings.length = 0;
+  const fixture = document.createElement('div');
+  fixture.id = 'phase11-react-root';
+  document.body.append(fixture);
+  root = createRoot(fixture);
+  const items = [{ id: 'copy' }, { id: 'rename' }];
+  // Styled wrappers pass these same attributes to the React content part.
+  const styled = { 'data-uifn-component': 'context-menu', 'data-uifn-part': 'content' };
+  root.render(
+    <ContextMenu defaultOpen items={items} style={{ position: 'fixed', left: 24, top: 24 }}>
+      <ContextMenu.Trigger>Project</ContextMenu.Trigger>
+      {composition === 'render' ? (
+        <ContextMenu.Content {...styled} aria-label="Project actions" render={({ props }) => (
+          <section {...props}>
+            <ContextMenu.Item value="copy">Copy</ContextMenu.Item>
+            <ContextMenu.Item value="rename">Rename</ContextMenu.Item>
+          </section>
+        )} />
+      ) : (
+        <ContextMenu.Content {...styled} aria-label="Project actions" asChild>
+          <ul>
+            <ContextMenu.Item value="copy" asChild><li>Copy</li></ContextMenu.Item>
+            <ContextMenu.Item value="rename" asChild><li>Rename</li></ContextMenu.Item>
+          </ul>
+        </ContextMenu.Content>
+      )}
+    </ContextMenu>,
+  );
+}
+
 function finish() {
   const behavior = state();
   root?.unmount();
@@ -108,10 +139,11 @@ declare global {
   interface Window {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
+      setupCustomContextMenu(composition: 'render' | 'asChild'): void;
       state(): Phase11State;
       finish(): Phase11State;
     };
   }
 }
 
-window.__UIFN_PHASE11_REACT__ = { setup, state, finish };
+window.__UIFN_PHASE11_REACT__ = { setup, setupCustomContextMenu, state, finish };

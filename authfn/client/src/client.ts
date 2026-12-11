@@ -2,10 +2,13 @@ import { createAuthFnHttpClient } from './http-client.js';
 import { createAuthFnSessionTransportAuth } from './transport-auth-internal.js';
 import type {
   AuthFnClient,
-  AuthFnClientOptions
+  AuthFnClientOptions,
+  AuthFnSocialHandoffClient
 } from './types.js';
 
-export function createAuthFnClient(options: AuthFnClientOptions = {}): AuthFnClient {
+export function createAuthFnClient(
+  options: AuthFnClientOptions = {}
+): AuthFnClient & AuthFnSocialHandoffClient {
   const http = createAuthFnHttpClient(options);
 
   return {
@@ -13,12 +16,15 @@ export function createAuthFnClient(options: AuthFnClientOptions = {}): AuthFnCli
       createAuthFnSessionTransportAuth({
         credentials: options.credentials,
         bearerToken: options.bearerToken,
-        ...input
+        ...input,
+        cookieAccessor: input?.cookieAccessor ?? options.cookieAccessor,
+        cookiePrefix: input?.cookiePrefix ?? options.cookiePrefix
       }),
-    getSession: () =>
+    getSession: (input) =>
       http.requestJson({
         method: 'GET',
-        path: '/session'
+        path: '/session',
+        ...(input?.signal ? { signal: input.signal } : {})
       }),
     getAccountDetails: () =>
       http.requestJson({
@@ -35,7 +41,9 @@ export function createAuthFnClient(options: AuthFnClientOptions = {}): AuthFnCli
       http.requestJson({
         method: 'POST',
         path: '/sign-up/password',
-        body: input
+        body: input,
+        // Adding a password to the signed-in account needs the CSRF token.
+        csrf: true
       }),
     signInWithPassword: (input) =>
       http.requestJson({
@@ -77,7 +85,11 @@ export function createAuthFnClient(options: AuthFnClientOptions = {}): AuthFnCli
       http.requestJson({
         method: 'POST',
         path: '/otp/verify',
-        body: input
+        body: input,
+        // A signed-in user verifying their own email proves they hold the
+        // account with the CSRF token; without it the code counts as a first
+        // proof of the mailbox by someone else.
+        csrf: true
       }),
     completePasswordReset: (input) =>
       http.requestJson({
@@ -96,6 +108,13 @@ export function createAuthFnClient(options: AuthFnClientOptions = {}): AuthFnCli
         method: 'POST',
         path: `/social/disconnect/${encodeURIComponent(input.provider)}`,
         csrf: true
+      }),
+    exchangeSocialHandoff: (input) =>
+      http.requestJson({
+        method: 'POST',
+        path: '/social/handoff/exchange',
+        body: input,
+        sensitiveBody: true
       }),
     startNativeHandoff: () =>
       http.requestJson({
