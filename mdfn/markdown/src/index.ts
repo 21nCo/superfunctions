@@ -549,7 +549,7 @@ function patchSource(
         const priorSpan = priorSourced.source!;
         const fence = priorSourced.type === "codeBlock" && !priorSpan.dirty ? hasUnclosedFence(original.slice(priorSpan.from, priorSpan.to)) : undefined;
         edits.push(fence
-          ? { from: span.from, to: span.to, text: `${eol}${fence}${eol}${eol}${body}`, gapAfter: true }
+          ? { from: span.from, to: span.to, text: `${isBreak(original[span.from - 1]) ? "" : eol}${fence}${eol}${eol}${body}`, gapAfter: true }
           : { from: span.from, to: span.to, text: body, gapBefore: true, gapAfter: true });
       } else {
         // A leading insertion goes before the next block's line, not after its indentation.
