@@ -1,6 +1,6 @@
 ---
 title: Testing API
-description: Source-aligned McpFn testing api documentation.
+description: "Full API reference for @mcpfn/testing: test clients, profile contracts, remote suites and auth fixtures."
 ---
 
 `@mcpfn/testing` provides deterministic MCP regression testing over the official SDK's in-memory transport and against arbitrary stdio or Streamable HTTP MCP servers. It tests the protocol boundary rather than calling handlers directly; the server under test does not need to use McpFn.

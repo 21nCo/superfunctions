@@ -112,6 +112,7 @@ export function openWindowsFile(path, mode) {
       if (!fs.close(handle)) fail(path, "close", fs.error());
     },
     rollback() {
+      if (mode !== "create") return;
       // Ask for DELETE only on rollback. ReOpenFile targets the object we created even if its name has changed.
       const removable = fs.reopen(handle, 0x10000, SHARE_ALL, OPEN_REPARSE_POINT);
       if (removable === -1 || removable === -1n) return;

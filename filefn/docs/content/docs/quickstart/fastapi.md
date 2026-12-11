@@ -15,6 +15,8 @@ pip install filefn fastapi uvicorn
 # For local dev, use the bundled in-memory adapters via your own glue.
 ```
 
+PyPI has `filefn` 0.2.1 (Python 3.10+), which is behind the 0.3.1 source these pages describe. Until 0.3 is published, some APIs and limits on these pages may not match what `pip` installs. The package is alpha.
+
 ## Server
 
 ```python

@@ -50,10 +50,7 @@ export const INTERNAL_TERMS = [
  * Sites whose docs still carry internal text. Each one comes off this list in the change that cleans
  * it; internal-terms.test.mjs fails when a listed site is already clean, and the deploy check skips listed sites, so the list only shrinks.
  */
-export const PENDING_SITES = new Set([
-  "apifn", "authfn", "billfn", "botfn", "clifn", "datafn", "devfn", "extfn", "filefn", "hostfn", "iconfn",
-  "mcpfn", "mdfn", "memoryfn", "reviewfn", "searchfn", "secfn", "sendfn",
-]);
+export const PENDING_SITES = new Set(["billfn", "datafn", "hostfn", "searchfn"]);
 
 const MARKDOWN = /\.(?:md|mdx)$/;
 

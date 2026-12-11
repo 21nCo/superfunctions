@@ -1,5 +1,6 @@
 // Final-symlink hardening of the scaffold and project config writers (CLI-24). The fixtures create symbolic
 // links; a Windows runner needs Developer Mode or the SeCreateSymbolicLinkPrivilege right for `symlinkSync`.
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -99,6 +100,32 @@ const posixPermissions = process.platform !== "win32" && process.getuid?.() !== 
 afterEach(() => {
   lstatHook.run = undefined;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+it.skipIf(process.platform !== "win32").each([
+  ["filesystem writes denied", true, false, "ERR_ACCESS_DENIED"],
+  ["native addons denied", false, true, "ERR_DLOPEN_DISABLED"],
+  ["both permissions granted", true, true, undefined],
+] as const)("enforces Node permissions for the shared Windows writer when %s", (_, addons, writes, errorCode) => {
+  const { project } = fixture();
+  const target = join(project, "config.json");
+  const permissions = ["--permission", "--allow-fs-read=*"];
+  if (addons) permissions.push("--allow-addons");
+  if (writes) permissions.push(`--allow-fs-write=${target}`);
+  const moduleUrl = new URL("../src/windows-file.mjs", import.meta.url).href;
+  const script = `import { openWindowsFile } from ${JSON.stringify(moduleUrl)};
+    const file = openWindowsFile(process.argv[1], "create");
+    try { file.write(Buffer.from("test-content")); } finally { file.close(); }`;
+  const result = spawnSync(process.execPath, [...permissions, "--input-type=module", "-e", script, target], {
+    encoding: "utf8", timeout: 10_000,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(errorCode === undefined ? 0 : 1);
+  if (errorCode === undefined) expect(readFileSync(target, "utf8")).toBe("test-content");
+  else {
+    expect(result.stderr).toContain(errorCode);
+    expect(existsSync(target)).toBe(false);
+  }
 });
 
 describe("scaffold write-file with a final symbolic link", () => {

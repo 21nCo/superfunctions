@@ -50,7 +50,7 @@ const ocr = createOCRProcessor({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [pdfPreview, ocr],

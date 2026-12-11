@@ -1,6 +1,6 @@
 ---
 title: Getting started
-description: Install MDFN, edit Markdown, observe changes, and release the controller.
+description: Install MdFn, edit Markdown, observe changes, and release the controller.
 ---
 
 ```sh

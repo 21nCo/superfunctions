@@ -4,7 +4,7 @@
 
 ## Docs
 
-- [Welcome to filefn](https://filefn.com/docs): Self-hosted, framework-agnostic file uploads, storage, and processing for TypeScript, Python, and Swift. Resumable uploads, signed URLs, share links, OPFS offline, and a built-in processing pipeline — opt in to what you need.
+- [FileFn](https://filefn.com/docs): Self-hosted, framework-agnostic file uploads, storage, and processing for TypeScript, Python, and Swift. Resumable uploads, signed URLs, share links, OPFS offline, and a built-in processing pipeline — opt in to what you need.
 - [Adapters](https://filefn.com/docs/adapters): filefn talks to the outside world through three adapter interfaces — storage, db, and processors. Each one is a small, well-defined contract you can swap.
 - [DB adapters](https://filefn.com/docs/adapters/db): Configure the shared database adapter and provision FileFn tables.
 - [Drizzle DB adapter](https://filefn.com/docs/adapters/db-drizzle): Use the shared Drizzle adapter with PostgreSQL, MySQL, or SQLite.
@@ -19,12 +19,12 @@
 - [MinIO adapter](https://filefn.com/docs/adapters/storage-minio): createS3Storage configured for self-hosted MinIO — S3-compatible storage on your own hardware.
 - [Cloudflare R2 adapter](https://filefn.com/docs/adapters/storage-r2): createS3Storage configured for Cloudflare R2 — egress-free production storage with full S3 multipart compatibility.
 - [S3 adapter](https://filefn.com/docs/adapters/storage-s3): createS3Storage — production-grade storage on AWS S3 with signed URLs and multipart uploads.
-- [Administration](https://filefn.com/docs/admin): Bind FileFn's scoped Super Console capability to an authorized principal.
+- [Administration](https://filefn.com/docs/admin): Bind FileFn's scoped admin capability to an authorized principal.
 - [AI Resources](https://filefn.com/docs/ai-resources): Use FileFn documentation as assistant context without assuming unimplemented integrations.
 - [Claude](https://filefn.com/docs/ai-resources/claude): Ground Claude in reviewed FileFn source and generated documentation context.
 - [Codex](https://filefn.com/docs/ai-resources/codex): Provide FileFn source and generated documentation context to coding agents.
 - [Cursor](https://filefn.com/docs/ai-resources/cursor): Use FileFn documentation and project rules as Cursor context.
-- [llms.txt](https://filefn.com/docs/ai-resources/llms-txt): The two generated FileFn documentation context files and their native docs routes.
+- [llms.txt](https://filefn.com/docs/ai-resources/llms-txt): The two FileFn documentation context files for coding assistants.
 - [MCP integration boundaries](https://filefn.com/docs/ai-resources/mcp): The current FileFn docs site does not implement an MCP server.
 - [Application-owned recipes](https://filefn.com/docs/ai-resources/skills): Create and review local FileFn assistant recipes; no bundled executable skill endpoint is supplied.
 - [API Reference](https://filefn.com/docs/api): HTTP endpoints exposed by filefn — annotated OpenAPI spec covering uploads, downloads, share links, grants, processing, and capabilities.

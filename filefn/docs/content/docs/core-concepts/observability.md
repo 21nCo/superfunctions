@@ -39,7 +39,7 @@ import pino from "pino";
 const logger = pino();
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   logger: {
     debug: (msg, ctx) => logger.debug(ctx, msg),
     info: (msg, ctx) => logger.info(ctx, msg),
