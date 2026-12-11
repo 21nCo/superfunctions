@@ -36,7 +36,22 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     case 'type': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); if (request.identifier === 'crashy-field') { process.stderr.write(`cannot type ${request.text}\n`); process.exit(3); } if (request.identifier === 'leaky-field') { process.stderr.write(`cannot type ${request.text}\n`); return fail(id, 'action_failed', `cannot type ${request.text}`); } if (request.identifier && !element()) return; value = request.text; return reply(id, {});
     case 'press': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, {});
     case 'read': if (element()) reply(id, { value }); return;
-    case 'wait': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); if (!['exists', 'absent', 'enabled', 'valueEquals'].includes(request.condition ?? 'exists')) return fail(id, 'invalid_request', 'unknown condition'); if (typeof request.identifier !== 'string' || !request.identifier || (request.condition === 'valueEquals' && (typeof request.expected !== 'string' || !request.expected))) return fail(id, 'invalid_request', 'identifier and string expected are required'); const condition = request.condition ?? 'exists'; if (request.timeoutMs !== undefined && (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 0 || request.timeoutMs > 120000)) return fail(id, 'invalid_request', 'timeoutMs must be an integer 0-120000'); if (condition === 'absent' && known.has(request.identifier) === false) return reply(id, {}); if (!known.has(request.identifier)) return fail(id, 'timeout', 'condition not met'); if (condition === 'absent') return fail(id, 'timeout', 'condition not met'); if (condition === 'valueEquals' && request.expected !== value) return fail(id, 'timeout', `condition not met, wanted ${request.expected}`); return reply(id, {});
+    case 'wait': {
+      const bad = message => fail(id, 'invalid_request', message);
+      const conditions = ['exists', 'absent', 'enabled', 'valueEquals'];
+      if (typeof request.identifier !== 'string' || !request.identifier) return bad('identifier is required');
+      if ('condition' in request && !conditions.includes(request.condition)) return bad('unknown condition');
+      if ('timeoutMs' in request && (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 0 || request.timeoutMs > 120000)) return bad('timeoutMs must be an integer 0-120000');
+      if ('expected' in request && typeof request.expected !== 'string') return bad('expected must be a string');
+      const condition = request.condition ?? 'exists';
+      if (condition === 'valueEquals' && !request.expected) return bad('valueEquals requires expected');
+      if (!session) return fail(id, 'no_session', 'no launch or attach yet');
+      const present = known.has(request.identifier);
+      if (condition === 'absent') return present ? fail(id, 'timeout', 'condition not met') : reply(id, {});
+      if (!present) return fail(id, 'timeout', 'condition not met');
+      if (condition === 'valueEquals' && request.expected !== value) return fail(id, 'timeout', `condition not met, wanted ${request.expected}`);
+      return reply(id, {});
+    }
     case 'screenshot': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { width: 2, height: 2, png });
     case 'tree': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { tree: { role: 'AXApplication', enabled: true, children: [] } });
     case 'quit': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); session = undefined; return reply(id, {});
