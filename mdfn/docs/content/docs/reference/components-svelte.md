@@ -15,25 +15,26 @@ Peer dependency: `svelte` 5.20 or later, below 6 (the UIFn controls need 5.20). 
   import "@mdfn/components/styles.css";
   import { onDestroy } from "svelte";
   import { createMdfn } from "@mdfn/facade";
+  import type { MarkdownUploadResult } from "@mdfn/components";
   import { MdfnEditorShell } from "@mdfn/components-svelte";
 
-  // upload() is your own function that stores the file and returns its URL.
-  let { userId, upload }: { userId: string; upload: (file: File) => Promise<string> } = $props();
+  // onSelectFiles uploads the selected files and returns the Markdown to insert, for example
+  // from createAuthoringAssetHandler in @mdfn/filefn.
+  let { userId, onSelectFiles }: {
+    userId: string;
+    onSelectFiles: (files: readonly File[]) => Promise<MarkdownUploadResult>;
+  } = $props();
   let mode = $state<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   const controller = createMdfn({ markdown: "# New document\n" });
   onDestroy(() => controller.destroy());
-
-  // Escape the alt text and wrap the URL in <...> so any file name or URL stays one image.
-  const image = (name: string, url: string) =>
-    `![${name.replace(/[\\[\]]/g, "\\$&")}](<${url.replace(/[<>]/g, encodeURIComponent)}>)`;
-  const insertFiles = async (files: readonly File[]) =>
-    (await Promise.all(files.map(async (file) => image(file.name, await upload(file))))).join("\n\n");
 </script>
 
 <MdfnEditorShell {controller} {mode} ariaLabel="Document editor" actor={{ id: userId }}
   onModeChange={(next) => (mode = next)}
-  onSelectFiles={insertFiles} />
+  {onSelectFiles} />
 ```
+
+With FileFn storage, [`createAuthoringAssetHandler`](/docs/reference/filefn) builds `onSelectFiles` for you: it uploads every selected file, writes each one as safe Markdown, and deletes the uploads again if inserting fails.
 
 ## `MdfnEditorShell`
 
