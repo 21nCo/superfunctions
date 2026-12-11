@@ -626,11 +626,15 @@ are checked when the server builds the catalog for discovery or invocation.
 
 If you call `buildMcpFnEffectiveCatalog` and `enrichMcpFnClientProfileCall`
 directly, resolve the profile with `resolveMcpFnClientProfile` or pass the same
-profile options to both helpers. Discovery validates the ownership policy
-against the complete tool inventory (pass `knownTools` if the catalog is
-already filtered). Invocation checks the configured bindings before enriching
-the requested tool. Validate the enriched arguments against its canonical
-schema before dispatch.
+profile options to both helpers. If you supply only a resolved profile,
+both helpers validate it as the sole configured profile. Discovery checks
+the complete tool inventory (pass `knownTools` if the catalog is already
+filtered). Invocation checks ownership against the requested tool's
+canonical schema and validates bindings for every configured owned tool.
+Pass `schemaResources` in registration order when ownership checks depend on
+schemas outside the supplied tools. Invocation defaults to the requested
+tool's input and output schemas. Validate the enriched arguments against
+the canonical schema before dispatch.
 
 Register every tool named in `serverOwnedArguments` before creating the
 server. The server compiles its ownership policy once at creation.
