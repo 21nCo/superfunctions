@@ -66,7 +66,7 @@ Generate commands at setup and run one parse at a time per program tree. An over
 
 ## Results and failures
 
-Generated commands use the program's declared global `--json`, `--quiet`, `--verbose`, `--no-color` and `--yes` flags. A flag given on the command line takes precedence over `runnerOptions`. The action sets `process.exitCode`. In text mode it prints object lists as tables, nonempty records as one line per field and other values on a single `value:` line. A response with no body produces no text. In JSON mode the action writes one [result document](/docs/json-output).
+Generated commands use the program's declared global `--json`, `--quiet`, `--verbose`, `--no-color` and `--yes` flags. A flag given on the command line takes precedence over `runnerOptions`. The action sets `process.exitCode`. In text mode it prints object lists as tables, nonempty records as one line per field and other values on a single `value:` line. A response with no body produces no text. In JSON mode the action writes one [result document](json-output).
 
 HTTP responses with status 400 or higher use the codes below. In JSON mode the error includes `code`, `message`, `status` and `detail`. The detail comes from the problem body's `detail` or `title`, with a default for the status. Text mode writes one error line to stderr with the same code and status and escapes control characters in the detail.
 
@@ -84,7 +84,7 @@ HTTP responses with status 400 or higher use the codes below. In JSON mode the e
 
 Usage failures handled by the generated action exit 2 before the API call. Extra operands use `CLIFN_OPENAPI_UNEXPECTED_ARGUMENT`, missing required query flags use `CLIFN_OPENAPI_MISSING_QUERY`, and missing or malformed bodies use `CLIFN_OPENAPI_MISSING_DATA` or `CLIFN_OPENAPI_INVALID_DATA`.
 
-Commander handles unknown options, missing positional arguments and invalid typed flag values such as `--limit nope` before the action runs. With default parser settings these errors exit 1 and write text to stderr, even with `--json`. If your CLI promises one document on stdout for every JSON invocation, configure `exitOverride()` and `configureOutput()` before registering commands. Catch Commander's error and emit a JSON failure as the [starter](/docs/getting-started) does with `USAGE_ERROR`.
+Commander handles unknown options, missing positional arguments and invalid typed flag values such as `--limit nope` before the action runs. With default parser settings these errors exit 1 and write text to stderr, even with `--json`. If your CLI promises one document on stdout for every JSON invocation, configure `exitOverride()` and `configureOutput()` before registering commands. Catch Commander's error and emit a JSON failure as the [starter](getting-started) does with `USAGE_ERROR`.
 
 ## Cursor paging
 

@@ -26,8 +26,8 @@ process.exitCode = await runAction(async ({ targetFlag }, ctx) => {
 }, { targetFlag: "local" }, resolveRunnerOptions({ json: true }));
 ```
 
-The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](/docs/terminal).
+The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](terminal).
 
-`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](/docs/output-and-diagnostics).
+`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](output-and-diagnostics).
 
 `@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` on malformed input. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.

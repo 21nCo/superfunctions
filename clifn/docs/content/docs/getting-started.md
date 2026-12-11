@@ -31,9 +31,9 @@ Use `src/commands/hello.ts` as a template. Put the action in `src/commands/`, re
 
 The starter also includes:
 
-- `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](/docs/app-directories).
-- `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](/docs/completion).
-- An [npm update check](/docs/update-checks) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
+- `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](app-directories).
+- `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](completion).
+- An [npm update check](update-checks) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
 
 ## Add CliFn to an existing CLI
 
@@ -41,4 +41,4 @@ The starter also includes:
 npm install @clifn/core
 ```
 
-Pass the flags from your parser into `resolveRunnerOptions` and call `runAction` with the handler and its parsed input. The [CLI builder guide](/docs/cli-builder) shows this with Node's built-in parser.
+Pass the flags from your parser into `resolveRunnerOptions` and call `runAction` with the handler and its parsed input. The [CLI builder guide](cli-builder) shows this with Node's built-in parser.

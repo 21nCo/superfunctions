@@ -17,7 +17,7 @@ Empty or relative overrides fall back to the home-based paths. Windows roots can
 
 ## Save a setting
 
-`createProjectConfig({ appName })` uses `<config>/config.json`, or the name passed as `fileName` within that directory. `createCredentialStore({ appName })` uses `<config>/credentials`. Calling either without arguments keeps its older Conduct default. The [configuration guide](/docs/configuration) describes the explicit-path and project-local forms.
+`createProjectConfig({ appName })` uses `<config>/config.json`, or the name passed as `fileName` within that directory. `createCredentialStore({ appName })` uses `<config>/credentials`. Calling either without arguments keeps its older Conduct default. The [configuration guide](configuration) describes the explicit-path and project-local forms.
 
 This example redirects the settings store to a disposable config directory on each platform.
 
