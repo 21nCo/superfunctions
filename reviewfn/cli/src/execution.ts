@@ -189,6 +189,7 @@ function classifyGateCapture(result: ProcessResult, budget: number): GateCapture
 
 class CanceledSetup extends Error {}
 class InvalidCommit extends Error {}
+class ArchiveOpenError extends Error {}
 
 function requireSetup(result: ProcessResult, message: string, signal?: AbortSignal): void {
   const terminal = interruption(result, signal);
@@ -275,7 +276,11 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const prefixBytes = kind === "gate" ? STARTED.length : TEST_READY.length;
       const captureBudget = budget + prefixBytes + (kind === "gate" ? MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length : 0);
       const attachTimeout = kind === "gate" ? timeout : Math.max(1, timeout - created.runtimeMs);
-      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdinFile: archive.file });
+      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdinFile: archive.file }).catch((error: unknown) => {
+        if (kind !== "test" || !(error instanceof ArchiveOpenError)) throw error;
+        return undefined;
+      });
+      if (!result) return { ...created, exitCode: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0 };
       if (kind === "test") return { ...result, runtimeMs: created.runtimeMs + result.runtimeMs };
       const exitCode = result.exitCode;
       if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
@@ -411,7 +416,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
 }
 
 export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, { stderrPrefixBytes = 0, stdinFile }: { stderrPrefixBytes?: number; stdinFile?: string } = {}): Promise<ProcessResult> {
-  const input = stdinFile && !signal?.aborted ? await open(stdinFile, "r") : undefined;
+  const input = stdinFile && !signal?.aborted
+    ? await open(stdinFile, "r").catch(() => { throw new ArchiveOpenError("Unable to open the isolated execution archive."); })
+    : undefined;
   return new Promise<ProcessResult>((resolve, reject) => {
     if (signal?.aborted) {
       resolve({ exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false });

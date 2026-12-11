@@ -55,18 +55,34 @@ it.each([
   { name: "short archive", failAt: 0, outcomes: [false] },
   { name: "command exit", failAt: -1, outcomes: [true] },
   { name: "short archive after a completed command", failAt: 1, outcomes: [true, false] },
-])("distinguishes legacy reproduction evidence for $name with exit 125", async ({ failAt, outcomes }) => {
+  { name: "missing archive after a completed command", failAt: 1, outcomes: [true, false], missing: true },
+])("distinguishes legacy reproduction evidence for $name with exit 125", async ({ failAt, outcomes, missing }) => {
   let attached = 0;
-  const { request, host } = isolatedFixture({
+  const { request, host, calls } = isolatedFixture({
     execution: { exitCode: 125 },
-    setup: { start: () => attached++ === failAt ? { stdout: "", stderr: "" } : {} },
+    setup: { start: () => !missing && attached++ === failAt ? { stdout: "", stderr: "" } : {} },
   });
   const { root, head, store } = await fixture();
   const argv = ["node", "-e", "process.exit(125)"];
   const commands = failAt === -1 ? [argv] : [...outcomes.map(() => argv), argv];
-  const receipts = await new LocalIsolatedExecutionAdapter(store, host).run(root, head, commands, request.policy);
+  const runWithMissingArchive: typeof runProcess = (...parameters) => {
+    const [, args, cwd, timeout, budget, signal, capture] = parameters;
+    if (args[0] !== "start" || attached++ !== failAt) return host.runProcess(...parameters);
+    // A real open failure must stop the attach before this command can run.
+    const unexpectedLaunch = "process.stderr.write('reviewfn:archive:ready\\n'); process.exitCode = 125;";
+    return runProcess(process.execPath, ["-e", unexpectedLaunch], cwd, timeout, budget, signal, {
+      ...capture, stdinFile: path.join(root, "missing.tar"),
+    });
+  };
+  const adapter = new LocalIsolatedExecutionAdapter(store, missing ? { ...host, runProcess: runWithMissingArchive } : host);
+  const receipts = await adapter.run(root, head, commands, request.policy);
   expect(receipts.map(receipt => receipt.exitCode)).toEqual(outcomes.map(reproduced => reproduced ? 125 : null));
+  expect(calls.filter(call => call.step === "rm")).toHaveLength(outcomes.length);
   for (const [index, receipt] of receipts.entries()) {
+    if (!outcomes[index]) {
+      expect(receipt).toMatchObject({ stdoutArtifact: undefined, stderrArtifact: undefined });
+      expect(receipt.limitations).toContain("Isolated test setup failed before archive delivery was confirmed.");
+    }
     const evidence: Evidence = { id: "fixture-test", kind: "test", description: "Fixture command", receiptId: receipt.id };
     expect(await reproductionVerified([evidence.id], new Map([[evidence.id, evidence]]), receipts, head, store)).toBe(outcomes[index]);
   }
