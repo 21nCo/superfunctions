@@ -1,0 +1,14 @@
+authfn/python/tests/test_placement_context.py
+  h_2d4740d904158b 619-625,635,1026,1035
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "840278e0a5436c72c2c98bc9a5bf6075e617bcb7",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
