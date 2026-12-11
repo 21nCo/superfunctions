@@ -22,11 +22,3 @@ cover.
 Once 0.1.2 is released, install it with `npm install @logfn/core`. The
 [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/logfn/typescript).
 
-## Pages
-
-- [Quick start](/docs/quick-start): a console logger, and a logger that ships events to a collector.
-- [Entry points](/docs/entry-points): the root, browser and server imports.
-- [Logger](/docs/logger): levels, child loggers and flushing.
-- [Redaction](/docs/redaction): what is removed before a sink sees an event.
-- [Sinks](/docs/sinks): the console and HTTP sinks.
-- [Other stages](/docs/other-stages): context, sampling and request ids.

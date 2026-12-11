@@ -372,13 +372,7 @@ Pass the flags from your parser into `resolveRunnerOptions` and call `runAction`
 > Build a Node.js CLI with JSON results, shell completion, update notices and per-app settings.
 
 
-Start a TypeScript CLI with Commander and CliFn:
-
-```sh
-npm create @clifn@latest my-cli -- --yes
-```
-
-The starter includes a runnable command, tests, global output flags and a CI workflow. For an existing CLI, install `@clifn/core` and call it from your own parser. Your CLI still defines its commands and their behavior.
+The command at the top of this page starts a TypeScript CLI with Commander and CliFn. The starter includes a runnable command, tests, global output flags and a CI workflow. For an existing CLI, install `@clifn/core` and call it from your own parser. Your CLI still defines its commands and their behavior.
 
 **Status:** pre-1.0. `@clifn/core` 0.13.1 and `@clifn/create` 0.1.1 are on npm; minor releases can change the API. Use the scoped names: the unscoped `clifn` packages on npm and PyPI belong to other projects. There is no Python version.
 
