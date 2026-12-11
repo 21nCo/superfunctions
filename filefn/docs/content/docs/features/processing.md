@@ -14,7 +14,7 @@ import { createFileFn } from "@filefn/server";
 import { createThumbnailProcessor, createPdfPreviewProcessor } from "@filefn/processing";
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [
@@ -106,7 +106,7 @@ import { createFlowFnProvider } from "@flowfn/server";
 const flowFn = createFlowFnProvider({ /* ... */ });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [/* ... */],

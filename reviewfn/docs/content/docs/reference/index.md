@@ -1,9 +1,9 @@
 ---
 title: Reference
-description: Source-aligned ReviewFn contracts and operational guides.
+description: "The full ReviewFn contracts: configuration, security, the GitHub Action, report schemas, the panel CLI and evaluation."
 ---
 
-These pages mirror the detailed Markdown guides in `reviewfn/docs` so existing repository links keep working:
+The detailed contracts:
 
 - [Configuration contract](/docs/reference/configuration)
 - [Security model](/docs/reference/security)

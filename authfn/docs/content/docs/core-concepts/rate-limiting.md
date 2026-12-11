@@ -134,11 +134,15 @@ The kernel will translate the throw into a `429 AUTHFN_RATE_LIMITED` envelope wi
 
 ## How clients should behave
 
-`@authfn/client`, the Python SDK, and `AuthFnSwift` all handle `AUTHFN_RATE_LIMITED` by:
+The client SDKs don't compute a delay for you; the caller decides whether to back off and retry:
 
-1. Reading `details.retryAfterMs` if present.
-2. Surfacing a typed `AuthFnError` (or its language equivalent) with `code === 'AUTHFN_RATE_LIMITED'`.
-3. Letting the caller decide whether to back off and retry.
+- `@authfn/client` doesn't throw on a 429. It returns an error envelope: check `!result.ok`, then read `result.error.code` (`'AUTHFN_RATE_LIMITED'`) and `result.error.details`.
+- Any other HTTP caller, Python included, reads the same `{ ok: false, error: { code, details } }` body from the 429 response. The Python `authfn` package is the server port: its `RateLimitedError` becomes that response; it doesn't call an AuthFn server.
+- The built-in limiter sends `details.resetAt`, the ISO time its window ends. Wait until then before retrying.
+- `details.retryAfterMs` is present only when your own hook throws it, as in the example above.
+- On the social handoff exchange, `@authfn/client` keeps only `resetAt` from the details.
+
+The Swift client throws `AuthFnError.server(code: "AUTHFN_RATE_LIMITED", message:)` and doesn't read `details`, so pick a backoff of your own there.
 
 Show the user a "wait a minute and try again" message; don't auto-retry on the user's behalf without a backoff strategy.
 

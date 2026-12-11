@@ -5,12 +5,12 @@
 ## Documentation
 
 - [Audit and rate limits](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/audit-and-rate-limits.md) — Configure durable security events and quota enforcement.
-- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/getting-started.md) — Choose the core, server, and runtime packages.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/getting-started.md) — Run a SecFn server, store a secret and read it back with the runtime client.
 - [SecFn](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/index.md) — Encrypted secrets, scoped retrieval, scanning, and security services.
 - [Schema and migrations](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/migrations.md) — Apply SecFn's schema and PostgreSQL changes in order.
 - [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/operations-and-limits.md) — Key custody, adapter guarantees, and validation boundaries.
 - [Core package](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/core.md) — Encryption, scanner, schema, and shared contracts.
-- [Reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/index.md) — SecFn packages, routes, and source package guides.
+- [Reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/index.md) — SecFn packages, routes, and package guides.
 - [Packages](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/packages.md) — Current SecFn package map and import surfaces.
 - [Routes](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/routes.md) — SecFn admin and runtime route families.
 - [Runtime package](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/runtime.md) — Read-only runtime client and environment materialization.

@@ -7,4 +7,4 @@ ExtFn supports Chromium MV3 and Firefox MV3. Side-panel and other capabilities v
 
 CLI scans are strict by default but are limited to emitted files and manifests. Review permissions, CSP, externally connectable scope, privacy claims, and store listing content before release. A successful local scan or build does not prove installation, browser behavior, or store approval.
 
-Keep domain operations in their owner packages. The ExtFn runtime and CLI provide extension infrastructure; `@datafn/extfn` is a separate integration. The admin package currently marks its capability unavailable. See [reference guides](/docs/reference) for exact CLI behavior and content patterns.
+For DataFn sync, use `@datafn/extfn`, a separate DataFn package. See [reference guides](/docs/reference) for exact CLI behavior and content patterns.

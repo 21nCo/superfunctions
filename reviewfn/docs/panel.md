@@ -36,7 +36,7 @@ The exit codes form a closed set. The verdict never changes the exit code, becau
 
 ## Harness adapters
 
-A slot's `harness.adapter` is resolved through a fixed table to an installed package, and adapters are never loaded from arbitrary module paths. The intended model is that adapters are optional peer installs. In this release the Codex adapter, `@superfunctions/reviewfn-harness-codex`, ships as a direct dependency of the CLI. The `claude-code` and `cli` packages are not published yet; once they are, each resolves when it is installed next to the CLI, and until then a slot naming them fails with `REVIEWFN_HARNESS_NOT_INSTALLED`:
+A slot's `harness.adapter` is resolved through a fixed table to an installed package, and adapters are never loaded from arbitrary module paths. The intended model is that adapters are optional peer installs. In this release the Codex adapter, `@superfunctions/reviewfn-harness-codex`, ships as a direct dependency of the CLI. The `claude-code` and `cli` adapters, `@superfunctions/reviewfn-harness-claude-code` and `@superfunctions/reviewfn-harness-cli`, are published separately: each resolves when it is installed next to the CLI, and a slot naming one that is not installed fails with `REVIEWFN_HARNESS_NOT_INSTALLED`:
 
 | `harness.adapter` | Package | Export |
 | --- | --- | --- |

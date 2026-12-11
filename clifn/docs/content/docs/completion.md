@@ -3,7 +3,7 @@ title: Shell completion
 description: Generate and install static completions for bash, zsh and fish.
 ---
 
-The starter has a `completion <shell>` command. For your own parser setup, call `fromCommander(program)` or `fromCac(cli)` on the registered command tree, or supply a `CompletionSpec` by hand for a parser such as `node:util.parseArgs`. cliFn reads parser objects structurally. Keep the parser in your own dependency list.
+The starter has a `completion <shell>` command. For your own parser setup, call `fromCommander(program)` or `fromCac(cli)` on the registered command tree, or supply a `CompletionSpec` by hand for a parser such as `node:util.parseArgs`. CliFn reads parser objects structurally. Keep the parser in your own dependency list.
 
 <!-- example -->
 ```ts

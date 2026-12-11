@@ -1,6 +1,6 @@
 # Consumer Host Abstraction
 
-This guide exists for consumers such as `nucleus` that already have shared UI packages tied to SvelteKit runtime imports like `$app/navigation`, `$app/stores`, or `$app/environment`.
+This guide is for apps that already have shared UI packages tied to SvelteKit runtime imports like `$app/navigation`, `$app/stores`, or `$app/environment`.
 
 ## The problem
 
@@ -137,9 +137,9 @@ Do not put these in `extfn`:
 - `$app/*` compatibility layers
 - consumer-specific router/session abstractions
 
-## Why this works for `nucleus`
+## Why this works
 
-`nucleus` can keep a single shared component package as long as the package stops importing `$app/*` directly and accepts a consumer-owned host adapter instead.
+An app can keep a single shared component package as long as the package stops importing `$app/*` directly and accepts a consumer-owned host adapter instead.
 
 That lets the same shared component tree run in:
 

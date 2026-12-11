@@ -1,6 +1,6 @@
 # MDFN documentation site
 
-This SvelteKit site uses DocsFn. Consumer guides live in `content/docs`; the package reference mirrors source READMEs.
+This SvelteKit site uses DocsFn. Consumer guides and the package reference live in `content/docs`.
 
 From the repository root:
 

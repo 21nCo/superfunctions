@@ -9,7 +9,7 @@ Use this contract when a canonical application gateway has already authenticated
 
 The API is **opt-in**. Public AuthFn routes, cookies, OAuth issuer behavior, and regional table ownership are unchanged. Enable it only in trusted server-side consumer code.
 
-Issuance runs against the authoritative **regional** AuthFn database. Set `regionId` (`region_id` in Python) to the region owning that database; TypeScript may infer it from `routing.cell.regionId`. A gateway-only config cannot issue context from a local stale database copy. Use AUTH-1's trusted regional dispatch or a private regional exchange, then verify its signed context at the gateway. If placement moves to another region, the old issuer fails closed; retry authentication in the new owning region. The issuer does not automatically dispatch or copy auth tables.
+Issuance runs against the authoritative **regional** AuthFn database. Set `regionId` (`region_id` in Python) to the region owning that database; TypeScript may infer it from `routing.cell.regionId`. A gateway-only config cannot issue context from a local stale database copy. Use the [canonical gateway](./canonical-gateway-multi-region)'s trusted regional dispatch or a private regional exchange, then verify its signed context at the gateway. If placement moves to another region, the old issuer fails closed; retry authentication in the new owning region. The issuer does not automatically dispatch or copy auth tables.
 
 ## Trust boundary
 
@@ -17,7 +17,7 @@ Issuance runs against the authoritative **regional** AuthFn database. Set `regio
 | --- | --- | --- |
 | Browser / native client | Canonical AuthFn authority, cookies, OAuth | Choose a region, carry placement epoch, or learn a regional AuthFn URL |
 | Canonical AuthFn / application gateway | Verified session, placement directory, opaque subject | Treat client headers or body fields as region/epoch/subject authority |
-| Nucleum (or another consumer) | Immutable context or a short-lived audience-bound assertion | Reconstruct routing from session email, request host, or private internals |
+| Your application (the consumer) | Immutable context or a short-lived audience-bound assertion | Reconstruct routing from session email, request host, or private internals |
 | Remote HMAC verifier | Dedicated placement-context keyring | Reuse gateway-routing keys, or treat verification as unprivileged |
 | Regional DataFn cell | Consumer-minted ticket derived from this context | Trust a client-supplied region or an AuthFn internal routing assertion |
 
@@ -25,7 +25,7 @@ Derive subject, home region, and placement epoch **only after** AuthFn session v
 
 ## Issue and verify a context
 
-API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users, as tracked in [AUTH-84](https://linear.app/21n/issue/AUTH-84).
+API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users. From Python `authfn` 0.3.1 (not on PyPI yet) the issuer refuses a context for a disabled user's cookie or bearer session; 0.3.0 still issues one, so with 0.3.0 check the user's disabled flag yourself and revoke their sessions when you disable them.
 
 <Tabs items={["TypeScript", "Python"]}>
 <Tab value="TypeScript">
@@ -49,7 +49,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   ttlSeconds: 60,
 });
 
-// In-process Nucleum gateway: immutable context after a valid session.
+// In-process application gateway: immutable context after a valid session.
 const context = await issuer.derive(request);
 const ticket = await datafnTickets.mint({
   subject: context.subject,
@@ -176,16 +176,16 @@ fixtures; it is not a claim of exhaustive parity for every Unicode hostname.
 
 There is no public AuthFn introspection route. Immediate revocation of downstream tickets is a consumer concern: short TTL, epoch fencing, or a private lookup the consumer owns.
 
-## Nucleum integration
+## Integrating a consumer
 
-1. Keep browser/native traffic on the canonical AuthFn authority from [AUTH-1](https://linear.app/21n/issue/AUTH-1/support-canonical-gateway-routing-in-authfn-multi-region).
+1. Keep browser/native traffic on the canonical AuthFn authority (see [Canonical-gateway multi-region](./canonical-gateway-multi-region)).
 2. After the gateway validates the AuthFn session, call `derive` or `issueSigned` in trusted process or service-bound code.
 3. Map `context.subject` to the product user-home / DataFn namespace. Do not use email.
 4. Select the DataFn cell from **server-owned** configuration keyed by `homeRegion` + `placementEpoch`.
-5. Mint the DataFn regional route ticket in Nucleum/DataFn. Return only that short-lived descriptor to the client.
+5. Mint the DataFn regional route ticket in your application or DataFn. Return only that short-lived descriptor to the client.
 6. On ticket expiry, mismatch, or WebSocket close, the client returns to the canonical bootstrap path.
 
-AuthFn and DataFn placement records can drift. Nucleum should treat one product-level user-home authority as canonical and reject mismatched epochs rather than picking either copy.
+AuthFn and DataFn placement records can drift. Your application should treat one product-level user-home authority as canonical and reject mismatched epochs rather than picking either copy.
 
 ## Observability
 

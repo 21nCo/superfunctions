@@ -4,9 +4,9 @@
 
 ## Documentation
 
-- [Administration capability](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/admin.md) — Integrate BotFn operator resources with Super Console.
+- [Administration capability](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/admin.md) — Manage bot identities and channel bindings from your own admin console.
 - [Discord bot](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/discord-bot.md) — Configure signed interactions, issue commands, and the Worker.
-- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/getting-started.md) — Find the BotFn package or service that fits your integration.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/getting-started.md) — Use the BotFn libraries in your own bot, or deploy the Discord and Slack Workers.
 - [BotFn](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/index.md) — Build and operate Discord and Slack bot integrations.
 - [Integration helpers](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/integrations.md) — Reuse Discord, Slack, GitHub, Linear, and schema helpers.
 - [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/operations-and-limits.md) — Deployment responsibilities and current feature boundaries.

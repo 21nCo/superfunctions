@@ -108,7 +108,7 @@ const limiter = createRateLimiter({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   rateLimiter: limiter, // applied to every route
 });
 ```

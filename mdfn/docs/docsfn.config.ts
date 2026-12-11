@@ -3,7 +3,7 @@ import type { DocsConfig } from "@docsfn/core";
 const config: DocsConfig = {
   schemaVersion: 1,
   site: {
-    title: "MDFN",
+    title: "MdFn",
     description: "Markdown-native authoring with source preservation, safe rendering, and collaboration.",
     basePath: "/docs",
     editLink: { pattern: "https://github.com/21nCo/superfunctions/edit/dev/mdfn/docs/{path}" },
