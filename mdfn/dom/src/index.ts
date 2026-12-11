@@ -371,8 +371,13 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         if (rebuilt) spanTable = rebuilt;
         if (!rebuilt) {
           // The Markdown no longer maps block-for-block onto the view (for example two adjacent
-          // lists merged), so fall back to showing what the source now says.
-          view.updateState(controllerStateToPmState(controllerState));
+          // lists merged), so fall back to showing what the source now says, keeping the caret.
+          let sourced = 0;
+          const planned = plan.spans.map((span) => (span ? sourced++ : -1));
+          options.controller.dispatch(new MdfnTransaction()
+            .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, planned))
+            .withSource("visual:selection"));
+          if (externalChanges === externalBefore) view.updateState(controllerStateToPmState(options.controller.getState()));
           return;
         }
         // Install the edited view first: a subscriber of the selection change may edit the source or
@@ -386,6 +391,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         // A link or atom the source no longer has (its reference definition was deleted, say) would
         // make positions in its paragraph wrong, so show what the source says instead.
         const latest = options.controller.getState();
+        // The caret was just published, so the rebuilt view keeps it.
         if (inlineSignature(view.state.doc) !== inlineSignature(documentToProseMirror(latest.document, { source: false }))) view.updateState(controllerStateToPmState(latest));
         return;
       }

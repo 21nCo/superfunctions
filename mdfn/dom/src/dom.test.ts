@@ -788,6 +788,20 @@ describe("@mdfn/dom", () => {
         expect(inlineSignature(first)).toBe(inlineSignature(mdfnSchema.nodes.doc.create(null, [paragraph(true), paragraph(false), mdfnSchema.nodes.paragraph.create()])));
       });
 
+      it("keeps the caret a transaction sets when the view is rebuilt from the source", () => {
+        const m = mount("* a\n\nx\n\n* b\n\nz\n");
+        m.selectEnd();
+        const doc = m.view.state.doc;
+        const start = doc.child(0).nodeSize;
+        const tr = m.view.state.tr.delete(start, start + doc.child(1).nodeSize);
+        tr.setSelection(TextSelection.create(tr.doc, 4));
+        m.view.dispatch(tr);
+        m.type("Y");
+        expect(m.markdown()).toContain("aY");
+        expect(m.markdown()).not.toContain("zY");
+        m.editor.destroy();
+      });
+
       it("keeps a source edit another subscriber makes while the selection is published", () => {
         const m = mount("a\n");
         let replaced = false;
