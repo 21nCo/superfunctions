@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.0.18
+
+- Unify overlay surfaces, menu rows, and reduced-motion styles using UIfn tokens.
+
+## 0.0.17
+
+- Refine styled controls with tokenized surfaces, sizes, and interaction states.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.15
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.12
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.11
+
+- Apply the square, soft, and round appearance shapes to styled components.
+
+## 0.0.10
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.9
+
+- Update exact UIfn package versions for saved appearance profiles.
+
 ## 0.0.8
 
 - Update exact UIfn package versions for token and registry hardening.

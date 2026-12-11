@@ -5,6 +5,7 @@
     type AnyRecord,
     type SvelteElementName,
     type SveltePrimitiveBridge,
+    type SveltePartBehavior,
     type SveltePrimitiveDefinition,
     type SveltePrimitiveRenderPayload,
   } from './compound.js';
@@ -26,6 +27,7 @@
     children?: import('svelte').Snippet;
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
+    behavior?: SveltePartBehavior;
   }
 
   let {
@@ -40,6 +42,7 @@
     children,
     render,
     ref = $bindable(null),
+    behavior,
   }: Props = $props();
 
   const initialDefinition = untrack(() => definition);
@@ -85,14 +88,26 @@
   // represented by Svelte child/slot hydration markers. UIFn projects their
   // value through native attributes/properties instead.
   const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
+  const partBehavior = untrack(() => behavior);
+  let mountedNode: HTMLElement | null = null;
+  let detachBehavior: (() => void) | undefined;
   const action = createSveltePartAction((node) => {
+    detachBehavior?.();
+    detachBehavior = undefined;
+    mountedNode = node as HTMLElement | null;
     bridge.registerElement(
       part,
       many ? value : undefined,
-      node as HTMLElement | null,
+      mountedNode,
       part === 'portal' ? container : undefined,
     );
+    if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
   }, () => bridge.notifyDomCommit());
+  $effect(() => {
+    epoch;
+    fallbackContent;
+    if (partBehavior && mountedNode) untrack(() => partBehavior.update(mountedNode!, bridge));
+  });
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {
@@ -129,6 +144,8 @@
       {@render children?.()}
       {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
         <path d={fallbackContent.d} fill="currentColor"></path>
+      {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
+        <partBehavior.Content content={fallbackContent} />
       {:else}
         {fallbackContent ?? ''}
       {/if}

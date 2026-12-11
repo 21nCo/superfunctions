@@ -15,7 +15,6 @@
     "searchfn/*",
     "botfn/*",
     "hostfn/*",
-    "iconfn/bare",
     "iconfn/cli",
     "authfn/*",
     "uifn/*",
@@ -35,6 +34,8 @@
     "datafn/svelte",
     "datafn/swift-bridge",
     "mcpfn/*",
+    "probefn",
+    "probefn/bare",
     "reviewfn/*",
     "mailfn/*",
     "mdfn/*",
@@ -57,6 +58,10 @@
     "secfn/keys",
     "secfn/server",
     "secfn/runtime",
+    "catchfn/docs",
+    "iconfn/docs",
+    "logfn/docs",
+    "watchfn/docs",
     "secfn/docs"
   ],
   "scripts": {
@@ -117,6 +122,7 @@
     "verify:uifn-hooks": "node scripts/verify-uifn-hooks.mjs",
     "verify:uifn-patterns": "node scripts/verify-uifn-patterns.mjs",
     "verify:uifn-sf": "node scripts/verify-uifn-sf.mjs",
+    "verify:uifn-shell": "turbo run typecheck test --filter=@uifn/shell --concurrency=1",
     "verify:uifn-docs": "node scripts/verify-uifn-phase-17-docs.mjs",
     "verify:uifn-provenance": "node scripts/verify-uifn-provenance.mjs",
     "verify:uifn-secrets": "node scripts/verify-uifn-secrets.mjs",
@@ -160,6 +166,7 @@
     "@vitest/ui": "^3.2.4",
     "@vitest/utils": "3.2.4",
     "esbuild": "0.21.5",
+    "jsdom": "27.4.0",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-mdx": "3.0.0",
     "micromark-extension-mdxjs": "3.0.0",
@@ -183,10 +190,10 @@
   "author": "21n",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git"
+    "url": "git+https://github.com/21nCo/superfunctions.git"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "packageManager": "npm@10.2.0"
 }

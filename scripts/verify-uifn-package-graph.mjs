@@ -180,7 +180,7 @@ function validateGraphShape(graph) {
   if (!Array.isArray(graph.stable) || graph.stable.length !== 16) {
     failures.push(issue('UIFN_PACKAGE_GRAPH_STABLE_COUNT_INVALID', { actual: graph.stable?.length ?? null }));
   }
-  if (!Array.isArray(graph.experimental) || graph.experimental.length !== 2) {
+  if (!Array.isArray(graph.experimental) || graph.experimental.length !== 3) {
     failures.push(issue('UIFN_PACKAGE_GRAPH_EXPERIMENTAL_COUNT_INVALID', { actual: graph.experimental?.length ?? null }));
   }
   const nodes = [...(graph.stable ?? []), ...(graph.experimental ?? [])];

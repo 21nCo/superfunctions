@@ -31,7 +31,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"]
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"]
     },
     "lint": {
       "dependsOn": ["^build"]
@@ -107,7 +107,7 @@
     "@devfn/testing#lint": { "dependsOn": ["^build"], "cache": false },
     "@uifn/core#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json"
@@ -135,9 +135,39 @@
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json"
       ]
     },
+    "@uifn/dom#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
+    "@uifn/dom#typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
+    "@uifn/dom#test": {
+      "dependsOn": ["^build"],
+      "outputs": ["coverage/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
+    "@uifn/dom#lint": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/uifn/components/styles.css"
+      ]
+    },
     "@uifn/react#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
@@ -183,7 +213,7 @@
     },
     "@uifn/solid#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
@@ -229,7 +259,7 @@
     },
     "@uifn/svelte#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",
@@ -275,7 +305,7 @@
     },
     "@uifn/registry#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/package.json",
@@ -313,7 +343,7 @@
     },
     "@uifn/tokens#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/swift/Sources/UIFnSwiftUI/Tokens/UIFnTheme+UIFn.swift"
@@ -342,5 +372,12 @@
       ]
     }
   },
-  "globalEnv": ["CLOUDFLARE_DOCS_DEPLOY", "CLOUDFLARE_DOCS_PUBLIC_ORIGIN", "CLOUDFLARE_DOCS_ASSETS_ORIGIN"]
+  "globalEnv": ["CLOUDFLARE_DOCS_DEPLOY", "CLOUDFLARE_DOCS_PUBLIC_ORIGIN", "CLOUDFLARE_DOCS_ASSETS_ORIGIN", "VITE_SITE_ENVIRONMENT", "VERCEL_ENV"],
+  "globalPassThroughEnv": [
+    "VITEST_MAX_WORKERS",
+    "VITEST_MAX_THREADS",
+    "VITEST_MAX_FORKS",
+    "VITEST_MIN_THREADS",
+    "VITEST_MIN_FORKS"
+  ]
 }

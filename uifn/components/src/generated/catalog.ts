@@ -123,7 +123,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the disclosure profile specifically to Accordion; implementation vectors own exact behavior."
@@ -350,7 +355,87 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-danger-contrast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-scrim-fallback",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-dialog-content-padding",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xl",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -601,7 +686,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to AngleSlider; implementation vectors own exact behavior."
@@ -819,7 +909,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Autocomplete; implementation vectors own exact behavior."
@@ -1006,6 +1105,26 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-control-size-sm",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-6",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-bold",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -1123,11 +1242,59 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-action-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-shadow",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
       {
         "name": "--uifn-component-icon-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
         "scope": "shared"
       },
       {
@@ -1151,11 +1318,11 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-elevation-shadow-md",
+        "name": "--uifn-elevation-shadow-sm",
         "scope": "shared"
       },
       {
-        "name": "--uifn-elevation-shadow-sm",
+        "name": "--uifn-icon-stroke-regular",
         "scope": "shared"
       },
       {
@@ -1163,7 +1330,43 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-motion-duration-slow",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       },
       {
@@ -1373,7 +1576,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to Carousel; implementation vectors own exact behavior."
@@ -1589,7 +1801,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Checkbox; implementation vectors own exact behavior."
@@ -1786,7 +2003,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to CheckboxGroup; implementation vectors own exact behavior."
@@ -2096,7 +2318,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the disclosure profile specifically to Collapsible; implementation vectors own exact behavior."
@@ -2337,6 +2564,14 @@ const STYLED_COMPONENT_SEEDS = [
     "cssVariables": [
       {
         "name": "--uifn-channel-position",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
         "scope": "shared"
       }
     ],
@@ -2671,7 +2906,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Combobox; implementation vectors own exact behavior."
@@ -2983,7 +3227,104 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-position-available-height",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-position-available-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to ContextMenu; implementation vectors own exact behavior."
@@ -3278,7 +3619,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the date-color profile specifically to DateInput; implementation vectors own exact behavior."
@@ -3592,7 +3938,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the date-color profile specifically to DatePicker; implementation vectors own exact behavior."
@@ -3888,7 +4243,83 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-scrim-fallback",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-dialog-content-padding",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xl",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -4142,7 +4573,91 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-scrim-fallback",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-shadow-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-dialog-content-padding",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-12",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xl",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -4628,7 +5143,95 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -4772,7 +5375,28 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-fieldset-padding",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the forms-input profile specifically to Fieldset; implementation vectors own exact behavior."
@@ -5028,7 +5652,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "File names may be announced to the user but file contents never enter traces or serialization."
@@ -5321,7 +5950,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to FloatingPanel; implementation vectors own exact behavior."
@@ -5635,7 +6269,56 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to HoverCard; implementation vectors own exact behavior."
@@ -5859,6 +6542,14 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-color-image-cropper-surface",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -6037,11 +6728,67 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-control-padding-block",
         "scope": "shared"
       },
       {
         "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       }
     ],
@@ -6250,7 +6997,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Listbox; implementation vectors own exact behavior."
@@ -6668,7 +7424,96 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Menu; implementation vectors own exact behavior."
@@ -6949,7 +7794,92 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Menubar; implementation vectors own exact behavior."
@@ -7179,7 +8109,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the status-feedback profile specifically to Meter; implementation vectors own exact behavior."
@@ -7392,7 +8327,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to NavigationMenu; implementation vectors own exact behavior."
@@ -7706,7 +8650,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the forms-input profile specifically to NumberInput; implementation vectors own exact behavior."
@@ -7941,7 +8890,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Pagination; implementation vectors own exact behavior."
@@ -8172,7 +9126,116 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-password-input-gap",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-padding-block",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-padding-inline",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-password-input-size",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-5",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Password content is always redacted from traces, warnings, and announcements."
@@ -8406,7 +9469,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the forms-input profile specifically to PinInput; implementation vectors own exact behavior."
@@ -8612,7 +9680,56 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to Popover; implementation vectors own exact behavior."
@@ -8790,7 +9907,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       0,
       "Apply the status-feedback profile specifically to Progress; implementation vectors own exact behavior."
@@ -8927,6 +10049,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-color-qr-foreground",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
         "scope": "shared"
       }
     ],
@@ -9131,7 +10257,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to RadioGroup; implementation vectors own exact behavior."
@@ -9594,7 +10725,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to ScrollArea; implementation vectors own exact behavior."
@@ -9808,7 +10944,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-tab-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to SegmentGroup; implementation vectors own exact behavior."
@@ -10088,6 +11229,12 @@ const STYLED_COMPONENT_SEEDS = [
         "exportName": "SelectHiddenInput",
         "element": "input",
         "cardinality": "many"
+      },
+      {
+        "id": "native",
+        "exportName": "SelectNative",
+        "element": "select",
+        "cardinality": "one"
       }
     ],
     "partValueTypes": {
@@ -10119,7 +11266,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Select; implementation vectors own exact behavior."
@@ -10280,6 +11436,15 @@ const STYLED_COMPONENT_SEEDS = [
           "voidElement": true,
           "parentId": "root",
           "value": "item-1",
+          "repeat": 1
+        },
+        {
+          "id": "native",
+          "exportName": "SelectNative",
+          "many": false,
+          "element": "select",
+          "voidElement": false,
+          "parentId": "root",
           "repeat": 1
         }
       ]
@@ -10502,7 +11667,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to SignaturePad; implementation vectors own exact behavior."
@@ -10783,7 +11957,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to Slider; implementation vectors own exact behavior."
@@ -11028,7 +12207,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the range-gesture profile specifically to Splitter; implementation vectors own exact behavior."
@@ -11223,7 +12407,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the status-feedback profile specifically to Steps; implementation vectors own exact behavior."
@@ -11447,6 +12636,10 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-motion-duration-fast",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -11636,7 +12829,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-tab-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Tabs; implementation vectors own exact behavior."
@@ -11900,7 +13098,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to TagsInput; implementation vectors own exact behavior."
@@ -12141,7 +13344,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the status-feedback profile specifically to Timer; implementation vectors own exact behavior."
@@ -12394,7 +13606,56 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the status-feedback profile specifically to Toast; implementation vectors own exact behavior."
@@ -12546,7 +13807,116 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-action-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-action-hover-shadow",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-border",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-subtle",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-accent-text",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to Toggle; implementation vectors own exact behavior."
@@ -12672,7 +14042,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-shape-tab-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to ToggleGroup; implementation vectors own exact behavior."
@@ -12842,7 +14217,16 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the menu-navigation profile specifically to Toolbar; implementation vectors own exact behavior."
@@ -13060,7 +14444,64 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-surface-overlay",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Content supplies a description relationship and never replaces the trigger accessible name by accident."
@@ -13299,7 +14740,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the modal-overlay profile specifically to Tour; implementation vectors own exact behavior."
@@ -13618,7 +15064,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       1,
       "Apply the selection-collection profile specifically to TreeView; implementation vectors own exact behavior."
@@ -13761,11 +15212,83 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "component"
       },
       {
+        "name": "--uifn-color-danger-contrast",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-success-contrast",
         "scope": "shared"
       },
       {
         "name": "--uifn-color-success-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-radius-full",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-6",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-weight-semibold",
         "scope": "shared"
       }
     ],
@@ -14012,6 +15535,18 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-card-padding",
         "scope": "component"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-nested-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-panel-effective-radius",
+        "scope": "shared"
       },
       {
         "name": "--uifn-space-8",
@@ -14342,6 +15877,14 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-command-item-block-size",
         "scope": "component"
+      },
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -14595,7 +16138,83 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-border-width-strong",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
         "scope": "shared"
       }
     ],
@@ -14711,12 +16330,32 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-slow",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-skeleton-base",
         "scope": "component"
       },
       {
         "name": "--uifn-skeleton-highlight",
         "scope": "component"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
       }
     ],
     "limitations": [
@@ -14823,7 +16462,12 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-component-panel-radius",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       "Table preserves semantic structure but does not implement sorting, filtering, pagination, selection, or virtualization.",
       "Consumers must provide meaningful headers and a caption or external accessible name.",
@@ -15025,7 +16669,80 @@ const STYLED_COMPONENT_SEEDS = [
         "stability": "stable semantic state"
       }
     ],
-    "cssVariables": [],
+    "cssVariables": [
+      {
+        "name": "--uifn-color-text-disabled",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-component-border-width",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-gap-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-duration-fast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-motion-easing-standard",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-control-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-shape-panel-radius",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-2",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-3",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-space-4",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-gap",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-block",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-padding-inline",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      }
+    ],
     "limitations": [
       "Textarea intentionally delegates input and change events, selection behavior, and form submission to the native element.",
       0,

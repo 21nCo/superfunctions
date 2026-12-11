@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@datafn/core": "0.1.0",
-    "@mcpfn/core": "0.3.0"
+    "@mcpfn/core": "0.3.1"
   },
   "peerDependencies": {
     "@datafn/server": ">=0.1.1 <0.3.0"

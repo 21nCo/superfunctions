@@ -94,9 +94,9 @@ With `dryRun`, `apply()` writes nothing and returns the planned `written` and `s
 ---
 
 <!-- page:docs:built-with-clifn.md path:/docs/built-with-clifn -->
-# Built with cliFn
+# Built with CliFn
 
-> See how production CLIs use cliFn with their existing parsers and commands.
+> See how other CLIs use CliFn with their existing parsers and commands.
 
 
 | CLI | What it uses |
@@ -106,22 +106,9 @@ With `dryRun`, `apply()` writes nothing and returns the planned `written` and `s
 | mailfn | Uses `runAction` for shared output and exit handling around mail commands. [Entry point](https://github.com/21nCo/superfunctions/blob/dev/mailfn/cli/src/index.ts) |
 | devfn | Uses `createOutput` to report results, `createScaffold` to write fixtures and `redactValue` to protect sensitive fields. [Entry point](https://github.com/21nCo/superfunctions/blob/dev/devfn/cli/src/index.ts) |
 
-## Adoption boundary
+## What stays in your CLI
 
-cliFn owns reusable action execution, output, config discovery, environment reading, diagnostics, subprocesses and deterministic scaffolding. Each CLI defines its command graph, validation, deployment or packaging workflow and product-specific reports.
-
-## Representative adoption notes
-
-These integrations illustrate where the shared APIs fit.
-
-- [Superfunctions CLI config loading](https://github.com/21nCo/superfunctions/blob/dev/packages/cli/src/utils/load-library-config.ts) and its [path fallback](https://github.com/21nCo/superfunctions/blob/dev/packages/cli/src/utils/config.ts) are candidates for `config-loader`. Library schema and config semantics belong to Superfunctions.
-- [apifn](https://github.com/21nCo/superfunctions/blob/dev/apifn/cli/src/index.ts) can keep cac and use cliFn for action execution, [config discovery](https://github.com/21nCo/superfunctions/blob/dev/apifn/cli/src/config.ts) and [output](https://github.com/21nCo/superfunctions/blob/dev/apifn/cli/src/utils/output.ts). Its OpenAPI generation, diff, mock and collection rules stay with apifn.
-- [hostfn](https://github.com/21nCo/superfunctions/blob/dev/hostfn/cli/src/index.ts) can keep Commander and share action execution, [log formatting](https://github.com/21nCo/superfunctions/blob/dev/hostfn/cli/src/utils/logger.ts) and subprocess handling. It owns deployment, SSH orchestration and runtime adapters.
-- [plugfn test reporting](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/src/commands/test.ts) can use shared diagnostic formatting. Provider diagnostics, webhook fixtures and integration data shapes are plugfn concerns.
-
-### extfn adoption contract
-
-Use the shared runner, output, diagnostics, config loader, environment readers, subprocess and scaffold APIs for generic CLI concerns as extfn needs them. Keep its parser and extension-specific formatters local, along with Vite orchestration, browser launching, archive layout, manifest scans, plugin wiring and target validation. Add any missing generic capability to cliFn first so other CLIs can use it.
+CliFn handles action execution, output, config discovery, environment reading, diagnostics, subprocesses and scaffolding. Each of these CLIs keeps its own command tree, validation, workflows and reports.
 
 ---
 
@@ -171,7 +158,7 @@ For Commander and cac, use the parser's command tree to [generate shell completi
 > Generate and install static completions for bash, zsh and fish.
 
 
-The starter has a `completion <shell>` command. For your own parser setup, call `fromCommander(program)` or `fromCac(cli)` on the registered command tree, or supply a `CompletionSpec` by hand for a parser such as `node:util.parseArgs`. cliFn reads parser objects structurally. Keep the parser in your own dependency list.
+The starter has a `completion <shell>` command. For your own parser setup, call `fromCommander(program)` or `fromCac(cli)` on the registered command tree, or supply a `CompletionSpec` by hand for a parser such as `node:util.parseArgs`. CliFn reads parser objects structurally. Keep the parser in your own dependency list.
 
 <!-- example -->
 ```ts
@@ -369,7 +356,7 @@ The starter also includes:
 - `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md).
 - An [npm update check](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
 
-## Add cliFn to an existing CLI
+## Add CliFn to an existing CLI
 
 ```sh
 npm install @clifn/core
@@ -380,12 +367,12 @@ Pass the flags from your parser into `resolveRunnerOptions` and call `runAction`
 ---
 
 <!-- page:docs:index.md path:/docs -->
-# cliFn documentation
+# CliFn
 
 > Build a Node.js CLI with JSON results, shell completion, update notices and per-app settings.
 
 
-Start a TypeScript CLI with Commander and cliFn:
+Start a TypeScript CLI with Commander and CliFn:
 
 ```sh
 npm create @clifn@latest my-cli -- --yes
@@ -393,11 +380,13 @@ npm create @clifn@latest my-cli -- --yes
 
 The starter includes a runnable command, tests, global output flags and a CI workflow. For an existing CLI, install `@clifn/core` and call it from your own parser. Your CLI still defines its commands and their behavior.
 
+**Status:** pre-1.0. `@clifn/core` 0.13.1 and `@clifn/create` 0.1.1 are on npm; minor releases can change the API. Use the scoped names: the unscoped `clifn` packages on npm and PyPI belong to other projects. There is no Python version.
+
 - [Getting started](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/getting-started.md) shows how to build the starter and add a command.
 - [JSON output](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) and [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) explain the contract for scripts and interactive users.
 - [App directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md), [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) and [shell completion](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) cover common CLI features.
 - [OpenAPI commands](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) shows how to generate Commander commands from an API contract.
-- [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) links to production CLI source.
+- [Built with CliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) links to CLIs that use it.
 - [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the package and subpath imports.
 
 ---
@@ -633,26 +622,14 @@ const diagnostics = [createDiagnostic({
 process.stdout.write(formatDiagnosticsJson(redactDiagnostics(diagnostics)));
 ```
 
-Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
-
----
-
-<!-- page:docs:reference/admin.md path:/docs/reference/admin -->
-# Admin capability
-
-> The current Super Console declaration for CliFn.
-
-
-`@clifn/admin` exports `cliFnAdminCapability`, `cliFnAdminAdapter`, and their `adminCapability` and `adminAdapter` aliases for Super Console registration. Its capability is declared **unavailable** and has no operations. CliFn currently provides local CLI process utilities; it has no durable server-side operator service or remote authorization boundary.
-
-Do not expose credential files, local command execution, or scaffolding as remote admin actions. Consumers building command-line tools should use `@clifn/core` directly. See the [admin source](https://github.com/21nCo/super-functions/blob/dev/clifn/admin/src/index.ts) for the declared schema version, installation scope, and availability reason.
+Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
 
 ---
 
 <!-- page:docs:reference/core-readme.md path:/docs/reference/core-readme -->
 # Package README
 
-> The npm package guide for cliFn.
+> The npm package guide for CliFn.
 
 
 cliFn is a toolkit for building Node.js command-line tools. Your parser handles commands, arguments, help and version flags. Call cliFn from your actions for text and JSON results, terminal behavior, per-app settings, update notices and shell completion. Keep Commander, cac, Node's `parseArgs` or whichever parser you already use.
@@ -833,6 +810,7 @@ See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/do
 | `/exec` | `createExec`, `ExecOptions`, `ExecResult`, `ExecTimeoutError` | Subprocesses, capture, streams, timeout |
 | `/scaffold` | `createScaffold`, `ScaffoldOperation`, `ScaffoldResult`, `ScaffoldError` | Bounded directory and file writes |
 | `/credentials` | `createCredentialStore`, `CredentialStore`, `CredentialStoreOptions`, `CredentialProfile`, `MissingProfileError`, `InvalidStoreOptionsError` | Named INI credential profiles, by path or app name |
+| `/auth` | `createCliAuth`, `CliAuth`, `CliAuthOptions`, `CliLoginOptions`, `CliLoginResult`, `CliAuthError`, `loopbackPath` | Device-code and loopback OAuth login, token refresh and revocation |
 | `/config` | `createProjectConfig`, `ProjectConfigStore`, `ProjectConfigOptions`, `InvalidConfigError`, `InvalidStoreOptionsError` | JSON project settings, by path, app name or project-local file |
 | `/paths` | `resolveAppPaths`, `ensureAppDir`, `AppPaths`, `AppPathsOptions`, `InvalidAppNameError`, `InvalidHomeDirectoryError` | Per-app config, state and cache directories |
 | `/terminal` | `resolveTerminal`, `resolveRunnerOptions`, `TerminalState`, `RunnerFlags`, `ResolvedRunnerOptions` | Colour, interactivity and CI rules; global flags to runner options |
@@ -846,6 +824,31 @@ See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/do
 
 `/openapi` also exports `OpenApiBodyInput`, `OpenApiQueryValue`, `OpenApiCommanderOption`, `OpenApiProgramAncestor`, and `MAX_PROBLEM_DETAIL_LENGTH`.
 
+## CLI OAuth
+
+```ts
+import { createCliAuth } from "@clifn/core/auth";
+
+const auth = createCliAuth({ appName: "my-app" });
+const result = await auth.login({
+  issuer: "https://auth.example.com",
+  clientId: "my-app-cli",
+  resource: "https://api.example.com",
+  scopes: ["memotron:read"],
+  flow: "device",
+});
+```
+
+Emit `result` from your JSON login command. It contains `account` and `scopes`. Supply `resolveAccount` to look up the account with your API. The account is `null` without a resolver. Device instructions and the browser sign-in URL go to stderr. Open that URL manually if the browser fails to launch. For browser login, use `flow: "browser"` and register `http://127.0.0.1/oauth/callback` for your public client. The CLI selects the port. Use the API's resource identifier for AuthFn providers. The token response must include `expires_in` as a positive integer number of seconds. Login saves recognizable credentials from an invalid response for revocation before reporting `invalid_response`. Cancellation before the replacement commits leaves the previous session unchanged. A cancelled exchange does not revoke credentials shared with the installed session. If revocation is incomplete, the client reports a warning alongside the original error and keeps any saved credentials for retry.
+
+Call `auth.getAccessToken()` before an authenticated request so it can refresh near expiry. After a 401, pass `{ rejectedToken: token }` to `getAccessToken()` before retrying once. The retry accepts the current token or the token from the latest rotation of that session. If it throws `session_changed`, stop the retry because the saved token no longer matches. A recognized OAuth 4xx refusal other than `invalid_grant`, or an explicit `temporarily_unavailable` response, allows a later refresh. A lost response or other server failure requires a new login and keeps the saved credentials available for revocation. If a rotation returns an invalid token response or fails to save, the client attempts to revoke recognizable credentials from the response and retains any saved credentials it could not revoke for cleanup. After a failed login or refresh exchange, the client uses credentials already in memory for revocation before reading or updating the cleanup journal. This also covers a failed journal write when the client can identify credentials the saved session does not share. If the issuer rejects the grant with `invalid_grant` or an access-only session needs renewal, the client attempts to revoke the access token and throws `login_required`. If revocation remains retryable, the saved bearer can only be used for revocation through logout or re-login. Keep tokens private.
+
+The app stores one OAuth session under `clifn:<appName>` in the OS keychain. If the client cannot read the keychain before creating an entry, it saves the session to the app's private `credentials` file without attempting a native write or recording a new key for cleanup. The client also uses the private file if a keychain write fails. The credential profile name `clifn-oauth` is reserved. If a legacy profile uses that name, move it to another name before signing in.
+
+Re-login atomically installs the replacement and records the superseded grant for revocation before contacting the issuer. If the issuer returns the same refresh token, the old bearer is kept for logout only; it cannot be used for requests or to trigger a refresh. A failed or interrupted login or refresh can leave a grant recorded for cleanup without making it usable. If a native write is interrupted, the next re-login or logout checks the candidate for credentials. If the keychain confirms the entry is missing and there is no copy in memory, the client clears the pointer and reports `revocation_unavailable`. If the previous keychain entry cannot be read, re-login keeps it for revocation only; a later re-login or logout retries once access returns. When the entry disappears after a successful read, re-login can revoke the grant from that read. If the previously installed entry is confirmed missing and no copy was read, re-login clears its pointer and reports `revocation_unavailable`. If revocation is unsupported, re-login reports `revocation_unsupported`; on a retryable failure, it reports `revocation_unavailable` and keeps outstanding credentials for another attempt. The credential file retains retired native key identifiers until deletion succeeds or the keychain confirms an entry is absent. Login and token retrieval retry those deletes under the session lock and report `keychain_cleanup_incomplete` while entries remain. Each distinct warning is reported at most once per login, even when a device flow polls repeatedly. Warnings go to stderr by default. Supply `onRevocationWarning` to receive each as a `CliAuthError`.
+
+`auth.logout()` makes the active session unusable and attempts revocation for each saved refresh token and bearer, including grants recorded for cleanup. Retryable failures throw `revocation_unavailable` and retain the outstanding credentials for another attempt. This includes unreadable keychain entries, which you can unlock before retrying. Logout revokes any copy it already read. It clears a confirmed missing entry and reports `revocation_unavailable` when there is no such copy. If revocation succeeds but the journal update fails, logout reports `credential_store_error` and can retry local cleanup on a later call. Logout drops credentials whose revocation is unsupported and reports `revocation_unsupported` if no retryable failure remains. An unrevoked bearer may stay valid until it expires. Call `auth.logout({ revoke: false })` to clear local credentials without contacting the issuer. Both modes retry outstanding native deletes and retain key identifiers if deletion cannot be confirmed. Logout then throws `keychain_cleanup_incomplete`, or keeps the revocation error code and includes both messages.
+
 See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/package.json), [source files](https://github.com/21nCo/superfunctions/tree/dev/clifn/core/src), and the task-oriented guides for behavior, defaults, and failure modes.
 
 ---
@@ -853,14 +856,13 @@ See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/cl
 <!-- page:docs:reference/index.md path:/docs/reference -->
 # API reference
 
-> Public CliFn entry points, exports, and source-aligned package documentation.
+> CliFn's public entry points and the npm package guide.
 
 
-- [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its principal functions, types, and errors.
-- [Package README](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) mirrors the npm package guide and its examples.
-- [Admin capability](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/admin.md) explains the separate Super Console package and its current availability.
+- [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its main functions, types and errors.
+- [Package README](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) is the npm package guide, with its examples.
 
-The precise exports for a published release are the versioned package artifact. These pages describe the source on the [`dev` branch](https://github.com/21nCo/super-functions/tree/dev/clifn/core/src) as of the time the site was prepared.
+These pages describe `@clifn/core` 0.13.1. For the exact exports of a release, check the published package: its `exports` map lists the subpaths you can import, and its type declarations list what each subpath exports.
 
 ---
 

@@ -107,4 +107,4 @@ For WKWebView apps using `@filefn/swift-bridge`:
 
 ## Reporting issues
 
-Security issues should go through the [GitHub security advisory](https://github.com/21nCo/super-functions/security/advisories) flow, not the public issue tracker.
+Security issues should go through the [GitHub security advisory](https://github.com/21nCo/superfunctions/security/advisories) flow, not the public issue tracker.

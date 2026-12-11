@@ -2,7 +2,7 @@ export const solidConformanceContract = Object.freeze({
   framework: 'solid',
   implementation: 'native-compounds',
   primitiveCount: 69,
-  anatomyCount: 465,
+  anatomyCount: 466,
   controllerOwnership: '@uifn/core',
   domOwnership: '@uifn/dom',
   genericFactory: false,

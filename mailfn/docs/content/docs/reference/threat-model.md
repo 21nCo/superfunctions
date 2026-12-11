@@ -30,6 +30,6 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 - Replay/duplicate delivery: unique provider-delivery constraint, signed webhook timestamp/delivery ID, and idempotency keys.
 - DNS takeover or routing mistakes: require expected-record verification, scoped Cloudflare token, explicit routing creation, and reversible disable.
 
-## Public launch checklist
+## Before a public launch
 
-Public launch remains blocked until production-security approval is explicitly set after external review of tenant isolation, egress/SSRF policy, domain ownership, abuse response, billing enforcement, support operations, compliance/data residency, deletion evidence, alert routing, incident runbooks, and any IMAP/SMTP/JMAP compatibility service. Code defaults alone do not satisfy those reviews.
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until the deployment has had an independent review, outside the team that built it, of tenant isolation, webhook egress, abuse handling, domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks. The defaults in the code don't replace those reviews. See [Operations and limits](/docs/operations-and-limits).

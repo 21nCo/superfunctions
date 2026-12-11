@@ -19,6 +19,10 @@ const oauthSharedWorkspaceAliases = [
     replacement: fromRoot("packages/db/src/index.ts"),
   },
   {
+    find: /^@superfunctions\/observability$/,
+    replacement: fromRoot("packages/observability/src/index.ts"),
+  },
+  {
     find: /^@superfunctions\/http\/middleware$/,
     replacement: fromRoot("packages/http/src/middleware/index.ts"),
   },

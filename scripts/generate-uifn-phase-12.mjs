@@ -153,11 +153,14 @@ function partComponent(primitive, part) {
   const coreTypeImport = interactive ? `${name}Controller` : `${name}ContractParts`;
   const element = intrinsic(part.element);
   const many = part.cardinality === 'many';
+  // A part rendered as a native <select> syncs its options through a module
+  // only that part imports, so other primitives don't bundle it.
+  const nativeSelect = element === 'select';
   return `<script lang="ts">
   import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
-  import { ${name}Definition } from './definition.js';
+${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>;
   let {
@@ -182,7 +185,7 @@ function partComponent(primitive, part) {
   {container}
   {children}
   {render}
-  bind:ref
+  bind:ref${nativeSelect ? '\n  behavior={svelteNativeSelectBehavior}' : ''}
 />
 `;
 }

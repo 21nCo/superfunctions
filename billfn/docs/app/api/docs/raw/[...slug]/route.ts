@@ -1,5 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
+import { source } from "@/lib/source";
+
+// Prerendered for every docs page, so the route also works in the static export.
+export const dynamic = "force-static";
+export const dynamicParams = false;
+
+export function generateStaticParams() {
+  return source.getPages().map((page) => ({ slug: page.path.split("/") }));
+}
 
 export async function GET(
   _request: Request,

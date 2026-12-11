@@ -154,9 +154,9 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     Add the DataFn Apple package via Swift Package Manager (in `Package.swift` or Xcode → Add Packages):
 
     ```swift
-    .package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
+    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
     // then depend on the product:
-    .product(name: "DatafnAppleRuntime", package: "super-functions"),
+    .product(name: "DatafnAppleRuntime", package: "superfunctions"),
     ```
 
     The Swift runtime is the equivalent of `createDatafnClient`: it owns a CoreData store for local persistence and talks to your DataFn server over HTTP and WebSocket. Pass it the same schema you defined in step 2 (exported as JSON — typically generated from your TS schema and bundled with the app):

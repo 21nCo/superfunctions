@@ -404,6 +404,4 @@ export async function uploadPhoto(photo: File, thumbnail?: Blob): Promise<string
 
 A native app or another service can send `Authorization: Bearer <AuthFn session token or API key>` from `getAuthHeaders` instead; bearer requests need no CSRF header.
 
-## What is verified
-
-`npm test --workspace @filefn/docs` typechecks every TypeScript block on this page against the current `@filefn/*`, `authfn`, `@authfn/password`, `@authfn/api-keys`, `@superfunctions/storage-r2` and `@cloudflare/workers-types` declarations, with `src/database.ts` stubbed. It also runs the `src/auth.ts` block with keys created in an in-memory AuthFn database (a key without the needed scope gets 403), and `uploadPhoto` against a stubbed client (an untyped thumbnail uploads nothing). The Worker flow itself (base path, `ctx.waitUntil`, cron cleanup) is exercised in workerd by the `@filefn/server` suite described in [Cloudflare Workers](./cloudflare-workers). Live R2 (including its CORS rule), Queues, Containers and cron on a Cloudflare account are not covered.
+The code on this page is typechecked against the current FileFn, AuthFn and R2 adapter types. Live R2 (including its CORS rule), Queues, Containers and cron on a Cloudflare account are not tested.

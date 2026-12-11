@@ -3,6 +3,31 @@ import { describe, expect, it } from 'vitest';
 
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
+const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb)$/i;
+
+function declarationBlocksFor(selector: string): string[] {
+  return [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+    .filter(([, selectors]) => selectors.includes(selector))
+    .map(([, , declarations]) => declarations);
+}
+
+function declarationsFor(selector: string): string {
+  return declarationBlocksFor(selector).join('\n');
+}
+
+function expectTokenPaint(blocks: string[], selector: string): void {
+  const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
+  for (const [, property, value] of declarations) {
+    if (!property.startsWith('--uifn-') && !paintProperty.test(property)) continue;
+    if (property === '--uifn-component-scrim-fallback' && value.trim() === 'CanvasText') continue;
+    const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
+    const unexpected = terms.filter(term => !(
+      term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term)
+    ));
+    expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
+  }
+}
 
 describe('styled presentation contract', () => {
   it('publishes the exact source stylesheet', () => {
@@ -35,27 +60,91 @@ describe('styled presentation contract', () => {
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {
-    const prefixed = sourceStyles.indexOf('-webkit-backdrop-filter: blur(4px)');
-    const standard = sourceStyles.indexOf('\n    backdrop-filter: blur(4px)');
+    const prefixed = sourceStyles.indexOf('-webkit-backdrop-filter: blur(var(--uifn-space-1');
+    const standard = sourceStyles.indexOf('\n    backdrop-filter: blur(var(--uifn-space-1');
 
     expect(prefixed).toBeGreaterThanOrEqual(0);
     expect(standard).toBeGreaterThan(prefixed);
   });
 
   it('uses the theme scrim and focus ring with the legacy fallbacks', () => {
-    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, #0f172a 56%, transparent))');
+    expect(sourceStyles).toContain('background: var(--uifn-color-overlay-scrim, color-mix(in srgb, var(--uifn-component-scrim-fallback) 56%, transparent))');
     expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, var(--uifn-component-accent))');
-    expect(sourceStyles).toContain('outline: max(2px, .125rem) solid var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 28%, transparent))');
-    expect(sourceStyles).toContain('box-shadow: 0 0 0 .1875rem var(--uifn-color-focus-ring, color-mix(in srgb, var(--uifn-component-accent) 18%, transparent))');
+    expect(sourceStyles).toContain('outline-width: max(2px, var(--uifn-border-width-strong, 2px))');
+    expect(sourceStyles).toContain('outline-color: var(--uifn-color-focus-ring, var(--uifn-component-accent))');
   });
 
   it('sizes avatars through public UIFn size tokens', () => {
-    expect(sourceStyles).toContain('--uifn-avatar-size: 4rem');
+    expect(sourceStyles).toContain('--uifn-avatar-size: calc(var(--uifn-styled-controls-size, var(--uifn-control-size-md, 2.5rem)) + var(--uifn-space-6, 1.5rem))');
     expect(sourceStyles).toContain('inline-size: var(--uifn-avatar-size)');
     expect(sourceStyles).toContain('[data-uifn-size="sm"], [data-uifn-size="icon-sm"]');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-sm, 2rem)');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-md, 2.5rem)');
     expect(sourceStyles).toContain('--uifn-avatar-size: var(--uifn-control-size-lg, 3rem)');
+  });
+
+  it.each([
+    ['button', 'root', '--uifn-action-hover-bg'],
+    ['toggle', 'root', '--uifn-action-border'],
+    ['input', 'root', '--uifn-component-bg'],
+    ['input-group', 'root', '--uifn-color-focus-ring'],
+    ['password-input', 'input', '--uifn-component-border'],
+    ['textarea', 'root', '--uifn-control-block-size'],
+    ['field', 'label', '--uifn-typography-weight-semibold'],
+    ['badge', 'root', '--uifn-badge-bg'],
+    ['skeleton', 'root', '--uifn-motion-duration-slow'],
+    ['avatar', 'root', '--uifn-avatar-size'],
+  ])('styles %s using public tokens', (component, part, token) => {
+    const selector = `[data-uifn-component="${component}"][data-uifn-part="${part}"]`;
+    const blocks = declarationBlocksFor(selector);
+    expect(blocks.join('\n')).toContain(`var(${token}`);
+    expectTokenPaint(blocks, selector);
+  });
+
+  it.each([
+    'alert-dialog', 'context-menu', 'dialog', 'drawer', 'hover-card',
+    'menu', 'menubar', 'popover', 'toast', 'tooltip',
+  ])('styles the %s overlay with public surface tokens', (component) => {
+    const selector = `[data-uifn-component="${component}"]`;
+    const part = component === 'toast' ? 'root' : 'content';
+    expect(declarationsFor(`${selector}[data-uifn-part="${part}"]`)).toContain('var(--uifn-color-surface-overlay');
+    expectTokenPaint(declarationBlocksFor(selector), selector);
+  });
+
+  it('keeps the default alert-dialog action text at 4.5:1 on the danger fill when only accent tokens are set', () => {
+    const action = declarationsFor('[data-uifn-component="alert-dialog"][data-uifn-part="action"]');
+    expect(action).toContain('background: var(--uifn-component-danger);');
+    expect(action).toContain('color: var(--uifn-component-danger-contrast);');
+    expect(action).not.toContain('accent-contrast');
+    const fallback = (token: string) =>
+      sourceStyles.match(new RegExp(`${token}: var\\(--uifn-color-[\\w-]+, (#[0-9a-f]{3,6})\\);`, 'i'))?.[1];
+    const luminance = (hex: string) => {
+      const digits = hex.length === 4 ? [...hex.slice(1)].map(digit => digit + digit) : hex.slice(1).match(/../g)!;
+      const [r, g, b] = digits.map(pair => {
+        const channel = parseInt(pair, 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const fill = fallback('--uifn-component-danger');
+    const text = fallback('--uifn-component-danger-contrast');
+    expect(fill).toBeDefined();
+    expect(text).toBeDefined();
+    const [light, dark] = [luminance(text!), luminance(fill!)].sort((a, b) => b - a);
+    expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('wraps long unbroken tooltip labels inside the capped panel', () => {
+    const tooltip = declarationsFor('[data-uifn-component="tooltip"][data-uifn-part="content"]');
+    expect(tooltip).toMatch(/max-inline-size: min\(calc\(var\(--uifn-space-4, 1rem\) \* 18\)/);
+    expect(tooltip).toContain('overflow-wrap: anywhere;');
+  });
+
+  it('keeps the validated accent text and subtle surface together on hover', () => {
+    const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
+    expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');
+    expect(declarations).toContain('--uifn-action-fg: var(--uifn-color-accent-text,');
+    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
   });
 
   it('positions every public Drawer side from the core data-side contract', () => {
@@ -64,7 +153,74 @@ describe('styled presentation contract', () => {
     }
     expect(sourceStyles).toMatch(/part="positioner"\]\[data-side="left"\][\s\S]*?justify-content: flex-start/);
     expect(sourceStyles).toMatch(/part="positioner"\]\[data-side="bottom"\][\s\S]*?align-items: flex-end/);
-    expect(sourceStyles).toMatch(/part="content"\]\[data-side="top"\][\s\S]*?border-block-end: 1px/);
-    expect(sourceStyles).toMatch(/part="content"\]\[data-side="bottom"\][\s\S]*?border-block-start: 1px/);
+    expect(sourceStyles).toMatch(/part="content"\]\[data-side="top"\][\s\S]*?border-block-end: var/);
+    expect(sourceStyles).toMatch(/part="content"\]\[data-side="bottom"\][\s\S]*?border-block-start: var/);
+  });
+
+  it.each([
+    ['[data-uifn-component][data-uifn-part="trigger"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component][data-uifn-part="input"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="number-input"][data-uifn-part="increment"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"]', 'control', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="checkbox"][data-uifn-part="control"]', 'control', '.375rem'],
+    ['[data-uifn-component="switch"][data-uifn-part="control"]', 'control', '999px'],
+    ['[data-uifn-component="dialog"][data-uifn-part="content"]', 'panel', 'var(--uifn-component-radius-lg)'],
+    ['[data-uifn-component="tabs"][data-uifn-part="trigger"]', 'tab', 'var(--uifn-component-radius-md)'],
+    ['[data-uifn-component="segment-group"][data-uifn-part="item"]', 'tab', 'var(--uifn-component-radius-md)'],
+  ])('uses the %s group shape radius with its prior fallback', (selector, group, fallback) => {
+    expect(declarationsFor(selector)).toContain(`border-radius: var(--uifn-shape-${group}-radius, ${fallback});`);
+  });
+
+  it.each([
+    ['square', '0', '0px', '0', 'var(--uifn-space-2, .5rem)'],
+    ['soft', 'var(--uifn-radius-md)', 'var(--uifn-radius-lg)', 'var(--uifn-radius-sm)', 'var(--uifn-space-3, .75rem)'],
+    ['round', 'var(--uifn-radius-full)', 'var(--uifn-radius-xl)', 'var(--uifn-radius-full)', 'var(--uifn-space-4, 1rem)'],
+  ])('publishes the %s shape preference tokens', (shape, control, panel, tab, gap) => {
+    const declarations = declarationsFor(`[data-uifn-shape="${shape}"]`);
+    expect(declarations).toContain(`--uifn-shape-control-radius: ${control};`);
+    expect(declarations).toContain(`--uifn-shape-panel-radius: ${panel};`);
+    expect(declarations).toContain(`--uifn-shape-tab-radius: ${tab};`);
+    expect(declarations).toContain(`--uifn-shape-shell-gap: ${gap};`);
+  });
+
+  it('insets child panel corners by the padding of the enclosing surface', () => {
+    expect(declarationsFor('[data-uifn-component="card"][data-uifn-part="root"]')).toContain('--uifn-panel-effective-radius: var(--uifn-component-panel-radius);');
+    expect(declarationsFor('[data-uifn-component="fieldset"][data-uifn-part="content"]')).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-fieldset-padding)))');
+    expect(declarationsFor('[data-uifn-component="fieldset"][data-uifn-part="root"]')).not.toContain('--uifn-nested-panel-radius:');
+    expect(sourceStyles).toContain('max(0px, calc(var(--uifn-panel-effective-radius) - var(--uifn-card-padding)))');
+    expect(sourceStyles).toContain('max(0px, calc(var(--uifn-shape-panel-radius) - var(--uifn-dialog-content-padding)))');
+    expect(sourceStyles).toMatch(/--uifn-component-panel-radius: min\(\s*var\(--uifn-shape-panel-radius\),\s*var\(--uifn-nested-panel-radius, var\(--uifn-shape-panel-radius\)\)/);
+    expect(declarationsFor('[data-uifn-component="accordion"][data-uifn-part="root"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-md));');
+    expect(declarationsFor('[data-uifn-component="listbox"][data-uifn-part="content"]')).toContain('border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));');
+  });
+
+  it.each([
+    ['popover', 'md'],
+    ['select', 'md'],
+    ['navigation-menu', 'lg'],
+    ['color-picker', 'lg'],
+    ['date-picker', 'lg'],
+    ['floating-panel', 'lg'],
+    ['tour', 'lg'],
+  ])('uses the enclosing panel radius for inline %s content', (component, fallback) => {
+    expect(declarationsFor(`[data-uifn-component="${component}"][data-uifn-part="content"]`))
+      .toContain(`border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-${fallback}));`);
+  });
+
+  it('preserves the QR image and the geometry of the crop region', () => {
+    expect(declarationsFor('[data-uifn-component][data-uifn-part])')).toContain('border-radius: var(--uifn-component-radius-md);');
+    expect(declarationsFor('[data-uifn-component="qr-code"][data-uifn-part="image"]')).not.toContain('border-radius:');
+    expect(declarationsFor('[data-uifn-component="image-cropper"][data-uifn-part="cropArea"]')).toContain('border-radius: .25rem;');
+    expect(declarationsFor('[data-uifn-component="color-picker"][data-uifn-part="area"]')).not.toContain('border-radius:');
+  });
+
+  it.each([
+    '[data-uifn-component="textarea"][data-uifn-part="root"]',
+    'textarea[data-uifn-component][data-uifn-part="control"]',
+    '[data-uifn-component="field"][data-uifn-part="control"] > textarea',
+    '[data-uifn-component="input-group"][data-uifn-part="root"]:has(textarea)',
+  ])('bounds multiline control corners by the panel radius for %s', (selector) => {
+    const declarations = declarationsFor(selector);
+    expect(declarations).toMatch(/border-radius: min\(\s*var\(--uifn-shape-control-radius, var\(--uifn-component-radius-md\)\),\s*var\(--uifn-shape-panel-radius, var\(--uifn-component-radius-md\)\)/);
   });
 });

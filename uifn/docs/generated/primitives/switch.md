@@ -132,6 +132,7 @@ CSS variables:
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
 - `--uifn-motion-duration-fast` (shared)
+- `--uifn-shape-control-radius` (shared)
 
 ## Package install
 

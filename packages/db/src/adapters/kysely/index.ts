@@ -6,6 +6,9 @@
  */
 
 import type {
+  DeleteQueryNode, InsertQueryNode, OperationNode, SelectionNode, SelectQueryNode, TableNode, UpdateQueryNode,
+} from 'kysely';
+import type {
   Adapter,
   AdapterSchemaInput,
   AdapterImplementation,
@@ -27,6 +30,8 @@ import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.
 import { createKyselyInternalCrud, createKyselyRawSql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { createSqliteModelInspector } from '../sqlite-inspection.js';
+import { foldIdentifier as foldSqliteIdentifier } from '../sqlite-metadata.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -130,6 +135,43 @@ function applySelect(qb: any, select?: string[]): any {
   return qb.select(select);
 }
 
+function inspectProjectionColumn({ selection }: SelectionNode): string {
+  if (selection.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
+    throw new Error('SQLite inspection requires simple unqualified Kysely columns');
+  }
+  return selection.column.column.name;
+}
+
+function compareIdentifiers(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function validateSqliteMutationTargets(
+  db: KyselyAdapterConfig['db'],
+  modelTable: string,
+  table: string,
+  schema: string | undefined,
+): void {
+  // toOperationNode applies the same identifier plugins without running SQL.
+  const insert: InsertQueryNode = db.insertInto(modelTable).toOperationNode();
+  const update: UpdateQueryNode = db.updateTable(modelTable).toOperationNode();
+  const remove: DeleteQueryNode = db.deleteFrom(modelTable).toOperationNode();
+  const matches = (node: OperationNode | undefined) => {
+    const target = node as TableNode | undefined;
+    if (target?.kind !== 'TableNode' || foldSqliteIdentifier(target.table.identifier.name) !== foldSqliteIdentifier(table)) {
+      return false;
+    }
+    const targetSchema = target.table.schema?.name;
+    return schema === undefined ? targetSchema === undefined :
+      targetSchema !== undefined && foldSqliteIdentifier(targetSchema) === foldSqliteIdentifier(schema);
+  };
+  if (insert.with || update.with || remove.with || remove.from.froms.length !== 1 ||
+    ![insert.into, update.table, remove.from.froms[0]].every(matches)) {
+    throw new Error('Kysely plugin changed the SQLite table across CRUD operations');
+  }
+}
+
 /**
  * Apply RETURNING to an insert/update builder (Postgres and SQLite).
  * No select or an empty select returns every column; otherwise only the
@@ -143,6 +185,7 @@ function applyReturning(qb: any, select?: string[]): any {
 export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
   if (!config?.db) throw new Error('kyselyAdapter: config.db is required');
   if (!config?.schema) throw new Error('kyselyAdapter: config.schema is required');
+  const rawSql = createKyselyRawSql(config.db, config.dialect);
 
   const createImpl = (_ctx: any): AdapterImplementation => {
     const { db, schema, dialect, schemaVersionsTable } = config;
@@ -154,6 +197,44 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
     };
 
     return {
+      inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
+        const modelTable = resolveTable(model);
+        const query = db.selectFrom(modelTable);
+        const readProjection = (select: string[]) => {
+          const node: SelectQueryNode = applySelect(query, select).toOperationNode();
+          const from = node.from?.froms;
+          const table = from?.[0] as TableNode | undefined;
+          if (
+            from?.length !== 1 || table?.kind !== 'TableNode' || node.with || node.joins?.length ||
+            node.setOperations?.length || node.frontModifiers?.some((modifier) => modifier.rawModifier) ||
+            node.endModifiers?.some((modifier) => modifier.rawModifier)
+          ) {
+            throw new Error('SQLite inspection requires a single plain Kysely table');
+          }
+          return { table: table.table.identifier.name, schema: table.table.schema?.name, selections: node.selections };
+        };
+        const { table, schema, selections } = readProjection([...fields]);
+        validateSqliteMutationTargets(db, modelTable, table, schema);
+        const projectedColumns = fields.length > 0
+          ? (selections ?? []).map(inspectProjectionColumn).sort(compareIdentifiers)
+          : [];
+        // Resolve fields individually to tolerate reordering, then check that
+        // the combined projection still uses the same columns and counts.
+        const columnEntries = fields.map((field) => {
+          const projection = readProjection([field]);
+          if (projection.table !== table || projection.schema !== schema || projection.selections?.length !== 1) {
+            throw new Error(`No simple Kysely column for field "${field}"`);
+          }
+          return [field, inspectProjectionColumn(projection.selections[0])] as const;
+        });
+        const mappedColumns = columnEntries.map(([, column]) => column).sort(compareIdentifiers);
+        if (projectedColumns.length !== mappedColumns.length ||
+          projectedColumns.some((column, index) => column !== mappedColumns[index])) {
+          throw new Error('Kysely plugin changed the columns in the combined projection');
+        }
+        return { table, schema, columns: Object.fromEntries(columnEntries) };
+      }) : undefined,
+
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const table = resolveTable(model);
         let qb = db.insertInto(table).values(data);
@@ -466,6 +547,5 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createKyselyInternalCrud(config.db, config.dialect);
-  const rawSql = createKyselyRawSql(config.db, config.dialect);
   return Object.assign(adapter, { internal: internalCrud, rawSql });
 }

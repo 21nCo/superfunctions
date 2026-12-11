@@ -1,9 +1,10 @@
 import { basename } from "node:path";
-import { componentName, iconReference, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
+import { componentName, iconBindings, iconReference, iconReferences, isIconStyleFamily, readConfigSnapshot, resolveOutputDirectory } from "../config.js";
 import { createProjectIconResolver, loadCustomSets } from "../custom.js";
 import { buildManifest, checkLicenses, renderNotices } from "../license.js";
 import { checkSetPins, lockName, readLock, renderLock } from "../lock.js";
-import { emitters, type PreparedIcon } from "../targets/index.js";
+import { emitters, type PreparedArtwork, type PreparedIcon } from "../targets/index.js";
+import type { ResolvedIcon } from "../resolve.js";
 import { prepareIconBody } from "./body.js";
 import { generatedBy } from "./headers.js";
 import { applyOutputs } from "./output.js";
@@ -18,7 +19,7 @@ export async function generate(
   configPath: string, { check = false, updateLock = false, report = () => {} }: GenerateOptions = {},
 ): Promise<string[]> {
   if (check && updateLock) throw new Error("--check and --update-lock cannot be used together.");
-  const { config, configDir, file } = readConfigSnapshot(configPath);
+  const { config, icons: configured, configDir, file } = readConfigSnapshot(configPath);
   const configName = basename(file);
   const previous = readLock(configDir, configName);
   const targets = config.targets.map(({ framework, outDir }, index) => {
@@ -29,12 +30,25 @@ export async function generate(
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
   const resolver = createProjectIconResolver(configDir, custom, (prefix) => previous?.current?.sets[prefix]?.package);
-  if (previous?.current && !updateLock) checkSetPins(previous.current, config.icons.map(iconReference), resolver.pin);
-  const resolved = config.icons.map((item) => ({
-    name: componentName(item),
-    icon: resolver.resolve(iconReference(item))!,
-  }));
-  const icons = resolved.map(({ icon }) => icon);
+  if (previous?.current && !updateLock) checkSetPins(previous.current, configured.flatMap(({ entry }) => iconReferences(entry)), resolver.pin);
+  const resolved = configured.map(({ entry: item, location, logical }) => {
+    const name = componentName(item);
+    const resolve = (ref: string, field: string) => {
+      try {
+        return resolver.resolve(ref)!;
+      } catch (error) {
+        if (!field && !logical) throw error;
+        throw new Error(`${location}${field}: ${(error as Error).message}`, { cause: error });
+      }
+    };
+    if (!isIconStyleFamily(item)) {
+      return { name, icon: resolve(iconReference(item), "") };
+    }
+    const variants = Object.fromEntries(Object.keys(item.variants).sort().map((variant) =>
+      [variant, resolve(item.variants[variant], `/variants/${variant}`)] as const));
+    return { name, icon: variants[item.default], family: { default: item.default, variants } };
+  });
+  const icons = resolved.flatMap(({ icon, family }) => family ? Object.values(family.variants) : [icon]);
   const violations = checkLicenses(icons, config);
   if (violations.length) throw new Error(violations.map(({ message }) => message).join("\n"));
 
@@ -49,19 +63,38 @@ export async function generate(
     const mode = framework === "sprite" || framework === "svg" ? framework : "component";
     let preparedIcons = prepared.get(mode);
     if (!preparedIcons) {
-      preparedIcons = resolved.map(({ name, icon }) => {
+      function prepare(icon: ResolvedIcon, namespace: string, standalone = false): PreparedArtwork {
         const ref = `${icon.prefix}:${icon.name}`;
-        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, name, {
+        const options = {
           namespaceMissingReferences: mode === "sprite",
           strokeTokens: mode !== "svg",
+          secondaryColor: icon.set.source !== "local",
+        };
+        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
+          ...options, scopeRevealedStrokes: false,
         });
-        return { name, icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)! };
+        // Single-artwork components whose visible geometry has no token can
+        // scope it to geometry that host styles reveal. They keep this
+        // artwork for inline styles.
+        const revealed = standalone && mode === "component" && !tokenStroke
+          ? prepareIconBody(icon.body, ref, namespace, options) : undefined;
+        return {
+          icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)!,
+          ...(revealed?.scopedStroke ? { revealedParts: revealed.instanceParts } : {}),
+        };
+      }
+      preparedIcons = resolved.map(({ name, icon, family }) => {
+        if (!family || mode === "svg") return { name, ...prepare(icon, name, true) };
+        const variants = Object.fromEntries(Object.entries(family.variants).map(([variant, artwork]) => [
+          variant, prepare(artwork, variant === family.default ? name : `${name}--${variant}-`),
+        ] as const));
+        return { name, ...variants[family.default], family: { default: family.default, variants } };
       }).sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
       prepared.set(mode, preparedIcons);
     }
     return { directory, icons: emit(preparedIcons, config), notices };
   });
-  const update = renderLock(icons, configName, previous?.lock);
+  const update = renderLock(icons, configName, previous?.lock, iconBindings(configured));
   return applyOutputs(outputs, check, {
     directory: configDir,
     path: lockName,

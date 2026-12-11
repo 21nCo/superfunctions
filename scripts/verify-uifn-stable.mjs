@@ -46,6 +46,8 @@ const checks = [
   [process.execPath, ['scripts/verify-uifn-runtime-architecture.mjs', '--require-dist']],
   [process.execPath, ['scripts/verify-uifn-core-node-matrix.mjs']],
   [process.execPath, ['--test', 'scripts/verify-uifn-package-graph.test.mjs', 'scripts/verify-uifn-clean.test.mjs', 'scripts/uifn-catalog-csp.test.mjs']],
+  // Components import the recipes package's compiled component entry.
+  ['npm', ['exec', '--', 'turbo', 'run', 'build', '--filter=@uifn/recipes...', '--concurrency=1']],
   ['npm', ['--workspace', '@uifn/components', 'run', 'test']],
   ['npm', ['--workspace', '@uifn/registry', 'run', 'test:stable']],
   [process.execPath, ['scripts/verify-uifn-consumers.mjs']],
@@ -54,7 +56,9 @@ const checks = [
   const commandLine = [command, ...args].join(' ');
   const adapter = adapterByTestCommand.get(commandLine);
   // Plain output keeps the Vitest summaries parseable.
-  const env = adapter ? { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' } : process.env;
+  const env = { ...process.env };
+  if (adapter) Object.assign(env, { NO_COLOR: '1', FORCE_COLOR: '0' });
+  if (args.includes('scripts/verify-uifn-package-graph.test.mjs')) env.UIFN_PACKAGE_GRAPH_STABLE_ONLY = '1';
   const result = spawnSync(command, args, { cwd: repoRoot, env, encoding: 'utf8' });
   const testCounts = adapter ? vitestTestCounts(result.stdout) : undefined;
   return {
