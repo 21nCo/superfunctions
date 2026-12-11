@@ -1,0 +1,75 @@
+authfn/docs/static/llms-full.txt
+  s_95aa06c7cd2942::t_708ba96d1b0ae7 375,377-379,383-389
+packages/cli/src/utils/adapter-helper.ts
+  s_386b68b8c78bba::t_b05c4d4e2671ce 23-35,39-41
+packages/cli/src/utils/schema-diff.ts
+  s_2a2fea539e017a::t_e9bfb99ac18157 205-211
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_bdf08ff849f49e::t_d386d31c7744ec 247,249-251,255-261
+packages/cli/src/__tests__/generate-command.test.ts
+  s_c4d781652f609a::t_a7940ec29df21a 12,358-359,361,363-368,379-385,389-391,394,406,409
+packages/cli/src/commands/generate.ts
+  s_c21f304371443c::t_961f2a0cbd1240 12,56,714-732
+packages/cli/src/utils/authfn-v4-sqlite-marker.ts
+  s_c4d781652f609a::t_3642207d3c8cf6 13,26-27,36,47-48,50-52,55-63,83,112,151-157,164,166-173,253,255-258
+packages/cli/src/utils/generators.ts
+  s_c4d781652f609a::t_ed695d9de856b1 777,790-791,813-815,819-828,832-833,835-841,843-847,854,1078-1080,1089-1090
+packages/cli/test/authfn-v4-sqlite-marker.test.mjs
+  s_c4d781652f609a::t_a93fbdc574f07a 3,11-13,15,18-19,29,40-41,54,59-62,71,92,101-102,116-118,161-183,198-199,211-246
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b5096de61be7092ce7cbb04a2389cf2ef5a11024",
+  "prompts": {},
+  "sessions": {
+    "s_2a2fea539e017a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9fd4f4b2-3788-42b6-8f58-1ac1d38d49d2",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_386b68b8c78bba": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "491a8089-009c-488f-ae99-45888eabef68",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_95aa06c7cd2942": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e3449f2-0ea8-48b1-8275-c13fd8e53819",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_bdf08ff849f49e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a263ac-4395-7a50-87d7-2f08a5d9da24",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_c21f304371443c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a263a8-11d9-7061-a896-28fef58743a7",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_c4d781652f609a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2639f-cb2a-7fb3-8f12-bbe48906aa8d",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
