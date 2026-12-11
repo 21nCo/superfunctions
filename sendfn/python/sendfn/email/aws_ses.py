@@ -5,11 +5,11 @@ import concurrent.futures
 import ipaddress
 import re
 import threading
-from types import SimpleNamespace
 from datetime import datetime
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
@@ -21,7 +21,6 @@ from .provider import (
     SendEmailResponse,
     decode_attachment_content,
 )
-
 
 _HOST_LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
 

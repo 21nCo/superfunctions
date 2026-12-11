@@ -2,10 +2,10 @@
 
 import asyncio
 import concurrent.futures
-from types import SimpleNamespace
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import pytest
