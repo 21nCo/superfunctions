@@ -11,7 +11,7 @@
 - [Interactive reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/interactive-reference.md) — Embed an explorer in React, Svelte, or DocsFn.
 - [Mocking an API](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/mocking.md) — Serve an OpenAPI contract before a backend is ready.
 - [OpenAPI from a router](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/openapi-from-router.md) — Use @apifn/core to derive and inspect a contract.
-- [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) — Use the separately versioned Python helpers.
+- [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) — The Python helpers for OpenAPI generation, diffing, collections, FastAPI and Flask. Not published yet.
 - [@apifn/cli](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) — The apifn command: generate, check, validate, diff, test, mock, serve, snippet and sdk.
 - [@apifn/collections](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) — Read, write and run OpenCollection YAML request suites.
 - [@apifn/contracts](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/contracts.md) — Operation catalog, release descriptor and client-failure event contracts.

@@ -115,14 +115,7 @@ client.events.on("upload.failed", (e) => /* { uploadId, code, message } */);
 client.events.on("health.changed", (e) => /* { online } */);
 ```
 
-## Verification
 
-```bash
-swift test --package-path filefn/swift --filter FileFnWebViewBridgeHostTests
-npm --workspace filefn/swift-bridge test
-```
-
-Both suites are part of the regular CI matrix.
 
 ## See also
 

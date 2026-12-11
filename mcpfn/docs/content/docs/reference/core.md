@@ -1,6 +1,6 @@
 ---
 title: Core runtime
-description: Source-aligned McpFn core runtime documentation.
+description: "Full API reference for @mcpfn/core: declarations, registry, runtime, profiles and errors."
 ---
 
 `defineMcpFnServer()` creates a side-effect-free declaration whose registry and
@@ -219,6 +219,10 @@ Use `registerResource`, `registerResourceTemplate`, and `registerPrompt` on the 
 Task support is declared with `execution.taskSupport` and a `taskHandler`; a task-capable server must receive an official SDK `TaskStore`. `server.listRoots()`, `server.sample()`, and `server.elicit()` invoke matching client capabilities. Declare required client features in `clientRequirements` so manifests and host-profile tests can reject incompatible hosts before deployment.
 
 `createWebStandardHandler()` accepts the official SDK `HandleRequestOptions`, including validated `authInfo`. Use `@mcpfn/auth` to publish OAuth protected-resource metadata and produce that trusted value. In stateless mode, McpFn creates and disposes an isolated SDK server and transport for every request. Attach protocol instrumentation with `configureRequestServer`; it receives the live isolated server before transport connection and runs once per request, or once per session initialization attempt. Because configuration precedes SDK request validation, a rejected attempt can invoke the hook without retaining a session. Supply a cryptographically secure `sessionIdGenerator` when the server uses sampling, elicitation, or another server-to-client request that must be correlated across HTTP requests; session-enabled handlers retain their transport across the session.
+
+The stateless handler resolves pending requests with HTTP 503 on `server.close()` and HTTP 499 on client abort. Both paths dispose the request's isolated server and transport.
+
+HTTP task storage requires a `sessionIdGenerator`. Use a `TaskStore` that scopes task records and listing to the SDK session ID when the handler serves multiple callers.
 
 HTTP security defaults: a request carrying an `Origin` header is refused with
 HTTP 403 unless `allowedOrigins` lists it or it is a loopback origin equal to the

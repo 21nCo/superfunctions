@@ -3,7 +3,7 @@
 </script>
 
 <svelte:head>
-  <title>{$page.status} — MDFN docs</title>
+  <title>{$page.status} — MdFn docs</title>
 </svelte:head>
 
 <main class="docsfn-layout" id="main_content" tabindex="-1">

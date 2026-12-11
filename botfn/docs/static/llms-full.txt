@@ -10,10 +10,10 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 <!-- page:docs:admin.md path:/docs/admin -->
 # Administration capability
 
-> Integrate BotFn operator resources with Super Console.
+> Manage bot identities and channel bindings from your own admin console.
 
 
-`@superfunctions/botfn-admin` exports an optional Super Console capability for project-owned bot identities and verified platform channel bindings. It has `bots` and `channels` resources with eight operations: list, get, upsert, and delete bots; list, get, connect, and disconnect channels. Use `createBotFnAdminClient(adminClient)` for typed calls and `createBotFnAdminAdapter(service)` to bind the capability to BotFn's operator service. `@superfunctions/admin` is a peer dependency, so the host installs the version it shares with its other admin capabilities.
+`@superfunctions/botfn-admin` (0.1.1 on npm) describes project-owned bot identities and verified platform channel bindings as a typed admin capability, so your admin console can manage them. It has `bots` and `channels` resources with eight operations: list, get, upsert, and delete bots; list, get, connect, and disconnect channels. Use `createBotFnAdminClient(adminClient)` for typed calls and `createBotFnAdminAdapter(service)` to bind the capability to BotFn's operator service. `@superfunctions/admin` is a peer dependency, so the host installs the version it shares with its other admin capabilities.
 
 `createBotFnOperatorService({ store, verifyChannel, now? })` requires a durable `BotFnOperatorStore` implementation and a `verifyChannel` callback. The included `MemoryBotFnOperatorStore` is for tests and local development. The service requires installation, workspace, and project identifiers in the operation context. It strips `credentialRef` from channel views and returns `credentialConfigured: true` instead.
 
@@ -35,9 +35,9 @@ See the [admin source](https://github.com/21nCo/superfunctions/blob/dev/botfn/ad
 
 1. Create a Discord application and obtain its application ID, public key, and bot token. Set the interaction endpoint to the deployed Worker's `/interactions` route.
 2. Create and install a GitHub App for the repositories to expose. Provide `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, and `GITHUB_PRIVATE_KEY` to the Worker as secrets. A Linear API key is needed for Linear commands.
-3. Deploy the [persistence service](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/persistence.md) if issue-to-thread records are required. Its tRPC endpoint has no authentication or tenant scoping, so keep it on a trusted network or add authorization before exposing it. Set `PERSISTENCE_SERVICE_URL` to its actual reachable URL; the checked-in `wrangler.toml` value is only a deployment-specific setting.
+3. Deploy the [persistence service](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/persistence.md) if issue-to-thread records are required. Its tRPC endpoint has no authentication or tenant scoping, so keep it on a trusted network or add authorization before exposing it. Set `PERSISTENCE_SERVICE_URL` to its actual reachable URL; the value in the checked-in `wrangler.toml` is an example to replace.
 4. Set `DISCORD_PUBLIC_KEY`, `DISCORD_CLIENT_ID`, GitHub credentials, and `LINEAR_API_KEY` as Worker secrets as applicable. Use `botfn/bot-discord/.env.example` for local command registration credentials.
-5. Run `npm --workspace @superfunctions/botfn-discord-bot run register-commands`, then `npm --workspace @superfunctions/botfn-discord-bot run deploy` from the repository root.
+5. From `botfn/bot-discord`, run `npm run register-commands`, then `npm run deploy`.
 
 The registered commands are `link-github-issue`, `create-github-issue`, `link-linear-issue`, and `create-linear-issue`. Autocomplete fetches repositories or issues from GitHub and teams or issues from Linear. Commands add a Discord thread link to the external issue or create an issue with that link.
 
@@ -48,30 +48,58 @@ The command handler catches persistence failures, logs them, and still reports t
 <!-- page:docs:getting-started.md path:/docs/getting-started -->
 # Getting started
 
-> Find the BotFn package or service that fits your integration.
+> Use the BotFn libraries in your own bot, or deploy the Discord and Slack Workers.
 
 
-BotFn packages live at `botfn/<pkg>` in the Superfunctions npm workspace; there is no BotFn-level `package.json` or Turborepo. Install dependencies from the repository root, then run scripts for the package you need. The Discord and Slack bot packages each run as a Cloudflare Worker, and the persistence package is a separate Worker backed by PostgreSQL. Cloudflare Workers is the only supported deployment target.
+## Use the libraries in your own bot
 
-```sh
-npm install
-npm --workspace @superfunctions/botfn-discord-bot run dev
-npm --workspace @superfunctions/botfn-bot-slack run dev
-npm --workspace @superfunctions/botfn-persistence-service run dev
-```
+The helper packages install from npm and work in any Worker, or in Node 20 or later: they verify signatures with the global Web Crypto API (`crypto.subtle`), which older Node versions don't expose by default.
 
-Build and test every BotFn package from the repository root with Turbo:
+Install the ones you use. For example, for Discord and Slack signature verification:
 
 ```sh
-npx turbo run build --filter='./botfn/*'
-npx turbo run test --filter='./botfn/*'
+npm install @superfunctions/botfn-discord-core @superfunctions/botfn-slack-core
 ```
 
-For Discord, register the four slash commands with `npm --workspace @superfunctions/botfn-discord-bot run register-commands` after providing `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in a local `.env`. Configure the Worker secrets and the persistence URL separately. See the [Discord setup](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/discord-bot.md) before deploying.
+- `@superfunctions/botfn-discord-core` verifies Discord interaction signatures, with
+  helpers to read command options and edit the interaction response.
+- `@superfunctions/botfn-slack-core` verifies Slack request signatures.
+- `@superfunctions/botfn-github-integration` and `@superfunctions/botfn-linear-integration` are
+  small GitHub App and Linear API clients.
+- `@superfunctions/botfn-shared-types` has the Zod schemas the other packages share.
 
-For Slack, `@superfunctions/botfn-bot-slack` is a private Worker package. Its `/slack/events` route currently handles URL verification and acknowledges signed events; use it as a receiver starting point, not a complete Slack bot. See [Slack setup](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/slack-bot.md).
+The [package map](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/reference/packages.md) lists their entry points.
 
-Consumers building another bot can import platform verification, API helpers, and Zod schemas from the [shared packages](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/reference/packages.md). These packages have distinct exports and lifecycles. Use their declared compiled public exports, not source deep imports; build the declared foundations before an isolated source checkout. Local builds do not establish registry publication.
+## Deploy the Discord bot or Slack receiver
+
+The bots are Cloudflare Workers that you deploy from a clone of the repository. Clone
+[21nCo/superfunctions](https://github.com/21nCo/superfunctions), install dependencies at the root
+and build the BotFn packages as the [BotFn README](https://github.com/21nCo/superfunctions/tree/dev/botfn#development)
+describes. Then run each Worker's scripts from its own folder. `npm run dev` runs the Worker
+locally until you stop it. For the Discord bot, run `npm run deploy` when you're ready to deploy to Cloudflare:
+
+```sh
+cd botfn/bot-discord
+npm run dev        # local Worker; stop it with Ctrl+C
+npm run deploy     # deploy to Cloudflare
+```
+
+The Slack receiver has no `deploy` script and no Wrangler config. Deploy it with `deploy:cloudflare`, passing a Worker name and a compatibility date:
+
+```sh
+cd botfn/bot-slack
+npm run deploy:cloudflare -- --name my-slack-bot --compatibility-date 2026-12-01
+```
+
+Cloudflare Workers is the only supported deployment target.
+
+- **Discord:** register the four slash commands with `npm run register-commands` after putting
+  `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in a local `.env`, then set the Worker secrets. See
+  [Discord bot](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/discord-bot.md).
+- **Slack:** `botfn/bot-slack` handles URL verification and acknowledges signed events. Use it
+  as a starting point for a receiver, not a complete Slack bot. See [Slack receiver](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/slack-bot.md).
+- **Persistence:** deploy `botfn/persistence` if you want issue-to-thread records. See
+  [Persistence service](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/persistence.md).
 
 ---
 
@@ -81,11 +109,23 @@ Consumers building another bot can import platform verification, API helpers, an
 > Build and operate Discord and Slack bot integrations.
 
 
-BotFn contains a Discord issue-linking bot, a small Slack event receiver, shared platform helpers, a PostgreSQL persistence service, and an optional Super Console administration capability. These are separate packages and services, not one deployable bot.
+BotFn is a set of packages for chat bots on Cloudflare Workers: a Discord bot that links Discord
+threads to GitHub and Linear issues, a small Slack event receiver, shared helpers for Discord,
+Slack, GitHub and Linear, a PostgreSQL persistence service, and an optional admin capability.
+They are separate packages and services, not one deployable bot.
 
-The Discord Worker verifies signed interactions, acknowledges slash commands, then calls GitHub or Linear and optionally records issue-to-thread relationships. The Slack Worker verifies signed requests and acknowledges events; it does not yet implement command or event business actions. Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/getting-started.md), then read the [Discord](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/discord-bot.md), [Slack](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/slack-bot.md), and [persistence](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/persistence.md) guides.
+The Discord Worker verifies signed interactions, acknowledges slash commands, then calls GitHub or
+Linear and can record issue-to-thread links. The Slack Worker verifies signed requests and
+acknowledges events; it doesn't act on them yet.
 
-Each package lives at `botfn/<pkg>` inside the Superfunctions npm workspace; BotFn is not a standalone monorepo. The Discord, Slack, and persistence services deploy to Cloudflare Workers only. The [package map](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/reference/packages.md) lists every package name and public entry point. Deployments, external credentials, and hosted database state require separate verification.
+**Status:** early. The libraries are on npm at 0.0.2 (`@superfunctions/botfn-*`), and
+`@superfunctions/botfn-admin` at 0.1.1. The Discord bot and persistence service are also on npm,
+but you deploy them as Workers from a clone of the repository. The Slack receiver is not
+published. Everything is pre-1.0 and can change between releases. There is no Python package.
+
+Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/getting-started.md), then read the [Discord](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/discord-bot.md),
+[Slack](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/slack-bot.md) and [persistence](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/persistence.md) guides. The
+[package map](https://github.com/21nCo/superfunctions/blob/dev/botfn/docs/content/docs/reference/packages.md) lists every package and its entry points.
 
 ---
 
@@ -129,9 +169,9 @@ The persistence tRPC route does not authenticate callers or partition by tenant.
 > Store issue and Discord thread relationships through tRPC.
 
 
-`@superfunctions/botfn-persistence-service` exposes a Hono Worker with a root health text response and tRPC procedures under `/trpc/*`. The service needs `DATABASE_URL` and a PostgreSQL schema matching `src/schema.ts`. The [source setup guide](https://github.com/21nCo/superfunctions/blob/dev/botfn/persistence/SETUP.md) provides the DDL for `issues`, `discord_threads`, and the `issue_status` enum.
+`@superfunctions/botfn-persistence-service` exposes a Hono Worker with a root health text response and tRPC procedures under `/trpc/*`. The service needs `DATABASE_URL` and a PostgreSQL schema matching `src/schema.ts`. The [setup guide](https://github.com/21nCo/superfunctions/blob/dev/botfn/persistence/SETUP.md) provides the DDL for `issues`, `discord_threads`, and the `issue_status` enum.
 
-For local development, set `DATABASE_URL` in `botfn/persistence/.dev.vars`. For deployment, set the secret with `npx wrangler secret put DATABASE_URL --config botfn/persistence/wrangler.toml`. The Worker's `wrangler.toml` enables the `nodejs_compat` compatibility flag with a 2024-09-23 compatibility date because the `postgres` driver needs Node.js APIs such as `Buffer` and `net`; keep that flag if you copy the configuration. Run `npm --workspace @superfunctions/botfn-persistence-service run dev` or `npm --workspace @superfunctions/botfn-persistence-service run deploy` from the repository root. Provision and migrate the database before starting the Worker; the package does not apply schema changes on startup.
+For local development, set `DATABASE_URL` in `botfn/persistence/.dev.vars`. For deployment, set the secret with `npx wrangler secret put DATABASE_URL --config botfn/persistence/wrangler.toml`. The Worker's `wrangler.toml` enables the `nodejs_compat` compatibility flag with a 2024-09-23 compatibility date because the `postgres` driver needs Node.js APIs such as `Buffer` and `net`; keep that flag if you copy the configuration. From `botfn/persistence`, run `npm run dev` or `npm run deploy`. Provision and migrate the database before starting the Worker; the package does not apply schema changes on startup.
 
 ```ts
 import { createPersistenceClient } from "@superfunctions/botfn-persistence-service/client";
@@ -222,31 +262,28 @@ Each package lives at `botfn/<pkg>` in the Superfunctions repository. Read the c
 | Package | Role and public entry point |
 | --- | --- |
 | `@superfunctions/botfn-discord-bot` | Cloudflare Discord interactions Worker; root exports the compiled app, `/core` exports `createBotApp`. |
-| `@superfunctions/botfn-bot-slack` | Private Slack events Worker; repository entry `botfn/bot-slack/src/index.ts`, not an npm consumer API. |
+| `@superfunctions/botfn-bot-slack` | Slack events Worker, not published to npm; deploy it from `botfn/bot-slack`. |
 | `@superfunctions/botfn-persistence-service` | PostgreSQL-backed tRPC Worker; `/client` exports `createPersistenceClient`, `/core` exports `createPersistenceApp`. |
 | `@superfunctions/botfn-discord-core` | Discord signature verification and interaction helpers. |
 | `@superfunctions/botfn-slack-core` | Slack signature verification. |
 | `@superfunctions/botfn-github-integration` | GitHub App auth, request client, and one-off requests. |
 | `@superfunctions/botfn-linear-integration` | Linear GraphQL client and issue/team helpers. |
 | `@superfunctions/botfn-shared-types` | Shared Zod schemas and TypeScript types. |
-| `@superfunctions/botfn-admin` | Optional Super Console capability, client, adapter, and operator service; `@superfunctions/admin` is a peer dependency. |
+| `@superfunctions/botfn-admin` | Optional admin capability, client, adapter, and operator service; `@superfunctions/admin` is a peer dependency. |
 
-Public BotFn libraries use only the controlled `@superfunctions/botfn-*` namespace.
-No other npm scope is a BotFn publish target, and no compatibility aliases are
-provided. The private documentation workspace is `@superfunctions/botfn-docs`
-and is not a published library.
+All BotFn packages use the `@superfunctions/botfn-*` names. There is no unscoped `botfn`
+package.
 
 Discord core, GitHub, Linear, and shared-types packages export compiled ESM and
 TypeScript declarations, not TypeScript source. The Discord bot and persistence
 service also export compiled ESM and declarations; import the persistence client
 from `@superfunctions/botfn-persistence-service/client`, never `/src/client`.
-Slack core provides compiled ESM and CommonJS. Build source checkouts before using
-these exports or packing them; do not substitute source deep imports.
+Slack core provides compiled ESM and CommonJS. In a clone of the repository, build
+the packages before using these exports; don't import from `src`.
 
 The Discord bot depends on the shared-types, discord-core, GitHub, Linear, and
-persistence-service foundations at their declared versions. Install or release
-those prerequisites first. Local workspace builds verify source compatibility,
-not registry publication or a running Worker.
+persistence-service foundations at their declared versions. The Discord bot, persistence
+service, and library packages are at 0.0.2 on npm; `@superfunctions/botfn-admin` is at 0.1.1.
 
 ---
 
@@ -256,11 +293,11 @@ not registry publication or a running Worker.
 > Verify Slack requests and understand the current event handler.
 
 
-`@superfunctions/botfn-bot-slack` is a private Cloudflare Worker package with one route: `POST /slack/events`. It requires `SLACK_SIGNING_SECRET` and verifies Slack's `v0` HMAC signature with `verifySlackRequest` from `@superfunctions/botfn-slack-core`. The verifier accepts only canonical decimal Unix-second timestamps that are safe integers, rejects missing headers and timestamps more than 300 seconds from the current time in either direction, and reads a clone of the request so the original body stays available to the route.
+`botfn/bot-slack` is an unpublished Cloudflare Worker package with one route: `POST /slack/events`. It requires `SLACK_SIGNING_SECRET` and verifies Slack's `v0` HMAC signature with `verifySlackRequest` from `@superfunctions/botfn-slack-core`. The verifier accepts only canonical decimal Unix-second timestamps that are safe integers, rejects missing headers and timestamps more than 300 seconds from the current time in either direction, and reads a clone of the request so the original body stays available to the route.
 
 The route returns a URL verification challenge when requested. For an event body, it logs the event type and responds `OK`. There are no Slack commands, message replies, or persistence writes in this entry point yet. `SLACK_BOT_TOKEN` is declared in the binding type but is not used by this route.
 
-The package has no `wrangler.toml`. Its scripts pass the entry point directly: `dev` runs `wrangler dev src/index.ts` and `deploy:cloudflare` runs `wrangler deploy src/index.ts`. Because no configuration file names the Worker, supply the Worker name and compatibility date as Wrangler flags (for example `npm --workspace @superfunctions/botfn-bot-slack run deploy:cloudflare -- --name <worker> --compatibility-date <date>`) and set `SLACK_SIGNING_SECRET` with `wrangler secret put SLACK_SIGNING_SECRET --name <worker>`. Point the Slack app's event subscription at the deployed `/slack/events` URL. A local typecheck/build is `npm --workspace @superfunctions/botfn-bot-slack run build`.
+The package has no `wrangler.toml`. Its scripts pass the entry point directly: `dev` runs `wrangler dev src/index.ts` and `deploy:cloudflare` runs `wrangler deploy src/index.ts`. Because no configuration file names the Worker, supply the Worker name and compatibility date as Wrangler flags (for example, from `botfn/bot-slack`: `npm run deploy:cloudflare -- --name <worker> --compatibility-date <date>`) and set `SLACK_SIGNING_SECRET` with `wrangler secret put SLACK_SIGNING_SECRET --name <worker>`. Point the Slack app's event subscription at the deployed `/slack/events` URL. `npm run build` in the same folder typechecks and builds it.
 
 If you add event handling, keep signature verification before JSON parsing, handle retries and idempotency for side effects, and use the host's own authorization model. The [Worker entry](https://github.com/21nCo/superfunctions/blob/dev/botfn/bot-slack/src/index.ts), which holds the Worker and its Slack route, and the [verifier](https://github.com/21nCo/superfunctions/blob/dev/botfn/slack-core/src/verify.ts) are the current contract.
 
