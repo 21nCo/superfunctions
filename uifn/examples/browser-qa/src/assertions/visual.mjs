@@ -116,14 +116,75 @@ function hasReferenceEdge(image, offset) {
   return adjacent.some((neighbor) => maxChannelDelta(image.data, offset, image.data, neighbor) > 20);
 }
 
-function matchesShapePixels(actual, expected, isFixtureCapture) {
+// Overlay captures show the whole workbench, but only the open overlay is under
+// test. The static catalog chrome around it (topbar, sidebar, page header) can
+// re-rasterize its text with different anti-aliasing when unrelated stylesheet
+// bytes change: up to about 220 pixels with channel deltas up to 181 in the
+// topbar search hint, which a small per-channel limit cannot absorb. Those
+// pixels are left out of the shape comparison, except inside the overlay
+// surface and its shadow margin. A bounded count keeps a broken chrome (wrong
+// theme, missing styles) failing: that changes thousands of pixels.
+const chromeMaskSelectors = [
+  "[data-uifn-workbench] [data-catalog-topbar]",
+  "[data-uifn-workbench] [data-catalog-sidebar]",
+  "[data-uifn-workbench] .catalog-page-header",
+];
+const chromeMaskSurfaceMargin = 48;
+const maxMaskedChromePixels = 1024;
+
+export async function readChromeMask(page, surfaceSelector) {
+  return await page.evaluate(({ selectors, surface, margin }) => {
+    const toRect = (box, grow = 0) => ({
+      x: Math.floor(box.left - grow),
+      y: Math.floor(box.top - grow),
+      right: Math.ceil(box.right + grow),
+      bottom: Math.ceil(box.bottom + grow),
+    });
+    const regions = selectors
+      .flatMap((selector) => Array.from(document.querySelectorAll(selector)))
+      .map((node) => node.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => toRect(box));
+    const exclusions = Array.from(document.querySelectorAll(surface))
+      .map((node) => node.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => toRect(box, margin));
+    return { regions, exclusions };
+  }, { selectors: chromeMaskSelectors, surface: surfaceSelector, margin: chromeMaskSurfaceMargin });
+}
+
+function fillMask(mask, width, height, rects, value) {
+  for (const rect of rects ?? []) {
+    const left = Math.max(0, rect.x);
+    const right = Math.min(width, rect.right);
+    for (let y = Math.max(0, rect.y); y < Math.min(height, rect.bottom); y += 1) {
+      if (right > left) mask.fill(value, y * width + left, y * width + right);
+    }
+  }
+}
+
+export function createPixelMask(width, height, chromeMask) {
+  if (!chromeMask?.regions?.length) return;
+  const mask = new Uint8Array(width * height);
+  fillMask(mask, width, height, chromeMask.regions, 1);
+  // The overlay surface may sit on top of the chrome; it always counts.
+  fillMask(mask, width, height, chromeMask.exclusions, 0);
+  return mask;
+}
+
+export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   // The full-viewport Chromium captures showed up to 70 changed pixels, all
   // within four channel values. Allow eight extra one-step differences there.
   let changedPixels = 0;
   let roundingPixels = 0;
   let edgePixels = 0;
+  let maskedPixels = 0;
   for (let offset = 0; offset < expected.data.length; offset += 4) {
     const maxDelta = maxChannelDelta(actual.data, offset, expected.data, offset);
+    if (mask?.[offset / 4]) {
+      if (maxDelta && ++maskedPixels > maxMaskedChromePixels) return false;
+      continue;
+    }
     // Cropped fixtures can rasterize a handful of edge pixels differently.
     if (maxDelta > 4) {
       edgePixels += 1;
@@ -230,7 +291,8 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   const reference = key.shape ? readShapeReference(key, screenshot, expectedHash) : undefined;
   const validReference = !key.shape || Boolean(reference);
   const exactMatch = validReference && expectedHash === hash;
-  const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference, Boolean(key.captureSelector));
+  const mask = reference && !key.captureSelector ? createPixelMask(reference.width, reference.height, key.chromeMask) : undefined;
+  const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference, Boolean(key.captureSelector), mask);
   return {
     ok: !requireBaseline || exactMatch || robustMatch || pixelMatch,
     mode: "threshold-hash-manifest",
