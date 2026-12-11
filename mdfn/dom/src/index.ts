@@ -203,19 +203,30 @@ export function sanitizePastedHtml(html: string): string {
   return document.body.innerHTML;
 }
 
-/** The opening fence of a fenced code block's source when it is never closed. */
-/** The raw source of every inline atom in the document, in order. */
-function opaqueAtoms(doc: import("prosemirror-model").Node): string[] {
-  const raws: string[] = [];
+/** The inline atoms and link targets of a document, in order: what source offsets inside a paragraph depend on. */
+function inlineSignature(doc: import("prosemirror-model").Node): string {
+  const parts: string[] = [];
   doc.descendants((node) => {
-    if (node.type === mdfnSchema.nodes.opaque_inline) raws.push(String(node.attrs.raw));
+    if (node.type === mdfnSchema.nodes.opaque_inline) parts.push(`atom:${String(node.attrs.raw)}`);
+    else if (node.isText) {
+      const link = node.marks.find((mark) => mark.type === mdfnSchema.marks.link);
+      const entry = link ? `link:${String(link.attrs.href)}` : "";
+      if (entry && parts[parts.length - 1] !== entry) parts.push(entry);
+    }
   });
-  return raws;
+  return parts.join("\u0000");
 }
 
 /** Block types that end where their source ends, so a block after a blank line stays a separate block. */
 const closedBlockTypes: ReadonlySet<string> = new Set(["paragraph", "heading", "blockquote", "list", "table", "thematicBreak", "definition", "codeBlock"]);
 
+/** Line breaks (CRLF counts once) that end `source` just before `offset`, at most two. */
+function trailingBreaks(source: string, offset: number): number {
+  const tail = source.slice(Math.max(0, offset - 8), offset).replace(/\r\n/g, "\n");
+  return Math.min(2, /[\r\n]*$/.exec(tail)![0].length);
+}
+
+/** The opening fence of a fenced code block's source when it is never closed. */
 function unclosedFence(raw: string): string | undefined {
   const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
   if (!opening) return undefined;
@@ -269,6 +280,19 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     const anchor = sourcePositionToPm(segments, doc.content.size, controllerState.selection.anchor);
     const head = sourcePositionToPm(segments, doc.content.size, controllerState.selection.head);
     return state.apply(state.tr.setSelection(PmTextSelection.create(doc, anchor, head)).setMeta("addToHistory", false));
+  };
+  const commitPlan = (current: ReturnType<EditorController["getState"]>, plan: SpanPlan, doc: import("prosemirror-model").Node): void => {
+    if (plan.clearsSource) {
+      if (current.markdown.length > 0) options.controller.dispatch(new MdfnTransaction().replaceSource(0, current.markdown.length, "").withSource("visual:document"));
+    } else if (plan.spans.some((span) => span && span.dirty)) {
+      const content: MdfnNode[] = [];
+      doc.forEach((child, _offset, index) => {
+        const source = plan.spans[index];
+        if (source) content.push(blockToMdfnNode(child, source));
+      });
+      const document: MdfnDocument = { type: "doc", schemaVersion: current.document.schemaVersion, content };
+      options.controller.dispatch(new MdfnTransaction().replaceDocument(document).withSource("visual:document"));
+    }
   };
   const state = controllerStateToPmState(options.controller.getState());
   const view = new EditorView(options.target, {
@@ -353,20 +377,8 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       if (transaction.docChanged) {
         const current = options.controller.getState();
         const externalBefore = externalChanges;
-        const hadSource = current.markdown.length > 0;
-        const plan: SpanPlan = spanTable ? planSpans(before, next.doc, spanTable) : fallbackPlan(next.doc, hadSource);
-        const changesSource = plan.spans.some((span) => span && span.dirty);
-        if (plan.clearsSource) {
-          if (current.markdown.length > 0) options.controller.dispatch(new MdfnTransaction().replaceSource(0, current.markdown.length, "").withSource("visual:document"));
-        } else if (changesSource) {
-          const content: MdfnNode[] = [];
-          next.doc.forEach((child, _offset, index) => {
-            const source = plan.spans[index];
-            if (source) content.push(blockToMdfnNode(child, source));
-          });
-          const document: MdfnDocument = { type: "doc", schemaVersion: current.document.schemaVersion, content };
-          options.controller.dispatch(new MdfnTransaction().replaceDocument(document).withSource("visual:document"));
-        }
+        const plan: SpanPlan = spanTable ? planSpans(before, next.doc, spanTable) : fallbackPlan(next.doc, current.markdown.length > 0);
+        commitPlan(current, plan, next.doc);
         if (externalChanges !== externalBefore) return; // a subscriber changed the source meanwhile and the view was re-synced
         const controllerState = options.controller.getState();
         const rebuilt = buildSpanTable(plan.spans, controllerState.document);
@@ -377,13 +389,15 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
           view.updateState(controllerStateToPmState(controllerState));
           return;
         }
+        const externalAfterEdit = externalChanges;
         options.controller.dispatch(new MdfnTransaction()
           .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
-        // An atom the source no longer has (its reference definition was deleted, say) would make
-        // positions in its paragraph wrong, so show what the source says instead.
+        if (externalChanges !== externalAfterEdit) return; // a subscriber of the selection change edited the source and the view was re-synced
+        // A link or atom the source no longer has (its reference definition was deleted, say) would
+        // make positions in its paragraph wrong, so show what the source says instead.
         const latest = options.controller.getState();
-        view.updateState(opaqueAtoms(next.doc).join("\u0000") === opaqueAtoms(documentToProseMirror(latest.document, { source: false })).join("\u0000") ? next : controllerStateToPmState(latest));
+        view.updateState(inlineSignature(next.doc) === inlineSignature(documentToProseMirror(latest.document, { source: false })) ? next : controllerStateToPmState(latest));
         return;
       }
       view.updateState(next);
@@ -426,6 +440,57 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     syncing = false;
   });
 
+  const insertMarkdownAt = (markdown: string, normalized: boolean): boolean => {
+    if (readOnly) return false;
+    const state = options.controller.getState();
+    if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
+    const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
+    let from = Math.min(selection.anchor, selection.head);
+    let to = Math.max(selection.anchor, selection.head);
+    let text = markdown;
+    const caret = view.state.selection.$from;
+    const blockIndex = caret.depth > 0 ? caret.index(0) : -1;
+    if (spanTable && blockIndex >= 0 && spanTable.spans[blockIndex] === null && view.state.selection.empty) {
+      // The caret is in an empty paragraph that has no source yet: add the block separators.
+      let previous: SourceSpan | undefined;
+      let following: SourceSpan | undefined;
+      for (let index = blockIndex - 1; index >= 0 && !previous; index -= 1) previous = spanTable.spans[index] ?? undefined;
+      for (let index = blockIndex + 1; index < spanTable.spans.length && !following; index += 1) following = spanTable.spans[index] ?? undefined;
+      const eol = /\r\n/.test(state.markdown) ? "\r\n" : /\r/.test(state.markdown) && !/\n/.test(state.markdown) ? "\r" : "\n";
+      const breaksAt = (offset: number): { readonly count: number; readonly more: boolean } => {
+        const run = /^[\r\n]*/.exec(state.markdown.slice(offset))![0];
+        return { count: run.replace(/\r\n/g, "\n").length, more: state.markdown.slice(offset + run.length).trim().length > 0 };
+      };
+      const previousNode = previous ? state.document.content.find((node) => node.source === previous) : undefined;
+      if (previous && !normalized && !(previousNode && closedBlockTypes.has(previousNode.type))) {
+        // A block that may swallow what follows (an unclosed directive, say): serialize the document
+        // as the editor always did on Enter, which closes it, then insert after it.
+        const current = options.controller.getState();
+        const plan = fallbackPlan(view.state.doc, current.markdown.length > 0);
+        commitPlan(current, plan, view.state.doc);
+        const rebuilt = buildSpanTable(plan.spans, options.controller.getState().document);
+        if (rebuilt) spanTable = rebuilt;
+        else view.updateState(controllerStateToPmState(options.controller.getState()));
+        return insertMarkdownAt(markdown, true);
+      } else if (previous) {
+        const gap = breaksAt(previous.to);
+        from = to = previous.to;
+        // Text after an unclosed code fence would land inside the code block, so close the fence first.
+        const unclosed = previousNode?.type === "codeBlock" && previous.raw ? unclosedFence(previous.raw) : undefined;
+        text = unclosed
+          ? `${/[\r\n]$/.test(previous.raw ?? "") ? "" : eol}${unclosed}${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`
+          : `${eol.repeat(Math.max(0, 2 - trailingBreaks(state.markdown, previous.to)))}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : gap.count === 0 ? eol : ""}`;
+      } else if (following) {
+        const lineStart = Math.max(state.markdown.lastIndexOf("\n", following.from - 1), state.markdown.lastIndexOf("\r", following.from - 1)) + 1;
+        from = to = lineStart;
+        text = `${markdown}${eol}${eol}`;
+      }
+    }
+    const caretAt = from + text.indexOf(markdown) + markdown.length;
+    options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));
+    return true;
+  };
+
   return {
     view,
     run(command) {
@@ -467,49 +532,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       view.dispatch(view.state.tr.replaceSelectionWith(table).scrollIntoView());
       return true;
     },
-    insertMarkdown(markdown) {
-      if (readOnly) return false;
-      const state = options.controller.getState();
-      if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
-      const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
-      let from = Math.min(selection.anchor, selection.head);
-      let to = Math.max(selection.anchor, selection.head);
-      let text = markdown;
-      const caret = view.state.selection.$from;
-      const blockIndex = caret.depth > 0 ? caret.index(0) : -1;
-      if (spanTable && blockIndex >= 0 && spanTable.spans[blockIndex] === null && view.state.selection.empty) {
-        // The caret is in an empty paragraph that has no source yet: add the block separators.
-        let previous: SourceSpan | undefined;
-        let following: SourceSpan | undefined;
-        for (let index = blockIndex - 1; index >= 0 && !previous; index -= 1) previous = spanTable.spans[index] ?? undefined;
-        for (let index = blockIndex + 1; index < spanTable.spans.length && !following; index += 1) following = spanTable.spans[index] ?? undefined;
-        const eol = /\r\n/.test(state.markdown) ? "\r\n" : /\r/.test(state.markdown) && !/\n/.test(state.markdown) ? "\r" : "\n";
-        const breaksAt = (offset: number): { readonly count: number; readonly more: boolean } => {
-          const run = /^[\r\n]*/.exec(state.markdown.slice(offset))![0];
-          return { count: run.replace(/\r\n/g, "\n").length, more: state.markdown.slice(offset + run.length).trim().length > 0 };
-        };
-        const previousNode = previous ? state.document.content.find((node) => node.source === previous) : undefined;
-        if (previous && !(previousNode && closedBlockTypes.has(previousNode.type))) {
-          // After a block that may swallow what follows (an unclosed directive, an opaque block) there is
-          // no safe place for a separate block, so insert at the selection as the editor always did.
-        } else if (previous) {
-          const gap = breaksAt(previous.to);
-          from = to = previous.to;
-          // Text after an unclosed code fence would land inside the code block, so close the fence first.
-          const unclosed = previousNode?.type === "codeBlock" && previous.raw ? unclosedFence(previous.raw) : undefined;
-          text = unclosed
-            ? `${/[\r\n]$/.test(previous.raw ?? "") ? "" : eol}${unclosed}${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`
-            : `${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`;
-        } else if (following) {
-          const lineStart = Math.max(state.markdown.lastIndexOf("\n", following.from - 1), state.markdown.lastIndexOf("\r", following.from - 1)) + 1;
-          from = to = lineStart;
-          text = `${markdown}${eol}${eol}`;
-        }
-      }
-      const caretAt = from + text.indexOf(markdown) + markdown.length;
-      options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));
-      return true;
-    },
+    insertMarkdown(markdown) { return insertMarkdownAt(markdown, false); },
     focus() { view.focus(); },
     setReadOnly(value) { readOnly = value; view.setProps({ editable: () => !readOnly }); },
     destroy() { unsubscribe(); view.destroy(); },

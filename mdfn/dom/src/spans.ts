@@ -106,7 +106,13 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
   const newSourced: number[] = [];
   for (let index = prefix; index < newEnd; index += 1) if (!isUnsourcedBlock(after.child(index))) newSourced.push(index);
   const hadSource = table.spans.some(Boolean);
-  if (oldSourced.length !== newSourced.length) return fallbackPlan(after, hadSource);
+  // Pairs of (old index, new index) to patch in place.
+  let pairs: [number, number][];
+  if (oldSourced.length === newSourced.length) pairs = oldSourced.map((oldIndex, pair) => [oldIndex, newSourced[pair]]);
+  else if (oldCount === newCount && Array.from({ length: oldEnd - prefix }, (_unused, offset) => prefix + offset).every((index) => table.spans[index] || isUnsourcedBlock(after.child(index)))) {
+    // Same number of blocks, as before source spans: a block that became an empty paragraph is still that block.
+    pairs = oldSourced.map((oldIndex) => [oldIndex, oldIndex]);
+  } else return fallbackPlan(after, hadSource);
 
   const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
   const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
@@ -118,14 +124,13 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
     const span = table.spans[oldEnd + offset];
     if (span) spans[newEnd + offset] = keep(span);
   }
-  oldSourced.forEach((oldIndex, pair) => {
-    const newIndex = newSourced[pair];
+  for (const [oldIndex, newIndex] of pairs) {
     const span = table.spans[oldIndex]!;
     const { raw: _raw, ...rest } = span;
     const changed = !before.child(oldIndex).eq(after.child(newIndex));
     const retyped = before.child(oldIndex).type !== after.child(newIndex).type
       || before.child(oldIndex).attrs.level !== after.child(newIndex).attrs.level;
     spans[newIndex] = changed ? { ...rest, dirty: true, ...(retyped ? { syntax: { ...(span.syntax ?? {}), retyped: true } } : {}) } : keep(span);
-  });
+  }
   return { spans, clearsSource: false };
 }

@@ -704,20 +704,55 @@ describe("@mdfn/dom", () => {
         m.editor.destroy();
       });
 
-      it("inserts Markdown after an unclosed directive where the selection is, as before spans", () => {
+      it("closes an unclosed directive when a view-only paragraph follows it, then inserts after it", () => {
         const note = createDirectiveExtension({ name: "note", label: "Note" });
         const extensions = [commonmarkExtension, note];
-        const original = ":::note\nbody\n";
-        const controller = createEditor({ markdown: original, projector: createMarkdownProjector({ extensions }), extensions });
+        const controller = createEditor({ markdown: ":::note\nbody\n", projector: createMarkdownProjector({ extensions }), extensions });
         const editor = createDomEditor({ target: document.createElement("div"), controller });
         editor.view.dispatch(editor.view.state.tr.setSelection(Selection.atEnd(editor.view.state.doc)));
         editor.view.someProp("handleKeyDown", (handler) => handler(editor.view, new KeyboardEvent("keydown", { key: "Enter" })));
         expect(editor.view.state.doc.childCount).toBe(2);
-        const selection = controller.getState().selection;
-        const at = selection?.kind === "text" ? Math.min(selection.anchor, selection.head) : original.length;
         expect(editor.insertMarkdown("Outside")).toBe(true);
-        expect(controller.getState().markdown).toBe(`${original.slice(0, at)}Outside${original.slice(at)}`);
+        const markdown = controller.getState().markdown;
+        expect(markdown).toBe(":::note Note\nbody\n:::\n\nOutside\n");
+        expect(controller.getState().document.content.length).toBe(2);
         editor.destroy();
+      });
+
+      it("keeps list markers and emphasis when only the text of a block is deleted", () => {
+        const m = mount("_keep_\n\n+ a\n\nx\n\n+ b\n");
+        const doc = m.view.state.doc;
+        const start = doc.child(0).nodeSize + doc.child(1).nodeSize;
+        m.view.dispatch(m.view.state.tr.delete(start + 1, start + 2));
+        expect(m.markdown()).toContain("_keep_");
+        expect(m.markdown()).toContain("+ a");
+        expect(m.markdown()).not.toContain("*keep*");
+        m.editor.destroy();
+      });
+
+      it("drops a reference link whose definition was deleted and inserts at the right offset", () => {
+        const m = mount("[go][ref]abc\n\n[ref]: https://example.test\n");
+        m.view.dispatch(m.view.state.tr.delete(m.view.state.doc.child(0).nodeSize, m.view.state.doc.content.size));
+        expect(m.view.state.doc.firstChild?.textContent).toBe("[go][ref]abc");
+        m.select(1 + "[go][ref]".length);
+        expect(m.editor.insertMarkdown("X")).toBe(true);
+        expect(m.markdown()).toBe("[go][ref]Xabc\n");
+        m.editor.destroy();
+      });
+
+      it("keeps a source edit another subscriber makes while the selection is published", () => {
+        const m = mount("a\n");
+        let replaced = false;
+        m.controller.subscribe((change) => {
+          if (replaced || change.source !== "visual:selection") return;
+          replaced = true;
+          m.controller.dispatch(new Transaction().replaceSource(0, 1, "X").withSource("command:other"));
+        });
+        m.select(2);
+        m.type("b");
+        m.type("c");
+        expect(m.markdown()).toBe("Xbc\n");
+        m.editor.destroy();
       });
     });
 
