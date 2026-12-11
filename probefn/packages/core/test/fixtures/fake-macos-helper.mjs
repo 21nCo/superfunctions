@@ -39,13 +39,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     case 'wait': {
       const bad = message => fail(id, 'invalid_request', message);
       const conditions = ['exists', 'absent', 'enabled', 'valueEquals'];
-      if (typeof request.identifier !== 'string' || !request.identifier) return bad('identifier is required');
-      if ('condition' in request && !conditions.includes(request.condition)) return bad('unknown condition');
-      if ('timeoutMs' in request && (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 0 || request.timeoutMs > 120000)) return bad('timeoutMs must be an integer 0-120000');
+      // Wrong types and an empty identifier fail before the session check, like the native decoder.
+      if ('identifier' in request && (typeof request.identifier !== 'string' || !request.identifier)) return bad('identifier must be a non-empty string');
+      if ('condition' in request && typeof request.condition !== 'string') return bad('condition must be a string');
+      if ('timeoutMs' in request && !Number.isInteger(request.timeoutMs)) return bad('timeoutMs must be an integer');
       if ('expected' in request && typeof request.expected !== 'string') return bad('expected must be a string');
+      if (!session) return fail(id, 'no_session', 'no launch or attach yet');
+      // Values are checked after the session, in the native handler's order.
+      if ('condition' in request && !conditions.includes(request.condition)) return bad('unknown condition');
+      if (!('identifier' in request)) return bad('identifier is required');
       const condition = request.condition ?? 'exists';
       if (condition === 'valueEquals' && !request.expected) return bad('valueEquals requires expected');
-      if (!session) return fail(id, 'no_session', 'no launch or attach yet');
+      if ('timeoutMs' in request && (request.timeoutMs < 0 || request.timeoutMs > 120000)) return bad('timeoutMs must be 0-120000');
       const present = known.has(request.identifier);
       if (condition === 'absent') return present ? fail(id, 'timeout', 'condition not met') : reply(id, {});
       if (!present) return fail(id, 'timeout', 'condition not met');
