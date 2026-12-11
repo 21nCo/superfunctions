@@ -1,39 +1,23 @@
 ---
 title: "UIFn"
-description: "Headless and styled UI primitives for React, Svelte, and Solid."
+description: "Accessible UI components for React, Svelte and Solid: use them headless or with the default styles."
 ---
 
-`uifn` is the clean-room UI primitive and component system for Superfunctions. Its stable architecture is one private behavior runtime, one public controller contract, one owned DOM layer, thin framework-native adapters, framework-isolated styled packages, and a deterministic package/source delivery pipeline.
+UIFn gives you accessible components (accordion, dialog, menu, select, tabs, date picker and
+about 60 more) for React, Svelte and Solid. Each framework has two packages:
 
-## Install
+- a **headless** package (`@uifn/react`, `@uifn/svelte`, `@uifn/solid`) with behaviour,
+  keyboard handling and ARIA, and no CSS. Use it to build your own design system.
+- a **styled** package (`@uifn/components-react`, `@uifn/components-svelte`,
+  `@uifn/components-solid`) that wraps the headless parts and works with one shared stylesheet,
+  `@uifn/components/styles.css`.
 
-Headless packages, one per framework:
+**Status:** early (0.0.x). The component API can still change between releases; pin exact
+versions and read the release notes before upgrading. See [Versions and status](/docs/versioning).
 
-```sh
-npm install @uifn/react
-npm install @uifn/svelte
-npm install @uifn/solid
-```
+## Start here
 
-Styled components, one per framework:
-
-```sh
-npm install @uifn/components-react @uifn/components
-npm install @uifn/components-svelte @uifn/components
-npm install @uifn/components-solid @uifn/components
-```
-
-Import the shared styles once in your app to apply the public visual defaults:
-
-```ts
-import "@uifn/components/styles.css";
-```
-
-## Pages
-
-- [Stable package graph](/docs/stable-package-graph)
-- [Experimental products](/docs/experimental-products)
-- [Verification](/docs/verification)
-- [Versioning](/docs/versioning)
-
-Source: [uifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/uifn).
+- [Getting started](/docs/getting-started): install, add the styles and render a first component.
+- [Accordion](/docs/components/accordion): a full component page, with props for the root and each part.
+- [Theming](/docs/theming): colours, radius, density, dark mode and overriding the defaults.
+- [Packages](/docs/packages): what each package is for.

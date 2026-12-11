@@ -5,7 +5,6 @@
 ## Documentation
 
 - [Behaviour](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/behaviour.md) — How WatchFn validates and stores events, answers queries, runs its lifecycle and serves its HTTP routes.
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md) — The main entry imports no HTTP framework, database driver or ORM.
+- [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md) — What each WatchFn import contains, and which ones need a database driver or HTTP framework.
 - [WatchFn](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md) — Ingest, store and query development telemetry events.
-- [Provenance and versions](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/provenance-and-versions.md) — Ported from watchfn/typescript in 21nCo/super-functions.next at 523c66ae8cf981ff8331d56386cec1f81c704182.
 - [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md) — Ingest and query events with in-memory storage, then switch to durable SQLite storage.

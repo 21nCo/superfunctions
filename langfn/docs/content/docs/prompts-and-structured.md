@@ -7,4 +7,4 @@ description: Format prompt templates and validate model output.
 
 `langfn/structured` exports structured-output helpers. Model output is untrusted input: validate it against the expected schema and handle parse or schema failures as ordinary workflow errors. Do not grant privileges based only on a model's claimed result.
 
-Read [prompt exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/prompts/index.ts) and [structured-output source](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/structured/output.ts) for constructor and validation details.
+Read [prompt exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/prompts/index.ts) and [structured-output source](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/structured/output.ts) for constructor and validation details.

@@ -1,8 +1,14 @@
 ---
-title: Administration capability
-description: Understand MailFn's Super Console resource and action contract.
+title: Administration
+description: Manage MailFn projects, inboxes and domains from your own admin tools.
 ---
 
-`@mailfn/admin` declares a required-product Super Console capability for MailFn resources and actions. It describes projects, inboxes, messages, domains, webhooks, operational controls, and related permissions through a typed admin manifest. Sensitive fields are marked for redaction, and higher-risk actions require explicit confirmation in the capability definition.
+`@mailfn/admin` describes MailFn's resources (projects, inboxes, messages, domains, webhooks) and
+the admin actions on them as a typed manifest, so an operator console can list and act on them.
+Sensitive fields are marked for redaction and destructive actions are marked as needing
+confirmation.
 
-The capability package is a contract, not a deployed control plane. The host must bind real MailFn services, authorization, audit, and credential handling. Do not expose reveal or destructive actions solely because the manifest declares them. See the [admin source](https://github.com/21nCo/super-functions/blob/dev/mailfn/admin/src/index.ts) for exact resource IDs and action schemas.
+It is a description, not a running admin service: your host binds it to a MailFn instance and
+supplies authentication, authorization and audit logging. Don't expose an action just because the
+manifest lists it. See the [admin source](https://github.com/21nCo/superfunctions/blob/dev/mailfn/admin/src/index.ts)
+for the exact resource IDs and action schemas.
