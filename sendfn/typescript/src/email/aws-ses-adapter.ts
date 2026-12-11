@@ -164,52 +164,60 @@ export class AwsSesAdapter implements EmailProvider {
   sendEmail(params: SendEmailRequest, options: SesSendOptions = {}): Promise<SendEmailResponse> {
     if (this.closing) return Promise.resolve(this.handleError(new Error('SES provider is closed')));
     const controller = new AbortController();
-    const operation = (async (): Promise<SendEmailResponse> => {
-      // Registered (below) before anything reads the request or its options, so a
-      // close() started from a getter still aborts and drains this send.
-      await null;
-      let unsubscribe = () => {};
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const caller = options.signal;
-        const abort = () => controller.abort();
-        unsubscribe = subscribeAbort(caller, abort);
-        timer = setTimeout(abort, this.timeoutMs);
-        // The caller's signal is also read directly, for runtimes where a listener can still be stopped.
-        const cancelled = () => controller.signal.aborted || caller?.aborted === true;
-        if (cancelled()) throw new Error('SES operation aborted');
-        const raw = Boolean(params.attachments?.length || Object.keys(params.headers ?? {}).length || params.idempotencyKey);
-        const command = raw ? this.rawEmailCommand(params) : this.simpleEmailCommand(params);
-        if (cancelled()) throw new Error('SES operation aborted');
-        const sent = { abortSignal: controller.signal };
-        const result = command instanceof SendRawEmailCommand ? await this.sesClient.send(command, sent) : await this.sesClient.send(command, sent);
-        if (cancelled()) throw new Error('SES operation aborted');
-        if (typeof result.MessageId !== 'string' || !result.MessageId.trim()) throw new Error('SES response has no message receipt');
-        return {
-          success: true,
-          messageId: result.MessageId,
-          providerMessageId: result.MessageId,
-          timestamp: new Date(),
-        };
-      } catch (error) {
-        return this.handleError(error);
-      } finally {
-        clearTimeout(timer);
-        unsubscribe();
-      }
-    })();
+    // Registered before anything reads the request or its options, so a close() started
+    // from a getter still aborts and drains this send.
+    let start!: (send: Promise<SendEmailResponse>) => void;
+    const operation = new Promise<SendEmailResponse>(resolve => { start = resolve; });
     this.active.set(operation, controller);
     void operation.then(() => this.active.delete(operation), () => this.active.delete(operation));
+    // The request is read and its command built before sendEmail returns, so a caller
+    // that reuses the request object afterwards cannot change this send.
+    start(this.send(params, options, controller));
     return operation;
+  }
+
+  private async send(params: SendEmailRequest, options: SesSendOptions, controller: AbortController): Promise<SendEmailResponse> {
+    let unsubscribe = () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let caller: AbortSignal | undefined;
+    try {
+      caller = options.signal;
+      const abort = () => controller.abort();
+      unsubscribe = subscribeAbort(caller, abort);
+      timer = setTimeout(abort, this.timeoutMs);
+      // The caller's signal is also read directly, for runtimes where a listener can still be stopped.
+      const cancelled = () => controller.signal.aborted || caller?.aborted === true;
+      if (cancelled()) throw new Error('SES operation aborted');
+      const raw = Boolean(params.attachments?.length || Object.keys(params.headers ?? {}).length || params.idempotencyKey);
+      const command = raw ? this.rawEmailCommand(params) : this.simpleEmailCommand(params);
+      if (cancelled()) throw new Error('SES operation aborted');
+      const sent = { abortSignal: controller.signal };
+      const result = command instanceof SendRawEmailCommand ? await this.sesClient.send(command, sent) : await this.sesClient.send(command, sent);
+      if (cancelled()) throw new Error('SES operation aborted');
+      if (typeof result.MessageId !== 'string' || !result.MessageId.trim()) throw new Error('SES response has no message receipt');
+      return {
+        success: true,
+        messageId: result.MessageId,
+        providerMessageId: result.MessageId,
+        timestamp: new Date(),
+      };
+    } catch (error) {
+      // A send cancelled while the SDK was still parsing an error answer reports the abort, never a retryable code.
+      if (controller.signal.aborted || caller?.aborted === true) return this.handleError(new Error('SES operation aborted'));
+      return this.handleError(error);
+    } finally {
+      clearTimeout(timer);
+      unsubscribe();
+    }
   }
 
   private simpleEmailCommand(params: SendEmailRequest): SendEmailCommand {
     return new SendEmailCommand({
       Source: encodeSesAddress(params.from),
       Destination: {
-        ToAddresses: params.to,
-        CcAddresses: params.cc,
-        BccAddresses: params.bcc,
+        ToAddresses: copyList(params.to),
+        CcAddresses: copyList(params.cc),
+        BccAddresses: copyList(params.bcc),
       },
       Message: {
         Subject: { Data: params.subject },
@@ -347,6 +355,10 @@ export class AwsSesAdapter implements EmailProvider {
     } else if (failure.name === 'ThrottlingException') {
       code = 'THROTTLING';
       retryable = true;
+    } else if (SES_THROTTLING_ERRORS.has(failure.name)) {
+      // The SDK makes one attempt, so a throttling answer is retried by EmailService instead.
+      code = 'THROTTLING';
+      retryable = true;
     }
 
     return {
@@ -359,6 +371,14 @@ export class AwsSesAdapter implements EmailProvider {
       },
     };
   }
+}
+
+// Throttling answers mean SES refused the request. Server errors and timeouts are not
+// retried: SES can return them after accepting the message, so delivery is unknown.
+const SES_THROTTLING_ERRORS = new Set(['Throttling', 'TooManyRequestsException']);
+
+function copyList(list: string[] | undefined): string[] | undefined {
+  return list === undefined ? undefined : [...list];
 }
 
 function sanitizeMimeParameter(value: string): string {

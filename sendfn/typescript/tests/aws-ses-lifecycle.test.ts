@@ -11,13 +11,18 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 async function fixture(respond: (res: ServerResponse) => void, options = {}) {
   let requests = 0;
   let sockets = 0;
-  const server = createServer((req, res) => { requests++; req.resume(); respond(res); });
+  const bodies: string[] = [];
+  const server = createServer((req, res) => {
+    requests++;
+    let body = '';
+    req.setEncoding('utf8').on('data', chunk => { body += chunk; }).on('end', () => { bodies.push(body); respond(res); });
+  });
   server.on('connection', socket => { sockets++; socket.once('close', () => { sockets--; }); });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   cleanup.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const provider = new AwsSesAdapter({ region: 'us-east-1', accessKeyId: 'local', secretAccessKey: 'local', endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, timeoutMs: 1000, ...options });
   cleanup.push(() => provider.close());
-  return { provider, requests: () => requests, sockets: () => sockets };
+  return { provider, requests: () => requests, sockets: () => sockets, bodies: () => bodies };
 }
 
 describe('owned SES transport', () => {
@@ -28,14 +33,24 @@ describe('owned SES transport', () => {
     expect(results.map(result => result.providerMessageId)).toEqual(['local-id', 'local-id']);
     expect(f.requests() + raw.requests()).toBe(2);
   });
-  it('never internally retries a retryable provider response', async () => {
+  it('neither retries nor marks retryable an SES server error', async () => {
     const f = await fixture(res => { res.statusCode = 503; res.end('<ErrorResponse><Error><Code>ServiceUnavailable</Code><Message>local</Message></Error></ErrorResponse>'); });
-    expect((await f.provider.sendEmail(message)).success).toBe(false);
+    const result = await f.provider.sendEmail(message);
+    expect(result.success).toBe(false);
+    expect(result.error?.retryable).toBe(false);
+    expect(f.requests()).toBe(1);
+  });
+  it('lets EmailService retry an SES throttling answer', async () => {
+    const f = await fixture(res => { res.statusCode = 400; res.end('<ErrorResponse><Error><Type>Sender</Type><Code>Throttling</Code><Message>local</Message></Error></ErrorResponse>'); });
+    const result = await f.provider.sendEmail(message);
+    expect(result.error).toMatchObject({ code: 'THROTTLING', retryable: true });
     expect(f.requests()).toBe(1);
   });
   it('does not replay an accepted request whose response is lost', async () => {
     const f = await fixture(res => res.socket!.destroy());
-    expect((await f.provider.sendEmail(message)).success).toBe(false);
+    const result = await f.provider.sendEmail(message);
+    expect(result.success).toBe(false);
+    expect(result.error?.retryable).toBe(false);
     await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(1);
   });
@@ -122,6 +137,18 @@ describe('owned SES transport', () => {
     await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(1);
   }, 10_000); // Above the 5 s attempt timeout that ends it on fallback runtimes.
+  it('reads the request before sendEmail returns, so reusing it cannot change the send', async () => {
+    const f = await fixture(res => res.end(xml));
+    const request = { ...message, to: ['alice@example.test'] };
+    const first = f.provider.sendEmail(request);
+    request.to = ['bob@example.test'];
+    const second = f.provider.sendEmail(request);
+    request.to.push('carol@example.test');
+    await Promise.all([first, second]);
+    const recipients = f.bodies().map(body => [...new URLSearchParams(body)].filter(([key]) => key.startsWith('Destination.ToAddresses.')).map(([, value]) => value));
+    recipients.sort();
+    expect(recipients).toEqual([['alice@example.test'], ['bob@example.test']]);
+  });
   it('a close() started from an options getter still drains the send', async () => {
     const f = await fixture(res => res.end(xml));
     let closing: Promise<void> | undefined;
