@@ -1,0 +1,41 @@
+probefn/README.md
+  s_a4d92b4db81679::t_63c81461ccfa08 134-140
+probefn/admin/src/__tests__/admin.test.ts
+  s_a4d92b4db81679::t_f2d5124be07bbd 4,9,108,113,121,123,140-142,150,257-260,262,298-317,319-320,322,324,326,328,331-332,386
+probefn/packages/browser-runner/test/checkpoint-source.test.ts
+  s_a4d92b4db81679::t_ccb2b5c0d8fa8a 12,192
+probefn/packages/browser-runner/test/video.test.ts
+  s_a4d92b4db81679::t_1288b5eb78f503 65
+probefn/packages/core/src/checkpoint-redaction.ts
+  s_a4d92b4db81679::t_136d75fb8c5144 13-16,20
+probefn/packages/core/src/checkpoints.ts
+  s_a4d92b4db81679::t_ba8c5420d843d3 45,122-124,128,134,138-141,143-146,262-263,267-280
+probefn/packages/core/test/auth-profiles.test.ts
+  s_a4d92b4db81679::t_c849cb467676db 2,4,175-185
+probefn/packages/core/test/checkpoints.test.ts
+  s_a4d92b4db81679::t_6c5da60a1294b8 3,15,140-141,154-155,158-160,178,194,220
+probefn/packages/core/test/video-stream.test.ts
+  s_a4d92b4db81679::t_6be1f4c79b1b51 17
+probefn/packages/mcp-server/test/flow-continuity.test.ts
+  s_a4d92b4db81679::t_b2072073b96b7b 75
+probefn/packages/visual-baselines/test/compare.test.ts
+  s_a4d92b4db81679::t_709378bd1765c4 2,192
+probefn/test/checkpoints.ts
+  s_a4d92b4db81679::t_9834bee7a213a1 1-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c9fc68b2ca7afc342624d2d1b026c89af543b4bb",
+  "prompts": {},
+  "sessions": {
+    "s_a4d92b4db81679": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2539a-5956-7c23-b066-7b5b71f1b7db",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

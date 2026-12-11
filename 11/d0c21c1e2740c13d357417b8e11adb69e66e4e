@@ -1,0 +1,45 @@
+flowfn/typescript/src/adapters/memory.ts
+  s_be616cf0f46a21::t_702b2f422cbd10 317-319,321
+flowfn/typescript/src/adapters/postgres/index.ts
+  s_be616cf0f46a21::t_accc69ba35660a 1499-1500,1502,1506
+flowfn/typescript/src/adapters/redis.ts
+  s_be616cf0f46a21::t_f13ff3316a1ea4 5,891-898,900-923,925-927,929,935-950,954-955
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_be616cf0f46a21::t_8ca49bbb2cd516 7,17,26,59-69,71,73-74,78,85,87,104-107,145,150,155,176,178-182,209,220,222,224-230,232-237,244-247,285
+flowfn/typescript/src/core/scheduler-completion-protocol.test.ts
+  s_be616cf0f46a21::t_92f83baeeedc3b 1-167
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_baff4645bebecd::t_368105c8d94476 135,217
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_be616cf0f46a21::t_2e2902d70abb2c 5-90,93
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  s_be616cf0f46a21::t_b400c18db40d22 6,23,30,33,62-63,65,99
+flowfn/typescript/src/storage/workflow-control.test.ts
+  s_be616cf0f46a21::t_98764644da2700 1,6,12-21
+flowfn/typescript/src/storage/workflow-control.ts
+  s_be616cf0f46a21::t_cd60f7f18a9bbf 3-18,27-48,52-63,73,77,85-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "11d0c21c1e2740c13d357417b8e11adb69e66e4e",
+  "prompts": {},
+  "sessions": {
+    "s_baff4645bebecd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5823106-5995-4f1a-a77d-c1268ab2f868",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_be616cf0f46a21": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a256b1-faf8-7b92-9ace-f214dc909dfc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

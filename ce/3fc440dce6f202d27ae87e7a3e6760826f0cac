@@ -1,0 +1,35 @@
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_f104bfdc08d3ef::t_87b0cbc9b3b228 307-308,314
+flowfn/typescript/src/core/scheduler-completion.test.ts
+  s_f104bfdc08d3ef::t_f38ec56f1aafa1 110,124,138
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_f104bfdc08d3ef::t_2df063afd84327 389,541
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  s_0b69746b0c6e0a::t_0ad4c8652bff7d 25,64
+flowfn/typescript/src/storage/workflow-control.test.ts
+  s_f104bfdc08d3ef::t_7c89fac1be8f42 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce3fc440dce6f202d27ae87e7a3e6760826f0cac",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_f104bfdc08d3ef": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e6e60710-3f05-4084-9d89-8cc261cee5ee",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

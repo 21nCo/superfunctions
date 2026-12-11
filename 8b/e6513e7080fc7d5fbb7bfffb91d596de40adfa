@@ -1,0 +1,27 @@
+iconfn/typescript/src/check-source.ts
+  s_9083e7dd5824c3::t_8bbf01262188a2 18,178,200,202,205,213,218,223-226,240,244-246,282,319-321,323-324,410-411,420-423,426,446,448,475-486
+iconfn/typescript/src/check.ts
+  s_9083e7dd5824c3::t_8bbf01262188a2 128
+iconfn/docs/content/docs/check-icon-usage-in-source-files.md
+  s_9083e7dd5824c3::t_c0a008ded1eb3b 27
+iconfn/typescript/README.md
+  s_9083e7dd5824c3::t_1a0ed7a2e4e2aa 160
+iconfn/typescript/test/check.test.ts
+  s_9083e7dd5824c3::t_2a534f55b60262 385-408,484-505
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8be6513e7080fc7d5fbb7bfffb91d596de40adfa",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

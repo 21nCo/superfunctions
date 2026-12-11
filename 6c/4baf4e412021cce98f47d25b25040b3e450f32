@@ -1,0 +1,33 @@
+flowfn/typescript/src/adapters/memory.ts
+  s_761262c4d2403c::t_0230d5b07e6dcb 330-331
+flowfn/typescript/src/adapters/redis.ts
+  s_412371f984860e::t_2040c6e1bb4c81 960,963-984
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_412371f984860e::t_589f49abf2bf01 798,800,829-839
+flowfn/typescript/src/storage/workflow-control.ts
+  s_412371f984860e::t_2f064c045e3240 3,95-114,186-187,190-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6c4baf4e412021cce98f47d25b25040b3e450f32",
+  "prompts": {},
+  "sessions": {
+    "s_412371f984860e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-ca53-7ce0-af3a-51b1591ecb99",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_761262c4d2403c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a26-20f3-7e93-9753-ba084bba8a47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

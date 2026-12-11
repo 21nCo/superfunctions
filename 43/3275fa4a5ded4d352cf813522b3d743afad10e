@@ -1,0 +1,14 @@
+packages/db/src/testing/postgres-delete-returning.acceptance.test.mjs
+  h_2d4740d904158b 34,80,105,123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "433275fa4a5ded4d352cf813522b3d743afad10e",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_5127d5cfbb0234::t_ebcec3dd08d48d 207,209-213
+authfn/docs/static/llms-full.txt
+  s_5127d5cfbb0234::t_946b6ae08a21a0 335,337-341
+packages/cli/src/__tests__/generate-command.test.ts
+  s_5127d5cfbb0234::t_740947cdc63326 1516-1524
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0c7873ab3b7e933d5662edfd88fd614e52905711",
+  "prompts": {},
+  "sessions": {
+    "s_5127d5cfbb0234": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25fd2-642c-7192-bd28-ca7cda083679",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+probefn/packages/core/src/checkpoint-html.ts
+  s_1f8f55c2e7c61f::t_19511ff84f0dc2 172-173,176-183
+probefn/packages/storage/src/redaction.ts
+  s_1f8f55c2e7c61f::t_5ec6cfed817211 139-171,174,185-195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5474eb436af0a67f85989ba58b7d21903b5be318",
+  "prompts": {},
+  "sessions": {
+    "s_1f8f55c2e7c61f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2523b-a395-70a1-a24e-0e53d4a5de14",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

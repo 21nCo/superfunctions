@@ -1,0 +1,19 @@
+scripts/assert-bare-release.test.mjs
+  s_0f48d892a34454::t_a2ad62ae3c0ae4 646-647,649-655,659
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9616942443d64d4c38fd9164d35b62f4e1ea0111",
+  "prompts": {},
+  "sessions": {
+    "s_0f48d892a34454": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "af11e203-7eb4-4532-bf81-01bbd16bb8ff",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

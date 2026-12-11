@@ -1,0 +1,464 @@
+probefn/docs/artifacts.md
+  s_6c5785144373f6::t_9f1234b314f287 1-314
+package.json
+  s_6c5785144373f6::t_7d95d07502c4a2 37
+probefn/package.json
+  s_6c5785144373f6::t_42424c7c55f53b 1-35
+probefn/packages/storage/test/redaction.test.ts
+  s_6c5785144373f6::t_68bafacec5a346 1-71
+superfunctions.owners.json
+  s_6c5785144373f6::t_7f80eaefb534a7 31
+probefn/README.md
+  s_6c5785144373f6::t_613d0ed924a52f 168
+  s_6c5785144373f6::t_9f1234b314f287 1-167,169-247
+probefn/scripts/verify-distribution.mjs
+  s_6c5785144373f6::t_9f1234b314f287 1-119
+probefn/apps/cli/package.json
+  s_6c5785144373f6::t_42424c7c55f53b 1-38
+probefn/test/fixtures/vite-secret-leak/server.mjs
+  s_6c5785144373f6::t_68bafacec5a346 1-55
+probefn/apps/cli/src/index.ts
+  s_6c5785144373f6::t_83f2c873632ae5 31
+  s_6c5785144373f6::t_582f5b61f0b036 1-30,32-183
+probefn/apps/cli/test/cli.test.ts
+  s_6c5785144373f6::t_582f5b61f0b036 1-342
+probefn/packages/core/test/auth-profiles.test.ts
+  s_6c5785144373f6::t_7f80eaefb534a7 19-21
+  s_6c5785144373f6::t_68bafacec5a346 1-18,22-578
+package-lock.json
+  s_6c5785144373f6::t_c4c015e7306aea 42,38154-38197,42511-42520,68011-68802
+probefn/.gitignore
+  s_6c5785144373f6::t_3984019d6290df 1-10
+probefn/apps/cli/src/bin.ts
+  s_6c5785144373f6::t_9109210ecac7c8 1-9
+probefn/apps/cli/src/commands/auth.ts
+  s_6c5785144373f6::t_243bbd38290371 1-76
+probefn/apps/cli/src/commands/baseline.ts
+  s_6c5785144373f6::t_5aa835bc8d398c 1-106
+probefn/apps/cli/src/commands/checkpoint.ts
+  s_6c5785144373f6::t_2811519b6ade2b 1-86
+probefn/apps/cli/src/commands/design.ts
+  s_6c5785144373f6::t_1ef92b3c6c61d8 1-125
+probefn/apps/cli/src/commands/flow.ts
+  s_6c5785144373f6::t_206ab25f9ef83d 1-58
+probefn/apps/cli/src/commands/page.ts
+  s_6c5785144373f6::t_54b00967b89e3e 1-383
+probefn/apps/cli/src/commands/report.ts
+  s_6c5785144373f6::t_757597a741ef5f 1-88
+probefn/apps/cli/src/commands/session.ts
+  s_6c5785144373f6::t_57059877a8ed8c 1-188
+probefn/apps/cli/src/output/human.ts
+  s_6c5785144373f6::t_8ff5f3a409a1ce 1-25
+probefn/apps/cli/src/output/json.ts
+  s_6c5785144373f6::t_d53ae31de12b22 1-24
+probefn/apps/cli/test/video.test.ts
+  s_6c5785144373f6::t_19fb9374a169f9 1-30
+probefn/apps/cli/tsconfig.build.json
+  s_6c5785144373f6::t_81b3fcf413ec0b 1-16
+probefn/apps/cli/tsconfig.json
+  s_6c5785144373f6::t_d6954216f25396 1-10
+probefn/docs/agent-consumption.md
+  s_6c5785144373f6::t_55148faaef8d18 1-115
+probefn/docs/baselines.md
+  s_6c5785144373f6::t_97e60cde49e0b3 1-56
+probefn/docs/getting-started.md
+  s_6c5785144373f6::t_675afcb06588f2 1-89
+probefn/packages/analyzers/package.json
+  s_6c5785144373f6::t_c4a9af73d0a21a 1-31
+probefn/packages/analyzers/src/correlation/root-cause.ts
+  s_6c5785144373f6::t_d588a98050ece9 1-158
+probefn/packages/analyzers/src/design/alignment.ts
+  s_6c5785144373f6::t_b47845c3190183 1-32
+probefn/packages/analyzers/src/design/clipping.ts
+  s_6c5785144373f6::t_c0bc537d6d964d 1-30
+probefn/packages/analyzers/src/design/focus.ts
+  s_6c5785144373f6::t_3d1a376d7d909d 1-45
+probefn/packages/analyzers/src/design/overflow.ts
+  s_6c5785144373f6::t_8ad48150c09ad4 1-141
+probefn/packages/analyzers/src/design/responsive.ts
+  s_6c5785144373f6::t_a9568ecf60c283 1-27
+probefn/packages/analyzers/src/design/shared.ts
+  s_6c5785144373f6::t_a5942735fce807 1-297
+probefn/packages/analyzers/src/design/spacing.ts
+  s_6c5785144373f6::t_cb418931716fb7 1-84
+probefn/packages/analyzers/src/design/token-drift.ts
+  s_6c5785144373f6::t_07c4478ea75c4c 1-111
+probefn/packages/analyzers/src/design/touch-targets.ts
+  s_6c5785144373f6::t_3869b434bd0ba4 1-32
+probefn/packages/analyzers/src/index.ts
+  s_6c5785144373f6::t_bd14f928c8c49f 1-197
+probefn/packages/analyzers/test/correlation-streaming.test.ts
+  s_6c5785144373f6::t_11f18c453e4b6b 1-22
+probefn/packages/analyzers/test/design.test.ts
+  s_6c5785144373f6::t_53aaf1f258dfd3 1-532
+probefn/packages/analyzers/tsconfig.build.json
+  s_6c5785144373f6::t_db7172a7b482cc 1-16
+probefn/packages/analyzers/tsconfig.json
+  s_6c5785144373f6::t_a5ab6d8f4cf90c 1-11
+probefn/packages/browser-runner/package.json
+  s_6c5785144373f6::t_a64b8afa0d3d5e 1-34
+probefn/packages/browser-runner/src/action-settlement.ts
+  s_6c5785144373f6::t_dd9c42d176061c 1-57
+probefn/packages/browser-runner/src/actions.ts
+  s_6c5785144373f6::t_2caa331ec6d08f 1-348
+probefn/packages/browser-runner/src/browser-runner.ts
+  s_6c5785144373f6::t_fcfe8bbe4b23ab 1-348
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_6c5785144373f6::t_cd1f60bddd0be5 1-439
+probefn/packages/browser-runner/src/confirmation.ts
+  s_6c5785144373f6::t_818cfec78c493c 1-79
+probefn/packages/browser-runner/src/event-capture.ts
+  s_6c5785144373f6::t_3b31e3abcfcfcf 1-320
+probefn/packages/browser-runner/src/index.ts
+  s_6c5785144373f6::t_6d52b935ab77b7 1-12
+probefn/packages/browser-runner/src/page-model.ts
+  s_6c5785144373f6::t_d74ddc74afb8ce 1-435
+probefn/packages/browser-runner/src/playwright-chromium-protocol.ts
+  s_6c5785144373f6::t_c9e1e809a3420c 1-69
+probefn/packages/browser-runner/src/semantic-find.ts
+  s_6c5785144373f6::t_554561130c0687 1-255
+probefn/packages/browser-runner/src/trace.ts
+  s_6c5785144373f6::t_2f5947a78d8030 1-87
+probefn/packages/browser-runner/src/video.ts
+  s_6c5785144373f6::t_d935b8f948ef42 1-39
+probefn/packages/browser-runner/src/vision-ranker.ts
+  s_6c5785144373f6::t_eaefe256747f40 1-63
+probefn/packages/browser-runner/test/action-settlement.test.ts
+  s_6c5785144373f6::t_2c7f5f2c9499c7 1-157
+probefn/packages/browser-runner/test/actions.test.ts
+  s_6c5785144373f6::t_0934148de3f07c 1-329
+probefn/packages/browser-runner/test/artifact-quota.test.ts
+  s_6c5785144373f6::t_6cd6ccb4489825 1-46
+probefn/packages/browser-runner/test/browser-engine-matrix.acceptance.ts
+  s_6c5785144373f6::t_fd5197cfa2a6d6 1-65
+probefn/packages/browser-runner/test/browser-runner.test.ts
+  s_6c5785144373f6::t_9e55f44efd5b69 1-676
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_6c5785144373f6::t_008146b97e4569 1-378
+probefn/packages/browser-runner/test/lifecycle.test.ts
+  s_6c5785144373f6::t_45c55c3c1f8f1f 1-152
+probefn/packages/browser-runner/test/scratch-cleanup.test.ts
+  s_6c5785144373f6::t_af1b971a89c83a 1-221
+probefn/packages/browser-runner/test/semantic-find.test.ts
+  s_6c5785144373f6::t_8b9278e2f8b710 1-283
+probefn/packages/browser-runner/test/video.test.ts
+  s_6c5785144373f6::t_75a710d2fd2086 1-70
+probefn/packages/browser-runner/test/vision-ranker.test.ts
+  s_6c5785144373f6::t_ade54bd73b4c3f 1-273
+probefn/packages/browser-runner/tsconfig.build.json
+  s_6c5785144373f6::t_cccb404cec85a0 1-16
+probefn/packages/browser-runner/tsconfig.json
+  s_6c5785144373f6::t_26f5d9914a34bc 1-11
+probefn/packages/contracts/package.json
+  s_6c5785144373f6::t_c01669bce41558 1-48
+probefn/packages/contracts/src/config.ts
+  s_6c5785144373f6::t_9c2a1a9885aa52 1-240
+probefn/packages/contracts/src/envelopes.ts
+  s_6c5785144373f6::t_40f21c1045826e 1-52
+probefn/packages/contracts/src/errors.ts
+  s_6c5785144373f6::t_5366cb740cde4c 1-81
+probefn/packages/contracts/src/events.ts
+  s_6c5785144373f6::t_c2c567fb001344 1-52
+probefn/packages/contracts/src/index.ts
+  s_6c5785144373f6::t_217d46cee5fc7b 1-5
+probefn/packages/contracts/src/manifests.ts
+  s_6c5785144373f6::t_80a7928a81d21d 1-58
+probefn/packages/contracts/test/config.test.ts
+  s_6c5785144373f6::t_d4b58023a89c60 1-103
+probefn/packages/contracts/tsconfig.build.json
+  s_6c5785144373f6::t_b7cc2be84a894a 1-16
+probefn/packages/contracts/tsconfig.json
+  s_6c5785144373f6::t_4f8e5fffd42203 1-11
+probefn/packages/core/package.json
+  s_6c5785144373f6::t_1df9f095f81a0b 1-33
+probefn/packages/core/src/auth-profiles.ts
+  s_6c5785144373f6::t_8ddecffec4e3e3 1-398
+probefn/packages/core/src/checkpoints.ts
+  s_6c5785144373f6::t_30b287440fb90a 1-257
+probefn/packages/core/src/deltas.ts
+  s_6c5785144373f6::t_c39617014c935a 1-73
+probefn/packages/core/src/index.ts
+  s_6c5785144373f6::t_ca2320d427edfe 1-8
+probefn/packages/core/src/report-service.ts
+  s_6c5785144373f6::t_7a279994cc9dcd 1-129
+probefn/packages/core/src/session-manager.ts
+  s_6c5785144373f6::t_6c4d7532a86dfd 1-261
+probefn/packages/core/src/session-state.ts
+  s_6c5785144373f6::t_7c04e801063ade 1-42
+probefn/packages/core/test/artifact-identifiers.test.ts
+  s_6c5785144373f6::t_0dd86c2da327b9 1-68
+probefn/packages/core/test/auth-identifier-preflight.test.ts
+  s_6c5785144373f6::t_9357b847d9b4ab 1-20
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_6c5785144373f6::t_a569bc19b01879 1-339
+probefn/packages/core/test/auth-storage-ownership.test.ts
+  s_6c5785144373f6::t_ed5a26ffa82612 1-37
+probefn/packages/core/test/checkpoints.test.ts
+  s_6c5785144373f6::t_41805fe8ddda6a 1-218
+probefn/packages/core/test/fixtures/auth-profile-writer.mjs
+  s_6c5785144373f6::t_118c8a94731971 1-137
+probefn/packages/core/test/video-stream.test.ts
+  s_6c5785144373f6::t_bd3f8d22139a31 1-86
+probefn/packages/core/tsconfig.build.json
+  s_6c5785144373f6::t_416239012f3d49 1-16
+probefn/packages/core/tsconfig.json
+  s_6c5785144373f6::t_1359be5bed32e0 1-11
+probefn/packages/dev-server/package.json
+  s_6c5785144373f6::t_93034113fd4376 1-36
+probefn/packages/dev-server/src/cli.ts
+  s_6c5785144373f6::t_a8692e8016390f 1-561
+probefn/packages/dev-server/src/dev-server-manager.ts
+  s_6c5785144373f6::t_70de1830cfaae4 1-599
+probefn/packages/dev-server/src/index.ts
+  s_6c5785144373f6::t_c96c909086dd11 1-3
+probefn/packages/dev-server/src/process-events.ts
+  s_6c5785144373f6::t_9c91d2590ae3e3 1-81
+probefn/packages/dev-server/src/readiness.ts
+  s_6c5785144373f6::t_4b7f2f1bde4fd5 1-56
+probefn/packages/dev-server/test/dev-server-manager.test.ts
+  s_6c5785144373f6::t_0588bfb7d12037 1-264
+probefn/packages/dev-server/test/process-events.test.ts
+  s_6c5785144373f6::t_913fd14d50db35 1-29
+probefn/packages/dev-server/test/process-group-probe.test.ts
+  s_6c5785144373f6::t_d664c19f265595 1-45
+probefn/packages/dev-server/test/process-lifecycle.test.ts
+  s_6c5785144373f6::t_38f3afc2228873 1-296
+probefn/packages/dev-server/tsconfig.build.json
+  s_6c5785144373f6::t_57be054b8d930a 1-16
+probefn/packages/dev-server/tsconfig.json
+  s_6c5785144373f6::t_352cf7e2ffce49 1-11
+probefn/packages/mcp-server/package.json
+  s_6c5785144373f6::t_b66dc6c1417616 1-41
+probefn/packages/mcp-server/src/index.ts
+  s_6c5785144373f6::t_006a84d2d2bbdc 1-41
+probefn/packages/mcp-server/src/schema.ts
+  s_6c5785144373f6::t_9314890c7e18c2 1-10
+probefn/packages/mcp-server/src/server.ts
+  s_6c5785144373f6::t_c9f126f323070e 1-2012
+probefn/packages/mcp-server/src/tools/auth.ts
+  s_6c5785144373f6::t_0cb15e7aa31038 1-39
+probefn/packages/mcp-server/src/tools/baseline.ts
+  s_6c5785144373f6::t_893a9bfc6cb877 1-68
+probefn/packages/mcp-server/src/tools/checkpoint.ts
+  s_6c5785144373f6::t_7b55fc09863c18 1-55
+probefn/packages/mcp-server/src/tools/design.ts
+  s_6c5785144373f6::t_2dd78ba35f1378 1-42
+probefn/packages/mcp-server/src/tools/page.ts
+  s_6c5785144373f6::t_cac51f02518981 1-185
+probefn/packages/mcp-server/src/tools/report.ts
+  s_6c5785144373f6::t_537e48f246b51d 1-66
+probefn/packages/mcp-server/src/tools/session.ts
+  s_6c5785144373f6::t_5b640b4080edf1 1-77
+probefn/packages/mcp-server/test/event-integrity.test.ts
+  s_6c5785144373f6::t_a505ca9537f09e 1-41
+probefn/packages/mcp-server/test/flow-continuity.test.ts
+  s_6c5785144373f6::t_33e2c21359292e 1-141
+probefn/packages/mcp-server/test/mcp-server.test.ts
+  s_6c5785144373f6::t_6b5df95a4ebe8e 1-593
+probefn/packages/mcp-server/test/resident-session.test.ts
+  s_6c5785144373f6::t_6bb9e83e1bcae5 1-219
+probefn/packages/mcp-server/test/schema-compatibility.test.ts
+  s_6c5785144373f6::t_b4a40999621bda 1-27
+probefn/packages/mcp-server/test/sdk-writer-ownership.test.ts
+  s_6c5785144373f6::t_9792fd4f851aa6 1-51
+probefn/packages/mcp-server/test/session-lifecycle.test.ts
+  s_6c5785144373f6::t_ebf13d7f36b47b 1-304
+probefn/packages/mcp-server/test/start-identifiers.test.ts
+  s_6c5785144373f6::t_395492b2310918 1-14
+probefn/packages/mcp-server/tsconfig.build.json
+  s_6c5785144373f6::t_53178313f6bf5e 1-16
+probefn/packages/mcp-server/tsconfig.json
+  s_6c5785144373f6::t_fc2624c65b04be 1-10
+probefn/packages/session-reporter/package.json
+  s_6c5785144373f6::t_d91a08f21efba7 1-33
+probefn/packages/session-reporter/src/index.ts
+  s_6c5785144373f6::t_735db9b3415390 1-4
+probefn/packages/session-reporter/src/report-json.ts
+  s_6c5785144373f6::t_8135d4d7ada851 1-521
+probefn/packages/session-reporter/src/report-markdown.ts
+  s_6c5785144373f6::t_d1b71c636f6871 1-101
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_6c5785144373f6::t_db5d5a36337c6e 1-157
+probefn/packages/session-reporter/test/reporter.test.ts
+  s_6c5785144373f6::t_5f16906bf6575f 1-461
+probefn/packages/session-reporter/tsconfig.build.json
+  s_6c5785144373f6::t_c1d4e5efb04f4e 1-16
+probefn/packages/session-reporter/tsconfig.json
+  s_6c5785144373f6::t_c05aa146661ce2 1-11
+probefn/packages/storage/package.json
+  s_6c5785144373f6::t_fff197afee9ece 1-32
+probefn/packages/storage/src/artifact-store.ts
+  s_6c5785144373f6::t_b4b3485e781ea3 1-410
+probefn/packages/storage/src/caps.ts
+  s_6c5785144373f6::t_e712fd22eb71be 1-89
+probefn/packages/storage/src/capture-scratch.ts
+  s_6c5785144373f6::t_8b471ee0d88fda 1-282
+probefn/packages/storage/src/event-journal.ts
+  s_6c5785144373f6::t_2f395a9435fbd4 1-72
+probefn/packages/storage/src/event-page.ts
+  s_6c5785144373f6::t_0a35dc7f52ae4d 1-47
+probefn/packages/storage/src/event-reader.ts
+  s_6c5785144373f6::t_4a3a3b0d13088e 1-174
+probefn/packages/storage/src/event-sink.ts
+  s_6c5785144373f6::t_d70594137065b2 1-120
+probefn/packages/storage/src/export-filters.ts
+  s_6c5785144373f6::t_1ee97ab9cbd0f0 1-92
+probefn/packages/storage/src/index.ts
+  s_6c5785144373f6::t_8a0cb49a9b11bc 1-11
+probefn/packages/storage/src/manifest-writer.ts
+  s_6c5785144373f6::t_4bab5f6ee91129 1-113
+probefn/packages/storage/src/redaction.ts
+  s_6c5785144373f6::t_fd98f12e1d143a 1-86
+probefn/packages/storage/src/run-quota.ts
+  s_6c5785144373f6::t_ea23811ede0333 1-343
+probefn/packages/storage/src/session-ownership.ts
+  s_6c5785144373f6::t_c6a02eb48f38c4 1-154
+probefn/packages/storage/test/__snapshots__/artifact-store.test.ts.snap
+  s_6c5785144373f6::t_3772e91d168c0d 1-54
+probefn/packages/storage/test/__snapshots__/caps.test.ts.snap
+  s_6c5785144373f6::t_95d896a1c33bde 1-14
+probefn/packages/storage/test/__snapshots__/redaction.test.ts.snap
+  s_6c5785144373f6::t_f7f4237bcdcfee 1-24
+probefn/packages/storage/test/accounting-database-cap.test.ts
+  s_6c5785144373f6::t_30ca249c20d0cb 1-93
+probefn/packages/storage/test/artifact-store.test.ts
+  s_6c5785144373f6::t_520c9f3fec64db 1-80
+probefn/packages/storage/test/caps.test.ts
+  s_6c5785144373f6::t_7d89f7d128aa8d 1-79
+probefn/packages/storage/test/capture-scratch.test.ts
+  s_6c5785144373f6::t_020546b17c1117 1-186
+probefn/packages/storage/test/concurrent-caps.test.ts
+  s_6c5785144373f6::t_dba390fe89df6a 1-112
+probefn/packages/storage/test/durable-quota.test.ts
+  s_6c5785144373f6::t_5024091238dc98 1-166
+probefn/packages/storage/test/event-journal.test.ts
+  s_6c5785144373f6::t_8233d8b3620f12 1-144
+probefn/packages/storage/test/event-page.test.ts
+  s_6c5785144373f6::t_c0a02d7be81aa1 1-88
+probefn/packages/storage/test/event-reader.test.ts
+  s_6c5785144373f6::t_3f8df762a11b30 1-47
+probefn/packages/storage/test/event-streaming.test.ts
+  s_6c5785144373f6::t_0b02796596c60b 1-113
+probefn/packages/storage/test/fixtures/event-crash-child.mjs
+  s_6c5785144373f6::t_e5b43ad0eb2972 1-47
+probefn/packages/storage/test/fixtures/quota-child.ts
+  s_6c5785144373f6::t_5c9d9a8a1417b0 1-16
+probefn/packages/storage/test/fixtures/scratch-crash-child.mjs
+  s_6c5785144373f6::t_9e6453c39cc802 1-65
+probefn/packages/storage/test/run-policy.test.ts
+  s_6c5785144373f6::t_2a6e8690421aaa 1-24
+probefn/packages/storage/test/session-ownership.test.ts
+  s_6c5785144373f6::t_386107e316db15 1-73
+probefn/packages/storage/test/sink-identifiers.test.ts
+  s_6c5785144373f6::t_e0bb9b45d0effe 1-35
+probefn/packages/storage/test/writer-ownership.test.ts
+  s_6c5785144373f6::t_b800809f5bba59 1-76
+probefn/packages/storage/tsconfig.build.json
+  s_6c5785144373f6::t_75f4f38d480a23 1-16
+probefn/packages/storage/tsconfig.json
+  s_6c5785144373f6::t_6c041aa15e1698 1-11
+probefn/packages/visual-baselines/package.json
+  s_6c5785144373f6::t_65711a05e8a78e 1-35
+probefn/packages/visual-baselines/src/baseline-key.ts
+  s_6c5785144373f6::t_57d1abecd982cf 1-89
+probefn/packages/visual-baselines/src/baseline-registry.ts
+  s_6c5785144373f6::t_1a755834079ba0 1-351
+probefn/packages/visual-baselines/src/index.ts
+  s_6c5785144373f6::t_750582f45da04a 1-235
+probefn/packages/visual-baselines/src/pixel-diff.ts
+  s_6c5785144373f6::t_0505c3120c1a64 1-78
+probefn/packages/visual-baselines/src/semantic-diff.ts
+  s_6c5785144373f6::t_c8f81283b097bd 1-181
+probefn/packages/visual-baselines/test/baseline-registry.test.ts
+  s_6c5785144373f6::t_f819b8455fb5c8 1-287
+probefn/packages/visual-baselines/test/compare.test.ts
+  s_6c5785144373f6::t_d7c0e52f9ebda9 1-337
+probefn/packages/visual-baselines/tsconfig.build.json
+  s_6c5785144373f6::t_f08406fb91490b 1-16
+probefn/packages/visual-baselines/tsconfig.json
+  s_6c5785144373f6::t_03b865aea0fb3a 1-12
+probefn/probefn.config.ts.example
+  s_6c5785144373f6::t_28a9389682069a 1-22
+probefn/scripts/installed-browser-consumer.mjs
+  s_6c5785144373f6::t_95da9b9b2f23a0 1-147
+probefn/scripts/installed-event-journal-consumer.mjs
+  s_6c5785144373f6::t_2e537dfef44c87 1-63
+probefn/scripts/installed-scratch-consumer.mjs
+  s_6c5785144373f6::t_3244954402119a 1-60
+probefn/scripts/test-event-streaming.ts
+  s_6c5785144373f6::t_d216e786381f33 1-43
+probefn/scripts/test-report-streaming.ts
+  s_6c5785144373f6::t_505a62010e4e71 1-72
+probefn/scripts/test-vectors.ts
+  s_6c5785144373f6::t_08fab37f066a52 1-600
+probefn/test/fixtures/absolute-artifact-root/probefn.config.ts
+  s_6c5785144373f6::t_a1537b760fa808 1-14
+probefn/test/fixtures/invalid-browser/probefn.config.ts
+  s_6c5785144373f6::t_e0c80596cfe1d7 1-14
+probefn/test/fixtures/invalid-timeout/probefn.config.ts
+  s_6c5785144373f6::t_99287df5184cd0 1-16
+probefn/test/fixtures/vite-ambiguous/server.mjs
+  s_6c5785144373f6::t_d4878a260e556e 1-74
+probefn/test/fixtures/vite-auth/probefn.config.ts
+  s_6c5785144373f6::t_277fd6d88df50d 1-16
+probefn/test/fixtures/vite-auth/server.mjs
+  s_6c5785144373f6::t_270e7ca82fa1e5 1-55
+probefn/test/fixtures/vite-console-error/flows/trigger-error.yaml
+  s_6c5785144373f6::t_882a8d81c695c0 1-13
+probefn/test/fixtures/vite-console-error/probefn.config.ts
+  s_6c5785144373f6::t_a717b598518d9a 1-18
+probefn/test/fixtures/vite-console-error/server.mjs
+  s_6c5785144373f6::t_b77e3eeb4f5e6d 1-88
+probefn/test/fixtures/vite-hangs/probefn.config.ts
+  s_6c5785144373f6::t_7a5bf17522ee71 1-17
+probefn/test/fixtures/vite-hangs/server.mjs
+  s_6c5785144373f6::t_2b01cab621807b 1-11
+probefn/test/fixtures/vite-healthy/probefn.config.ts
+  s_6c5785144373f6::t_ad0c18ff8980a8 1-16
+probefn/test/fixtures/vite-healthy/server.mjs
+  s_6c5785144373f6::t_7f5c8477eb5bc0 1-142
+probefn/test/fixtures/vite-overflow/probefn.config.ts
+  s_6c5785144373f6::t_e2c6c923c8baa0 1-16
+probefn/test/fixtures/vite-overflow/server.mjs
+  s_6c5785144373f6::t_dfd7f04a08185b 1-112
+probefn/test/fixtures/vite-overlay/server.mjs
+  s_6c5785144373f6::t_f818ef52e6a3c7 1-89
+probefn/test/fixtures/vite-regression/probefn.config.ts
+  s_6c5785144373f6::t_5da71808c0c999 1-16
+probefn/test/fixtures/vite-regression/server.mjs
+  s_6c5785144373f6::t_ebac27ff159bef 1-154
+probefn/test/fixtures/vite-secret-leak/flows/leak.yaml
+  s_6c5785144373f6::t_305ad8c0fa1a64 1-4
+probefn/test/fixtures/vite-secret-leak/probefn.config.ts
+  s_6c5785144373f6::t_69b1eb58026fd3 1-16
+probefn/test/fixtures/vite-token-drift/probefn.config.ts
+  s_6c5785144373f6::t_db76dbbf2141dd 1-16
+probefn/test/fixtures/vite-token-drift/server.mjs
+  s_6c5785144373f6::t_78f91c09aa03fd 1-84
+probefn/test/repository.ts
+  s_6c5785144373f6::t_356f00ff99d500 1-24
+probefn/tsconfig.base.json
+  s_6c5785144373f6::t_87e13fa7c6688f 1-22
+probefn/tsconfig.json
+  s_6c5785144373f6::t_a585e72612390b 1-51
+probefn/vitest.browsers.config.ts
+  s_6c5785144373f6::t_bf1193da0d9f25 1-4
+probefn/vitest.config.ts
+  s_6c5785144373f6::t_9612da255b77ca 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "48f653970e9aaeda61e8cd7b90a12ad233074f2e",
+  "prompts": {},
+  "sessions": {
+    "s_6c5785144373f6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "871a4cff-c991-4b77-adf7-df0e10facaae",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+packages/cli/src/commands/generate.ts
+  s_a77c2a79296aa6::t_28a4aafbc06725 674,729-740
+packages/cli/src/__tests__/generate-command.test.ts
+  s_2219c5afd6c004::t_10ead6aaf420eb 557,1434,1476-1480,1529-1533,1535-1540,1563-1564
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20ceb9eec4d2ea2e409904b9a5862909cf64bf09",
+  "prompts": {},
+  "sessions": {
+    "s_2219c5afd6c004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25e98-cd31-72d2-bb54-2fca628c9e14",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_a77c2a79296aa6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c42fbff-d682-4007-8347-c7daa0562db2",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

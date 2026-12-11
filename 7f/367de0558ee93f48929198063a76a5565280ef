@@ -1,0 +1,19 @@
+devfn/testing/test/leak-guard.test.ts
+  s_42ed01b308b863::t_faa284108a02c4 1870-1883
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7f367de0558ee93f48929198063a76a5565280ef",
+  "prompts": {},
+  "sessions": {
+    "s_42ed01b308b863": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c380c7ee-fa03-4c8e-bbe9-62086bbff839",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

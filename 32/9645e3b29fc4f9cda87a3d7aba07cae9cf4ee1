@@ -1,0 +1,70 @@
+docsfn/svelte/src/CodeTokens.svelte
+  s_37fe05d949cb1e::t_a168001272cfb9 4,7,11
+docsfn/react/src/theme-base.css
+  s_37fe05d949cb1e::t_3320afbcba8b8b 11-12
+docsfn/core/src/index.ts
+  s_37fe05d949cb1e::t_15373ff1d4b46f 9,12
+docsfn/react/src/DocsContent.test.tsx
+  s_37fe05d949cb1e::t_a168001272cfb9 21-22
+docsfn/core/src/markdown.ts
+  s_37fe05d949cb1e::t_15373ff1d4b46f 507,871
+docsfn/react/src/DocsContent.tsx
+  s_37fe05d949cb1e::t_a168001272cfb9 70-80
+docsfn/react/src/theme.css
+  s_37fe05d949cb1e::t_3320afbcba8b8b 12-13,65-69
+  s_412371f984860e::t_993801ccc723c6 70-72
+docsfn/svelte/src/highlight.test.ts
+  s_37fe05d949cb1e::t_a168001272cfb9 4,22,27,29,38-39,58
+docsfn/svelte/src/theme-base.css
+  s_37fe05d949cb1e::t_3320afbcba8b8b 560-561,565-566,570-581,584-594
+docsfn/react/tsup.config.ts
+  s_37fe05d949cb1e::t_3320afbcba8b8b 22
+docsfn/core/src/compile/highlighted.ts
+  s_37fe05d949cb1e::t_15373ff1d4b46f 1,3-6,8-12,18-23,25-34
+  s_37fe05d949cb1e::t_9da09b8c4c2144 2,7,13-17,24
+docsfn/core/src/highlight-code.ts
+  s_37fe05d949cb1e::t_15373ff1d4b46f 25,29-30,41-42,44-45,48-58
+  s_37fe05d949cb1e::t_9da09b8c4c2144 23-24,59-93
+  s_37fe05d949cb1e::t_71b8afd2328da1 1
+docsfn/svelte/src/DocsContent.svelte
+  s_37fe05d949cb1e::t_a168001272cfb9 153
+docsfn/core/tsup.config.ts
+  s_37fe05d949cb1e::t_15373ff1d4b46f 11
+docsfn/core/src/highlight-code.test.ts
+  s_37fe05d949cb1e::t_a168001272cfb9 2-4,8-9,25,41-65
+  s_412371f984860e::t_d935f9531a226a 66
+docsfn/svelte/src/theme.css
+  s_37fe05d949cb1e::t_3320afbcba8b8b 50-57
+docsfn/react/src/code-theme.css
+  s_37fe05d949cb1e::t_3320afbcba8b8b 1-36
+docsfn/core/package.json
+  s_37fe05d949cb1e::t_15373ff1d4b46f 39-43
+docsfn/core/src/types.ts
+  s_37fe05d949cb1e::t_15373ff1d4b46f 265
+docsfn/docs/content/docs/api/core/markdown.md
+  s_412371f984860e::t_ecff2cf903c457 22-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "329645e3b29fc4f9cda87a3d7aba07cae9cf4ee1",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_412371f984860e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-ca53-7ce0-af3a-51b1591ecb99",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

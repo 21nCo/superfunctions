@@ -1,0 +1,51 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_089442acd1cfdc::t_81f26992a9905e 13,1421,1465-1469,1540-1600
+packages/cli/src/commands/generate.ts
+  s_cd791235f66d5a::t_494694a869b90c 515-524,534,561,604-607
+packages/cli/src/utils/generators.ts
+  s_2e98263ceec674::t_f5258083424f8b 786-789,792-795,798,801
+packages/cli/src/utils/introspection.ts
+  s_cd791235f66d5a::t_1a32adc1158f68 85-86,325,393,527,549,661-665
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_7faa7ecd9e04e9::t_a0ec022936e4bd 50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fe94f59e93add2b83e1f6e4ecb0fdac679300f20",
+  "prompts": {},
+  "sessions": {
+    "s_089442acd1cfdc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b098eaee-f338-48a3-bbbe-79254bbaafee",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_2e98263ceec674": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5ad68f4-e6e4-4428-894e-12a5484c91e7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_7faa7ecd9e04e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6d327251-3010-4954-896a-71c52132c999",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_cd791235f66d5a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f6a81e7-3030-4934-ab86-e33d9fecc891",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

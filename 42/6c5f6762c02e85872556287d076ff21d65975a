@@ -1,0 +1,27 @@
+mailfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_8f14ae8d4727e3 32-38
+mailfn/docs/content/docs/reference/operations.md
+  s_3e39240d168de3::t_7dc04600bab289 45
+mailfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_23ec381342336c 356-362,592
+scripts/docs-site/internal-terms.mjs
+  s_3e39240d168de3::t_2a4c065ad4edf8 80-81,86-87
+scripts/docs-site/internal-terms.test.mjs
+  s_3e39240d168de3::t_8c2e64e83e4201 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "426c5f6762c02e85872556287d076ff21d65975a",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+flowfn/typescript/src/core/scheduler-completion-protocol.test.ts
+  s_be616cf0f46a21::t_8ca725a4d2263d 11-17,65,76,96,107,112,138-140,170,177,182-202,215
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_be616cf0f46a21::t_b6de218bcad80a 35,37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d209aff6e6bca463e0d1cb7f5ac6ff16913e6cc6",
+  "prompts": {},
+  "sessions": {
+    "s_be616cf0f46a21": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a256b1-faf8-7b92-9ace-f214dc909dfc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,69 @@
+authfn/docs/content/docs/quickstart/swift.md
+  s_3e39240d168de3::t_c5b3bef6e9386b 21-23
+authfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_a11ad8c10500da 8105-8107
+billfn/docs/app/layout.config.tsx
+  s_3e39240d168de3::t_9155a0a1f17a9d 8
+billfn/docs/content/docs/clients/swift.mdx
+  s_3e39240d168de3::t_1fc2f7385ae49e 19,39-41
+datafn/docs/app/layout.config.tsx
+  s_3e39240d168de3::t_0e271eb69f2b8c 8
+datafn/docs/content/docs/documentation/apple/index.mdx
+  s_3e39240d168de3::t_c0a3a39ca51ae4 52
+datafn/docs/content/docs/documentation/apple/setup.mdx
+  s_3e39240d168de3::t_08257aa65f6c86 28
+datafn/docs/content/docs/documentation/troubleshooting.mdx
+  s_3e39240d168de3::t_62c73aea8a9dbe 249
+datafn/docs/content/docs/examples/index.mdx
+  s_3e39240d168de3::t_c7eb1905e8b171 17,25
+datafn/docs/content/docs/getting-started.mdx
+  s_3e39240d168de3::t_e3b0e7d53058ac 159
+datafn/docs/content/docs/quickstart/swift.mdx
+  s_3e39240d168de3::t_0b9fa90261132c 24
+datafn/docs/public/llms-full.txt
+  s_3e39240d168de3::t_00a48c5d40ef47 1186,1194,1370,7956,8321,20042,21457
+hostfn/cli/README.md
+  s_3e39240d168de3::t_5472b660cbedab 1135
+hostfn/cli/front-door.template.md
+  s_3e39240d168de3::t_b0b9a8c5933a95 1135
+hostfn/docs/app/layout.config.tsx
+  s_3e39240d168de3::t_81423bab35201c 8
+packages/docs-theme/tests/theme.test.mjs
+  s_3e39240d168de3::t_fa212f5bf430a5 34
+plugfn/docs/providers/github.md
+  s_3e39240d168de3::t_7eca989d091eb6 171,186,202,219
+plugfn/examples/example-01/backend/index.ts
+  s_3e39240d168de3::t_b33b1785e7c4d6 78
+searchfn/docs/app/layout.config.tsx
+  s_3e39240d168de3::t_f624936e6ae158 8
+searchfn/docs/content/docs/documentation/apple/setup.mdx
+  s_3e39240d168de3::t_26d0818c4e7535 10,16-18
+searchfn/docs/content/docs/quickstart/swift.mdx
+  s_3e39240d168de3::t_2015ace234f8b9 14
+searchfn/docs/public/llms-full.txt
+  s_1e40e4e5a7ceca::t_24bfaf418cb249 2020,2026-2028,7238
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a6937969592db972f5ecd1098570992dab26388",
+  "prompts": {},
+  "sessions": {
+    "s_1e40e4e5a7ceca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26078-d58f-71f1-a2a4-ce50c8272bcc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

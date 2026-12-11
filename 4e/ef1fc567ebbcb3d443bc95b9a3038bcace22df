@@ -1,0 +1,36 @@
+uifn/dom/browser/phase11-react-harness.tsx
+  s_b86144c2f225a2::t_e0c8c6c34740f5 98-99,104-106,108,110-124,142,149
+uifn/dom/src/navigation.ts
+  s_b86144c2f225a2::t_3863055db9ad53 35,224-230,281,290-292,304,362-365
+uifn/components/src/styles.css
+  s_b86144c2f225a2::t_3863055db9ad53 577
+uifn/dom/browser/navigation-harness.ts
+  s_b86144c2f225a2::t_e0c8c6c34740f5 245
+  s_b86144c2f225a2::t_30abb034edc795 158,215-217
+uifn/dom/CHANGELOG.md
+  s_b86144c2f225a2::t_e0c8c6c34740f5 6
+uifn/registry/generated/delivery-manifest.json
+  s_b86144c2f225a2::t_2b60eeb3d92bf1 3398-3399
+uifn/react/src/internal/compound.tsx
+  s_b86144c2f225a2::t_3f44d05bb2bb0d 470,474,478-479,597
+uifn/dom/browser/phase11-react.spec.ts
+  s_b86144c2f225a2::t_e0c8c6c34740f5 37-38,42-43,46-53
+uifn/components/styles.css
+  s_b86144c2f225a2::t_2b60eeb3d92bf1 577
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4eef1fc567ebbcb3d443bc95b9a3038bcace22df",
+  "prompts": {},
+  "sessions": {
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

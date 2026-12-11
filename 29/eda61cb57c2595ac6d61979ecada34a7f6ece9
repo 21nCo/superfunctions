@@ -1,0 +1,21 @@
+docsfn/react/src/theme.css
+  s_37fe05d949cb1e::t_2a60022e795677 653
+docsfn/svelte/src/theme.css
+  s_37fe05d949cb1e::t_2a60022e795677 212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29eda61cb57c2595ac6d61979ecada34a7f6ece9",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

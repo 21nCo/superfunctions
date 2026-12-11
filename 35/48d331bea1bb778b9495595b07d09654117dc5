@@ -1,0 +1,43 @@
+clifn/core/src/auth/index.ts
+  s_6a2133cdea35a2::t_7fbaaafcda64c5 31-33,64-65,211,213,236,239,281,291,295,319,328,331,340,353,372,385,394-404,406-413,416-423
+clifn/core/src/auth/session-store.ts
+  s_6a2133cdea35a2::t_eaa510305cbd13 10-15,36,42-63,130-132,134-153,158,163-168,172,175,181-187,198-208,210,212-225,228,234-242,244,257-258,260,265-268,271,273,276,278,290,294-295
+clifn/core/tests/auth.test.ts
+  s_81f3b4b14cd75c::t_fef2feff804b48 161-165,395,404,413,455,465,469-476,486,492-493,501-502,504-505,508-511,518-520,543,550,583,587,597,611,614-617,620,650,712,716-717
+clifn/docs/content/docs/reference/exports.md
+  s_81f3b4b14cd75c::t_868598358b4ee7 54,56
+clifn/docs/static/llms-full.txt
+  s_0b69746b0c6e0a::t_6ccfa41be7aaaf 871,873
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3548d331bea1bb778b9495595b07d09654117dc5",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_6a2133cdea35a2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a042cb9d-4d05-4b8d-b136-ad8183940a4e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_81f3b4b14cd75c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25687-41db-7e21-a038-5047bae80c6b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

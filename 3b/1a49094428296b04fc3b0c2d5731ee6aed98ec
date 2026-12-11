@@ -1,0 +1,35 @@
+langfn/typescript/package.json
+  s_aeded3a2430a7f::t_3e2483d851f5f6 104
+memoryfn/typescript/package.json
+  s_aeded3a2430a7f::t_25a0d660ef3cc6 45
+package-lock.json
+  s_4868ddc16267c8::t_b3782dd2a07ae0 17978,29099,31915,63727,71038,71321,71463
+packages/admin/package.json
+  s_aeded3a2430a7f::t_9bb7325167f361 31
+superconsole/package.json
+  s_aeded3a2430a7f::t_9623eb7747d567 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3b1a49094428296b04fc3b0c2d5731ee6aed98ec",
+  "prompts": {},
+  "sessions": {
+    "s_4868ddc16267c8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5db7dbfa-6b57-421b-8cf5-39dd139b2d47",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_aeded3a2430a7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8d7697e3-dcc8-4234-b7da-52f8e1b9a241",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

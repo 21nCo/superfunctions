@@ -1,0 +1,25 @@
+docsfn/docs/content/docs/getting-started/installation.md
+  s_37fe05d949cb1e::t_b45e0244c4be01 48-51
+docsfn/docs/content/docs/guides/sveltekit.md
+  s_37fe05d949cb1e::t_7d294ba3bd2c3a 16-17,61
+docsfn/svelte/CHANGELOG.md
+  s_37fe05d949cb1e::t_75cc6094b74ba2 7
+docsfn/svelte/README.md
+  s_37fe05d949cb1e::t_7e9daffc2dbe12 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7831a0d56fc2fc2d1715920ccc98d0a57ce7ca58",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

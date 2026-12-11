@@ -1,0 +1,28 @@
+iconfn/typescript/src/custom-styles.ts
+  s_9083e7dd5824c3::t_8fc4bbcc0544bd 28-33,36,38,43-45,47,50-51,69,135
+  s_9083e7dd5824c3::t_e4a424341182d3 1,12-16
+iconfn/docs/content/docs/local-svg-sets.md
+  s_9083e7dd5824c3::t_038ed71446867c 29-30,32
+iconfn/docs/static/llms-full.txt
+  s_9083e7dd5824c3::t_3bc356c4f3610a 298-304
+iconfn/typescript/README.md
+  s_9083e7dd5824c3::t_8295c7636cc9c7 279-280,282
+iconfn/typescript/test/custom.test.ts
+  s_9083e7dd5824c3::t_975fa971e90f35 211,243,246,249,267,271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "abad760f2b1e256245e16db5a1eef933b55aea21",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+clifn/core/tests/fixtures/auth-provider.ts
+  s_be616cf0f46a21::t_34d10934f5f09e 33,69-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc82f8be7ef9bce0376822351bb323ef605cb37b",
+  "prompts": {},
+  "sessions": {
+    "s_be616cf0f46a21": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a256b1-faf8-7b92-9ace-f214dc909dfc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

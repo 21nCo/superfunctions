@@ -1,0 +1,22 @@
+hostfn/cloudflare/src/index.ts
+  s_0890321016fd24::t_36afe971467084 144-145,151,166-167,178,180-182,184,187
+hostfn/cloudflare/test/routes.test.ts
+  s_0890321016fd24::t_36afe971467084 50,60,64-66,87-101
+  s_0890321016fd24::t_19ec4ab68e211a 102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3adc8bb588d8fe4957283c3354b06e680b3c5725",
+  "prompts": {},
+  "sessions": {
+    "s_0890321016fd24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25bcb-f851-7170-ac88-e8f62ffca755",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

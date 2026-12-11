@@ -1,0 +1,43 @@
+clifn/docs/src/routes/docs/reference/admin/+server.ts
+  s_3e39240d168de3::t_8e32c06685fde6 1-4
+devfn/docs/src/routes/docs/reference/config/+server.ts
+  s_3e39240d168de3::t_a0cdc71de0782f 1-4
+devfn/docs/src/routes/docs/reference/testing/+server.ts
+  s_3e39240d168de3::t_5fb04846a2ac8b 1-4
+langfn/docs/src/routes/docs/reference/release-gate/+server.ts
+  s_3e39240d168de3::t_956c42eb9c955b 1-4
+logfn/docs/src/routes/docs/development/+server.ts
+  s_3e39240d168de3::t_e4c0d65be5aed6 1-4
+mailfn/docs/src/routes/docs/reference/consumers/+server.ts
+  s_3e39240d168de3::t_4b51a272aaf65d 1-4
+mailfn/docs/src/routes/docs/reference/spec/+server.ts
+  s_3e39240d168de3::t_abaeb893f1ff7c 1-4
+plugfn/docs/src/routes/docs/reference/readiness/+server.ts
+  s_3e39240d168de3::t_7d29b935adab05 1-4
+plugfn/docs/src/routes/docs/reference/release-gates/+server.ts
+  s_3e39240d168de3::t_98aa2fe009283d 1-4
+uifn/docs/src/routes/docs/experimental-products/+server.ts
+  s_3e39240d168de3::t_7c08d2e2af9ac7 1-4
+uifn/docs/src/routes/docs/stable-package-graph/+server.ts
+  s_3e39240d168de3::t_113c6591c4cf29 1-4
+uifn/docs/src/routes/docs/verification/+server.ts
+  s_3e39240d168de3::t_4851b8d188b437 1-4
+watchfn/docs/src/routes/docs/provenance-and-versions/+server.ts
+  s_3e39240d168de3::t_fcc6a557a73e12 1-4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "977e3218bbb0463d37a54c13a1c04b922f45575a",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

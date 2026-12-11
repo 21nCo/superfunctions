@@ -1,0 +1,68 @@
+uifn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_c097acf9440851 61-63
+  s_1fff2c2c8ff5fd::t_ff9439cba17e5e 64,88
+langfn/docs/README.md
+  s_3e39240d168de3::t_3768bb273b1228 3
+langfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_4f446a5b934000 50-52
+langfn/docs/content/docs/reference/typescript.md
+  s_3e39240d168de3::t_5d76b18c8f0a98 11
+langfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_77c74c4dc6090f 404-406,521
+logfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_ef80fa419c6120 18-19
+logfn/docs/content/docs/quick-start.md
+  s_3e39240d168de3::t_fb3733a5e0ebff 6
+logfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_320a310b8bd8ed 49-50,133
+mailfn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_bccc09749e742c 134-135
+mailfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_368d8bcd4b15d0 10
+mailfn/docs/content/docs/operations-and-limits.md
+  s_3e39240d168de3::t_1184395e438dab 14-15,46-49
+mailfn/docs/content/docs/reference/operations.md
+  s_3e39240d168de3::t_5f611fb199e864 17,45
+mailfn/docs/content/docs/reference/testing.md
+  s_3e39240d168de3::t_efaea37089343c 3
+mailfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_ddb04016d07a3e 259-260,295,338-339,370-373,566,594,619
+mailfn/docs/static/llms.txt
+  s_3e39240d168de3::t_c466a7dd6001b7 26
+plugfn/docs/README.md
+  s_3e39240d168de3::t_ee18b9784e1d08 27
+scripts/docs-site/internal-terms.mjs
+  s_3e39240d168de3::t_33c4bde6e75dcd 140-144
+uifn/docs/content/docs/theming.md
+  s_3e39240d168de3::t_3abbd992858076 79
+uifn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_bf199c6e65a67b 222-225,249,434
+watchfn/docs/content/docs/index.md
+  s_3e39240d168de3::t_41f76ebb1a7480 10,12
+watchfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_4a542f28bc738f 117,119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1bbc008b5559c6143b453018b2b042f16598b1bc",
+  "prompts": {},
+  "sessions": {
+    "s_1fff2c2c8ff5fd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26163-f4f8-7ed0-aabb-485757489d2f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

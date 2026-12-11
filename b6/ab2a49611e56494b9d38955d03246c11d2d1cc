@@ -1,0 +1,42 @@
+iconfn/typescript/README.md
+  s_9083e7dd5824c3::t_1dfc62f9d3c545 238-244
+iconfn/typescript/src/targets/svelte.ts
+  s_9083e7dd5824c3::t_b53c5a69439906 4,23,31,42-45,66,74
+  s_9083e7dd5824c3::t_a44dc971b0346e 18
+iconfn/typescript/src/targets/sprite.ts
+  s_9083e7dd5824c3::t_a44dc971b0346e 5,54,56-58,60-62,71
+iconfn/typescript/src/targets/react.ts
+  s_9083e7dd5824c3::t_a44dc971b0346e 32
+  s_9083e7dd5824c3::t_b53c5a69439906 4,37,43,53-56,76,89
+iconfn/typescript/src/targets/family.ts
+  s_9083e7dd5824c3::t_e1677fdfd6ec8b 13
+iconfn/typescript/src/targets/sprite-svelte.ts
+  s_9083e7dd5824c3::t_a44dc971b0346e 8,19-20,24,42-43
+iconfn/typescript/src/targets/interaction.ts
+  s_9083e7dd5824c3::t_e1677fdfd6ec8b 1-3,6-19,21-44,46-78
+  s_9083e7dd5824c3::t_a44dc971b0346e 4-5,20,45
+iconfn/typescript/test/style-families.test.ts
+  s_9083e7dd5824c3::t_1dfc62f9d3c545 158
+  s_9083e7dd5824c3::t_4580aacf65e240 163
+iconfn/typescript/src/targets/sprite-react.ts
+  s_9083e7dd5824c3::t_a44dc971b0346e 6,19,22,26,44-45
+iconfn/typescript/test/interaction-variants.test.ts
+  s_9083e7dd5824c3::t_4580aacf65e240 34-38
+  s_9083e7dd5824c3::t_56777d53e6ccef 1-33,39-68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b6ab2a49611e56494b9d38955d03246c11d2d1cc",
+  "prompts": {},
+  "sessions": {
+    "s_9083e7dd5824c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b81-a721-7103-80fc-353d97603df7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

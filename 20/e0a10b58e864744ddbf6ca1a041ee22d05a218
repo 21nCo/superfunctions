@@ -1,0 +1,26 @@
+scripts/docs-site/content.test.ts
+  s_ab2756fe94ffb6::t_d9900a9b277f4d 1-18
+scripts/docs-site/llms.test.mjs
+  s_ab2756fe94ffb6::t_0872d84b28dc30 36,44
+scripts/docs-site/llms.mjs
+  s_ab2756fe94ffb6::t_70c5653d34c650 138-148,198
+  s_ab2756fe94ffb6::t_280a79e35a7f88 137
+scripts/docs-site/vitest.config.ts
+  s_ab2756fe94ffb6::t_447b5c8b159586 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20e0a10b58e864744ddbf6ca1a041ee22d05a218",
+  "prompts": {},
+  "sessions": {
+    "s_ab2756fe94ffb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c16108b8-41c7-4628-b429-2a475a049f1d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
