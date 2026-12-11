@@ -1,0 +1,25 @@
+sendfn/python/README.md
+  s_b88d2bd285e3f7::t_43071cbb5e64f0 268-269,281-297,302
+sendfn/python/sendfn/email/aws_ses.py
+  s_b88d2bd285e3f7::t_03b74008afb982 4,7,52-53,55,81,84,86-93,95,118-134,136-138,140-143,169-173,175-191,194-197,286-289,291-327,454-456
+sendfn/python/sendfn/models.py
+  s_b88d2bd285e3f7::t_fe2481ebbed729 4,7,155-159
+sendfn/python/tests/test_aws_ses_lifecycle.py
+  s_b88d2bd285e3f7::t_c5460801e66fcf 219,362,383-385,389-469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dfbefc37897eca881b9afb0c4470c87679d91e73",
+  "prompts": {},
+  "sessions": {
+    "s_b88d2bd285e3f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f2e9145e-d6f2-4f6e-b569-411e98c2b6d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
