@@ -293,7 +293,7 @@ its original caller cancelled. A closed provider cannot be reopened.
 
 A connection that could not be opened (`EndpointConnectionError`,
 `ConnectTimeoutError`) never reached SES, and explicit throttling
-(`Throttling`, `TooManyRequestsException`) is a refusal, so both are reported as
+(`Throttling`, `TooManyRequestsException`, or any HTTP 429) is a refusal, so both are reported as
 retryable and SendFn's retry policy may send again. A read timeout or a dropped response is not
 retryable: SES may already have accepted the message.
 

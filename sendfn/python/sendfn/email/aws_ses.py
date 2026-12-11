@@ -262,7 +262,11 @@ class AwsSesProvider:
         Returns:
             Email send response
         """
-        request = _snapshot(request)
+        try:
+            # Taken before the first await, so later changes by the caller cannot alter it.
+            request = _snapshot(request)
+        except Exception as e:  # A malformed request fails this send only.
+            return self._failure(e)
         await self.initialize()
 
         try:
@@ -272,15 +276,18 @@ class AwsSesProvider:
             else:
                 return await self._send_simple_email(request)
         except Exception as e:
-            return SendEmailResponse(
-                success=False,
-                timestamp=datetime.utcnow(),
-                error={
-                    "code": self._error_code(e),
-                    "message": self._error_message(e),
-                    "retryable": self._is_retryable_error(e),
-                },
-            )
+            return self._failure(e)
+
+    def _failure(self, error: Exception) -> SendEmailResponse:
+        return SendEmailResponse(
+            success=False,
+            timestamp=datetime.utcnow(),
+            error={
+                "code": self._error_code(error),
+                "message": self._error_message(error),
+                "retryable": self._is_retryable_error(error),
+            },
+        )
 
     async def send_bulk_email(self, requests: list[SendEmailRequest]) -> list[SendEmailResponse]:
         """Send multiple emails via AWS SES.
@@ -513,7 +520,12 @@ class AwsSesProvider:
             "EndpointConnectionError",
             "ConnectTimeoutError",
         ]
-        return error_name in retryable_errors
+        if error_name in retryable_errors:
+            return True
+        # Any explicit HTTP 429 is a refusal, whatever its error code.
+        response = getattr(error, "response", None)
+        metadata = response.get("ResponseMetadata") if isinstance(response, dict) else None
+        return isinstance(metadata, dict) and metadata.get("HTTPStatusCode") == 429
 
     def _aws_error_name(self, error: Exception) -> str:
         """Extract the stable AWS error code when boto-style response metadata exists."""

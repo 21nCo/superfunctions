@@ -522,3 +522,27 @@ def test_explicit_throttling_is_retryable(endpoint):
     error = Exception("throttled")
     error.response = {"Error": {"Code": "TooManyRequestsException"}}  # type: ignore[attr-defined]
     assert provider._is_retryable_error(error)
+
+
+def test_any_explicit_429_is_retryable(endpoint):
+    config, _state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    error = Exception("throttled")
+    error.response = {  # type: ignore[attr-defined]
+        "Error": {"Code": "RequestThrottledException"},
+        "ResponseMetadata": {"HTTPStatusCode": 429},
+    }
+    assert provider._is_retryable_error(error)
+
+
+@pytest.mark.asyncio
+async def test_malformed_attachment_fails_only_its_send(endpoint):
+    config, state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    message = request()
+    message.attachments = [{}]
+    try:
+        result = await provider.send_email(message)
+    finally:
+        await provider.close()
+    assert not result.success and not state["requests"]
