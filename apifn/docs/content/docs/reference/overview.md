@@ -33,7 +33,7 @@ Install the CLI and scaffold a collection:
 
 ```bash
 npm install --save-dev @apifn/cli
-npx apifn init .apifn/collection
+npx @apifn/cli init .apifn/collection
 ```
 
 Generate an OpenAPI document from your `@superfunctions/http` router:

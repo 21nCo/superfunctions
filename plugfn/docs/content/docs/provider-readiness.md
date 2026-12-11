@@ -3,7 +3,7 @@ title: Provider status
 description: Which PlugFn providers are supported, in beta or experimental, in TypeScript and Python.
 ---
 
-Status as of `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4.
+Status as of `plugfn` 0.3.2 and `@plugfn/providers` 0.0.5.
 
 | Status | Meaning |
 | --- | --- |
