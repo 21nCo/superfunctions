@@ -104,7 +104,7 @@ The kernel verifies the `identityToken` itself; it does not exchange the `author
 
 `nativeClientIds` should include the bundle ids that your app may sign in from. Multiple bundle ids are supported (development vs production).
 
-The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
+The Swift client encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
 
 ## First-time-only name
 

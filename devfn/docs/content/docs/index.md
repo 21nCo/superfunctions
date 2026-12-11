@@ -1,10 +1,18 @@
 ---
 title: DevFn
-description: Trusted lifecycle orchestration for local development.
+description: One worktree, its own running stack.
 ---
 
-DevFn coordinates native application processes, Docker Compose infrastructure, machine-local port leases, readiness, logs, diagnostics, and stable `.localhost` or machine-registered development-domain URLs through one command contract. It identifies each worktree instance so concurrent local environments do not silently share mutable resources.
+DevFn runs each worktree's local stack on its own ports and URLs. One command starts your native app processes and Docker Compose services, waits until they're ready, and gives each a stable URL (`.localhost` by default), so several worktrees can run side by side on their own ports and, unless you configure sharing, their own data.
 
-Start with [getting started](/docs/getting-started), then define a [manifest](/docs/configuration) and operate a [profile](/docs/lifecycle). Review [trust and exposure](/docs/security) before loading a manifest or opening a public port. Existing projects should follow the [migration guide](/docs/migration).
+**Status:** early release, version 0.1. All eight `@devfn/*` packages are on npm (`@devfn/cli` 0.1.1). macOS and Linux are the tested hosts, and it needs Node 22 or newer. Version 0.1 keeps its state in the CLI rather than a background daemon, and minor releases can change the manifest and commands.
 
-DevFn does not replace HostFn deployment, browser evidence, ExtFn extension semantics, Docker Compose, Wrangler, or Xcode. It coordinates local runtimes through explicit adapters. Version 0.1 uses CLI-managed state rather than a daemon.
+```sh
+npm install --save-dev @devfn/cli
+```
+
+With 0.1.1, run the CLI as `node node_modules/@devfn/cli/dist/index.js`: through npm's bin link (`npx @devfn/cli`) it exits without doing anything. [Getting started](/docs/getting-started) shows a shell function for it.
+
+Start with [getting started](/docs/getting-started), then define a [manifest](/docs/configuration) and run a [profile](/docs/lifecycle). Read [trust and exposure](/docs/security) before loading a manifest or opening a public port. Existing projects can follow the [migration guide](/docs/migration).
+
+DevFn runs your stack locally. It doesn't deploy, build browser extensions, or replace Docker Compose, Wrangler or Xcode: it starts them through adapters.

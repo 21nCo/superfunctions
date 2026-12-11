@@ -7,4 +7,6 @@ ReviewFn reviews a frozen base/head change against issue and repository context.
 
 The first release is advisory. It does not edit code, push, merge, or declare a passing review when context, execution, evidence, or head identity is incomplete. Start with the [CLI quick start](/docs/getting-started), follow the [review workflow](/docs/workflow), and configure the [security boundary](/docs/security) before reviewing untrusted PRs.
 
-The detailed [configuration](/docs/reference/configuration), [report schema](/docs/reference/report-schema), [GitHub Action](/docs/reference/github-action), and [evaluation](/docs/reference/evaluation) pages mirror the source guides on the [`dev` branch](https://github.com/21nCo/superfunctions/tree/dev/reviewfn/docs). They describe the current `dev` contract; verify the installed package version before assuming an earlier release has the same behavior.
+The detailed [configuration](/docs/reference/configuration), [report schema](/docs/reference/report-schema), [GitHub Action](/docs/reference/github-action) and [evaluation](/docs/reference/evaluation) pages cover the full contracts.
+
+**Status:** 0.1.3 on npm (`@superfunctions/reviewfn-cli` and the other `@superfunctions/reviewfn-*` packages; the unscoped `reviewfn` package runs the CLI with `npx reviewfn`). It is pre-1.0 and advisory only: the configuration and report formats are versioned, but the packages can change between minor releases. There is no Python package.

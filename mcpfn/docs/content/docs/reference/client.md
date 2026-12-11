@@ -1,6 +1,6 @@
 ---
 title: Client
-description: Source-aligned McpFn client documentation.
+description: "Full API reference for @mcpfn/client: targets, sessions, inventories, events and OAuth."
 ---
 
 Production MCP client and headless session engine for Node.js 18.18 or newer.

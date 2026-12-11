@@ -6,7 +6,7 @@ description: Self-hosted document CRUD, optimistic versioning, revisions, editor
 Self-hosted document CRUD, canonical source validation, optimistic versioning,
 immutable revisions, editorial workflows, persisted collaboration updates,
 authorization hooks, and a Web Standard router. The incoming
-`@superfunctions/db` adapter is always wrapped internally with the MDFN schema.
+`@superfunctions/db` adapter is always wrapped internally with the MdFn schema.
 
 Durable mode is the default and rejects database adapters without transaction
 and relational-constraint support. Create/update/restore/editorial writes

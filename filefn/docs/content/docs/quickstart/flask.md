@@ -13,6 +13,8 @@ The Python `filefn` package can be mounted on Flask through a request → respon
 pip install filefn flask
 ```
 
+PyPI has `filefn` 0.2.1 (Python 3.10+), which is behind the 0.3.1 source these pages describe. Until 0.3 is published, some APIs and limits on these pages may not match what `pip` installs. The package is alpha.
+
 ## Server
 
 ```python

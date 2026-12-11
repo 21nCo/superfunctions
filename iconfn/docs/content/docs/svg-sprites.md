@@ -1,6 +1,6 @@
 ---
 title: "SVG sprites"
-description: "Generate one SVG with a symbol for every configured icon and companions for React and Svelte 5."
+description: "Generate one SVG sprite with a symbol per icon, plus React and Svelte wrappers."
 ---
 
 Generate one SVG with a symbol for every configured icon and companions for

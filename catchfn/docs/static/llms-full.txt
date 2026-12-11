@@ -53,7 +53,12 @@ from earlier releases. Update validators before consuming the new console events
 
 Console, network, breadcrumb, error and WebSocket collectors that record what happened in a
 browser or Node process as versioned **evidence events**. The collectors run on
-their own: no reporter client, widget or server is needed.
+their own: no reporter client, widget or server is needed. Sending, storing and showing the
+evidence is up to your application.
+
+**Status:** `catchfn` 0.2.0 on npm. It is pre-1.0, so the API can change between minor releases.
+0.2.0 moved console events to `schemaVersion` 2, which older validators reject. Runs in browsers
+and Node.js 18.17 or later. There is no Python package for these collectors.
 
 ## Install
 
@@ -68,6 +73,7 @@ npm install catchfn
 - [Evidence event formats](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/evidence-event-formats.md)
 - [Time-window queries](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/time-window-queries.md)
 - [Patching and `stop()`](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md)
+- [Patching edge cases](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-details.md)
 - [Serialization](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/serialization.md)
 - [Redaction](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/redaction.md)
 - [Packages](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/packages.md)
@@ -93,7 +99,7 @@ npm install catchfn
 <!-- page:docs:packages.md path:/docs/packages -->
 # Packages
 
-> catchfn is the whole product: the collectors, the evidence event schema and validator, and the redaction helpers all ship in this one package, with no scoped packages to install alongside it.
+> catchfn is one package: the collectors, the event schema and validator, and the redaction helpers.
 
 
 `catchfn` is the whole product: the collectors, the evidence event schema and validator, and the redaction helpers
@@ -104,9 +110,71 @@ all ship in this one package, with no scoped packages to install alongside it.
 <!-- page:docs:patching-and-stop.md path:/docs/patching-and-stop -->
 # Patching and `stop()`
 
-> ConsoleCollector wraps console.log/info/warn/error/debug; NetworkCollector wraps fetch and XMLHttpRequest.prototype.open/send.
+> What each collector replaces while it runs, and what stop() puts back.
 
 
+Some collectors wrap global functions while they run. None of them change what your code
+sends, receives or logs: calls pass through with the same arguments and results.
+
+| Collector | What it replaces while running |
+| --- | --- |
+| `ConsoleCollector` | `console.log`, `info`, `warn`, `error` and `debug` |
+| `NetworkCollector` | `fetch`, and `XMLHttpRequest.prototype.open` and `send` |
+| `ErrorCollector` | nothing: it adds `error` and `unhandledrejection` listeners to the global |
+| `WebSocketCollector` | the global `WebSocket` (with a `Proxy` of your class) and the `send` its sockets inherit |
+| `BreadcrumbCollector` | nothing: you add breadcrumbs yourself |
+
+## Stopping
+
+Call `stop()` on each collector you started. Collectors of the same kind share one set of
+wrappers, and the last one to stop restores the original functions and removes its listeners.
+
+`stop()` restores a function only if CatchFn's wrapper is still the one installed. If another
+library wrapped the same function after `start()`, CatchFn leaves that library's wrapper in place.
+Its own wrapper stays in the call chain, passes calls through and records nothing.
+
+`start()` can throw if the page has made a `console` method, `fetch` or an `XMLHttpRequest`
+method read-only. Wrappers installed before the failure stay in place, and `stop()` can't remove
+them. Start collectors early, before other code locks those functions down.
+
+## What is recorded
+
+- **Network:** the method, the URL (through `redactUrl`), request and response headers (through
+  `redactHeaders`), `status`, `statusText` and `duration`. Bodies are never recorded. A URL or
+  method CatchFn can't read safely is recorded as `UNREAD_URL` (`"[UNREAD_URL]"`) or
+  `UNREAD_METHOD` (`"[UNREAD_METHOD]"`).
+- **Errors:** the message, the error's `name`, `message` and `stack` (with URLs in the stack
+  redacted), and the source file, line and column of uncaught errors. In plain Node, where the
+  global isn't an event target, `ErrorCollector` records nothing.
+- **WebSockets:** `open`, `close` and `error` events and each message's direction and size in
+  bytes. Payloads are never recorded. Only sockets created while a collector runs are observed.
+
+## Things to know
+
+- On Node 18.17 a `URL` object passed to `fetch` is recorded as `[UNREAD_URL]`. Pass a string,
+  or use a newer Node, to get the URL.
+- On Node a `Blob` sent over a WebSocket is recorded without `size`.
+- Node 22 doesn't fire a `close` event after a refused WebSocket handshake; browsers and Node 24
+  do. CatchFn records what the runtime emits.
+- When `fetch` returns a plain platform `Promise`, CatchFn returns a promise derived from it that
+  settles one microtask later with the same value. Unhandled rejections are still reported once.
+
+[Patching edge cases](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-details.md) covers exactly what each collector reads, and the
+limits when other page code patches the same APIs.
+
+---
+
+<!-- page:docs:patching-details.md path:/docs/patching-details -->
+# Patching edge cases
+
+> Exactly what each collector reads and replaces, and the limits against page code that patches the same APIs.
+
+
+This page is the detailed contract behind [Patching and `stop()`](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md). You
+need it only if your page or a library also wraps `console`, `fetch`, `XMLHttpRequest` or
+`WebSocket`, or patches platform intrinsics.
+
+## Console and network
 `ConsoleCollector` wraps `console.log/info/warn/error/debug`; `NetworkCollector`
 wraps `fetch` and `XMLHttpRequest.prototype.open/send`. Overlapping collectors
 share one set of wrappers. `stop()` on the last running collector restores
