@@ -2,7 +2,13 @@ import { isWellFormedId } from './client.js';
 import type { DownloadDescriptor, DownloadDescriptorOptions } from './types.js';
 
 export interface DescriptorBounds {
+  /** Private: every wait of the client itself ends when this aborts. */
   signal: AbortSignal;
+  /**
+   * Handed to the transport only. A separate signal, so a custom fetch that
+   * listens on it (even stopping propagation) cannot delay the client's waits.
+   */
+  transportSignal: AbortSignal;
   maxResponseBytes: number;
   /**
    * Throws once the operation is cancelled or its deadline has passed, even
@@ -22,8 +28,10 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2147483647 || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16777216) throw new TypeError('Invalid download descriptor bounds');
   const controller = new AbortController();
   const deadline = monotonicNow() + timeout;
-  const expire = () => controller.abort(new DOMException('Download descriptor deadline exceeded', 'TimeoutError'));
-  const abort = () => controller.abort(new DOMException('Download descriptor aborted', 'AbortError'));
+  const transport = new AbortController();
+  const end = (reason: DOMException) => { controller.abort(reason); transport.abort(reason); };
+  const expire = () => end(new DOMException('Download descriptor deadline exceeded', 'TimeoutError'));
+  const abort = () => end(new DOMException('Download descriptor aborted', 'AbortError'));
   const timer = setTimeout(expire, timeout);
   const settleLate = () => {
     // The caller's signal is read directly too: another abort listener may stop the event reaching ours.
@@ -40,7 +48,7 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
     signal?.addEventListener('abort', abort, { once: true });
     forwarded?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    const result = await operation({ signal: controller.signal, maxResponseBytes: maximum, check });
+    const result = await operation({ signal: controller.signal, transportSignal: transport.signal, maxResponseBytes: maximum, check });
     // A result that finished after the deadline (its timer held back) is still late.
     check();
     return result;
@@ -76,7 +84,9 @@ export function discardBody(response: Response): void {
 export async function descriptorBody(response: Response, bounds: DescriptorBounds): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error('Invalid download descriptor response');
-  const chunks: Uint8Array[] = []; let size = 0;
+  // One contiguous buffer, grown by doubling up to the cap: memory follows the
+  // bytes read, not the number of chunks they arrived in.
+  let bytes = new Uint8Array(Math.min(bounds.maxResponseBytes, 4096)); let size = 0;
   try {
     while (true) {
       bounds.check();
@@ -84,15 +94,18 @@ export async function descriptorBody(response: Response, bounds: DescriptorBound
       const item = await untilCancelled(reader.read(), bounds);
       if (item.done) break;
       if (item.value.byteLength === 0) continue;
-      size += item.value.byteLength;
-      if (size > bounds.maxResponseBytes) throw new Error('Download descriptor response exceeds byte limit');
-      // A copy of just the view's bytes, so a large backing buffer is not kept alive
-      // (Node's Buffer#slice is a view, so the constructor is used, which always copies).
-      chunks.push(new Uint8Array(item.value));
+      const next = size + item.value.byteLength;
+      if (next > bounds.maxResponseBytes) throw new Error('Download descriptor response exceeds byte limit');
+      if (next > bytes.length) {
+        const grown = new Uint8Array(Math.min(bounds.maxResponseBytes, Math.max(next, bytes.length * 2)));
+        grown.set(bytes.subarray(0, size));
+        bytes = grown;
+      }
+      // Copied in, so the chunk and its backing buffer are not kept.
+      bytes.set(item.value, size);
+      size = next;
     }
-    const bytes = new Uint8Array(size); let at = 0;
-    for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
-    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size)); }
     catch { throw new Error('Invalid download descriptor encoding'); }
   } finally {
     // Start cancellation but do not wait on the producer's cleanup, then release the lock

@@ -208,4 +208,14 @@ describe('bounded public download descriptor',()=>{
   }},{highWaterMark:0}))});
   expect(await reused.downloadDescriptor('file_1',{maxResponseBytes:body.length})).toEqual({url:'/proxy/x'});
  });
+
+ it('a fetch that stops propagation on its signal cannot hold the client past the deadline',async()=>{
+  const hostile=createFileFnClient({baseUrl,fetch:(_url,init)=>{init?.signal?.addEventListener('abort',event=>event.stopImmediatePropagation());return new Promise<Response>(()=>{});}});
+  await expect(hostile.downloadDescriptor('file_1',{timeoutMs:20})).rejects.toMatchObject({name:'TimeoutError'});
+ });
+ it('assembles a response sent one byte at a time',async()=>{
+  const body=JSON.stringify({url:'/proxy/'+'x'.repeat(5000)});const encoded=new TextEncoder().encode(body);
+  const trickle=createFileFnClient({baseUrl,fetch:async()=>new Response(new ReadableStream<Uint8Array>({start(controller){for(const byte of encoded)controller.enqueue(Uint8Array.of(byte));controller.close();}}))});
+  expect((await trickle.downloadDescriptor('file_1',{maxResponseBytes:encoded.length})).url).toBe('/proxy/'+'x'.repeat(5000));
+ });
 });

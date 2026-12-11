@@ -694,7 +694,7 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
       method: "GET",
       headers,
       credentials: transport.credentials,
-      signal: bounds.signal,
+      signal: bounds.transportSignal,
       redirect: "error",
     });
     // A custom fetch may never settle: settle on cancellation, and discard a response that arrives late.
