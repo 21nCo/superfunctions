@@ -27,6 +27,7 @@ beforeEach(async () => {
   if(path.startsWith('/bigerror/')){res.writeHead(403);res.end('secret-'+'x'.repeat(1024));return;}
   if(path.startsWith('/stallerror/')){res.writeHead(503);res.write('secret-');return;}
   if(path.startsWith('/barepath/')){res.end(JSON.stringify({ok:true,data:{url:'download.bin'}}));return;}
+  if(path.startsWith('/schemeonly/')){res.end(JSON.stringify({ok:true,data:{url:'https:download.bin'}}));return;}
   if(path.startsWith('/otherhost/')){res.end(JSON.stringify({ok:true,data:{url:'//evil.example/x'}}));return;}
   if(path.startsWith('/marker/')){res.end(JSON.stringify({ok:true,data:{ok:false,url:'/proxy/test'}}));return;}
   if(path.startsWith('/malformed/')){res.end('secret-not-json');return;}
@@ -172,6 +173,19 @@ describe('bounded public download descriptor',()=>{
   expect(error).not.toBeInstanceOf(FileFnHttpError);expect(error.message).toBe('Download descriptor request failed');expect(requests).toEqual([]);
  });
  it('refuses URLs that are neither absolute HTTP(S) nor a root-relative path',async()=>{
-  for(const name of ['barepath','otherhost'])await expect(client().downloadDescriptor(name)).rejects.toThrow('Download descriptor request failed');
+  for(const name of ['barepath','otherhost','schemeonly'])await expect(client().downloadDescriptor(name)).rejects.toThrow('Download descriptor request failed');
+ });
+
+ it('a hidden caller abort interrupts a request waiting for headers',async()=>{
+  const controller=new AbortController();
+  controller.signal.addEventListener('abort',event=>event.stopImmediatePropagation());
+  const operation=client().downloadDescriptor('stallheaders',{signal:controller.signal,timeoutMs:5000});
+  await waitFor(()=>requests.length===1);controller.abort();
+  await expect(operation).rejects.toMatchObject({name:'AbortError'});
+  await waitFor(()=>closed.has('/stallheaders/download'));
+ });
+ it('a refusal that arrives after a blocked deadline is still a timeout',async()=>{
+  const late=createFileFnClient({baseUrl,fetch:async()=>{const end=Date.now()+40;while(Date.now()<end){}return new Response(null,{status:503});}});
+  await expect(late.downloadDescriptor('file_1',{timeoutMs:5})).rejects.toMatchObject({name:'TimeoutError'});
  });
 });

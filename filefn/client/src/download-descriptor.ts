@@ -25,14 +25,19 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   const expire = () => controller.abort(new DOMException('Download descriptor deadline exceeded', 'TimeoutError'));
   const abort = () => controller.abort(new DOMException('Download descriptor aborted', 'AbortError'));
   const timer = setTimeout(expire, timeout);
-  const check = () => {
+  const settleLate = () => {
     // The caller's signal is read directly too: another abort listener may stop the event reaching ours.
     if (!controller.signal.aborted && signal?.aborted) abort();
     if (!controller.signal.aborted && monotonicNow() >= deadline) expire();
-    controller.signal.throwIfAborted();
   };
+  const check = () => { settleLate(); controller.signal.throwIfAborted(); };
+  // A private signal derived from the caller's: no listener on the caller's
+  // signal can stop the abort reaching this one (where AbortSignal.any exists).
+  const any = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  const forwarded = signal && typeof any === 'function' ? any.call(AbortSignal, [signal]) : undefined;
   try {
     signal?.addEventListener('abort', abort, { once: true });
+    forwarded?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     const result = await operation({ signal: controller.signal, maxResponseBytes: maximum, check });
     // A result that finished after the deadline (its timer held back) is still late.
@@ -40,9 +45,11 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
     return result;
   }
   catch (error) {
+    // So is a failure: a deadline that passed while a callback blocked the timer wins over it.
+    settleLate();
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
-  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); forwarded?.removeEventListener('abort', abort); }
 }
 
 /**
@@ -103,11 +110,13 @@ export function descriptorIdentity(value: string): string {
 
 /**
  * An absolute HTTP(S) URL, or a root-relative FileFn proxy path (one leading
- * slash, never `//` or `/\`, which name another host). A bare relative path
+ * slash, never `//` or `/\`, which name another host). Any other relative form
  * such as `download.bin` would resolve against the page, so it is refused.
  */
 function isDescriptorUrl(url: string): boolean {
   if (url.startsWith('/')) return !/^\/[/\\]/.test(url);
+  // An explicit scheme and authority: `https:download.bin` would resolve as a relative path.
+  if (!/^https?:\/\//i.test(url)) return false;
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
