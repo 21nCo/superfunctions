@@ -188,12 +188,10 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # The Blacksmith monthly quota is exhausted. Pull requests from this repository run on Jog (8 vCPU) as a December pilot (Jog refuses fork pull requests, which stay on Depot). Switch them back to Blacksmith on January 1, 2027,
+    # The Blacksmith monthly quota is exhausted. Pull requests run on Depot (8 vCPU). The December Jog pilot for same-repository pull requests is paused because the Jog account is out of credit. Switch pull requests back to Blacksmith on January 1, 2027,
     # and remove the temporary pull request cache restrictions below when switching back.
-    # A pull request from this repository that carries the ci-runner-depot label runs this job on Depot instead of Jog (for a job stuck waiting for a Jog runner). The label is read when a run starts,
-    # so after adding it, push or close and reopen the pull request. Adding a label does not start a run: a run that skipped every job would hide a failed one behind skipped checks.
     # Nightly runs use Latchkey (8 vCPU). Pushes and manual runs use GitHub-hosted Ubuntu 24.04 (4 vCPU).
-    runs-on: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.pull_request.labels.*.name, 'ci-runner-depot') && 'jog-8vcpu' || 'depot-ubuntu-24.04-8') || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
