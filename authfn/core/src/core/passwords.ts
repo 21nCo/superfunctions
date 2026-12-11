@@ -304,6 +304,8 @@ export async function signInWithPassword(
 
   const needsEmailVerification = options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt;
   if (stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification) {
+    // A cancelled sign-in never writes an upgrade.
+    signal?.throwIfAborted();
     const upgradedHash = encodePasswordHash('current', freshSalt, currentKey, stored.salt);
     // A failed upgrade can be retried on a later sign-in. Always confirm the
     // credential below, including when a write throws or reports no outcome.
