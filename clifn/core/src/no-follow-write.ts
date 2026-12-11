@@ -18,7 +18,7 @@ import { openWindowsFile, type WindowsFile } from "./windows-file.mjs";
  */
 export type FinalEntry =
   | { kind: "missing" }
-  | { kind: "file"; dev: bigint; ino: bigint }
+  | { kind: "file"; dev: bigint; ino: bigint; windowsIdentity?: string }
   | { kind: "symlink" }
   | { kind: "directory" }
   | { kind: "other" };
@@ -69,7 +69,11 @@ function encodeContent(content: string): Buffer {
   });
 }
 
-/** Runs `body` and closes the file. A close failure is reported only when `body` succeeded. */
+/** Runs `body` with `fd` and always closes it. A close failure is reported only when `body` succeeded. */
+function withDescriptor<T>(fd: number, body: () => T): T {
+  return withClose(() => closeSync(fd), body);
+}
+
 function withClose<T>(close: () => void, body: () => T): T {
   let result: T;
   try {
@@ -108,7 +112,7 @@ function withVerifiedFile<T>(
     if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
     throw error;
   }
-  return withClose(() => closeSync(fd), () => {
+  return withDescriptor(fd, () => {
     if (!isSameFile(fstatSync(fd, { bigint: true }), expected)) return CHANGED;
     if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
     return body(fd);
@@ -118,27 +122,20 @@ function withVerifiedFile<T>(
 function withVerifiedWindowsFile<T>(
   path: string,
   mode: "read" | "replace",
-  expected: { dev: bigint; ino: bigint },
+  expected: string | undefined,
   body: (file: WindowsFile) => T,
 ): T | Changed {
-  const atPath = () => lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  let file: WindowsFile;
+  let verified = false;
   try {
-    file = openWindowsFile(path, mode);
+    const file = openWindowsFile(path, mode);
+    return withClose(file.close, () => {
+      verified = file.identity === expected && file.isCurrent();
+      return verified ? body(file) : CHANGED;
+    });
   } catch (error) {
-    if (ENTRY_CHANGED.has(errorCode(error) ?? "") || !isSameFile(atPath(), expected)) return CHANGED;
+    if (!verified && (ENTRY_CHANGED.has(errorCode(error) ?? "") || inspectFinalEntry(path).kind !== "file")) return CHANGED;
     throw error;
   }
-  return withClose(file.close, () => {
-    try {
-      // Compare lstat to lstat and Win32 handle identity to handle identity.
-      if (!isSameFile(atPath(), expected) || !file.isCurrent()) return CHANGED;
-    } catch (error) {
-      if (ENTRY_CHANGED.has(errorCode(error) ?? "")) return CHANGED;
-      throw error;
-    }
-    return body(file);
-  });
 }
 
 /**
@@ -165,17 +162,34 @@ function createExclusive(filePath: string, data: Buffer): "written" | Changed {
     if (errorCode(error) === "EEXIST") return CHANGED;
     throw error;
   }
-  withClose(() => closeSync(fd), () => writeFileSync(fd, data));
+  withDescriptor(fd, () => writeFileSync(fd, data));
   return "written";
 }
 
 /** Inspects the final entry and runs `attempt`, inspecting again (at most `MAX_ATTEMPTS` times) while it changes. */
 function retryWhileChanging<T>(filePath: string, attempt: (entry: FinalEntry) => T | Changed): T {
   for (let count = 1; count <= MAX_ATTEMPTS; count += 1) {
-    const result = attempt(inspectFinalEntry(filePath));
+    const result = windows ? withWindowsEntry(filePath, attempt) : attempt(inspectFinalEntry(filePath));
     if (result !== CHANGED) return result;
   }
   throw Object.assign(new Error(`The entry at ${filePath} kept changing while it was being accessed.`), { code: "EEXIST" });
+}
+
+// Keep the native classification handle open through the attempt so its file identity cannot be reused.
+function withWindowsEntry<T>(path: string, attempt: (entry: FinalEntry) => T | Changed): T | Changed {
+  let file: WindowsFile;
+  try {
+    file = openWindowsFile(path, "identify");
+  } catch (error) {
+    const entry = inspectFinalEntry(path);
+    if (entry.kind !== "file") return attempt(entry);
+    if (ENTRY_CHANGED.has(errorCode(error) ?? "")) return CHANGED;
+    throw error;
+  }
+  return withClose(file.close, () => {
+    const entry = inspectFinalEntry(path);
+    return attempt(entry.kind === "file" ? { ...entry, windowsIdentity: file.identity } : entry);
+  });
 }
 
 function notRegularFile(filePath: string, kind: FinalEntry["kind"]): TypeError {
@@ -204,7 +218,7 @@ export function writeFileNoFollow(
     if (decide(entry) === "skip") return "skipped";
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
     const bytes = encoded();
-    if (windows) return withVerifiedWindowsFile(filePath, "replace", entry, (file) => {
+    if (windows) return withVerifiedWindowsFile(filePath, "replace", entry.windowsIdentity, (file) => {
       file.truncate();
       file.write(bytes);
       return "written" as const;
@@ -227,7 +241,7 @@ export function readFileNoFollow(filePath: string, accept: (entry: FinalEntry) =
     accept(entry);
     if (entry.kind === "missing") return undefined;
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
-    if (windows) return withVerifiedWindowsFile(filePath, "read", entry, (file) => file.read().toString("utf8"));
+    if (windows) return withVerifiedWindowsFile(filePath, "read", entry.windowsIdentity, (file) => file.read().toString("utf8"));
     return withVerifiedFile(filePath, OPEN_READ, entry, (fd) => readFileSync(fd, "utf8"));
   });
 }

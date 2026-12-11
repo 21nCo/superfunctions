@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { toNamespacedPath } from "node:path";
+import { resolve, toNamespacedPath } from "node:path";
 
 const SHARE_ALL = 7; // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
 const OPEN_REPARSE_POINT = 0x00200000;
@@ -56,8 +56,12 @@ function regularFileIdentity(fs, handle, path) {
 
 // CreateFileW's HANDLE stays private to this module. A Windows CRT fd from a different DLL cannot be used by Node.
 export function openWindowsFile(path, mode) {
-  const fs = win32();
   if (path.includes("\0")) throw new TypeError("A filesystem path cannot contain a null byte.");
+  const permission = mode === "read" || mode === "identify" ? "fs.read" : "fs.write";
+  if (process.permission?.has(permission, resolve(path)) === false) {
+    throw Object.assign(new Error(`Node denied ${permission} access to '${path}'`), { code: "ERR_ACCESS_DENIED" });
+  }
+  const fs = win32();
   const handle = fs.open(toNamespacedPath(path), ACCESS[mode], SHARE_ALL, null, mode === "create" ? CREATE_NEW : OPEN_EXISTING, OPEN_REPARSE_POINT, null);
   if (handle === -1 || handle === -1n) fail(path, "open", fs.error());
 
@@ -86,12 +90,10 @@ export function openWindowsFile(path, mode) {
       const count = [0];
       for (;;) {
         const bytes = Buffer.allocUnsafe(64 * 1024);
-        if (!fs.read(handle, bytes, bytes.length, count, null)) {
-          const error = fs.error();
-          if (error === 38) return Buffer.concat(chunks); // ERROR_HANDLE_EOF
-          fail(path, "read", error);
-        }
-        if (count[0] === 0) return Buffer.concat(chunks);
+        const ok = fs.read(handle, bytes, bytes.length, count, null);
+        const error = ok ? 0 : fs.error();
+        if (!ok && error !== 38) fail(path, "read", error); // ERROR_HANDLE_EOF
+        if (!ok || count[0] === 0) return Buffer.concat(chunks);
         chunks.push(bytes.subarray(0, count[0]));
       }
     },
