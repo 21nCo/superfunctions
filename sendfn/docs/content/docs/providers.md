@@ -43,6 +43,7 @@ const client = sendfn({
 ## WhatsApp: Meta Cloud API
 
 ```ts
+import { sendfn } from "sendfn";
 import { metaWhatsAppAdapter } from "sendfn/adapters/meta-whatsapp";
 
 const client = sendfn({
@@ -62,6 +63,7 @@ the customer service window; outside it, Meta requires an approved template.
 Push providers are keyed by platform:
 
 ```ts
+import { sendfn } from "sendfn";
 import { apnsAdapter } from "sendfn/adapters/apns";
 import { fcmAdapter } from "sendfn/adapters/fcm";
 

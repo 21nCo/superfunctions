@@ -45,4 +45,4 @@ const editor = createMdfn({
 
 An extension is an object with a `name`, a `version` and a `preservation` declaration. It can also declare `dependencies`, `conflicts`, schema nodes and marks, parse and serialize hooks, a structured `render` function, commands, keymaps, input and paste rules, migrations and a `security` block. `resolveExtensions` in `@mdfn/core` checks the set and throws on a missing dependency or a conflict.
 
-Use the same extension list to parse, render, edit and collaborate on a document. Changing it changes the schema hash, so stored snapshots made with the old list won't restore. See [extensions and profiles](/docs/extensions).
+Use the same extension list to parse, render, edit and collaborate on a document. Changing it changes the schema hash, so snapshots made with the old list restore by parsing their Markdown again instead of using the cached document. See [extensions and profiles](/docs/extensions).

@@ -14,8 +14,8 @@ typed manifest, so an admin console can list and act on them:
 | Suppressions | list, check, add, remove |
 | Device tokens | list, register, deactivate, refresh, clean up |
 
-Sensitive fields (recipients, message bodies, device tokens) are marked for redaction, and bulk
-sends need explicit confirmation.
+Sensitive fields (recipients, message bodies, device tokens) are marked for redaction. Every send
+needs explicit confirmation, and the two bulk sends need MFA confirmation.
 
 `createSendFnDomainAdminAdapter({ sendfn: client, projectId })` binds the manifest to a SendFn client you own. The
 package doesn't run a server or check permissions: your console supplies authentication,
