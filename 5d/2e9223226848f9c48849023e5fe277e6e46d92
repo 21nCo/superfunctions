@@ -1,0 +1,39 @@
+clifn/core/CHANGELOG.md
+  s_519d3ff10bc39f::t_72273dd7945a07 3-9
+clifn/core/package.json
+  s_519d3ff10bc39f::t_a4204d4109baeb 3
+clifn/core/src/config.ts
+  s_519d3ff10bc39f::t_ee527886fd20c5 1,3-4,122-135,144-145,152,161
+clifn/core/src/no-follow-write.ts
+  s_519d3ff10bc39f::t_35079ae464d090 1-108
+clifn/core/src/scaffold.ts
+  s_519d3ff10bc39f::t_51a32354f194d9 1,4-5,45-60,62-65,126-127,129-132,134,137
+clifn/core/tests/final-symlink-writes.test.ts
+  s_519d3ff10bc39f::t_7cc401ad5ac47a 1-206
+clifn/docs/content/docs/automation.md
+  s_519d3ff10bc39f::t_9136c0b2986b3c 20
+clifn/docs/content/docs/configuration.md
+  s_519d3ff10bc39f::t_6d267d5b004e58 51
+devfn/cli/src/index.ts
+  s_519d3ff10bc39f::t_2abda19d593d7e 2,173-176
+devfn/cli/test/cli.test.ts
+  s_519d3ff10bc39f::t_bf8dc2542bc61d 236-250
+package-lock.json
+  s_519d3ff10bc39f::t_5ba616be7fb040 10019
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d2e9223226848f9c48849023e5fe277e6e46d92",
+  "prompts": {},
+  "sessions": {
+    "s_519d3ff10bc39f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5666dab-2923-4215-b7e8-3fea0317b953",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
