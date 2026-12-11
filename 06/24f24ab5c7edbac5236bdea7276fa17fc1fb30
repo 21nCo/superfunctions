@@ -1,0 +1,24 @@
+plugfn/providers/package.json
+  s_dcdca38a236ff1::t_c4fd3e69b31617 3
+plugfn/CHANGELOG.md
+  s_dcdca38a236ff1::t_5db6a2639ff152 10-11
+  s_dcdca38a236ff1::t_9832c22cd14831 3-7
+package-lock.json
+  s_dcdca38a236ff1::t_926def4354589e 69274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0624f24ab5c7edbac5236bdea7276fa17fc1fb30",
+  "prompts": {},
+  "sessions": {
+    "s_dcdca38a236ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "940c4350-bb41-4475-aa1c-58bae864ac49",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
