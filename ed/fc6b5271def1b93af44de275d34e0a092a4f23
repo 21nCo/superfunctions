@@ -1,0 +1,33 @@
+billfn/docs/content/docs/index.mdx
+  s_359c3ff55da2d5::t_19072b27f5a04e 8
+billfn/docs/content/docs/production-readiness.mdx
+  s_359c3ff55da2d5::t_3d18d42f983ddd 6
+datafn/docs/content/docs/documentation/apple/setup.mdx
+  s_359c3ff55da2d5::t_dbb91738140b1d 39
+datafn/docs/content/docs/quickstart/swift.mdx
+  s_359c3ff55da2d5::t_cea6b06e83627a 41
+datafn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_23f2dc34024102 8298,21432
+hostfn/docs/content/docs/cli/routes.mdx
+  s_359c3ff55da2d5::t_111385858dc7a2 57-58
+searchfn/docs/content/docs/reference/adapters/sqlite.mdx
+  s_359c3ff55da2d5::t_4f90f98722f4fa 6
+searchfn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_b9af11a508e4d2 9579
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "edfc6b5271def1b93af44de275d34e0a092a4f23",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
