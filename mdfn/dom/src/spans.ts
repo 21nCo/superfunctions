@@ -121,7 +121,9 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
     const span = table.spans[oldSourced[pair]]!;
     const { raw: _raw, ...rest } = span;
     const changed = !before.child(oldSourced[pair]).eq(after.child(newSourced[pair]));
-    spans[newSourced[pair]] = changed ? { ...rest, dirty: true } : keep(span);
+    const retyped = before.child(oldSourced[pair]).type !== after.child(newSourced[pair]).type
+      || before.child(oldSourced[pair]).attrs.level !== after.child(newSourced[pair]).attrs.level;
+    spans[newSourced[pair]] = changed ? { ...rest, dirty: true, ...(retyped ? { syntax: { ...(span.syntax ?? {}), retyped: true } } : {}) } : keep(span);
   }
 
   if (newSourced.length > paired) {

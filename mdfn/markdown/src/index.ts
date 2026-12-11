@@ -433,12 +433,28 @@ function isDirty(node: MdfnNode): boolean {
   return Boolean(node.source?.dirty) || Boolean(node.source?.removes?.length) || (node.content?.some(isDirty) ?? false);
 }
 
-const LINE_BREAK = /\r\n|\r|\n/;
+const isBreak = (char: string | undefined): boolean => char === "\n" || char === "\r";
+
+/** Number of line breaks (CRLF counts once) in the run of break characters at the start or end of `text`. */
+function breakRun(text: string, side: "start" | "end"): { readonly count: number; readonly length: number } {
+  let count = 0;
+  let length = 0;
+  let index = side === "start" ? 0 : text.length - 1;
+  const step = side === "start" ? 1 : -1;
+  while (index >= 0 && index < text.length && isBreak(text[index])) {
+    const next = text[index + step];
+    const pair = (text[index] === "\r" && next === "\n" && side === "start") || (text[index] === "\n" && next === "\r" && side === "end");
+    count += 1;
+    length += pair ? 2 : 1;
+    index += pair ? 2 * step : step;
+  }
+  return { count, length };
+}
 
 function normalizeRegion(value: string, original: string): string {
   const ending = /(\r\n|\r|\n)$/.exec(original)?.[1];
-  if (ending && !LINE_BREAK.test(value.slice(-1))) return `${value}${ending}`;
-  if (!ending && /(\r\n|\r|\n)$/.test(value)) return value.replace(/(\r\n|\r|\n)$/, "");
+  if (ending && !isBreak(value[value.length - 1])) return `${value}${ending}`;
+  if (!ending && isBreak(value[value.length - 1])) return value.slice(0, value.length - breakRun(value, "end").length);
   return value;
 }
 
@@ -447,11 +463,16 @@ function normalizeRegion(value: string, original: string): string {
  * it from whatever content comes next. Counts the breaks `text` already ends with and `rest` starts with.
  */
 function separatorBefore(text: string, rest: string, eol: string): string {
-  const trailing = /(?:\r\n|\r|\n)*$/.exec(text)![0].match(/\r\n|\r|\n/g)?.length ?? 0;
-  const leading = /^(?:\r\n|\r|\n)*/.exec(rest)![0];
+  const leading = breakRun(rest, "start");
   if (rest.slice(leading.length).trim().length === 0) return "";
-  const count = trailing + (leading.match(/\r\n|\r|\n/g)?.length ?? 0);
-  return eol.repeat(Math.max(0, 2 - count));
+  return eol.repeat(Math.max(0, 2 - breakRun(text, "end").count - leading.count));
+}
+
+/** The line breaks to put before an edit at `offset` so a blank line separates it from the content before. */
+function separatorAfter(original: string, offset: number, eol: string): string {
+  const before = original.slice(0, offset);
+  if (before.trim().length === 0) return "";
+  return eol.repeat(Math.max(0, 2 - breakRun(before, "end").count));
 }
 
 interface SourceEdit {
@@ -499,7 +520,7 @@ function patchSource(
     if (!insertion) seenSourced = true;
     if (!span.dirty && !node.content?.some(isDirty)) return;
     if (insertion) {
-      const body = (node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "")).replace(/\n+$/, "");
+      const body = (node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "")).replace(/[\r\n]+$/, "");
       if (seenSourced) {
         const text = `${eol}${eol}${body}`;
         edits.push({ from: span.from, to: span.to, text: text + separatorBefore(text, original.slice(span.to), eol) });
@@ -515,13 +536,21 @@ function patchSource(
       const verbatim = node.text ?? "";
       if (verbatim.length > 0 && verbatim !== region) {
         const replacement = normalizeRegion(verbatim, region);
-        edits.push({ from: span.from, to: span.to, text: replacement + separatorBefore(replacement, original.slice(span.to), eol) });
+        edits.push({ from: span.from, to: span.to, text: separatorAfter(original, span.from, eol) + replacement + separatorBefore(replacement, original.slice(span.to), eol) });
       }
       else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
       return;
     }
     const replacement = normalizeRegion(render(node, region), region);
-    edits.push({ from: span.from, to: span.to, text: replacement + separatorBefore(replacement, original.slice(span.to), eol) });
+    // A block whose type changed may now need a blank line on either side to stay a separate block.
+    const retyped = span.syntax?.retyped === true;
+    edits.push({
+      from: span.from,
+      to: span.to,
+      text: retyped
+        ? separatorAfter(original, span.from, eol) + replacement + separatorBefore(replacement, original.slice(span.to), eol)
+        : replacement,
+    });
   });
 
   edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));

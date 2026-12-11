@@ -380,21 +380,23 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
   };
   const unsubscribe = options.controller.subscribe((change) => {
     if (change.source.startsWith("visual:")) return;
+    // Always reconcile with the newest state: another subscriber may already have changed it again.
+    const latest = options.controller.getState();
     if (!change.documentChanged) {
       // Selection-only changes keep the view (and any not-yet-sourced empty paragraphs) as it is.
-      if (change.selectionChanged) applyControllerSelection(change.current);
+      if (change.selectionChanged) applyControllerSelection(latest);
       return;
     }
-    const nextDoc = documentToProseMirror(change.current.document, { source: false });
+    const nextDoc = documentToProseMirror(latest.document, { source: false });
     externalChanges += 1;
-    const projected = projectionSpanTable(change.current.document);
+    const projected = projectionSpanTable(latest.document);
     if (projected && view.state.doc.eq(nextDoc)) {
       spanTable = projected;
-      applyControllerSelection(change.current);
+      applyControllerSelection(latest);
       return;
     }
     syncing = true;
-    view.updateState(controllerStateToPmState(change.current));
+    view.updateState(controllerStateToPmState(latest));
     syncing = false;
   });
 
@@ -442,6 +444,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     insertMarkdown(markdown) {
       if (readOnly) return false;
       const state = options.controller.getState();
+      if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
       const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
       let from = Math.min(selection.anchor, selection.head);
       let to = Math.max(selection.anchor, selection.head);
@@ -456,8 +459,8 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         for (let index = blockIndex + 1; index < spanTable.spans.length && !following; index += 1) following = spanTable.spans[index] ?? undefined;
         const eol = /\r\n/.test(state.markdown) ? "\r\n" : /\r/.test(state.markdown) && !/\n/.test(state.markdown) ? "\r" : "\n";
         const breaksAt = (offset: number): { readonly count: number; readonly more: boolean } => {
-          const run = /^(?:\r\n|\r|\n)*/.exec(state.markdown.slice(offset))![0];
-          return { count: run.match(/\r\n|\r|\n/g)?.length ?? 0, more: state.markdown.slice(offset + run.length).trim().length > 0 };
+          const run = /^[\r\n]*/.exec(state.markdown.slice(offset))![0];
+          return { count: run.replace(/\r\n/g, "\n").length, more: state.markdown.slice(offset + run.length).trim().length > 0 };
         };
         if (previous) {
           const gap = breaksAt(previous.to);
@@ -470,7 +473,6 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         } else { from = 0; to = state.markdown.length; }
       }
       const caretAt = from + text.indexOf(markdown) + markdown.length;
-      if (markdown.length === 0 && from === to) return true;
       options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));
       return true;
     },

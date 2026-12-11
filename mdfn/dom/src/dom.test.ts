@@ -510,6 +510,19 @@ describe("@mdfn/dom", () => {
       retyped.editor.destroy();
     });
 
+    it("does not touch the gap after an edited block of the same type", () => {
+      const m = mount("# Title\nText\n");
+      m.select(6);
+      m.type("x");
+      expect(m.markdown()).toBe("# Titlex\nText\n");
+      m.editor.destroy();
+      const retyped = mount("a\n# b\n");
+      retyped.select(retyped.view.state.doc.child(0).nodeSize + 1);
+      retyped.editor.run("paragraph");
+      expect(retyped.markdown()).toBe("a\n\nb\n");
+      retyped.editor.destroy();
+    });
+
     it("keeps a pending paragraph next to an empty-projecting link paragraph, and leaves a read-only view alone", () => {
       const m = mount("A\n\n[](https://x.example)\n\nB\n");
       m.selectEnd();
