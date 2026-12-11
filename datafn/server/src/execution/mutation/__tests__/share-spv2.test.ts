@@ -162,17 +162,23 @@ describe("share SPV2 mutation semantics", () => {
     expect(grants[0].grantKind).toBe("record");
     expect(grants[0].grantIncarnation).toEqual(expect.any(String));
 
-    await mutation({
-      resource: "notes",
-      version: 1,
-      operation: "share",
-      clientId: "c1",
-      mutationId: "m3",
-      id: "note:1",
-      shareWith: { principalId: "user:bob", level: "editor" },
-    });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(grants[0].grantedAt);
+    try {
+      await mutation({
+        resource: "notes",
+        version: 1,
+        operation: "share",
+        clientId: "c1",
+        mutationId: "m3",
+        id: "note:1",
+        shareWith: { principalId: "user:bob", level: "editor" },
+      });
+    } finally {
+      clock.mockRestore();
+    }
     const [reissued] = await listGlobalGrants();
     expect(reissued.id).toBe(grants[0].id);
+    expect(reissued.grantedAt).toBe(grants[0].grantedAt);
     expect(reissued.grantIncarnation).toEqual(expect.any(String));
     expect(reissued.grantIncarnation).not.toBe(grants[0].grantIncarnation);
   });

@@ -245,11 +245,12 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     expect(beforeBackfill.status).toBe(200);
     expect(beforeBackfill.body.result.data.map((row: any) => row.id)).toEqual(["n1"]);
 
-    const firstBackfill = await backfillLegacyPermissionsToSpv2({
+    const backfill = () => backfillLegacyPermissionsToSpv2({
       db: harness.db,
       namespace: NAMESPACE,
       resources: ["notes"],
     });
+    const firstBackfill = await backfill();
     expect(firstBackfill.equivalentAccess).toBe(true);
     expect(firstBackfill.migrated).toBe(1);
     expect(firstBackfill.v2Rows).toEqual([
@@ -262,11 +263,7 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
       }),
     ]);
 
-    const secondBackfill = await backfillLegacyPermissionsToSpv2({
-      db: harness.db,
-      namespace: NAMESPACE,
-      resources: ["notes"],
-    });
+    const secondBackfill = await backfill();
     expect(secondBackfill.migrated).toBe(0);
 
     const v2Rows = await harness.db.findMany({
@@ -287,6 +284,17 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     });
     expect(afterBackfill.status).toBe(200);
     expect(afterBackfill.body.result.data.map((row: any) => row.id)).toEqual(["n1"]);
+
+    const target = {
+      model: GLOBAL_PERMISSIONS_TABLE,
+      namespace: NAMESPACE,
+      where: [{ field: "id", operator: "eq" as const, value: v2Rows[0].id }],
+    };
+    await harness.db.updateMany({ ...target, data: { revokedAt: 2 } });
+    expect((await backfill()).migrated).toBe(1);
+    const active = await harness.db.findOne(target);
+    expect(active).toMatchObject({ revokedAt: null, grantIncarnation: expect.any(String) });
+    expect(active.grantIncarnation).not.toBe(v2Rows[0].grantIncarnation);
   });
 
   it("TV-COMP-001-N: conflicting duplicate legacy grants fail migration deterministically", async () => {
