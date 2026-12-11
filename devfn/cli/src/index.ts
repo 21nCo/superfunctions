@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { constants, lstat, open, rm, writeFile } from "node:fs/promises";
+import { constants, lstat, open, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -166,29 +166,63 @@ async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
 
 // The runtime ignore file is opened once, never through a final link (CLI-24): a new file is created exclusively, an
 // existing one is opened without O_CREAT, so a dangling link is never created through. Windows has no O_NOFOLLOW, so
-// the open file is also compared with the entry at the path before anything is written.
-const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
-const IGNORE_CREATE = constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW;
-// O_NONBLOCK keeps a FIFO at the path from blocking the open.
-const IGNORE_OPEN_EXISTING = constants.O_RDWR | NO_FOLLOW | (constants.O_NONBLOCK ?? 0);
+// the open file is also compared with the entry at the path before anything is read or written, and an open that fails
+// for any other reason rechecks the entry, so a link swapped in for an unopenable file is reported as a link. The flags
+// are read at each call so tests can run without O_NOFOLLOW.
 const IGNORE_NOT_A_FILE = new Set(["ELOOP", "EMLINK", "ENXIO", "ENOENT", "EISDIR"]);
 
+function ignoreOpenFlags() {
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  // O_NONBLOCK keeps a FIFO at the path from blocking the open.
+  const existing = noFollow | (constants.O_NONBLOCK ?? 0);
+  return { create: constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | noFollow, readWrite: constants.O_RDWR | existing, readOnly: constants.O_RDONLY | existing };
+}
+
+const ignoreNotAFile = () => new DevFnConfigError("DEVFN_CONFIG_INVALID", ".gitignore is a link or other entry that is not a regular file; init will not update it.");
+
+/**
+ * Opens the runtime ignore file for update. When an existing regular file cannot be opened for writing, it is opened
+ * read-only and `denied` holds the permission error, which is raised only if the file still needs the entry.
+ */
+async function openRuntimeIgnore(ignorePath: string): Promise<{ handle: FileHandle; denied?: Error }> {
+  const flags = ignoreOpenFlags();
+  try {
+    return { handle: await open(ignorePath, flags.create, 0o666) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  try {
+    return { handle: await open(ignorePath, flags.readWrite) };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== undefined && IGNORE_NOT_A_FILE.has(code)) throw ignoreNotAFile();
+    if (code === "EACCES" || code === "EPERM") {
+      const handle = await open(ignorePath, flags.readOnly).catch(() => undefined);
+      if (handle !== undefined) return { handle, denied: error as Error };
+    }
+    // Without O_NOFOLLOW the failed open may have followed a link swapped in for the file.
+    if (!(await lstat(ignorePath).catch(() => undefined))?.isFile()) throw ignoreNotAFile();
+    throw error;
+  }
+}
+
 async function addRuntimeIgnore(ignorePath: string): Promise<void> {
-  const notAFile = () => new DevFnConfigError("DEVFN_CONFIG_INVALID", ".gitignore is a link or other entry that is not a regular file; init will not update it.");
-  const handle = await open(ignorePath, IGNORE_CREATE, 0o666)
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
-      return open(ignorePath, IGNORE_OPEN_EXISTING);
-    })
-    .catch((error: NodeJS.ErrnoException) => { throw error.code !== undefined && IGNORE_NOT_A_FILE.has(error.code) ? notAFile() : error; });
+  const { handle, denied } = await openRuntimeIgnore(ignorePath);
   try {
     const opened = await handle.stat({ bigint: true });
     const atPath = await lstat(ignorePath, { bigint: true }).catch(() => undefined);
-    if (!opened.isFile() || !atPath?.isFile() || atPath.dev !== opened.dev || atPath.ino !== opened.ino) throw notAFile();
+    if (!opened.isFile() || !atPath?.isFile() || atPath.dev !== opened.dev || atPath.ino !== opened.ino) throw ignoreNotAFile();
     const bytes = await handle.readFile();
     const ignore = bytes.toString("utf8");
     if (ignore.split(/\r?\n/).includes(".devfn/")) return;
-    await handle.write(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, bytes.length, "utf8");
+    if (denied !== undefined) throw denied;
+    const entry = Buffer.from(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, "utf8");
+    // A single write may be short; keep writing at the advancing end of the file.
+    for (let offset = 0; offset < entry.length;) {
+      const { bytesWritten } = await handle.write(entry, offset, entry.length - offset, bytes.length + offset);
+      if (bytesWritten === 0) throw new Error(`Could not append to ${ignorePath}.`);
+      offset += bytesWritten;
+    }
   } finally {
     await handle.close();
   }

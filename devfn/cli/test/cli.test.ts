@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,9 +14,9 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 const tempDir = temporaryDirectories(afterEach);
 
 // Runs once, right after the CLI's own lstat of `path` or right after resolveContainedPath returns `path`, to plant an
-// entry while init runs (CLI-24).
+// entry while init runs (CLI-24). With `noFollow` false the CLI sees no O_NOFOLLOW, as on Windows.
 const fsHook = vi.hoisted(() => {
-  const hook = { call: "lstat" as "lstat" | "resolveContainedPath", path: "", run: undefined as undefined | (() => Promise<void>) };
+  const hook = { call: "lstat" as "lstat" | "resolveContainedPath", path: "", run: undefined as undefined | (() => Promise<void>), noFollow: true };
   async function fire(call: typeof hook.call, target: unknown) {
     const run = hook.run;
     if (run === undefined || hook.call !== call || String(target) !== hook.path) return;
@@ -35,7 +35,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await fsHook.fire("lstat", args[0]);
     }
   }) as typeof actual.lstat;
-  return { ...actual, lstat, default: { ...actual, lstat } };
+  // The real constants are frozen, so a copy with a getter stands in for them.
+  const constants = { ...actual.constants, get O_NOFOLLOW() { return fsHook.noFollow ? actual.constants.O_NOFOLLOW : undefined; } };
+  return { ...actual, constants, lstat, default: { ...actual, constants, lstat } };
 });
 
 vi.mock("@devfn/config", async (importOriginal) => {
@@ -49,23 +51,33 @@ vi.mock("@devfn/config", async (importOriginal) => {
 });
 
 afterEach(() => {
-  fsHook.run = undefined;
+  Object.assign(fsHook, { run: undefined, noFollow: true });
 });
 
+// File permission cases need POSIX modes and a user that they apply to.
+const posixNonRoot = process.platform !== "win32" && process.getuid?.() !== 0;
+
+async function runInit(cwd: string): Promise<{ code: number; error?: { code: string; message: string } }> {
+  let stdout = "";
+  const code = await runCli(["init", "--yes", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+  return { code, error: JSON.parse(stdout).error };
+}
+
 /**
- * A sample repository and a disposable file outside it. An `existing` outside target holds "outside\n"; a `dangling`
- * one does not exist. `plant(name)` links `name` in the repository to that target.
+ * A sample repository and a disposable file outside it. An `existing` outside target holds "outside\n", an `unopenable`
+ * one too but with mode 0; a `dangling` one does not exist. `plant(name)` links `name` in the repository to that target.
  */
-async function initLinkFixture(kind: "existing" | "dangling" = "existing") {
+async function initLinkFixture(kind: "existing" | "unopenable" | "dangling" = "existing") {
   const cwd = tempDir("devfn-init-");
   const outside = path.join(tempDir("devfn-outside-"), "target");
   await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
-  if (kind === "existing") await writeFile(outside, "outside\n", "utf8");
+  if (kind !== "dangling") await writeFile(outside, "outside\n", { encoding: "utf8", mode: kind === "unopenable" ? 0 : 0o666 });
   return {
     cwd,
     plant: (name: string) => symlink(outside, path.join(cwd, name)),
     async expectOutsideUntouched() {
-      if (kind === "existing") expect(await readFile(outside, "utf8")).toBe("outside\n");
+      if (kind === "unopenable") await chmod(outside, 0o600);
+      if (kind !== "dangling") expect(await readFile(outside, "utf8")).toBe("outside\n");
       else await expect(access(outside)).rejects.toMatchObject({ code: "ENOENT" });
     },
   };
@@ -305,28 +317,59 @@ describe("devfn CLI", () => {
 
   // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target, both
   // when the checkout supplies the link and when it appears after the precheck, before the write. A link swapped in for
-  // .gitignore after its containment check is refused too, and the manifest is rolled back (CLI-24).
-  it.each<["devfn.config.ts" | ".gitignore", "existing" | "dangling", "before init" | "after the precheck" | "after its containment check"]>([
-    ["devfn.config.ts", "existing", "before init"],
-    ["devfn.config.ts", "dangling", "before init"],
-    ["devfn.config.ts", "existing", "after the precheck"],
-    ["devfn.config.ts", "dangling", "after the precheck"],
-    [".gitignore", "existing", "after its containment check"],
-    [".gitignore", "dangling", "after its containment check"],
-  ])("refuses a %s link (%s, planted %s) and leaves the outside target untouched", async (name, kind, when) => {
+  // .gitignore after its containment check is refused too, also without O_NOFOLLOW (as on Windows), and the manifest is
+  // rolled back (CLI-24).
+  type LinkName = "devfn.config.ts" | ".gitignore";
+  type LinkKind = "existing" | "unopenable" | "dangling";
+  type LinkWhen = "before init" | "after the precheck" | "after its containment check";
+  type NoFollow = "O_NOFOLLOW" | "no O_NOFOLLOW";
+  async function expectInitRefusesLink(name: LinkName, kind: LinkKind, when: LinkWhen, noFollow: NoFollow) {
     const { cwd, plant, expectOutsideUntouched } = await initLinkFixture(kind);
+    fsHook.noFollow = noFollow === "O_NOFOLLOW";
     if (when === "before init") await plant(name);
     else if (when === "after the precheck") Object.assign(fsHook, { call: "lstat", path: path.join(cwd, name), run: () => plant(name) });
     // The contained path is under the repository's real path.
     else Object.assign(fsHook, { call: "resolveContainedPath", path: path.join(await realpath(cwd), name), run: () => plant(name) });
-    let stdout = "";
-    expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
-    expect(JSON.parse(stdout).error.code).toBe("DEVFN_CONFIG_INVALID");
+    expect(await runInit(cwd)).toMatchObject({ code: 1, error: { code: "DEVFN_CONFIG_INVALID" } });
     expect(fsHook.run).toBeUndefined();
     await expectOutsideUntouched();
     expect((await lstat(path.join(cwd, name))).isSymbolicLink()).toBe(true);
     const other = name === ".gitignore" ? "devfn.config.ts" : ".gitignore";
     await expect(access(path.join(cwd, other))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+
+  it.each<[LinkName, LinkKind, LinkWhen, NoFollow]>([
+    ["devfn.config.ts", "existing", "before init", "O_NOFOLLOW"],
+    ["devfn.config.ts", "dangling", "before init", "O_NOFOLLOW"],
+    ["devfn.config.ts", "existing", "after the precheck", "O_NOFOLLOW"],
+    ["devfn.config.ts", "dangling", "after the precheck", "O_NOFOLLOW"],
+    [".gitignore", "existing", "after its containment check", "O_NOFOLLOW"],
+    [".gitignore", "dangling", "after its containment check", "O_NOFOLLOW"],
+    [".gitignore", "existing", "after its containment check", "no O_NOFOLLOW"],
+    [".gitignore", "dangling", "after its containment check", "no O_NOFOLLOW"],
+  ])("refuses a %s link (%s, planted %s, %s) and leaves the outside target untouched", expectInitRefusesLink);
+
+  // Without O_NOFOLLOW the open follows the link and fails on the target's mode before any identity check.
+  it.skipIf(!posixNonRoot).each<[LinkName, LinkKind, LinkWhen, NoFollow]>([
+    [".gitignore", "unopenable", "after its containment check", "O_NOFOLLOW"],
+    [".gitignore", "unopenable", "after its containment check", "no O_NOFOLLOW"],
+  ])("refuses a %s link (%s, planted %s, %s) and leaves the outside target untouched", expectInitRefusesLink);
+
+  // A read-only runtime ignore that already lists .devfn/ needs no write; one that does not fails with its permission
+  // error, as before, and the manifest is rolled back.
+  it.skipIf(!posixNonRoot).each<[string, number, { code: string; message: string } | undefined]>([
+    ["dist\n.devfn/\n", 0, undefined],
+    ["dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EACCES") }],
+  ])("handles a read-only runtime ignore (seeded %j)", async (seed, exitCode, error) => {
+    const { cwd } = await initLinkFixture();
+    const ignorePath = path.join(cwd, ".gitignore");
+    await writeFile(ignorePath, seed, { encoding: "utf8", mode: 0o444 });
+    const result = await runInit(cwd);
+    expect(result.code).toBe(exitCode);
+    expect(result.error).toEqual(error);
+    expect(await readFile(ignorePath, "utf8")).toBe(seed);
+    const manifest = access(path.join(cwd, "devfn.config.ts"));
+    await (exitCode === 0 ? expect(manifest).resolves.toBeUndefined() : expect(manifest).rejects.toMatchObject({ code: "ENOENT" }));
   });
 
   it("runs the local up, status, url, and down lifecycle with JSON receipts", async () => {
