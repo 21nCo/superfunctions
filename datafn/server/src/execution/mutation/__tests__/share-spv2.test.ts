@@ -4,7 +4,7 @@ import {
   createMemoryIndexedDirectoryStore,
   memoryAdapter,
 } from "@superfunctions/db/adapters";
-import type { TransactionAdapter, UpdateManyParams } from "@superfunctions/db";
+import type { Adapter, TransactionAdapter, UpdateManyParams } from "@superfunctions/db";
 import { createDatafnServer } from "../../../server.js";
 import type { DatafnSchema } from "../../../core-types.js";
 import { datafnMultiRegionPlugin } from "../../../plugins/multi-region.js";
@@ -283,9 +283,11 @@ describe("share SPV2 mutation semantics", () => {
   });
 
   it.each([
-    { priorShare: false, case: "deletes a new grant" },
-    { priorShare: true, case: "restores a grant without restoring its older classification" },
-  ])("compensation without transactions $case", async ({ priorShare }) => {
+    { priorShare: false, legacySnapshot: false, case: "deletes a new grant" },
+    { priorShare: true, legacySnapshot: false, case: "restores a grant without restoring its older classification" },
+    { priorShare: true, legacySnapshot: true, case: "clears the failed incarnation when restoring a legacy snapshot" },
+    { priorShare: false, legacySnapshot: true, case: "retries a legacy delete after concurrent classification" },
+  ])("compensation without transactions $case", async ({ priorShare, legacySnapshot }) => {
     setSpv2MigrationRuntimeConfig({
       readMode: "dual",
       writeMode: "dual",
@@ -325,6 +327,10 @@ describe("share SPV2 mutation semantics", () => {
       failedMutation,
       namespace,
     );
+    if (legacySnapshot && snapshot.canonical) {
+      delete snapshot.canonical.grantIncarnation;
+      delete snapshot.canonical.grantIdentity;
+    }
     await mutation({
       resource: "notes",
       version: 1,
@@ -336,6 +342,17 @@ describe("share SPV2 mutation semantics", () => {
     });
     if (priorShare) await classifyLegacyGrantIdentities(db, { namespace, regionField: false });
     const expectedFailedCanonical = (await listGlobalGrants())[0];
+    if (legacySnapshot && !priorShare) {
+      delete expectedFailedCanonical.grantIncarnation;
+      await db.updateMany({
+        model: globalPermissionsTable, where: [], namespace, data: { grantIncarnation: null },
+      });
+      const deleteMany: Adapter["deleteMany"] = db.deleteMany.bind(db);
+      vi.spyOn(db, "deleteMany").mockImplementationOnce(async (params: Parameters<typeof deleteMany>[0]) => {
+        await classifyLegacyGrantIdentities(db, { namespace, regionField: false });
+        return deleteMany(params);
+      });
+    }
     (db.capabilities.transactions as { supported: boolean }).supported = false;
     const transactionSpy = vi.spyOn(db, "transaction");
 
@@ -354,12 +371,12 @@ describe("share SPV2 mutation semantics", () => {
     const grants = await listGlobalGrants();
     if (priorShare) {
       const read = (row: Record<string, unknown>) => readLegacyGrantClassification(row, namespace, { regionField: false });
-      expect(read(snapshot.canonical!)).toMatchObject({ status: "qualified" });
+      expect(read(snapshot.canonical!)).toMatchObject({ status: legacySnapshot ? "unclassified" : "qualified" });
       expect(read(expectedFailedCanonical)).toEqual({ status: "quarantined" });
       expect(grants).toEqual([expect.objectContaining({
         level: "viewer",
         grantIdentity: null,
-        grantIncarnation: snapshot.canonical!.grantIncarnation,
+        grantIncarnation: snapshot.canonical!.grantIncarnation ?? null,
       })]);
       expect(read(grants[0])).toEqual({ status: "unclassified" });
     } else {

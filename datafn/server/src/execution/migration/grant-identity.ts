@@ -26,6 +26,8 @@ const SNAPSHOT_FIELDS = [
   "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt", "grantIncarnation",
 ] as const;
 const CLASSIFICATION_VERSION = 2;
+const LEGACY_CLASSIFICATION_PREFIX = "legacy-classification:";
+const SQL_PROJECTION_ALIASES = ["__locator", "__snapshot", "__key"];
 const MAX_SAFE_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
 const hasOwnProperty = Object.prototype.hasOwnProperty;
 
@@ -48,9 +50,15 @@ function partitionColumn(policy: GrantStorageOptions["rowLevelNamespace"]): stri
   const column = policy?.columnName?.trim() ?? "__ns";
   if (
     !column || /[?\0]/.test(column) || SNAPSHOT_FIELDS.some((field) => field === column) ||
-    column === "grantIdentity" || isRegionField(column)
+    column === "grantIdentity" || isRegionField(column) ||
+    SQL_PROJECTION_ALIASES.includes(column.toLowerCase())
   ) throw new TypeError("Invalid grant migration partition column");
   return column;
+}
+
+/** Incarnations assigned by the sweep identify legacy rows, not new issuances. */
+export function isLegacyGrantIncarnation(value: unknown): boolean {
+  return value == null || (typeof value === "string" && value.startsWith(LEGACY_CLASSIFICATION_PREFIX));
 }
 
 function isRegionField(value: unknown): value is GrantStorageOptions["regionField"] {
@@ -249,7 +257,7 @@ async function selectSqlGrants(
     physicalPartition && (
       /[?\0]/.test(physicalPartition) ||
       Object.values(SQL_FIELDS).includes(physicalPartition.toLowerCase()) ||
-      ["resource_region", "_rowid_"].includes(physicalPartition.toLowerCase())
+      ["resource_region", "_rowid_", ...SQL_PROJECTION_ALIASES].includes(physicalPartition.toLowerCase())
     )
   ) throw new TypeError("Invalid grant migration partition storage");
   const fields = {
@@ -287,10 +295,10 @@ async function selectSqlGrants(
     partition ? [namespace, namespace] : [namespace],
   );
   return rows.flatMap(({ __locator, __snapshot, __key, ...row }) => {
-    if (!isSweepCandidate(row, namespace, column)) return [];
     if (typeof __locator !== "string" || typeof __snapshot !== "string" || typeof __key !== "string") {
       throw new TypeError("Grant classification requires a physical row and exact storage values");
     }
+    if (!isSweepCandidate(row, namespace, column)) return [];
     for (const field of ["grantedAt", "revokedAt"] as const) {
       if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
     }
@@ -328,6 +336,9 @@ async function selectGrantCandidates(
     where: [{ field: "revokedAt", operator: "eq", value: null }],
     orderBy: [{ field: "id", direction: "asc" }],
   });
+  if (column && rows.some((row) => !hasOwnProperty.call(row, column) || row[column] === undefined)) {
+    throw new TypeError("Grant classification requires raw memory rows with the stored partition column");
+  }
   return rows.filter((row) => isSweepCandidate(row, namespace, column)).map((row) => {
     const fields = [...SNAPSHOT_FIELDS, "grantIdentity", ...(column ? [column] : []), ...(regionField ? [regionField] : [])];
     const where: WhereClause[] = fields.map((field) => ({ field, operator: "eq", value: row[field] ?? null }));
@@ -390,7 +401,7 @@ export async function classifyLegacyGrantIdentities(
       recipient?.namespace === recipientNs && recipient.principalId === snapshot.principalId,
     ) ? recipientNs : null;
     const grantIncarnation = isGrantIdentityPart(snapshot.grantIncarnation)
-      ? snapshot.grantIncarnation : crypto.randomUUID();
+      ? snapshot.grantIncarnation : LEGACY_CLASSIFICATION_PREFIX + crypto.randomUUID();
     const grantIdentity = serializeClassification({ ...snapshot, grantIncarnation }, provenNs);
     const status = provenNs === null ? "quarantined" : "qualified";
     const unchanged = row.grantIdentity === grantIdentity;

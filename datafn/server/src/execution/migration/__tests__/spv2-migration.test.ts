@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { wrapWithRowLevelNamespace } from "@superfunctions/db";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { createDatafnServer } from "../../../server.js";
 import type { DatafnSchema } from "../../../core-types.js";
@@ -139,6 +140,9 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
     const expected = grants.map(({ id, __ns }) => ({
       id, storagePartition: __ns, status: __ns === NAMESPACE ? "qualified" : "quarantined",
     }));
+    await expect(classifyLegacyGrantIdentities(wrapWithRowLevelNamespace(db, { enabled: true }), {
+      namespace: NAMESPACE, regionField: false,
+    })).rejects.toThrow("raw memory rows");
 
     for (const outcome of ["written", "unchanged"]) {
       expect(await classify()).toEqual(expected.map((entry) => ({ ...entry, outcome })));

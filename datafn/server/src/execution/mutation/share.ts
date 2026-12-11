@@ -6,6 +6,7 @@ import type {
 import type { DatafnLogger } from "../../logger.js";
 import { hasResourceScopeOwnerAccess, resolveShareableRecordAccessLevel } from "../../validation/authz.js";
 import type { AccessLevel } from "../auth/access-resolver.js";
+import { isLegacyGrantIncarnation } from "../migration/grant-identity.js";
 import {
   emitLegacyShareDeprecationWarning,
   getLegacyPermissionsTable,
@@ -298,6 +299,7 @@ const CANONICAL_GRANT_OWNERSHIP_FIELDS = [
   "grantedAt",
   "revokedAt",
   "resourceRegion",
+  "grantIncarnation",
 ] as const;
 
 const LEGACY_GRANT_OWNERSHIP_FIELDS = [
@@ -329,35 +331,41 @@ async function conditionallyRestoreGrantRecord(
   ownershipFields: readonly string[],
   namespace: string,
 ): Promise<boolean> {
-  const current = await db.findOne({
-    model,
-    where: [{ field: "id", operator: "eq", value: expected.id }],
-    namespace,
-  });
-  // Old compensation payloads may only own a row that also predates issuance IDs.
-  const fields = ownershipFields.filter(
-    (field) => field !== "resourceRegion" || Object.prototype.hasOwnProperty.call(expected, field) || (current && Object.prototype.hasOwnProperty.call(current, field)),
-  );
-  if (Object.prototype.hasOwnProperty.call(expected, "grantIncarnation") || (current && Object.prototype.hasOwnProperty.call(current, "grantIncarnation"))) {
-    fields.push("grantIncarnation");
+  const canonical = ownershipFields.includes("grantIncarnation");
+  const preUpgrade = canonical && expected.grantIncarnation == null;
+  // A legacy row can acquire a classification incarnation between the read
+  // and the guarded write. Read it once more if the first guard lost that race.
+  for (let attempt = 0; attempt < (preUpgrade ? 2 : 1); attempt += 1) {
+    const current = await db.findOne({
+      model,
+      where: [{ field: "id", operator: "eq", value: expected.id }],
+      namespace,
+    });
+    if (!current && !desired) return true;
+    const fields = ownershipFields.filter(
+      (field) => field !== "resourceRegion" || Object.prototype.hasOwnProperty.call(expected, field) ||
+        (current && Object.prototype.hasOwnProperty.call(current, field)),
+    );
+    if (current && desired && fields.every((field) => (current[field] ?? null) === (desired[field] ?? null))) {
+      return true;
+    }
+    if (preUpgrade && !isLegacyGrantIncarnation(current?.grantIncarnation)) return false;
+    const where = grantOwnershipWhere(
+      preUpgrade ? { ...expected, grantIncarnation: current?.grantIncarnation ?? null } : expected,
+      fields,
+    );
+    if (!desired) {
+      if (await db.deleteMany({ model, where, namespace })) return true;
+      continue;
+    }
+    const update = grantFieldsForRestore(desired);
+    if (canonical) {
+      update.grantIncarnation = desired.grantIncarnation ?? null;
+      update.grantIdentity = null;
+    }
+    if (await db.updateMany({ model, where, data: update, namespace })) return true;
   }
-  if (!current && !desired) return true;
-  if (
-    current &&
-    desired &&
-    fields.every(
-      (field) => (current[field] ?? null) === (desired[field] ?? null),
-    )
-  ) {
-    return true;
-  }
-  const where = grantOwnershipWhere(expected, fields);
-  if (!desired) {
-    return (await db.deleteMany({ model, where, namespace })) > 0;
-  }
-  const update = grantFieldsForRestore(desired);
-  if (current && Object.prototype.hasOwnProperty.call(current, "grantIdentity")) update.grantIdentity = null;
-  return (await db.updateMany({ model, where, data: update, namespace })) > 0;
+  return false;
 }
 
 const COMPENSATION_OWNERSHIP_LOST = Symbol("compensation-ownership-lost");
@@ -713,7 +721,7 @@ export async function executeShare(
 
   try {
     if (existingPermission) {
-      const stored = await db.update<Record<string, unknown>>({
+      await db.update({
         model: permissionsTable,
         where: [{ field: "id", operator: "eq", value: permissionRecord.id }],
         data: {
@@ -733,14 +741,12 @@ export async function executeShare(
         },
         namespace,
       });
-      if (!Object.prototype.hasOwnProperty.call(stored, "grantIncarnation")) delete permissionRecord.grantIncarnation;
     } else {
-      const stored = await db.create<Record<string, unknown>>({
+      await db.create({
         model: permissionsTable,
         data: permissionRecord,
         namespace,
       });
-      if (!Object.prototype.hasOwnProperty.call(stored, "grantIncarnation")) delete permissionRecord.grantIncarnation;
     }
 
     const mirrorLevel =
@@ -1077,7 +1083,7 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
     namespace,
   });
   if (
-    current?.grantIncarnation != null || snapshot.canonical?.grantIncarnation != null ||
+    !isLegacyGrantIncarnation(current?.grantIncarnation) || !isLegacyGrantIncarnation(snapshot.canonical?.grantIncarnation) ||
     (current && !(await conditionallyRestoreGrantRecord(
       db, getPermissionsTableName(), current, snapshot.canonical, CANONICAL_GRANT_OWNERSHIP_FIELDS, namespace,
     )))

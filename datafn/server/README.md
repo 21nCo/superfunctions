@@ -839,8 +839,10 @@ activity settles before relying on repaired values for a consumer migration.
 Existing PostgreSQL and SQLite SPV2 installations add nullable
 `grant_identity` and `grant_incarnation` fields with `ADD_GRANT_IDENTITY_SQL` and
 `ADD_GRANT_INCARNATION_SQL` or the equivalent generated Drizzle migration. Apply
-the schema changes before using the updated mapping and issuing or reissuing
-grants with it. V1-only installations first need canonical SPV2 rows.
+both columns before updating the Drizzle mapping or deploying the updated
+server. Share issuance, reissuance, and V1 backfill write the new incarnation
+column. Run the classifier after upgrading the grant writers and mapping.
+V1-only installations first need canonical SPV2 rows.
 
 Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, regionField, verifyRecipients, dryRun })`
 from server-side migration code. Pass the effective row-level namespace policy.
@@ -851,8 +853,9 @@ without row-level partitioning, which scans by `resourceNs` instead.
 With partitioning enabled, use the raw adapter to also quarantine active grants
 with a NULL or malformed discriminator in the requested resource namespace.
 SQL classification uses the adapter's raw SQL connection, even when called through
-a namespace wrapper. A grant in another valid partition is handled by that
-partition's sweep.
+a namespace wrapper. For partitioned in-memory storage, pass the unwrapped
+adapter so the sweep can see the discriminator. A grant in another valid
+partition is handled by that partition's sweep.
 
 Both the classifier and the reader require `regionField`. For a multi-region
 deployment, name the stored adapter field (`"resourceRegion"` or

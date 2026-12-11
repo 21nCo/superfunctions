@@ -145,6 +145,12 @@ export function describeDrizzleSqliteConformance(
       const classify = (verifyRecipients: ReturnType<typeof proveGrantRecipient>) =>
         classifyLegacyGrantIdentities(db, { namespace, verifyRecipients, ...regionPolicy });
       const rejectProof = rejectGrantProof("Missing region");
+      await expect(classifyLegacyGrantIdentities(db, {
+        namespace,
+        regionField: regionPolicy.regionField,
+        rowLevelNamespace: { enabled: true, columnName: "__locator" },
+        storagePartitionColumn: "__ns",
+      })).rejects.toThrow("Invalid grant migration partition column");
       await expect(Reflect.apply(classifyLegacyGrantIdentities, undefined, [projectedDb, { namespace }]))
         .rejects.toThrow(TypeError);
       await expect(Reflect.apply(classifyLegacyGrantIdentities, undefined, [

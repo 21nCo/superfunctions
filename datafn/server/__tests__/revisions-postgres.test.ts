@@ -16,9 +16,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL } from "../src/execution/migration/grant-identity.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
-import { rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
+import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
+import { grantNamespace, loadGrant, rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -97,10 +98,24 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
     );
   `);
   const db = drizzleAdapter({ db: drizzle(pg, { schema: { [model]: grantTable } }), dialect: "postgres" });
+  const grantWriter = kyselyAdapter({ db: kysely, dialect: "postgres", schema: { [model]: model } });
   await seedLegacyGrant(db, "a", "note-1", grantedAt);
   await seedLegacyGrant(db, "b", "note-2", grantedAt);
+  const writeIssuanceFields = () => grantWriter.updateMany({
+    model,
+    where: [{ field: "id", operator: "eq", value: "a" }],
+    data: { grant_identity: null, grant_incarnation: null },
+  });
+  await expect(writeIssuanceFields()).rejects.toThrow(/grant_identity/);
   await pg.exec(ADD_GRANT_IDENTITY_SQL);
+  await expect(writeIssuanceFields()).rejects.toThrow(/grant_incarnation/);
   await pg.exec(ADD_GRANT_INCARNATION_SQL);
+  await expect(writeIssuanceFields()).resolves.toBe(1);
+  await expect(classifyLegacyGrantIdentities(db, {
+    namespace: grantNamespace,
+    regionField: false,
+    storagePartitionColumn: "__key",
+  })).rejects.toThrow("Invalid grant migration partition storage");
   await rehearseInterruptedGrantClassification({
     db,
     editSecondGrant: async () => { await pg.exec(`UPDATE ${model} SET level = 'editor' WHERE id = 'b'`); },
@@ -109,6 +124,24 @@ it("rehearses an interrupted grant classification on PostgreSQL", async () => {
     rowLevelNamespace: false,
     regionField: false,
   });
+
+  const resource = "notes";
+  const resourceId = "note-legacy-failure";
+  const principalId = "user:sam";
+  const permissionId = `${resource}:${grantNamespace}:${resourceId}:${principalId}`;
+  await seedLegacyGrant(db, permissionId, resourceId, grantedAt);
+  const { grantIncarnation, ...expected } = await loadGrant(db, permissionId);
+  expect(grantIncarnation).toBeNull();
+  await classifyLegacyGrantIdentities(db, {
+    namespace: grantNamespace, rowLevelNamespace: false, regionField: false,
+  });
+  await rollbackDatafnPermissionGrantAfterFailedShare(
+    db, { resource, id: resourceId, shareWith: { principalId } }, grantNamespace, null,
+    { permissionId, resource, resourceId, principalId, canonical: null, legacyManaged: false,
+      legacy: null, compensationExpectedCanonical: expected },
+  );
+  await expect(db.findOne({ model, where: [{ field: "id", operator: "eq", value: permissionId }] }))
+    .resolves.toBeNull();
 }, PG_TIMEOUT_MS);
 
 describe("DATA-41 revisions on PostgreSQL", { timeout: PG_TIMEOUT_MS }, () => {

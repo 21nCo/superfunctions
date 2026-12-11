@@ -6,6 +6,7 @@ import {
 import type { TransactionAdapter } from "@superfunctions/db";
 import type { DatafnSchema } from "@datafn/core";
 import {
+  classifyLegacyGrantIdentities,
   createDatafnPublicLinksPlugin,
   createDatafnServer,
   createMemoryDatafnPlacementDirectory,
@@ -726,7 +727,11 @@ describe("DataFn public-links plugin", () => {
     }
   });
 
-  it("durably retries failed share compensation", async () => {
+  it.each([
+    { mode: "current payload", legacy: false, reissue: false },
+    { mode: "legacy payload after classification", legacy: true, reissue: false },
+    { mode: "legacy payload after classification and reissue", legacy: true, reissue: true },
+  ])("durably retries failed share compensation with $mode", async ({ legacy, reissue }) => {
     const db = memoryAdapter();
     await db.initialize();
     const directory = createMemoryIndexedDirectoryStore();
@@ -831,16 +836,36 @@ describe("DataFn public-links plugin", () => {
 
       failCompensation = false;
       db.internal.update = originalInternalUpdate;
+      const grantTarget = {
+        model: "__datafn_permissions_global",
+        namespace: "user:owner",
+        where: [],
+      };
+      const nextIncarnation = reissue ? crypto.randomUUID() : null;
+      if (legacy) {
+        // Reconstruct the persisted row and durable payload from before the migration.
+        const mutation = JSON.parse(String(pending[0].mutation));
+        delete mutation.compensationSnapshot.compensationExpectedCanonical.grantIncarnation;
+        await db.internal.update("__datafn_permission_directory_outbox", [
+          { field: "id", op: "eq", value: replacement!.id },
+        ], { mutation: JSON.stringify(mutation) });
+        await db.updateMany({ ...grantTarget, data: { grantIncarnation: null } });
+        await expect(classifyLegacyGrantIdentities(db, {
+          namespace: grantTarget.namespace, rowLevelNamespace: false, regionField: "resourceRegion",
+        })).resolves.toEqual([expect.objectContaining({ status: "quarantined", outcome: "written" })]);
+      }
+      if (nextIncarnation) {
+        // The reissue keeps the same snapshot fields, including grantedAt.
+        await db.updateMany({ ...grantTarget, data: { grantIncarnation: nextIncarnation, grantIdentity: null } });
+      }
       await expect(drainPermissionDirectorySync(
         db,
         String(replacement!.id),
         runtime,
       )).resolves.toBe(true);
-      await expect(db.findMany({
-        model: "__datafn_permissions_global",
-        where: [],
-        namespace: "user:owner",
-      })).resolves.toEqual([]);
+      await expect(db.findMany(grantTarget)).resolves.toEqual(nextIncarnation
+        ? [expect.objectContaining({ grantIncarnation: nextIncarnation })]
+        : []);
       await expect(db.internal.findMany(
         "__datafn_permission_directory_outbox",
         [],
