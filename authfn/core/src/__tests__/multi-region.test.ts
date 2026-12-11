@@ -1144,6 +1144,12 @@ describe('region lookup answers name no user (AF-10)', () => {
     }]]));
     const noRegion = { issuer: environment.issuer, baseUrl: environment.baseUrl };
     const answer = await buildLookupResult(config, { lookupStore, defaultRegionId: 'eu-west-1' } as never, { identifier: 'eve@example.com', environment: noRegion });
-    expect(answer).toMatchObject({ regionId: 'eu-west-1', authority: 'https://eu.account.example.com', ownedElsewhere: true });
+    expect(answer).toMatchObject({
+      regionId: 'eu-west-1',
+      authority: 'https://eu.account.example.com',
+      continueLocally: false,
+      ownedElsewhere: true,
+      redirectTo: 'https://eu.account.example.com'
+    });
   });
 });
