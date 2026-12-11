@@ -9600,7 +9600,7 @@ Derive subject, home region, and placement epoch **only after** AuthFn session v
 
 ## Issue and verify a context
 
-API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users, as tracked in [AUTH-84](https://linear.app/21n/issue/AUTH-84).
+API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users; the Python issuer refuses to issue a context for a disabled user.
 
 <Tabs items={["TypeScript", "Python"]}>
 <Tab value="TypeScript">
