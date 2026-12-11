@@ -90,6 +90,47 @@ describe('macOS flow adapter', () => {
     expect(isProbefnError(await again) && (await again as any).code).toBe('E_CONFIG_INVALID');
   });
 
+  it('admits only one of two concurrent calls for the same run id', async () => {
+    const id = `macos${++counter}`;
+    const artifactStore = new ArtifactStore({ repoRoot: projectRoot });
+    const start = (sessionId: string) => runMacosFlow({
+      repoRoot: projectRoot, artifactStore, flow: flow([{ command: 'app.quit' }]), sessionId, runId: `run_${id}`,
+      helperPath: process.execPath, helperArgs: [helperScript],
+    });
+    const settled = await Promise.allSettled([start('sess_first'), start('sess_second')]);
+    expect(settled.map(item => item.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+
+  it('keeps the expected wait value out of the log and the error', async () => {
+    const { promise } = await run(flow([
+      { command: 'app.wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'test-expected-secret', timeoutMs: 50 },
+      { command: 'report.export' },
+    ]));
+    const error = await failure(promise) as any;
+    expect(error.message).not.toContain('test-expected-secret');
+    expect(await readFile(path.resolve(projectRoot, error.details.reportPath), 'utf8')).not.toContain('test-expected-secret');
+  });
+
+  it('records artifact paths and names the native target in the Markdown report', async () => {
+    const { promise } = await run(flow([
+      { command: 'app.screenshot', name: 'shot' }, { command: 'report.export', format: 'markdown' },
+    ]));
+    const result = await promise;
+    const log = await readFile(path.resolve(projectRoot, result.actionSinkPath), 'utf8');
+    expect(log).toContain(result.steps[0]!.artifactPath!);
+    const markdown = await readFile(path.resolve(projectRoot, result.reportPath!), 'utf8');
+    expect(markdown).toContain('- Target: `dev.probefn.fixture` (macos-app)');
+    expect(markdown).not.toContain('Browser:');
+  });
+
+  it('rejects an unsupported key or modifier and names the failing field', async () => {
+    for (const step of [{ command: 'app.press', key: 'hyper' }, { command: 'app.press', key: 'a', modifiers: ['meta'] }]) {
+      const error = await failure(run(flow([step as any])).then(({ promise }) => promise)) as any;
+      expect(error.code).toBe('E_CONFIG_INVALID');
+      expect(error.message).toMatch(/steps\.0\.(key|modifiers\.0)/);
+    }
+  });
+
   it('attaches instead of launching when the target asks for it', async () => {
     const { promise } = await run(flow([{ command: 'app.click', identifier: 'greet-button' }], { attach: true }));
     const result = await promise;

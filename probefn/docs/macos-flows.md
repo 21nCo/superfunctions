@@ -2,7 +2,8 @@
 
 A flow file whose `target` is `{ kind: macos-app, bundleId }` drives a native application through the
 [macOS helper](../macos-helper/PROTOCOL.md) instead of a browser. `runMacosFlow` in `@probefn/core` runs it and
-writes the same session state, run manifest, action event log (`events/actions.ndjson`) and report as a browser run.
+writes the same session state, run manifest, action event log (`events/actions.ndjson`) as a browser run. The report is written only for a flow with a
+`report.export` step, or when a step fails.
 
 ```yaml
 version: 1

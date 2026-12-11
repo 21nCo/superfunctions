@@ -34,12 +34,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       session = request.bundleId; return reply(id, { pid: 4242, bundleId: session });
     case 'click': if (element()) { value = `Hello, ${value || 'World'}!`; reply(id, {}); } return;
     case 'type': if (request.identifier === 'crashy-field') { process.stderr.write(`cannot type ${request.text}\n`); process.exit(3); } if (request.identifier === 'leaky-field') { process.stderr.write(`cannot type ${request.text}\n`); return fail(id, 'action_failed', `cannot type ${request.text}`); } if (request.identifier && !element()) return; value = request.text; return reply(id, {});
-    case 'press': return reply(id, {});
+    case 'press': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, {});
     case 'read': if (element()) reply(id, { value }); return;
-    case 'wait': if (!element()) return; if (request.condition === 'valueEquals' && request.expected !== value) return fail(id, 'timeout', 'condition not met'); return reply(id, {});
-    case 'screenshot': return reply(id, { width: 2, height: 2, png });
-    case 'tree': return reply(id, { tree: { role: 'AXApplication', enabled: true, children: [] } });
-    case 'quit': session = undefined; return reply(id, {});
+    case 'wait': if (!element()) return; const condition = request.condition ?? 'exists'; if (!['exists', 'absent', 'enabled', 'valueEquals'].includes(condition)) return fail(id, 'invalid_request', 'unknown condition'); if (condition === 'absent') return fail(id, 'timeout', 'condition not met'); if (condition === 'valueEquals' && request.expected !== value) return fail(id, 'timeout', 'condition not met'); return reply(id, {});
+    case 'screenshot': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { width: 2, height: 2, png });
+    case 'tree': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { tree: { role: 'AXApplication', enabled: true, children: [] } });
+    case 'quit': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); session = undefined; return reply(id, {});
     case 'shutdown': reply(id, {}); return process.exit(0);
     default: return fail(id, 'unknown_type', type);
   }

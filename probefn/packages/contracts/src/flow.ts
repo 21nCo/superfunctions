@@ -20,10 +20,13 @@ export const macosAppTargetSchema = z.strictObject({
 const clickStep = z.strictObject({ command: z.literal('app.click'), identifier });
 // The helper rejects empty text and lines over 1 MiB. The cap is a first guard; the client still checks the serialized line (control characters escape to 6 bytes each).
 const typeStep = z.strictObject({ command: z.literal('app.type'), identifier: identifier.optional(), text: z.string().min(1).max(200_000) });
+// The helper protocol's key and modifier names (macos-helper/PROTOCOL.md, `press`); both are case-insensitive there.
+const PRESS_KEY = /^(?:[a-z0-9=\-\][';\\,/.`]|return|enter|tab|space|delete|backspace|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|up|down|f(?:[1-9]|1[0-2]))$/i;
+const PRESS_MODIFIER = /^(?:command|cmd|shift|option|alt|control|ctrl)$/i;
 const pressStep = z.strictObject({
   command: z.literal('app.press'),
-  key: z.string().min(1),
-  modifiers: z.array(z.string().min(1)).optional(),
+  key: z.string().regex(PRESS_KEY, 'key must be a single ANSI character or a named key from the helper protocol'),
+  modifiers: z.array(z.string().regex(PRESS_MODIFIER, 'modifier must be command, shift, option or control')).optional(),
 });
 const readStep = z.strictObject({ command: z.literal('app.read'), identifier });
 const waitStep = z.strictObject({
@@ -47,7 +50,7 @@ const treeStep = z.strictObject({
 const quitStep = z.strictObject({ command: z.literal('app.quit') });
 const reportStep = z.strictObject({ command: z.literal('report.export'), format: z.enum(['json', 'markdown']).optional() });
 
-export const macosFlowStepSchema = z.union([
+export const macosFlowStepSchema = z.discriminatedUnion('command', [
   clickStep, typeStep, pressStep, readStep, waitStep, screenshotStep, treeStep, quitStep, reportStep,
 ]);
 

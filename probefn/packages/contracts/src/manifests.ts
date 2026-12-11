@@ -11,7 +11,7 @@ export interface RunManifest {
   mode: SessionMode;
   browser: BrowserEngine;
   /** Present when the run drives a native application; `browser` then holds the default engine and is unused. */
-  target?: MacosAppTarget;
+  target?: Omit<MacosAppTarget, 'arguments'>;
   artifactRoot: string;
   startedAt: string;
   endedAt?: string;

@@ -75,6 +75,25 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   const flow = parseMacosFlow(options.flow);
   assertArtifactIdentifier(options.runId, 'Run id');
   assertArtifactIdentifier(options.sessionId, 'Session id');
+  // Claim the run id before checking the manifest, so two concurrent callers cannot both pass the check and share one run.
+  const claimKey = path.resolve(options.repoRoot, options.artifactStore.getRunPaths(options.runId).runRoot);
+  if (claimedRuns.has(claimKey)) throw runExists(options.runId);
+  claimedRuns.add(claimKey);
+  try {
+    return await executeMacosFlow(options, flow);
+  } finally {
+    claimedRuns.delete(claimKey);
+  }
+}
+
+/** Run folders being written by a call in this process. */
+const claimedRuns = new Set<string>();
+
+function runExists(runId: string): ProbefnError {
+  return createProbefnError({ code: 'E_CONFIG_INVALID', message: `Run ${runId} already exists.`, retryable: false, details: { runId } });
+}
+
+async function executeMacosFlow(options: RunMacosFlowOptions, flow: MacosFlow): Promise<MacosFlowResult> {
   const now = options.now ?? (() => new Date().toISOString());
   const { artifactStore, runId, sessionId } = options;
   const runPaths = artifactStore.getRunPaths(runId);
@@ -83,9 +102,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
 
   // A reused run id would overwrite the earlier run's manifest and append to its action log.
   const occupied = await access(path.resolve(options.repoRoot, runPaths.sessionManifestPath)).then(() => true, () => false);
-  if (occupied) {
-    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `Run ${runId} already exists.`, retryable: false, details: { runId } });
-  }
+  if (occupied) throw runExists(runId);
   // Launch arguments may carry secrets: they go to the helper only, never into the stored target.
   const target = { kind: flow.target.kind, bundleId: flow.target.bundleId };
 
@@ -154,10 +171,11 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
         const outcome = await executeStep(helper, artifactStore, runId, runPaths.runRoot, step);
         const durationMs = Date.now() - stepStart;
         results.push({ command: step.command, status: 'ok', durationMs, ...outcome });
-        await record({ action: step.command.slice('app.'.length), ...stepFields(step), durationMs, status: 'ok' });
+        await record({ action: step.command.slice('app.'.length), ...stepFields(step), ...(outcome.artifactPath ? { artifactPath: outcome.artifactPath } : {}), durationMs, status: 'ok' });
       } catch (error) {
-        await record({ ...stepFields(step), ...failedAction(step.command.slice('app.'.length), error, Date.now() - stepStart) }).catch(() => undefined);
-        failure = { error: step.command === 'app.type' ? scrub('type', error) : error, step: index };
+        const hidesMessage = step.command === 'app.wait' && step.expected !== undefined;
+        await record({ ...stepFields(step), ...failedAction(step.command.slice('app.'.length), error, Date.now() - stepStart, hidesMessage) }).catch(() => undefined);
+        failure = { error: step.command === 'app.type' ? scrub('type', error) : step.command === 'app.wait' && step.expected !== undefined ? scrub('wait', error) : error, step: index };
         break;
       }
     }
@@ -267,7 +285,7 @@ function stepFields(step: MacosFlowStep): Record<string, unknown> {
 
 function failedAction(action: string, error: unknown, durationMs: number, fixedMessage = false): Record<string, unknown> {
   const code = isProbefnError(error) ? error.code : 'E_INTERNAL';
-  // A helper may echo rejected input in its message; typed text must not reach the log.
+  // A helper may echo rejected input in its message; typed text and expected wait values must not reach the log.
   const message = action === 'type' || fixedMessage ? `${action} failed (${code})` : error instanceof Error ? error.message : String(error);
   return { action, durationMs, status: 'failed', errorCode: code, message };
 }
