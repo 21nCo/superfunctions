@@ -1,0 +1,24 @@
+probefn/packages/core/test/macos-flow.test.ts
+  s_9ea3aa7832ec0c::t_be9f9e924a52d3 138
+  s_9ea3aa7832ec0c::t_542802f2c1eb51 145-151
+probefn/packages/core/src/macos-flow.ts
+  s_9ea3aa7832ec0c::t_be9f9e924a52d3 280-281
+probefn/packages/core/test/fixtures/fake-macos-helper.mjs
+  s_9ea3aa7832ec0c::t_542802f2c1eb51 36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c62077cd96d56bd0cfd20d90205a96ac25825bb5",
+  "prompts": {},
+  "sessions": {
+    "s_9ea3aa7832ec0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c571fbbc-5ee3-4183-b0fd-a81b3195b310",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

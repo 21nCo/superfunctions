@@ -1,0 +1,26 @@
+scripts/cloudflare-docs/worker-smoke.mjs
+  s_816d48c9d8d6cb::t_7e17198f65005d 106-110,120
+.github/workflows/superfunctions-docs-worker-smoke.yml
+  s_816d48c9d8d6cb::t_7e17198f65005d 62-63
+scripts/cloudflare-docs/worker-smoke-check.test.mjs
+  s_816d48c9d8d6cb::t_7e17198f65005d 23-28,33-34
+  s_816d48c9d8d6cb::t_3af3518a940f7a 22
+scripts/cloudflare-docs/worker-smoke-check.mjs
+  s_816d48c9d8d6cb::t_7e17198f65005d 3-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f97026a6a731170b3e15d7d62855ccf4bd98a27a",
+  "prompts": {},
+  "sessions": {
+    "s_816d48c9d8d6cb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "18ee6e15-8f65-4fef-b469-eeefe3e6dff6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

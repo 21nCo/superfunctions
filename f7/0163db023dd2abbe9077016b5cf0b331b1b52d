@@ -1,0 +1,23 @@
+clifn/core/CHANGELOG.md
+  s_4f8a62f53b79ff::t_f4112ed2b34bc4 5-6
+clifn/core/src/windows-file.mjs
+  s_4f8a62f53b79ff::t_39c56c6ca7171b 115
+clifn/core/tests/final-symlink-writes.test.ts
+  s_4f8a62f53b79ff::t_c7cd62e3841b00 3,105-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f70163db023dd2abbe9077016b5cf0b331b1b52d",
+  "prompts": {},
+  "sessions": {
+    "s_4f8a62f53b79ff": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "30d91c2c-2279-456d-a591-bedc6e60cab2",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

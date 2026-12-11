@@ -1,0 +1,115 @@
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_f62dcbb0225d91::t_b24ec8d6a0a7e0 10
+  s_f62dcbb0225d91::t_f6c195eab58b51 20-21
+  s_f62dcbb0225d91::t_bdecc018868e34 28-29
+mdfn/docs/content/docs/review-and-sidecar.md
+  s_f62dcbb0225d91::t_52610985f58342 11,13
+  s_f62dcbb0225d91::t_32b3631e95f189 23
+mdfn/docs/content/docs/reference/adapter-kit.md
+  s_f62dcbb0225d91::t_9c7def1086d62c 33
+  s_f62dcbb0225d91::t_4aeb3b7866ee1c 10
+devfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_6f62b40e84aaaf 6
+mdfn/docs/content/docs/reference/components-react.md
+  s_f62dcbb0225d91::t_4b328e5c242d6e 10
+  s_f62dcbb0225d91::t_615f54c32a7f39 20-21
+botfn/docs/content/docs/getting-started.md
+  s_f62dcbb0225d91::t_46ef2742e40cfc 30-31,35
+  s_f62dcbb0225d91::t_9c76c4b64be634 10-11
+filefn/docs/content/docs/reference/routes.md
+  s_f62dcbb0225d91::t_b8c1ab1eb493e9 77,80
+  s_f62dcbb0225d91::t_87f62ae952d837 81
+mdfn/docs/content/docs/reference/components-solid.md
+  s_f62dcbb0225d91::t_3a7d282bc1a395 10
+  s_f62dcbb0225d91::t_ad3044f7a2a47e 30
+mdfn/docs/content/docs/reference/components.md
+  s_f62dcbb0225d91::t_2704f5a34e11df 10
+botfn/docs/content/docs/reference/packages.md
+  s_f62dcbb0225d91::t_1c844a26449b42 29-30
+mdfn/docs/content/docs/reference/source.md
+  s_f62dcbb0225d91::t_67c3e08b735f6a 17-19
+  s_f62dcbb0225d91::t_de09271af099af 34
+mdfn/docs/content/docs/reference/markdown.md
+  s_f62dcbb0225d91::t_cbcc090197470d 43
+mdfn/docs/content/docs/reference/overview.md
+  s_f62dcbb0225d91::t_da6dd05f03d2d5 6
+mdfn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_4e7d7a0408c270 12
+mdfn/docs/content/docs/reference/testing.md
+  s_f62dcbb0225d91::t_00a318eefc5a9e 7,10
+  s_f62dcbb0225d91::t_4a61940604466e 17-19
+  s_f62dcbb0225d91::t_43461b417d4326 39
+extfn/docs/consumer-host-abstraction.md
+  s_f62dcbb0225d91::t_5f78e1c0152283 3
+  s_f62dcbb0225d91::t_1b0c9f6512a73b 140,142
+clifn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_9ed3b877c59949 9
+devfn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_b7aea336147deb 9
+  s_f62dcbb0225d91::t_2cdec1986919b6 3
+authfn/docs/content/docs/recipes/admin-tool.md
+  s_f62dcbb0225d91::t_8b1013c747c288 9
+mdfn/docs/content/docs/testing.md
+  s_f62dcbb0225d91::t_f2144d269dd418 38
+  s_f62dcbb0225d91::t_445e6fc6bdd21a 17
+mdfn/docs/content/docs/reference/filefn.md
+  s_f62dcbb0225d91::t_93615b05189a3b 17
+mdfn/docs/content/docs/reference/searchfn.md
+  s_f62dcbb0225d91::t_caaa40cd5a7072 14
+  s_f62dcbb0225d91::t_0d73989553f485 22
+mcpfn/docs/content/docs/reference/datafn.md
+  s_f62dcbb0225d91::t_f8297088fa40cd 61-108
+  s_f62dcbb0225d91::t_0cb7b8bb5d0f56 116
+authfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_ad417d548bdc98 8404
+botfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_fb3f19a68b703a 58-59,78-79,83,278-279
+clifn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_38b0427d3955d8 865
+devfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_1fc102244cadaf 61,373,379
+devfn/docs/static/llms.txt
+  s_f62dcbb0225d91::t_bdea1b908367c2 19
+extfn/docs/scan.md
+  s_f62dcbb0225d91::t_1a878ee118724e 16-17,77,83,89,108-110
+filefn/docs/content/docs/ai-resources/llms-txt.md
+  s_f62dcbb0225d91::t_0e3aa70df38699 12
+filefn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_986520d7e2acef 1031,8872,8875-8876
+mcpfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_027ba0e54ddc49 8
+mcpfn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_a02ecd7aa7678e 6,18
+mcpfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_e8716202677495 210,1393-1440,1448,1460,1472
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_cc0485efb2352e 144,167,310,320-321,370,390,406,416-417,424-425,446,768,807,857,867,1065,1073,1172-1174,1189,1240,1243,1250-1252,1272,1310,1312,1322,1463,1484
+memoryfn/docs/content/docs/reference/storage-lifecycle.md
+  s_f62dcbb0225d91::t_3feb5e920c5c82 45
+memoryfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_1faf2da6fd3239 400
+reviewfn/docs/content/docs/operations-and-limits.md
+  s_f62dcbb0225d91::t_a34605114ed9d4 6
+reviewfn/docs/content/docs/reference/panel.md
+  s_f62dcbb0225d91::t_59ed9bf297e15d 42
+reviewfn/docs/panel.md
+  s_f62dcbb0225d91::t_ee7bcbe9610b66 39
+reviewfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_d6f4ac0a584c76 55,381
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0e5a7587b8d6948ead5fde2091e1c673c77c6d36",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

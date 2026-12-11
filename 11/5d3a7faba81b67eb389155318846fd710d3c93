@@ -1,0 +1,19 @@
+datafn/python/pyproject.toml
+  s_99e2097042ef49::t_f9188fd3f45084 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "115d3a7faba81b67eb389155318846fd710d3c93",
+  "prompts": {},
+  "sessions": {
+    "s_99e2097042ef49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "867d873e-237f-4dae-b4c0-dec1a8cf0a45",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

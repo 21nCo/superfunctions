@@ -1,0 +1,55 @@
+logfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_d40e8449fdf495 7-11
+scripts/docs-site/internal-terms.mjs
+  s_f62dcbb0225d91::t_08cc1cb2f9f2fa 88,90,92-94
+  s_f62dcbb0225d91::t_c182a7f8f30750 105,107,109-110
+  s_f62dcbb0225d91::t_d02bd65575c1ae 27
+  s_f62dcbb0225d91::t_388b19f1a52b82 34-37
+  s_f62dcbb0225d91::t_fc9daa38ef7597 46
+  s_f62dcbb0225d91::t_cbfda7ec0b5555 66
+  s_f62dcbb0225d91::t_ccbff7ad195bce 44
+langfn/docs/content/docs/operations-and-limits.md
+  s_f62dcbb0225d91::t_36c5dfa8538f7c 25-29
+  s_f62dcbb0225d91::t_33b33022866ba0 16-18
+  s_f62dcbb0225d91::t_d0c5fd274bca11 51-53
+langfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_638e92d49af09d 370-372,379-383,405-407
+logfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_dd621a5db46da1 38-42
+mailfn/docs/content/docs/getting-started.md
+  s_f62dcbb0225d91::t_a0a1afc27c33ca 73-76
+mailfn/docs/content/docs/reference/facade.md
+  s_f62dcbb0225d91::t_5dcada05817703 3
+mailfn/docs/content/docs/reference/operations.md
+  s_f62dcbb0225d91::t_0f1eb88151dcc6 17,45
+mailfn/docs/content/docs/reference/threat-model.md
+  s_f62dcbb0225d91::t_e3347b3bc8b5c8 35
+mailfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_6d319795d9b567 198-201,508,569,597,682
+mailfn/docs/static/llms.txt
+  s_f62dcbb0225d91::t_cffb877be282c8 21
+plugfn/docs/content/docs/provider-readiness.md
+  s_f62dcbb0225d91::t_0a25611bd9af5e 30
+plugfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_37703160fccc07 258
+uifn/docs/content/docs/theming.md
+  s_f62dcbb0225d91::t_c768aa5d2350e6 9,14-17,45-49
+uifn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_9e5c9005b5197a 375,380-383,411-415
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8399f45a24d28bb2b71b6d335917182db759e7dc",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+langfn/typescript/package.json
+  h_2d4740d904158b 104
+mcpfn/cli/package.json
+  h_2d4740d904158b 28
+mcpfn/client/package.json
+  h_2d4740d904158b 59
+mcpfn/core/package.json
+  h_2d4740d904158b 3
+mcpfn/datafn/package.json
+  h_2d4740d904158b 25
+mcpfn/inspector/package.json
+  h_2d4740d904158b 31
+mcpfn/testing/package.json
+  h_2d4740d904158b 35
+memoryfn/typescript/package.json
+  h_2d4740d904158b 45
+package-lock.json
+  h_2d4740d904158b 18388,22544,23007,23467,23943,24415,24876,29541,64187,71621
+packages/admin/package.json
+  h_2d4740d904158b 31
+superconsole/package.json
+  h_2d4740d904158b 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "790aed97bec21de494c8668e96e6378caadcfea3",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+docsfn/react/src/theme.css
+  s_37fe05d949cb1e::t_8387cc3b63887f 175
+  s_37fe05d949cb1e::t_324be8f5f6b1a9 176-177,447-452,476-487
+  s_37fe05d949cb1e::t_25a9b28c906771 488-489
+docsfn/react/src/theme-base.css
+  s_37fe05d949cb1e::t_8387cc3b63887f 106
+  s_37fe05d949cb1e::t_324be8f5f6b1a9 107-108,271-276,281-292
+  s_37fe05d949cb1e::t_83c9dcc5770e5f 293-294
+docsfn/svelte/src/theme-base.css
+  s_37fe05d949cb1e::t_8387cc3b63887f 142
+  s_37fe05d949cb1e::t_324be8f5f6b1a9 143-144,399-404,420-431
+  s_37fe05d949cb1e::t_88b13920b3c83c 432-433
+docsfn/svelte/src/layout-pagination.test.ts
+  s_37fe05d949cb1e::t_76df1533c0d446 6,23-26,33,80-82
+  s_37fe05d949cb1e::t_b51af2185da73d 1-5,7-22,27-32,34-79,83-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0eb8473b360e73849003cee4dd1b93503c8e06c",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

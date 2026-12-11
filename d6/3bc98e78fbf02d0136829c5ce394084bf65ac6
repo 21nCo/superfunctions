@@ -1,0 +1,21 @@
+filefn/client/src/download-descriptor.ts
+  s_b88d2bd285e3f7::t_6c1e21064579c6 89-91
+filefn/client/tests/download-descriptor.test.ts
+  s_b88d2bd285e3f7::t_6225253036a78d 201-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d63bc98e78fbf02d0136829c5ce394084bf65ac6",
+  "prompts": {},
+  "sessions": {
+    "s_b88d2bd285e3f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f2e9145e-d6f2-4f6e-b569-411e98c2b6d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

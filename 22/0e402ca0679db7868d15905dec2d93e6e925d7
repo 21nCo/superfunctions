@@ -1,0 +1,71 @@
+scripts/docs-site/internal-terms.test.mjs
+  s_359c3ff55da2d5::t_39c8c447fb3d0e 37-38
+authfn/docs/content/docs/plugins/api-keys.md
+  s_359c3ff55da2d5::t_de197d7a6c9d78 82
+authfn/docs/content/docs/sdk/core.md
+  s_359c3ff55da2d5::t_e9175d686ccf4c 101
+authfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_fba510349d6f22 5283,11372
+billfn/docs/components/mdx/mermaid.tsx
+  s_359c3ff55da2d5::t_3e9881867c2a62 2
+datafn/docs/components/mdx/mermaid.tsx
+  s_359c3ff55da2d5::t_580a23bebcdd49 2
+datafn/docs/content/docs/documentation/apple/index.mdx
+  s_359c3ff55da2d5::t_d0d869e85a3f32 48
+datafn/docs/content/docs/documentation/index.mdx
+  s_359c3ff55da2d5::t_70c6273c43d62d 103
+datafn/docs/content/docs/documentation/server/setup.mdx
+  s_359c3ff55da2d5::t_290146ef549d05 21
+datafn/docs/content/docs/examples/apple-webview-host.mdx
+  s_359c3ff55da2d5::t_7a14b19b175d09 87
+datafn/docs/content/docs/getting-started.mdx
+  s_359c3ff55da2d5::t_89e1c63b545136 156
+datafn/docs/content/docs/index.mdx
+  s_359c3ff55da2d5::t_dc3a7d4f366327 52
+datafn/docs/content/docs/quickstart/fastapi.mdx
+  s_359c3ff55da2d5::t_381b268c0ebd05 16,19
+datafn/docs/content/docs/quickstart/flask.mdx
+  s_359c3ff55da2d5::t_17ad7c34809c78 16,19
+datafn/docs/content/docs/quickstart/starlette.mdx
+  s_359c3ff55da2d5::t_8520043ff5ef81 16,19
+datafn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_c01264741c8fb5 1080,1367,1577,7918,16506,20171,20632,20635,20744,20747,21153,21156
+hostfn/docs/components/mdx/mermaid.tsx
+  s_359c3ff55da2d5::t_ff731ebdd66a12 2
+hostfn/docs/content/docs/cli/routes.mdx
+  s_359c3ff55da2d5::t_f73c094e00f9bd 44,73
+hostfn/docs/content/docs/documentation/advanced/administration.mdx
+  s_359c3ff55da2d5::t_fb8cc5fb6e3675 28
+hostfn/docs/content/docs/documentation/deployment/monorepo.mdx
+  s_359c3ff55da2d5::t_15e6d03f58eca9 359
+hostfn/docs/content/docs/documentation/getting-started/first-deploy.mdx
+  s_359c3ff55da2d5::t_58b53d393a685d 54
+packages/docs-theme/tests/theme.test.mjs
+  s_359c3ff55da2d5::t_42aefd775176ef 151
+scripts/docs-site/internal-terms.mjs
+  s_359c3ff55da2d5::t_1d88efc2869f9d 27
+searchfn/docs/components/mdx/mermaid.tsx
+  s_359c3ff55da2d5::t_c570012d29c753 2
+searchfn/docs/content/docs/ai-resources/claude.mdx
+  s_359c3ff55da2d5::t_ed2d31d7a3cecf 13
+searchfn/docs/content/docs/quickstart/swift.mdx
+  s_359c3ff55da2d5::t_1752f9c1fc5e93 10
+searchfn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_3f6917bac4defd 27,7146
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "220e402ca0679db7868d15905dec2d93e6e925d7",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

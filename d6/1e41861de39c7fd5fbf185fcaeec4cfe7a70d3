@@ -1,0 +1,22 @@
+probefn/packages/contracts/src/flow.ts
+  s_4e2cc352206530::t_598d892c75ea7f 13
+probefn/packages/core/src/macos-flow.ts
+  s_4e2cc352206530::t_598d892c75ea7f 1,80-81
+  s_4e2cc352206530::t_35e698025ace73 82,85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d61e41861de39c7fd5fbf185fcaeec4cfe7a70d3",
+  "prompts": {},
+  "sessions": {
+    "s_4e2cc352206530": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8029ebaa-4528-46b5-ba9d-3da902ec299a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

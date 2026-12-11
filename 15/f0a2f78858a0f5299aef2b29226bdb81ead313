@@ -1,0 +1,37 @@
+.github/workflows/clifn-openapi.yml
+  s_373c85c5630700::t_b528feb26cd8e7 51
+clifn/core/CHANGELOG.md
+  s_373c85c5630700::t_3289bcc19844c7 3-6
+clifn/core/package.json
+  s_373c85c5630700::t_df2733197e1733 3
+clifn/core/src/auth/native-value.ts
+  s_373c85c5630700::t_ad210cbcd051b3 1-62
+clifn/core/tests/auth-native-value.test.ts
+  s_373c85c5630700::t_9b7dfa5dc6fd14 1-272
+clifn/core/tests/auth.test.ts
+  s_373c85c5630700::t_1429a30b8028ba 843-844,1059-1060
+clifn/core/tests/fixtures/file-keychain.mjs
+  s_373c85c5630700::t_8fb25e7672c3ed 1-43
+clifn/core/tests/native-value.done.mjs
+  s_373c85c5630700::t_ba39f44f25481f 1-71
+package-lock.json
+  s_373c85c5630700::t_ebdf45cc4a624e 10019
+clifn/core/src/auth/session-store.ts
+  s_373c85c5630700::t_664e2aec79d341 8,237-252,321,330-337,365-373,377-398,405,408-411,436,440-442,446,560-562,566,568-569
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "15f0a2f78858a0f5299aef2b29226bdb81ead313",
+  "prompts": {},
+  "sessions": {
+    "s_373c85c5630700": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a482fdc6-bd4e-4d86-82b9-012d47149ce5",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

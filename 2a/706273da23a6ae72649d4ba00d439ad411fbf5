@@ -1,0 +1,53 @@
+packages/cli/src/utils/introspection.ts
+  s_f50c1b2c2fac70::t_38cc5ffa3c8817 58,1040-1041,1046,1048,1061-1063,1067-1068,1072,1074-1075,1082,1093,1095-1096,1107-1118
+packages/cli/src/utils/generators.ts
+  s_bd5ebb9ae111c5::t_8d1a92a783cadb 311,425,442,454,497,691-696,744,778,785-786,798-842,972,1003,1057-1075
+packages/cli/src/utils/schema-diff.ts
+  s_f50c1b2c2fac70::t_5112e76b2646f4 174,205
+packages/cli/src/utils/adapter-helper.ts
+  s_64a634b4e62a0a::t_e4febdeb85d675 6-31
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_9026edd83cf036::t_0c27a7d2c8557a 243-265
+packages/cli/src/__tests__/generate-command.test.ts
+  s_bd5ebb9ae111c5::t_8f4b3343fc1f3d 1,6-7,58,354-419
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2a706273da23a6ae72649d4ba00d439ad411fbf5",
+  "prompts": {},
+  "sessions": {
+    "s_64a634b4e62a0a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4169d5d8-4841-4dec-8191-f2a8bd22cc17",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9026edd83cf036": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e738830a-194a-473b-8033-10773eec447a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_bd5ebb9ae111c5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2631c-ae63-7160-b4e2-ba32812786ea",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_f50c1b2c2fac70": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "eebeb765-c695-47b1-bdd0-4ff10636295b",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

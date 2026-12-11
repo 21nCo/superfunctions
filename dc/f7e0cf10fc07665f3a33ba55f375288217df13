@@ -1,0 +1,29 @@
+filefn/client/README.md
+  s_e1c5fc1a65c0cf::t_cfcca3ffd1ed1f 2,4,30,79-81,84-90
+filefn/client/src/client.ts
+  s_e1c5fc1a65c0cf::t_44c79cd2bec2da 235,623,709-712,720-721,723-725
+filefn/client/src/download-descriptor.ts
+  s_e1c5fc1a65c0cf::t_d508ba7e98e014 1-82
+filefn/client/src/index.ts
+  s_e1c5fc1a65c0cf::t_e36cc3734a1493 1-2,98,314
+filefn/client/src/types.ts
+  s_e1c5fc1a65c0cf::t_7b41a793d194c3 251-261
+filefn/client/tests/download-descriptor.test.ts
+  s_e1c5fc1a65c0cf::t_eda040b2c70f29 1-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcf7e0cf10fc07665f3a33ba55f375288217df13",
+  "prompts": {},
+  "sessions": {
+    "s_e1c5fc1a65c0cf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a13e18-4241-7662-a24f-782076addabe",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+mcpfn/core/README.md
+  s_ddf9c447110ff1::t_b141199fbe2b9a 627-628
+mcpfn/core/src/server.ts
+  s_ddf9c447110ff1::t_2a3a334b6069a3 556-557,559,563
+mcpfn/core/tests/client-profiles.test.ts
+  s_ddf9c447110ff1::t_c7ac53925042b5 235,241-242,253,264-266,365-373,407,448,460-480,486-487,490,497-501,506-518
+mcpfn/docs/content/docs/reference/core.md
+  s_ddf9c447110ff1::t_fbfd363133d295 209-210
+mcpfn/docs/static/llms-full.txt
+  s_ddf9c447110ff1::t_a574875007a770 1237-1238
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c3f83fea99f5dd45a922bd011021b3a40df2db1",
+  "prompts": {},
+  "sessions": {
+    "s_ddf9c447110ff1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f99-6f24-7492-bee4-26b1fcd1a9bd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+probefn/packages/core/src/macos-helper-client.ts
+  s_3da3e6540ecad5::t_e494ec7891b665 146-147,205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0d290dd9cd94f56854916eb9686a10e064ed55a",
+  "prompts": {},
+  "sessions": {
+    "s_3da3e6540ecad5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9137c4f4-060f-47a3-8b49-83ad4fb5c855",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

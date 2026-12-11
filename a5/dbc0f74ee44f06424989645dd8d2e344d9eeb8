@@ -1,0 +1,25 @@
+package-lock.json
+  s_9ea3aa7832ec0c::t_d480a047e5fa2b 69274
+plugfn/CHANGELOG.md
+  s_9ea3aa7832ec0c::t_2ecb9304dc5e9c 3-7,10-11
+plugfn/core/README.md
+  s_9ea3aa7832ec0c::t_8e5238cd895ab7 199,211
+plugfn/providers/package.json
+  s_9ea3aa7832ec0c::t_ccc30d6602cad9 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a5dbc0f74ee44f06424989645dd8d2e344d9eeb8",
+  "prompts": {},
+  "sessions": {
+    "s_9ea3aa7832ec0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c571fbbc-5ee3-4183-b0fd-a81b3195b310",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

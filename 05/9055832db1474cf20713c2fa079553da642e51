@@ -1,0 +1,20 @@
+authfn/python/CHANGELOG.md
+  h_2d4740d904158b 10-14,108-109
+authfn/python/authfn/__init__.py
+  h_2d4740d904158b 3
+authfn/python/authfn/plugins/placement_context.py
+  h_2d4740d904158b 491-492
+authfn/python/tests/test_placement_context.py
+  h_2d4740d904158b 12,1034-1046
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "059055832db1474cf20713c2fa079553da642e51",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

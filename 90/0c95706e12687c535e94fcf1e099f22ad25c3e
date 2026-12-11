@@ -1,0 +1,25 @@
+clifn/core/src/windows-file.mjs
+  s_8c3a6941e27e57::t_3867f5c3b70d34 5,12,33,119-120,123-128
+clifn/core/tests/final-symlink-writes.test.ts
+  s_8c3a6941e27e57::t_0dfdece315e40b 3-4,13,108-113,115-116,123-132,134-145,147-148,150
+devfn/cli/src/index.ts
+  s_8c3a6941e27e57::t_c8c733f154b0b9 322-326,329-331,333
+devfn/cli/test/cli.test.ts
+  s_8c3a6941e27e57::t_c8f5a50f43ec26 354,360,362,366-382,384-385
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "900c95706e12687c535e94fcf1e099f22ad25c3e",
+  "prompts": {},
+  "sessions": {
+    "s_8c3a6941e27e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e099f6ad-c814-48b8-a892-36445b87b4c4",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

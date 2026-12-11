@@ -1,0 +1,43 @@
+.github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  s_3e39240d168de3::t_6d792ce4bf1d4c 199-203
+plugfn/docs/content/docs/workflows-and-sync.md
+  s_3e39240d168de3::t_74022fc480a5b6 8
+scripts/docs-site/internal-terms.mjs
+  s_3e39240d168de3::t_0d54482d908ded 26,33,37,45-53,114-127,129
+scripts/docs-site/internal-terms.test.mjs
+  s_3e39240d168de3::t_b9892f2127989e 6,34-36,55,75
+uifn/docs/content/docs/components/accordion.md
+  s_3e39240d168de3::t_7d79e05b909e8d 113,137,140-142
+uifn/docs/content/docs/getting-started.md
+  s_3e39240d168de3::t_199912d105c2dc 114-117
+uifn/docs/content/docs/versioning.md
+  s_3e39240d168de3::t_cb2df4e9f97205 30-33
+uifn/docs/static/llms-full.txt
+  s_3f98371c77b08e::t_e88062f9882b6e 123,147,150-152,275-278,485-488
+plugfn/docs/static/llms-full.txt
+  s_3f98371c77b08e::t_a15ce1f6d689a7 384
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "944bebc116f705bad6d95f994d443a676fb05ed0",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3f98371c77b08e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77d0a048-dc1c-4db6-8e27-9b536b168ec5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

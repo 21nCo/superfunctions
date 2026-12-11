@@ -1,0 +1,19 @@
+plugfn/core/README.md
+  s_dcdca38a236ff1::t_62a56eb20370c4 199,211
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "463d16e5624871904ae191763c2c059c8629d401",
+  "prompts": {},
+  "sessions": {
+    "s_dcdca38a236ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "940c4350-bb41-4475-aa1c-58bae864ac49",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

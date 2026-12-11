@@ -1,0 +1,21 @@
+datafn/docs/content/docs/documentation/server/setup.mdx
+  s_2573c5cebc809d::t_08a6cbc75cedba 152
+datafn/docs/public/llms-full.txt
+  s_2573c5cebc809d::t_195139f0d87f80 16704
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aad9c7865222d75ce06e5b3570b172a778b17127",
+  "prompts": {},
+  "sessions": {
+    "s_2573c5cebc809d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "452fe873-5db0-4d86-90df-e65597985acf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

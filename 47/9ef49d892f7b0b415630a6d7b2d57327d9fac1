@@ -1,0 +1,21 @@
+datafn/docs/content/docs/documentation/security/production-checklist.mdx
+  s_2573c5cebc809d::t_d235d6f2971d62 101
+datafn/docs/public/llms-full.txt
+  s_2573c5cebc809d::t_66e9d47e98001b 14789
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "479ef49d892f7b0b415630a6d7b2d57327d9fac1",
+  "prompts": {},
+  "sessions": {
+    "s_2573c5cebc809d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "452fe873-5db0-4d86-90df-e65597985acf",
+        "model": "unknown"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

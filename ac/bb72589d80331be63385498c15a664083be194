@@ -1,0 +1,20 @@
+probefn/packages/core/src/checkpoint-html.ts
+  h_2d4740d904158b 179
+probefn/packages/core/src/checkpoint-long-pattern.ts
+  h_2d4740d904158b 1-138
+probefn/packages/core/src/checkpoint-redaction.ts
+  h_2d4740d904158b 2,4-5,126-128,160,164,167-169,184-185,189,199,209,217-234,247-248,255,291-300
+probefn/packages/core/test/checkpoints.test.ts
+  h_2d4740d904158b 400-401,403-405,421
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "acbb72589d80331be63385498c15a664083be194",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

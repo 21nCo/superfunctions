@@ -1,0 +1,79 @@
+flowfn/typescript/docs/durable-scheduling.md
+  s_9d7abdd626b9c7::t_c01b8d9d5a1bfe 39-42,74-77
+flowfn/typescript/src/adapters/base.ts
+  s_b9e30c22e20ca1::t_41d3aa35247db4 15-18,278-279
+flowfn/typescript/src/adapters/claim-pairing.ts
+  s_b9e30c22e20ca1::t_3992fc201cdd8d 18-23,44
+flowfn/typescript/src/adapters/memory.ts
+  s_b9e30c22e20ca1::t_50203c740e1102 2,315
+flowfn/typescript/src/adapters/postgres/index.ts
+  s_b9e30c22e20ca1::t_0457b7880e8d7e 5,1498
+flowfn/typescript/src/adapters/redis.ts
+  s_b9e30c22e20ca1::t_f771950ed68807 5,889,924,936-937,954
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_bb00be76c6788f::t_3a0382223f4e14 10-11,17,25-28,47-58,68-69,95,101,109,117,120,135,137-138,178,186,188-198,201,207,221,225,231-236,238-242,244-245,266,279,306-307,313,319,321,324,327,338,341-345,348-349,351-353,356-365,371,380,384,387-390,397
+flowfn/typescript/src/core/late-renewal.test.ts
+  s_f2f44ecf569c96::t_50686a349902ca 14
+flowfn/typescript/src/core/scheduler-completion.test.ts
+  s_0b69746b0c6e0a::t_e6f96f34f18f96 1,6,12,15,17,22-23,69-145
+flowfn/typescript/src/core/scheduler-pause.test.ts
+  s_f2f44ecf569c96::t_e5f19997994e7c 12
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_b9e30c22e20ca1::t_e6221704cbcd1f 112,119,178,180,240
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_0b69746b0c6e0a::t_a7add639100842 572-582
+flowfn/typescript/src/storage/scheduler-reconcile-contract.ts
+  s_f2f44ecf569c96::t_4a4764fab898d1 3,25-27,66-70
+flowfn/typescript/src/storage/workflow-control.test.ts
+  s_bb00be76c6788f::t_6efb0e43152256 4,6-7,10-15,17,24,31-65
+flowfn/typescript/src/storage/workflow-control.ts
+  s_0b69746b0c6e0a::t_9f6f0b3232ac46 2-12,27-28,47-48,80-83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d5e895b854b4c308e312b465df35727f63e5bcb",
+  "prompts": {},
+  "sessions": {
+    "s_0b69746b0c6e0a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f53-0b16-7080-b608-581267408953",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_9d7abdd626b9c7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25148-8ad0-7393-90d6-cd6d9b485399",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b9e30c22e20ca1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2517a-ee6d-7db0-a29a-4f1e33756a5f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_bb00be76c6788f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c00ece1c-482e-43fa-abf1-3d4cda8db08c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_f2f44ecf569c96": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cb2856ac-cd20-4d28-be1f-a192c76e46c3",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

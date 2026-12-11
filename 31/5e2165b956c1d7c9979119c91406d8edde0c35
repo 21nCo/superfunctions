@@ -1,0 +1,23 @@
+docsfn/docs/content/docs/getting-started/installation.md
+  s_37fe05d949cb1e::t_8d8dbb63e93af8 42-44
+docsfn/docs/package.json
+  s_37fe05d949cb1e::t_78e5f22dec5598 25-26
+package-lock.json
+  s_37fe05d949cb1e::t_2e55ae5801bb7e 34105-34106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "315e2165b956c1d7c9979119c91406d8edde0c35",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

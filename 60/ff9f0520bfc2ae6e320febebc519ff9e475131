@@ -1,0 +1,19 @@
+probefn/bare/test/bundle.test.mjs
+  s_a646ea6aa90f77::t_d4cd504e0bd2e3 36-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60ff9f0520bfc2ae6e320febebc519ff9e475131",
+  "prompts": {},
+  "sessions": {
+    "s_a646ea6aa90f77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "de196de5-285b-413b-a70e-189c8f18826c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

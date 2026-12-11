@@ -1,0 +1,64 @@
+.github/workflows/uifn-phase-14-compat.yml
+  h_2d4740d904158b 61,100,142,190,230,284,328,366,420,465,504,544,623
+package-lock.json
+  h_2d4740d904158b 43,57179-57182,69095,69113-69135,69137-69139,69744
+package.json
+  h_2d4740d904158b 38
+packages/superfunctions/bin/cli.mjs
+  h_2d4740d904158b 13-18,33,37-49,93,114-116,141,143-144
+plugfn/bare/bin/cli.mjs
+  h_2d4740d904158b 13-18,33,37-49,93,114-116,141,143-144
+probefn/README.md
+  h_2d4740d904158b 139-147
+probefn/apps/cli/package.json
+  h_2d4740d904158b 13
+probefn/apps/cli/src/commands/browsers.ts
+  h_2d4740d904158b 1-50
+probefn/apps/cli/src/index.ts
+  h_2d4740d904158b 13,39,43,45-48,87-90
+probefn/bare/CHANGELOG.md
+  h_2d4740d904158b 1-7
+probefn/bare/README.md
+  h_2d4740d904158b 1-120
+probefn/bare/package.json
+  h_2d4740d904158b 1-56
+probefn/bare/scripts/build.mjs
+  h_2d4740d904158b 1-77
+probefn/bare/scripts/verify-install.mjs
+  h_2d4740d904158b 1-59
+probefn/bare/test/bundle.test.mjs
+  h_2d4740d904158b 1-55
+probefn/bare/turbo.json
+  h_2d4740d904158b 1-27
+probefn/packages/browser-runner/src/index.ts
+  h_2d4740d904158b 7
+probefn/packages/browser-runner/src/install.ts
+  h_2d4740d904158b 1-11
+probefn/packages/mcp-server/package.json
+  h_2d4740d904158b 13
+release-packages.json
+  h_2d4740d904158b 219-220
+reviewfn/bare/bin/cli.mjs
+  h_2d4740d904158b 13-18,33,37-49,93,114-116,141,143-144
+scripts/assert-bare-release.test.mjs
+  h_2d4740d904158b 569-665
+scripts/bare-cli-shim.mjs
+  h_2d4740d904158b 13-18,33,37-49,93,114-116,141,143-144
+superfunctions.owners.json
+  h_2d4740d904158b 183
+uifn/bare/CHANGELOG.md
+  h_2d4740d904158b 6
+uifn/bare/bin/cli.mjs
+  h_2d4740d904158b 13-18,33,37-49,93,114-116,141,143-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ef4058795f448adefb95de53af5dae572871d55",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

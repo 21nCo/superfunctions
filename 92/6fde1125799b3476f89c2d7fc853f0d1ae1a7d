@@ -1,0 +1,26 @@
+probefn/apps/cli/src/index.ts
+  s_6c5785144373f6::t_3ad10488878737 30,36,77
+.github/workflows/ci.yml
+  s_6c5785144373f6::t_18268bf646b774 348-349,351-352
+  s_6c5785144373f6::t_e3ad4503d98d35 350
+probefn/docs/getting-started.md
+  s_6c5785144373f6::t_3ad10488878737 7,17-18
+probefn/README.md
+  s_6c5785144373f6::t_3fa8050a824226 42-43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "926fde1125799b3476f89c2d7fc853f0d1ae1a7d",
+  "prompts": {},
+  "sessions": {
+    "s_6c5785144373f6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "871a4cff-c991-4b77-adf7-df0e10facaae",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

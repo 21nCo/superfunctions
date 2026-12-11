@@ -1,0 +1,601 @@
+billfn/docs/content/docs/production-readiness.mdx
+  s_3e39240d168de3::t_4f07797135c6b4 6
+  s_a6703520c60f3e::t_e541489b56418d 3,8
+packages/docs-theme/src/mermaid.tsx
+  s_3e39240d168de3::t_70c3d5c15fa442 1-2,4-8,14-32,34-54,56-74,77-91,93-103,108-136,141-144
+  s_3e39240d168de3::t_1d3601d5e042a4 145-147
+  s_a6703520c60f3e::t_b1869d9dee2668 148-149,151-153
+  s_f62dcbb0225d91::t_3257258e5b7500 3,33,55,137-140,150
+  s_f62dcbb0225d91::t_4c2f14ac274b44 9
+  s_f62dcbb0225d91::t_1e6a65ce449e98 10-13
+  s_359c3ff55da2d5::t_0a180577d1deaa 92,104-107
+  s_359c3ff55da2d5::t_c3e3279ad4f343 75-76
+hostfn/docs/content/docs/cli/routes.mdx
+  s_3e39240d168de3::t_4bb7685b624a68 1-69,71-72,74-78
+  s_f62dcbb0225d91::t_9607997060cb7e 70,73
+hostfn/docs/content/docs/documentation/advanced/administration.mdx
+  s_3e39240d168de3::t_dc596f9e11c67b 3,8,10,12,14-19,28,30,32,34
+  s_f62dcbb0225d91::t_1e9b53e0132411 6
+packages/docs-theme/src/config.ts
+  s_3e39240d168de3::t_9e2c96835bef23 1-2,9-14,21,24-34,37-38,51
+hostfn/docs/content/docs/cli/index.mdx
+  s_3e39240d168de3::t_0f9905cb5d3e45 24
+billfn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_fd59db02146807 1,17
+billfn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_6caff9e195bad5 1-3
+billfn/docs/content/docs/architecture.mdx
+  s_a6703520c60f3e::t_0a5959b4335e01 84,86,88
+billfn/docs/content/docs/clients/python.mdx
+  s_a6703520c60f3e::t_41fb4a2a5191b7 10,13
+billfn/docs/content/docs/clients/swift.mdx
+  s_a6703520c60f3e::t_890d6f915674d8 6
+  s_f62dcbb0225d91::t_613902598f4bb9 87,90
+billfn/docs/content/docs/getting-started.mdx
+  s_a6703520c60f3e::t_6bfebcdc7bc5b8 15,18,43
+  s_f62dcbb0225d91::t_68ccfd3cdeee2c 19-24
+billfn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_d986c5950c7d99 8-10,17,22-23
+billfn/docs/content/docs/providers/dodo.mdx
+  s_a6703520c60f3e::t_34a9f1f227d18c 3,6,57
+billfn/docs/content/docs/recipes/multi-region-workers.mdx
+  s_a6703520c60f3e::t_c4abab1818a815 96-97,149,472,553
+  s_f62dcbb0225d91::t_17410ab6418e40 12,94-95,98,101-102,104-107,155,255,443,465-466,469,479,524,526,538,558,568,572
+billfn/docs/content/docs/reference/schema.mdx
+  s_a6703520c60f3e::t_03ed6aeac147ce 32
+billfn/docs/content/docs/server/administration.mdx
+  s_a6703520c60f3e::t_bfe5c61a14ec2f 3,6,40
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_a6703520c60f3e::t_5b3dc1bbac7576 78
+  s_f62dcbb0225d91::t_f51bef5742447d 40
+billfn/docs/content/docs/server/reconciliation.mdx
+  s_a6703520c60f3e::t_f83023023133bb 6
+  s_f62dcbb0225d91::t_9cacb6b085767f 80
+billfn/docs/content/docs/server/routes.mdx
+  s_a6703520c60f3e::t_cce1fef1bf8ad9 70
+billfn/docs/content/docs/troubleshooting.mdx
+  s_a6703520c60f3e::t_f91745ff023466 82,86
+datafn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_74e6fd981243c7 1,17
+datafn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_28d6d11404ad31 1-3
+datafn/docs/content/docs/ai-resources/claude.mdx
+  s_a6703520c60f3e::t_4f58f4fe1c8450 34
+datafn/docs/content/docs/ai-resources/codex.mdx
+  s_a6703520c60f3e::t_58018a3ab6e696 26-27
+datafn/docs/content/docs/documentation/apple/index.mdx
+  s_a6703520c60f3e::t_2530ef16f496f6 48,51-52
+datafn/docs/content/docs/documentation/apple/setup.mdx
+  s_a6703520c60f3e::t_b6a570aaf1ac01 10,12-13,16,22,28
+datafn/docs/content/docs/documentation/client/frameworks.mdx
+  s_a6703520c60f3e::t_3848f414dfc54e 20-24,160,164
+  s_f62dcbb0225d91::t_f6eefe412fd6c6 166-173
+  s_f62dcbb0225d91::t_9d1ff10616f631 176-177
+  s_f62dcbb0225d91::t_defed2a4f1e408 165,174
+  s_9ea3aa7832ec0c::t_74962a7fe92c2a 162,175
+datafn/docs/content/docs/documentation/direct-regional-sync.mdx
+  s_a6703520c60f3e::t_92f84f9bb524d8 148,179
+datafn/docs/content/docs/documentation/server/administration.mdx
+  s_a6703520c60f3e::t_e08c73d3389f00 6
+datafn/docs/content/docs/documentation/server/setup.mdx
+  s_a6703520c60f3e::t_dbbe0ea40f86a9 21-22,24,32
+datafn/docs/content/docs/documentation/sync/revisions.mdx
+  s_a6703520c60f3e::t_d036dbb895cb3e 19,26,31,140,213
+datafn/docs/content/docs/documentation/use-cases/sharing-patterns.mdx
+  s_a6703520c60f3e::t_7f61251834ebd2 3,8,15-20,30,38,46,54,62,70
+datafn/docs/content/docs/getting-started.mdx
+  s_a6703520c60f3e::t_65d43305cd26fb 52-53,55,156,159,161
+  s_359c3ff55da2d5::t_09e51b5061231e 69
+datafn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_00fd94149e13f2 12
+  s_3e39240d168de3::t_60bb2e397eb265 37-42,46-49,54-59
+datafn/docs/content/docs/quickstart/fastapi.mdx
+  s_a6703520c60f3e::t_bd3d7edde0cdcf 16,20
+  s_359c3ff55da2d5::t_324d32bdeff793 3,19,50,53
+  s_359c3ff55da2d5::t_e4e657605baefd 55-59,63
+datafn/docs/content/docs/quickstart/flask.mdx
+  s_a6703520c60f3e::t_4f98b62e1932f4 16,20
+  s_359c3ff55da2d5::t_03a86d99bdcbf1 19,50,53
+  s_359c3ff55da2d5::t_464c4edc7d4dd4 55-59,63
+datafn/docs/content/docs/quickstart/nextjs.mdx
+  s_a6703520c60f3e::t_b5cdb827f37d6f 144
+datafn/docs/content/docs/quickstart/starlette.mdx
+  s_a6703520c60f3e::t_a8e86507e3479a 16,20
+  s_359c3ff55da2d5::t_cdedba7f87c797 19,53,56
+  s_359c3ff55da2d5::t_8eaf767b0810f1 58-62,66
+datafn/docs/content/docs/quickstart/swift.mdx
+  s_a6703520c60f3e::t_dc1c8ee3137c09 12-18,24,30
+datafn/docs/content/docs/recipes/authfn-integration.mdx
+  s_a6703520c60f3e::t_88a00f3530b882 161
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_a6703520c60f3e::t_b5c4c0c11ecf5f 93,322
+datafn/docs/content/docs/reference/changelog.mdx
+  s_a6703520c60f3e::t_850e9ad5b800d6 12-14,93
+  s_359c3ff55da2d5::t_560a3c4bebd47a 101
+hostfn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_cc66ee9ef8fe31 1,16
+hostfn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_3fca6257bc70a1 1-3
+hostfn/docs/content/docs/cli/deploy.mdx
+  s_a6703520c60f3e::t_c4b7f313cea813 31
+hostfn/docs/content/docs/cli/meta.json
+  s_a6703520c60f3e::t_b25d19f0f693c4 14-15
+hostfn/docs/content/docs/documentation/advanced/backups.mdx
+  s_a6703520c60f3e::t_19d07a26a34a0e 10,13-20
+hostfn/docs/content/docs/documentation/advanced/file-sync.mdx
+  s_a6703520c60f3e::t_a742f4b927573a 10
+hostfn/docs/content/docs/documentation/advanced/health-checks.mdx
+  s_a6703520c60f3e::t_988ae5d8dc651d 87
+hostfn/docs/content/docs/documentation/concepts/overview.mdx
+  s_a6703520c60f3e::t_463c8baff0a566 56,58
+hostfn/docs/content/docs/documentation/deployment/overview.mdx
+  s_a6703520c60f3e::t_be1c590b74971e 3,6,8,26,41,45,47,59,66,72,81,93,103
+hostfn/docs/content/docs/documentation/getting-started/first-deploy.mdx
+  s_a6703520c60f3e::t_a1d544caddf550 54
+hostfn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_2d3168bfbb1464 12,52
+  s_f62dcbb0225d91::t_d62fccbcd142ed 8
+package-lock.json
+  s_a6703520c60f3e::t_f4fdf3788815c9 65767-65768,65770-65777
+packages/docs-theme/package.json
+  s_a6703520c60f3e::t_73faf9d171c56e 13-16,47-48,56-63
+  s_f62dcbb0225d91::t_7356c7e731e0a5 17-20
+packages/docs-theme/src/index.ts
+  s_a6703520c60f3e::t_1b58653bf9e75a 1,9,14-15
+packages/docs-theme/src/layout.tsx
+  s_a6703520c60f3e::t_f1af366d565782 35-59
+packages/docs-theme/src/metadata.ts
+  s_a6703520c60f3e::t_7edd7d203f5b04 61-68
+packages/docs-theme/src/tokens.css
+  s_a6703520c60f3e::t_0a73a115ef4db5 86-116
+packages/docs-theme/tests/theme.test.mjs
+  s_a6703520c60f3e::t_de364e45797b11 5,11,16,45-67,141-146,148-162
+  s_359c3ff55da2d5::t_183a53ee15e909 147
+searchfn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_3c8af1ee2e3782 1,16
+searchfn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_20cd3f62ed6e63 1-3
+searchfn/docs/content/docs/ai-resources/claude.mdx
+  s_a6703520c60f3e::t_c2d24cfa8c1b24 41
+  s_f62dcbb0225d91::t_5d1272f9abfff7 13,37
+searchfn/docs/content/docs/ai-resources/codex.mdx
+  s_a6703520c60f3e::t_01c2ca4147430b 44
+  s_f62dcbb0225d91::t_0df5821057ed03 13,35
+searchfn/docs/content/docs/ai-resources/cursor.mdx
+  s_a6703520c60f3e::t_d38542b7b2d39b 6,8,43,55
+  s_f62dcbb0225d91::t_12b45bbfe0d839 10,27
+searchfn/docs/content/docs/ai-resources/meta.json
+  s_a6703520c60f3e::t_a661dcb1160d16 4-11
+searchfn/docs/content/docs/ai-resources/skills.mdx
+  s_a6703520c60f3e::t_33c88b940039f7 30
+searchfn/docs/content/docs/architecture.mdx
+  s_a6703520c60f3e::t_a3ca612d1fbc26 6
+searchfn/docs/content/docs/documentation/administration.mdx
+  s_a6703520c60f3e::t_ab2e471e761883 6-8
+searchfn/docs/content/docs/documentation/apple/setup.mdx
+  s_a6703520c60f3e::t_e5a8b591bec74a 8-9,11,25
+searchfn/docs/content/docs/documentation/core/index.mdx
+  s_a6703520c60f3e::t_7c55608d861a03 7
+searchfn/docs/content/docs/documentation/deploy/cloudflare-workers.mdx
+  s_a6703520c60f3e::t_873752b5c94c15 10,77
+searchfn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_48e07a9daaa110 8-9,54,59,75,86
+searchfn/docs/content/docs/quickstart/swift.mdx
+  s_a6703520c60f3e::t_eccb419eaf9d6a 10-11,15,19
+searchfn/docs/content/docs/recipes/datafn-integration.mdx
+  s_a6703520c60f3e::t_668ff25906f549 130,151
+searchfn/docs/content/docs/recipes/hybrid-local-remote.mdx
+  s_a6703520c60f3e::t_92a60446596fea 94
+searchfn/docs/content/docs/recipes/index-snapshot-restore.mdx
+  s_a6703520c60f3e::t_6672cfbb6b858d 66
+searchfn/docs/content/docs/recipes/reindex-no-downtime.mdx
+  s_a6703520c60f3e::t_756fee86667461 70
+searchfn/docs/content/docs/reference/adapters/index.mdx
+  s_a6703520c60f3e::t_92290082b9fd82 36
+searchfn/docs/content/docs/reference/adapters/postgres.mdx
+  s_a6703520c60f3e::t_fd73e360363352 6
+searchfn/docs/content/docs/reference/adapters/sqlite.mdx
+  s_a6703520c60f3e::t_2f07417fd07f8f 6-7
+searchfn/docs/content/docs/reference/changelog.mdx
+  s_a6703520c60f3e::t_9cea26e65fd52c 6-12,18,34-39,45-50,60,62,67
+billfn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_15297ad58c611e 1-7
+datafn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_b9da0ea4ba8abc 1-7
+hostfn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_f68a8d0427e2e9 1-7
+searchfn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_8a87856509960d 1-7
+datafn/docs/public/llms-full.txt
+  s_a6703520c60f3e::t_c30b2e91125265 46,136-137,1263-1264,1266,1367,1370,1372,1537,7918,7921-7922,8269,8271-8272,8275,8281,8287,9172-9176,9312,9316,12748,12779,15314,16506-16507,16509,16517,19099,19106,19111,19220,19293,20005,20008,20015-20020,20030,20038,20046,20054,20062,20070,20632,20636,20744,20748,21120,21153,21157,21403-21409,21415,21421,21839,22396,22625,24083-24085,24164
+  s_3e39240d168de3::t_d15ce2a2871af4 1562-1567,1571-1574,1579-1584
+  s_f62dcbb0225d91::t_fe8abd9e5551d4 9318-9325
+  s_f62dcbb0225d91::t_d91a27257eb994 9328-9329
+  s_f62dcbb0225d91::t_21688211d45c33 9317,9326
+  s_9ea3aa7832ec0c::t_59c59c7d001867 9314,9327
+  s_359c3ff55da2d5::t_e5ee1e191a58c6 1080,1280,20621,20635,20666,20669,20747,20778,20781,21156,21190,21193,24172
+  s_359c3ff55da2d5::t_3c3f8aabd6c891 20671-20675,20679,20783-20787,20791,21195-21199,21203
+datafn/docs/public/llms.txt
+  s_a6703520c60f3e::t_0e98b77d5d2954 146
+  s_359c3ff55da2d5::t_652af1a128a34f 158
+searchfn/docs/public/llms-full.txt
+  s_3f98371c77b08e::t_dcb4f3cad59014 55,105,116,118,153,165,259,305,948-949,994,999,1015,1026,1135-1137,1928-1929,1931,1945,2970,3263,3330,7146-7147,7151,7155,7861,7882,8130,8207,8698,9126,9450,9579-9580,9850-9856,9862,9878-9883,9889-9894,9904,9906,9911
+  s_f62dcbb0225d91::t_5df489847771e1 27,51,74,96,120,137,186-187
+logfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_f47b4537e5b81d 9-12
+logfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_f5f2d07ba41952 40-43
+mailfn/docs/content/docs/getting-started.md
+  s_f62dcbb0225d91::t_170b59319c1b7a 74-76
+mailfn/docs/content/docs/reference/threat-model.md
+  s_f62dcbb0225d91::t_72cb7f20d5fceb 35
+mailfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_a13b72b9e2821e 199-201
+plugfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_3df5baf528ae9d 14
+plugfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_0929cf370508cb 192
+uifn/docs/content/docs/components/accordion.md
+  s_f62dcbb0225d91::t_ebc22aaaa82890 123
+uifn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_b063a00ea4fd26 133
+scripts/docs-site/internal-terms.mjs
+  s_f62dcbb0225d91::t_5aa12c913f5f29 39-40,42-43
+  s_359c3ff55da2d5::t_426b9193cb5394 106-111
+authfn/docs/content/docs/plugins/api-keys.md
+  s_f62dcbb0225d91::t_1cd604a1cb4b4b 82
+authfn/docs/content/docs/recipes/placement-bound-auth-context.md
+  s_f62dcbb0225d91::t_521c182a53a604 47,72,92,99,123
+  s_359c3ff55da2d5::t_400ea18839d7f5 28
+authfn/docs/content/docs/reference/configuration.md
+  s_f62dcbb0225d91::t_7bcebb5ce7359a 21,87-88,92
+authfn/docs/content/docs/sdk/core.md
+  s_f62dcbb0225d91::t_79fed2606d9d46 101,117
+authfn/docs/content/docs/sdk/python.md
+  s_f62dcbb0225d91::t_88042ee94358d1 211
+authfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_4bc673c1ce9cc2 5283,9622,9647,9667,9674,9698,10130,10196-10197,10201,11372,11388,11692
+  s_f62dcbb0225d91::t_2acb00eda52a95 3293-3294
+  s_f62dcbb0225d91::t_0e0263d7f93d0d 3291,3295
+  s_f62dcbb0225d91::t_a64c2457978a81 3289,3292
+  s_f62dcbb0225d91::t_ad417d548bdc98 8404
+  s_f62dcbb0225d91::t_0ef7858d724887 11933-11939,11943
+  s_51c34e0222b937::t_d413d4b5fdf493 9603
+billfn/docs/app/layout.tsx
+  s_f62dcbb0225d91::t_cd02e935885b0c 3-4,23-24
+billfn/docs/scripts/check-recipe-types.test.mjs
+  s_f62dcbb0225d91::t_b7831d5c75fb26 88,101,114,117,156-161,169,359,388,390,394-396,407-409,416-417,424,428,441,479
+datafn/docs/app/layout.tsx
+  s_f62dcbb0225d91::t_2cfe8d6d91716b 3-4,26-27
+hostfn/docs/app/layout.tsx
+  s_f62dcbb0225d91::t_de1ad0551e6c37 3-4,32-33
+packages/docs-theme/src/root.tsx
+  s_f62dcbb0225d91::t_0c1745459401ff 1-26
+scripts/docs-site/internal-terms.test.mjs
+  s_f62dcbb0225d91::t_259f2e196326d7 48-50,75-78
+searchfn/docs/app/layout.tsx
+  s_f62dcbb0225d91::t_a89e9bcc861843 3-4,21-22
+searchfn/docs/content/docs/ai-resources/llms-txt.mdx
+  s_f62dcbb0225d91::t_44c51904d80e58 15-16
+secfn/docs/content/docs/reference/runtime.md
+  s_f62dcbb0225d91::t_8fc0031593f534 14,22-23
+secfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_9c66461f9c0d38 270,278-279
+hostfn/docs/content/docs/documentation/index.mdx
+  s_f62dcbb0225d91::t_6e3f4381c310ea 17
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_f62dcbb0225d91::t_d360434c6d2c44 141-142
+  s_f62dcbb0225d91::t_8b8deed9d13ad2 139,143
+  s_f62dcbb0225d91::t_15acae768a7257 137,140
+filefn/docs/content/docs/api/index.md
+  s_f62dcbb0225d91::t_0a2a4b285ff40e 8
+filefn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_96a8fb4b195675 1097
+  s_f62dcbb0225d91::t_a667d240fe6f9e 8803
+  s_f62dcbb0225d91::t_986520d7e2acef 1031,8872,8876
+  s_359c3ff55da2d5::t_ff0d7f8e61bf63 8875
+mdfn/docs/content/docs/reference/core.md
+  s_f62dcbb0225d91::t_7ea16b5f3d0eae 66
+mdfn/docs/content/docs/reference/extensions.md
+  s_f62dcbb0225d91::t_98166c3586382a 48
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_4110c6198be134 611,724
+  s_f62dcbb0225d91::t_924af8d378cce5 870
+  s_f62dcbb0225d91::t_2e965d09c2b8e7 1093
+  s_f62dcbb0225d91::t_cc0485efb2352e 144,167,310,379,399,415,438,462,784,823,873,1081,1089,1188-1190,1205,1256,1259,1266-1268,1288,1326,1328,1338,1479,1500
+  s_f62dcbb0225d91::t_7fca504b32af0b 327
+  s_f62dcbb0225d91::t_f8b0cda5c074fe 318,321-326,328,344,351,423,426-431,439,443
+  s_f62dcbb0225d91::t_c270d6af7c1bdf 350,442
+  s_f62dcbb0225d91::t_ac060e420b7aad 802-803
+  s_f62dcbb0225d91::t_900c942cc84ece 99,883
+  s_d6907cfa2a6146::t_0f4b6e83df8550 777
+sendfn/docs/content/docs/administration.md
+  s_f62dcbb0225d91::t_00201b2cce0c75 17-18
+sendfn/docs/content/docs/providers.md
+  s_f62dcbb0225d91::t_e3d17d6429f1c3 46,66
+sendfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_ae9248446a23e5 27-28,352,372
+  s_f62dcbb0225d91::t_ece08a6cb912d6 226-229
+mdfn/docs/content/docs/reference/markdown.md
+  s_f62dcbb0225d91::t_12dbf00ffdc3db 40
+  s_f62dcbb0225d91::t_cbcc090197470d 43
+filefn/docs/content/docs/reference/routes.md
+  s_f62dcbb0225d91::t_c8053eb5b6bdc1 8
+  s_f62dcbb0225d91::t_b8c1ab1eb493e9 77
+  s_f62dcbb0225d91::t_87f62ae952d837 81
+  s_359c3ff55da2d5::t_41810277e3fe89 80
+botfn/docs/content/docs/getting-started.md
+  s_f62dcbb0225d91::t_4fb1208a6595e0 8
+  s_f62dcbb0225d91::t_46ef2742e40cfc 30,35
+  s_f62dcbb0225d91::t_9c76c4b64be634 10-11
+  s_f62dcbb0225d91::t_07498e60b85ac7 31,39-45
+botfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_8b3038ae5d8b43 56
+  s_f62dcbb0225d91::t_fb3f19a68b703a 58-59,78,83,285-286
+  s_f62dcbb0225d91::t_22746ec018d914 79,87-93
+clifn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_a4efaa6d7164ba 14
+  s_359c3ff55da2d5::t_3a7b8349a55b0c 16-21
+clifn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_172a3ba2578db5 383
+  s_f62dcbb0225d91::t_38b0427d3955d8 865
+  s_359c3ff55da2d5::t_9ba2d0b9c159c0 635,790
+  s_359c3ff55da2d5::t_2d20bfac9cf06b 30,147,151,271,275,355-357,365,385-390,423,425,472,558,576,604,625,819,862-863,901,944
+mdfn/docs/content/docs/reference/searchfn.md
+  s_f62dcbb0225d91::t_b9bd042769a573 26
+  s_f62dcbb0225d91::t_caaa40cd5a7072 14
+  s_f62dcbb0225d91::t_0d73989553f485 22
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_f62dcbb0225d91::t_b24ec8d6a0a7e0 10
+  s_f62dcbb0225d91::t_bdecc018868e34 33
+  s_f62dcbb0225d91::t_e4da253e8b02bc 18,21-26,34
+  s_ed8f6f56b99cf1::t_677e41674c5bfe 38
+  s_f62dcbb0225d91::t_fdb4c6bb1d6f12 37
+mdfn/docs/content/docs/review-and-sidecar.md
+  s_f62dcbb0225d91::t_52610985f58342 11,13
+  s_f62dcbb0225d91::t_32b3631e95f189 23
+mdfn/docs/content/docs/reference/adapter-kit.md
+  s_f62dcbb0225d91::t_9c7def1086d62c 33
+  s_f62dcbb0225d91::t_4aeb3b7866ee1c 10
+devfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_6f62b40e84aaaf 6
+  s_359c3ff55da2d5::t_3f662ceb853dac 15
+  s_359c3ff55da2d5::t_06d5877390744c 8,14
+mdfn/docs/content/docs/reference/components-react.md
+  s_f62dcbb0225d91::t_4b328e5c242d6e 10
+  s_f62dcbb0225d91::t_18cc70f3fa8bd6 27
+  s_f62dcbb0225d91::t_e0438f92bbf5a1 18,21-26,28
+  s_f62dcbb0225d91::t_8cdd6b1366614b 44
+  s_4df851abd048fe::t_510db2c9017b75 51
+  s_f62dcbb0225d91::t_28b90e5af0e34a 50
+mdfn/docs/content/docs/reference/components-solid.md
+  s_f62dcbb0225d91::t_3a7d282bc1a395 10
+  s_f62dcbb0225d91::t_ad3044f7a2a47e 30
+mdfn/docs/content/docs/reference/components.md
+  s_f62dcbb0225d91::t_2704f5a34e11df 10
+botfn/docs/content/docs/reference/packages.md
+  s_f62dcbb0225d91::t_1c844a26449b42 29-30
+mdfn/docs/content/docs/reference/source.md
+  s_f62dcbb0225d91::t_67c3e08b735f6a 17-19
+  s_f62dcbb0225d91::t_de09271af099af 34
+mdfn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_4e7d7a0408c270 12
+mdfn/docs/content/docs/reference/testing.md
+  s_f62dcbb0225d91::t_00a318eefc5a9e 7,10
+  s_f62dcbb0225d91::t_4a61940604466e 17-19
+  s_f62dcbb0225d91::t_43461b417d4326 39
+extfn/docs/consumer-host-abstraction.md
+  s_f62dcbb0225d91::t_5f78e1c0152283 3
+  s_f62dcbb0225d91::t_1b0c9f6512a73b 140,142
+clifn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_9ed3b877c59949 9
+  s_359c3ff55da2d5::t_79f203ab35ad9b 6-7
+devfn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_2cdec1986919b6 3
+  s_359c3ff55da2d5::t_062ae49b36303c 9
+authfn/docs/content/docs/recipes/admin-tool.md
+  s_f62dcbb0225d91::t_8b1013c747c288 9
+mdfn/docs/content/docs/testing.md
+  s_f62dcbb0225d91::t_f2144d269dd418 38
+  s_f62dcbb0225d91::t_445e6fc6bdd21a 17
+mdfn/docs/content/docs/reference/filefn.md
+  s_f62dcbb0225d91::t_93615b05189a3b 17
+  s_f62dcbb0225d91::t_3dfc47709db046 35-36
+  s_359c3ff55da2d5::t_ceaa445100c1ea 10
+mcpfn/docs/content/docs/reference/datafn.md
+  s_f62dcbb0225d91::t_f8297088fa40cd 67-74,78-79,83-97,99-111,113-115,117
+  s_f62dcbb0225d91::t_0cb7b8bb5d0f56 125
+  s_f62dcbb0225d91::t_814049165ddc65 75-77,80-82,98,116
+  s_f62dcbb0225d91::t_5065d011f77e75 15-20
+  s_359c3ff55da2d5::t_2c6662e30f8ef8 112
+devfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_1fc102244cadaf 63,381
+  s_359c3ff55da2d5::t_576b38ad7e70b2 39,41,43-48,72,169,171,173-184,387
+  s_359c3ff55da2d5::t_89e07a7255e8aa 36,40,65,71,168,172
+devfn/docs/static/llms.txt
+  s_f62dcbb0225d91::t_bdea1b908367c2 19
+extfn/docs/scan.md
+  s_f62dcbb0225d91::t_1a878ee118724e 18-19,79,85,91,110-112
+  s_f62dcbb0225d91::t_eb9ec44dcc8f97 5-6
+filefn/docs/content/docs/ai-resources/llms-txt.md
+  s_f62dcbb0225d91::t_0e3aa70df38699 12
+mcpfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_027ba0e54ddc49 8
+mcpfn/docs/content/docs/reference/index.md
+  s_f62dcbb0225d91::t_a02ecd7aa7678e 6,18
+mcpfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_e8716202677495 210,1403-1410,1414-1415,1419-1433,1435-1447,1449-1451,1453,1461,1473,1485
+  s_f62dcbb0225d91::t_c80ad25edc1f42 1411-1413,1416-1418,1434,1452
+  s_f62dcbb0225d91::t_a428233e6828a4 1351-1356
+  s_359c3ff55da2d5::t_915e475efc041c 1448
+memoryfn/docs/content/docs/reference/storage-lifecycle.md
+  s_f62dcbb0225d91::t_3feb5e920c5c82 45
+memoryfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_1faf2da6fd3239 400
+reviewfn/docs/content/docs/operations-and-limits.md
+  s_f62dcbb0225d91::t_a34605114ed9d4 6
+reviewfn/docs/content/docs/reference/panel.md
+  s_f62dcbb0225d91::t_59ed9bf297e15d 42
+reviewfn/docs/panel.md
+  s_f62dcbb0225d91::t_ee7bcbe9610b66 39
+reviewfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_d6f4ac0a584c76 55,381
+mdfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_c69c45df80221c 6
+mdfn/docs/content/docs/reference/overview.md
+  s_f62dcbb0225d91::t_451fb49a667fda 6
+extfn/docs/content/docs/cli.md
+  s_f62dcbb0225d91::t_ae60e3b677b29a 6
+extfn/docs/content/docs/reference/cli.md
+  s_f62dcbb0225d91::t_d89fce1211319f 6
+extfn/docs/content/docs/reference/scan.md
+  s_f62dcbb0225d91::t_406d3eb8241868 8-9
+extfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_9adba6d118aba0 16,173,658-659
+authfn/docs/content/docs/sdk/swift.md
+  s_f62dcbb0225d91::t_432aeae7fa2656 79-85,89
+sendfn/docs/content/docs/idempotency.md
+  s_f62dcbb0225d91::t_5c670acc587dc0 29-32
+clifn/docs/content/docs/reference/core-readme.md
+  s_359c3ff55da2d5::t_0b1e90ba81d91d 6,53,73,88,123,147,151,155,161
+scripts/docs-site/rails/site.ts
+  s_359c3ff55da2d5::t_ec28d50aef0938 201
+  s_359c3ff55da2d5::t_769ce886d42c4c 105-106
+  s_359c3ff55da2d5::t_deb5a16c967285 135
+clifn/docs/content/docs/app-directories.md
+  s_359c3ff55da2d5::t_a3810768c1554c 20
+clifn/docs/content/docs/cli-builder.md
+  s_359c3ff55da2d5::t_7c06ee4518fa4d 32,36
+clifn/docs/content/docs/configuration.md
+  s_359c3ff55da2d5::t_92bc52010bd657 51,55
+clifn/docs/content/docs/getting-started.md
+  s_359c3ff55da2d5::t_e38940d2cfe8ba 34-36,44
+clifn/docs/content/docs/interaction-and-stdio.md
+  s_359c3ff55da2d5::t_e4dd3fb1cb1d84 29,31
+clifn/docs/content/docs/json-output.md
+  s_359c3ff55da2d5::t_afbd1bd0f02b65 41
+clifn/docs/content/docs/openapi.md
+  s_359c3ff55da2d5::t_69e489e46e15ec 69,87
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_359c3ff55da2d5::t_67b8a37ff717ec 16,37
+clifn/docs/content/docs/reference/exports.md
+  s_359c3ff55da2d5::t_6fa87ceafb4110 25
+clifn/docs/content/docs/terminal.md
+  s_359c3ff55da2d5::t_4d17ab7180d484 32
+clifn/docs/content/docs/update-checks.md
+  s_359c3ff55da2d5::t_8450bd28f315fe 39
+devfn/docs/content/docs/getting-started.md
+  s_359c3ff55da2d5::t_a654cd91904739 9,11,13-18
+  s_359c3ff55da2d5::t_0793e228bced3a 6,10
+devfn/docs/content/docs/reference/cli.md
+  s_359c3ff55da2d5::t_f553804e467175 9,11,13-24
+  s_359c3ff55da2d5::t_dca9663d26018f 8,12
+datafn/docs/content/docs/documentation/index.mdx
+  s_359c3ff55da2d5::t_1ffdccf07784f9 103
+searchfn/docs/content/docs/documentation/core-wasm/when-to-use.mdx
+  s_359c3ff55da2d5::t_957d38ef205c9a 10-11,14-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "13aca36098c6b9e202a38f85fce752ecafd4a069",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_3f98371c77b08e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77d0a048-dc1c-4db6-8e27-9b536b168ec5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_41374f6fb360ce": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2650d-ebd0-7020-a1d0-98558d56a668",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_4df851abd048fe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "732f27c9-8a8a-4584-9679-8e84eb216d8c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_51c34e0222b937": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2a7beaa-fdfb-4d23-a6cd-4dea4999f409",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_99e2097042ef49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "867d873e-237f-4dae-b4c0-dec1a8cf0a45",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_9ea3aa7832ec0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c571fbbc-5ee3-4183-b0fd-a81b3195b310",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a6703520c60f3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5d6117c-3ad7-42d1-ba8e-161d3260d584",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d6907cfa2a6146": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "57e784e3-5dd7-4f46-87b7-be67582c0223",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_ed8f6f56b99cf1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ded75313-0067-42c3-a21c-6f79a9c568eb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

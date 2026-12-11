@@ -1,0 +1,33 @@
+clifn/core/CHANGELOG.md
+  s_331919b7d9025a::t_a9274380ef9e3a 5
+clifn/core/src/auth/native-value.ts
+  s_331919b7d9025a::t_952eeee575a6c4 6-8,36-40,54
+clifn/core/src/auth/session-store.ts
+  s_331919b7d9025a::t_f8df0abab09697 8,30-31,123,335-336,341-351,364-372,381,386-392,394-398,459-461,469-472,477-480,485
+clifn/core/tests/auth-native-value.test.ts
+  s_331919b7d9025a::t_4866d1c7697390 11,14,26-28,49-54,81,90,96-97,100-103,113,117,126,138,148-155,157,166-167,171-173,175,177-179,181-185,193,196-197,202,213-214,216-217,224-227,231,234,237,240,242-246,273-275
+clifn/core/tests/auth.test.ts
+  s_331919b7d9025a::t_57aaf8236d038e 14
+clifn/core/tests/fixtures/auth-harness.ts
+  s_331919b7d9025a::t_ae95019bc27f5e 1-26
+clifn/core/tests/fixtures/file-keychain.mjs
+  s_331919b7d9025a::t_4d18138a8d365e 9-13,27
+clifn/core/tests/native-value.done.mjs
+  s_331919b7d9025a::t_75d3c03634d312 4,6,8-9,23,26-28,32,36,51,61-63,66,68-70,72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9e7546580daee00f56e1bbfd688cf90446f1f49b",
+  "prompts": {},
+  "sessions": {
+    "s_331919b7d9025a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2d8dcbb-18c4-49fc-8610-357019c8fd99",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

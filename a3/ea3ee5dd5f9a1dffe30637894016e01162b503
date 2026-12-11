@@ -1,0 +1,19 @@
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_0e0610dce1f379::t_7b54542413b0cb 360-361,370-371,373-374,383,386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a3ea3ee5dd5f9a1dffe30637894016e01162b503",
+  "prompts": {},
+  "sessions": {
+    "s_0e0610dce1f379": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25543-33fb-7a41-8c6e-8b989b4442de",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

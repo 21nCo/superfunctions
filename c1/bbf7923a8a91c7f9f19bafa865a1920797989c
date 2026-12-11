@@ -1,0 +1,56 @@
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_9fd2e3528ab070::t_a7dcb498248d45 513-527
+billfn/core/src/__tests__/ingress.test.ts
+  s_e9d55557caa5e1::t_c34737bf2636d2 17,167,201-203,218,373,387,389-390
+billfn/core/src/service.ts
+  s_f9c2bbe3ab4611::t_c9ee6b767e77f3 2814
+  s_f9c2bbe3ab4611::t_56d6596d924540 6760-6761
+  s_e9d55557caa5e1::t_531dc6831d5aad 232-233,633-634,646,648,2834-2843,4017,7671-7673,7677,7679,7681,7686,8258,8270-8278,8280,8282,8285,8287-8291
+  s_3ef04fb18f8a9f::t_84551e37af234e 6756-6759
+billfn/core/src/__tests__/unlinked-webhooks.test.ts
+  s_9fd2e3528ab070::t_0a96cad004ae62 2709-2724
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  s_3ef04fb18f8a9f::t_19ed23f182bd6f 183-226
+billfn/provider-dodo/src/index.ts
+  s_9fd2e3528ab070::t_0fe666b5597f0a 452-453
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1bbf7923a8a91c7f9f19bafa865a1920797989c",
+  "prompts": {},
+  "sessions": {
+    "s_3ef04fb18f8a9f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e0d46e6a-9762-43ad-a8bd-e60dcf1ec0d3",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_9fd2e3528ab070": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2576f-226d-7ec2-86a3-d73c066b6d0d",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_e9d55557caa5e1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce09bc88-fd46-4944-b897-a8377eda4b1a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_f9c2bbe3ab4611": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a256e2-ef68-7ea0-a63b-ffc04ea43be9",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

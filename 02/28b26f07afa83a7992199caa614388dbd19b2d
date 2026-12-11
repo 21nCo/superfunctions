@@ -1,0 +1,23 @@
+sendfn/typescript/README.md
+  s_b88d2bd285e3f7::t_9aae97149084fe 235-237
+sendfn/typescript/src/email/aws-ses-adapter.ts
+  s_b88d2bd285e3f7::t_ef32191a363cb7 350-353,368-379
+sendfn/typescript/tests/aws-ses-lifecycle.test.ts
+  s_b88d2bd285e3f7::t_3b8fe9c34d3123 33-35,40-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0228b26f07afa83a7992199caa614388dbd19b2d",
+  "prompts": {},
+  "sessions": {
+    "s_b88d2bd285e3f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f2e9145e-d6f2-4f6e-b569-411e98c2b6d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+authfn/core/src/__tests__/audit-contained.test.ts
+  s_ed8f6f56b99cf1::t_7398edecedde3a 584-611
+authfn/core/src/core/passwords.ts
+  s_ed8f6f56b99cf1::t_53ad44202ab0fa 302-310,323-332
+authfn/core/src/types.ts
+  s_ed8f6f56b99cf1::t_5b152f10829100 286-287
+authfn/docs/content/docs/core-concepts/observability.md
+  s_ed8f6f56b99cf1::t_cbbcacee65c8a3 60-61
+authfn/docs/content/docs/plugins/password.md
+  s_ed8f6f56b99cf1::t_e4e8af02ebfaf9 178-179
+authfn/docs/content/docs/reference/events.md
+  s_ed8f6f56b99cf1::t_9890421eb28ab4 35-36
+authfn/docs/static/llms-full.txt
+  s_ed8f6f56b99cf1::t_d2b9099a7f06b5 2687-2688,6647-6648,10569-10570
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "358318899574749a24cbf6428e77d929f9edb326",
+  "prompts": {},
+  "sessions": {
+    "s_ed8f6f56b99cf1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ded75313-0067-42c3-a21c-6f79a9c568eb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

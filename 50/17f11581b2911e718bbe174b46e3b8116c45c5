@@ -1,0 +1,159 @@
+.github/workflows/uifn-phase-14-compat.yml
+  s_3e39240d168de3::t_54d85d03e73ff5 61,100,142,190,230,284,328,366,420,465,504,544,623
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_3e39240d168de3::t_ea30e67d074e69 198-242
+authfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_ab984a09d5f87d 326-370
+langfn/docs/README.md
+  s_a6703520c60f3e::t_cbfc326de8bcd3 3
+langfn/docs/content/docs/operations-and-limits.md
+  s_a6703520c60f3e::t_3501247550bd99 50-52
+langfn/docs/content/docs/reference/typescript.md
+  s_a6703520c60f3e::t_b23ee813cb8359 11
+langfn/docs/static/llms-full.txt
+  s_a6703520c60f3e::t_9ba2becb00fe99 404-406,521
+logfn/docs/content/docs/index.md
+  s_a6703520c60f3e::t_9e0069334517a4 18-19
+logfn/docs/content/docs/quick-start.md
+  s_a6703520c60f3e::t_e637841952eb29 6
+logfn/docs/static/llms-full.txt
+  s_a6703520c60f3e::t_4fdaab5ac53d87 49-50,133
+mailfn/docs/content/docs/getting-started.md
+  s_a6703520c60f3e::t_937454ad82ef4d 134-135
+mailfn/docs/content/docs/index.md
+  s_a6703520c60f3e::t_dd1becd3d71852 10
+mailfn/docs/content/docs/operations-and-limits.md
+  s_a6703520c60f3e::t_cc00b5e85611f9 14-15,46-49
+mailfn/docs/content/docs/reference/operations.md
+  s_a6703520c60f3e::t_fbcea009af633d 17,45
+mailfn/docs/content/docs/reference/testing.md
+  s_a6703520c60f3e::t_4e394fd0b4f878 3
+mailfn/docs/static/llms-full.txt
+  s_a6703520c60f3e::t_1ed64e1e06c156 259-260,295,338-339,370-373,566,594,619
+mailfn/docs/static/llms.txt
+  s_a6703520c60f3e::t_9d48e366a99621 26
+package-lock.json
+  s_3e39240d168de3::t_493e8fd153b053 43,57179-57182,69095,69113-69135,69137-69139,69744
+package.json
+  s_3e39240d168de3::t_958323b32b48c3 38
+packages/cli/src/__tests__/generate-command.test.ts
+  s_3e39240d168de3::t_ca7797c6cd6a35 4,8-9,11-15,54-65,81-92,174,198-202,229-245,252,256-268,340-1832
+packages/cli/src/__tests__/parse-library-init.test.ts
+  s_3e39240d168de3::t_8d1a7a6513cf59 23-44
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_3e39240d168de3::t_e88487c40740a4 185,197
+packages/cli/src/commands/generate.ts
+  s_3e39240d168de3::t_5a0382800c83e0 6,17,19,25,30-41,46-48,50,54-57,65-67,145-210,215-221,226,229-232,237-257,259-261,263-268,355-356,388,397,443-508,514-524,532-543,545-547,551-636,640-642,644,658,663-665,667,672-674,699-700,702-726,729-751,800-803
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_3e39240d168de3::t_c626020c83aa9b 1-233
+packages/cli/src/utils/auto-discover.ts
+  s_3e39240d168de3::t_9e708eba4e2a48 48-49,73
+packages/cli/src/utils/generators.ts
+  s_3e39240d168de3::t_547d6f480aa1b7 5,7-10,30,34,47,49,89,94-95,97,144-147,150-151,306-308,310-319,362,374-401,408,411,416-417,424,441,444-445,451,453,456-457,471-472,476,480,493,496,498,508,537,541,543,549,559,567-568,591,684,690-691,695,699-701,703,739-898,919-923,951-955,972-991,1005-1006,1009-1025,1027,1059,1185-1197,1227,1229-1230,1241-1242
+packages/cli/src/utils/introspection.ts
+  s_3e39240d168de3::t_6dd24798449cde 6,8-9,21-22,72-401,408,410-411,413,420-423,427,430-432,436-437,442,444-446,451,453-455,459,463,467-470,472-478,481,484,488,499-500,507,509,517-834
+packages/cli/src/utils/parse-library-init.ts
+  s_3e39240d168de3::t_8b0abe0ad3afb9 12,19-22,31-32,35-36,38,45-57,65-87,89,103-213,215-288,292,298,300,302,307,313-314,320,323,326,333,337-340,353-354,356,377,382-386,391,393,406,414,417
+packages/cli/src/utils/schema-diff.ts
+  s_3e39240d168de3::t_b01000e2d6907c 2,33-53,143-145,202-203,234,240,667-669
+packages/cli/test/authfn-v4-postgres-marker.test.mjs
+  s_3e39240d168de3::t_f2a78c6f4b2f3b 1-160
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_3e39240d168de3::t_0577fdf9b779b1 1-85
+packages/superfunctions/bin/cli.mjs
+  s_3e39240d168de3::t_a8d01e8467230f 13-18,33,37-49,93,114-116,141,143-144
+plugfn/bare/bin/cli.mjs
+  s_3e39240d168de3::t_fd7f06da0a779c 13-18,33,37-49,93,114-116,141,143-144
+plugfn/docs/README.md
+  s_a6703520c60f3e::t_1a7e0c681f0cdb 27
+plugfn/docs/content/docs/workflows-and-sync.md
+  s_a6703520c60f3e::t_b1cbd02f556edf 8
+plugfn/docs/static/llms-full.txt
+  s_a6703520c60f3e::t_d8d7d4104e74fa 385
+probefn/README.md
+  s_3e39240d168de3::t_28b608e8a0ff3a 139-147
+probefn/apps/cli/package.json
+  s_3e39240d168de3::t_42289369cde483 13
+probefn/apps/cli/src/commands/browsers.ts
+  s_3e39240d168de3::t_98614357d6ce00 1-50
+probefn/apps/cli/src/index.ts
+  s_3e39240d168de3::t_2487f40993676d 13,39,43,45-48,87-90
+probefn/bare/CHANGELOG.md
+  s_3e39240d168de3::t_3ead749afe3204 1-7
+probefn/bare/README.md
+  s_3e39240d168de3::t_e4b75023357240 1-120
+probefn/bare/package.json
+  s_3e39240d168de3::t_0bb4148cbd57b5 1-56
+probefn/bare/scripts/build.mjs
+  s_3e39240d168de3::t_fc2134c1d8ff3d 1-77
+probefn/bare/scripts/verify-install.mjs
+  s_3e39240d168de3::t_f8cf7a7da948b2 1-59
+probefn/bare/test/bundle.test.mjs
+  s_3e39240d168de3::t_c8fe88c6ccf13f 1-55
+probefn/bare/turbo.json
+  s_3e39240d168de3::t_5e6ae1b39b70ad 1-27
+probefn/packages/browser-runner/src/index.ts
+  s_3e39240d168de3::t_d56a5ae5437882 7
+probefn/packages/browser-runner/src/install.ts
+  s_3e39240d168de3::t_007bad231681ff 1-11
+probefn/packages/mcp-server/package.json
+  s_3e39240d168de3::t_646ed2d27d8340 13
+release-packages.json
+  s_3e39240d168de3::t_7be0408bbf0896 219-220
+reviewfn/bare/bin/cli.mjs
+  s_3e39240d168de3::t_ee9efb35c36492 13-18,33,37-49,93,114-116,141,143-144
+scripts/assert-bare-release.test.mjs
+  s_3e39240d168de3::t_6af7e902cc7537 569-665
+scripts/bare-cli-shim.mjs
+  s_3e39240d168de3::t_1821f72291083a 13-18,33,37-49,93,114-116,141,143-144
+scripts/docs-site/inline-code.test.ts
+  s_a6703520c60f3e::t_637e02be50c900 69,75,89-101
+scripts/docs-site/internal-terms.mjs
+  s_a6703520c60f3e::t_d7efdac88d80e1 140-144
+scripts/docs-site/rails/inline-code.ts
+  s_a6703520c60f3e::t_ebcea709898abd 8-19,34-37,41-42,46-49,55-56,62-72,81,100-101,111-169,190,204,208-232
+scripts/docs-site/rails/rails.css
+  s_3e39240d168de3::t_f4ff9ae390f889 102-103,109
+superfunctions.owners.json
+  s_3e39240d168de3::t_75f943b7429b41 183
+uifn/bare/CHANGELOG.md
+  s_3e39240d168de3::t_1f7fd7b2ca5502 6
+uifn/bare/bin/cli.mjs
+  s_3e39240d168de3::t_e800ba816421bd 13-18,33,37-49,93,114-116,141,143-144
+uifn/docs/content/docs/components/accordion.md
+  s_a6703520c60f3e::t_c80d2b2a71261b 36,52-57,87-92,133
+uifn/docs/content/docs/getting-started.md
+  s_a6703520c60f3e::t_8d5f20e672015d 61-64,88,105
+uifn/docs/content/docs/theming.md
+  s_a6703520c60f3e::t_66dd47b99cc8e2 79
+uifn/docs/static/llms-full.txt
+  s_a6703520c60f3e::t_a4a3e7432727ee 46,62-67,97-102,143,233-236,260,277,445
+watchfn/docs/content/docs/index.md
+  s_a6703520c60f3e::t_5cc25a075d5ce7 10,12
+watchfn/docs/static/llms-full.txt
+  s_a6703520c60f3e::t_c9c5495107ee3d 117,119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5017f11581b2911e718bbe174b46e3b8116c45c5",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a6703520c60f3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5d6117c-3ad7-42d1-ba8e-161d3260d584",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

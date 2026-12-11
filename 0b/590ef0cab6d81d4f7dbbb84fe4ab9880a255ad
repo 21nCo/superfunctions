@@ -1,0 +1,212 @@
+billfn/docs/content/docs/production-readiness.mdx
+  s_3e39240d168de3::t_4f07797135c6b4 6
+  s_a6703520c60f3e::t_e541489b56418d 3,8
+packages/docs-theme/src/mermaid.tsx
+  s_3e39240d168de3::t_70c3d5c15fa442 1-127
+  s_3e39240d168de3::t_1d3601d5e042a4 128-130
+  s_a6703520c60f3e::t_b1869d9dee2668 131-136
+hostfn/docs/content/docs/cli/routes.mdx
+  s_3e39240d168de3::t_4bb7685b624a68 1-78
+hostfn/docs/content/docs/documentation/advanced/administration.mdx
+  s_3e39240d168de3::t_dc596f9e11c67b 3,6,8,10,12,14-19,28,30,32,34
+packages/docs-theme/src/config.ts
+  s_3e39240d168de3::t_9e2c96835bef23 1-2,9-14,21,24-34,37-38,51
+hostfn/docs/content/docs/cli/index.mdx
+  s_3e39240d168de3::t_0f9905cb5d3e45 24
+billfn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_fd59db02146807 1,17
+billfn/docs/app/layout.tsx
+  s_a6703520c60f3e::t_2495cbd0d6b6d2 4,29
+billfn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_6caff9e195bad5 1-3
+billfn/docs/content/docs/architecture.mdx
+  s_a6703520c60f3e::t_0a5959b4335e01 84,86,88
+billfn/docs/content/docs/clients/python.mdx
+  s_a6703520c60f3e::t_41fb4a2a5191b7 10,13
+billfn/docs/content/docs/clients/swift.mdx
+  s_a6703520c60f3e::t_890d6f915674d8 6
+billfn/docs/content/docs/getting-started.mdx
+  s_a6703520c60f3e::t_6bfebcdc7bc5b8 15,18-19,38
+billfn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_d986c5950c7d99 8-10,17,22-23
+billfn/docs/content/docs/providers/dodo.mdx
+  s_a6703520c60f3e::t_34a9f1f227d18c 3,6,57
+billfn/docs/content/docs/recipes/multi-region-workers.mdx
+  s_a6703520c60f3e::t_c4abab1818a815 12,96-97,149,472,553,572
+billfn/docs/content/docs/reference/schema.mdx
+  s_a6703520c60f3e::t_03ed6aeac147ce 32
+billfn/docs/content/docs/server/administration.mdx
+  s_a6703520c60f3e::t_bfe5c61a14ec2f 3,6,40
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_a6703520c60f3e::t_5b3dc1bbac7576 78
+billfn/docs/content/docs/server/reconciliation.mdx
+  s_a6703520c60f3e::t_f83023023133bb 6
+billfn/docs/content/docs/server/routes.mdx
+  s_a6703520c60f3e::t_cce1fef1bf8ad9 70
+billfn/docs/content/docs/troubleshooting.mdx
+  s_a6703520c60f3e::t_f91745ff023466 82,86
+datafn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_74e6fd981243c7 1,17
+datafn/docs/app/layout.tsx
+  s_a6703520c60f3e::t_ec5b782e01c027 4,32
+datafn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_28d6d11404ad31 1-3
+datafn/docs/content/docs/ai-resources/claude.mdx
+  s_a6703520c60f3e::t_4f58f4fe1c8450 34
+datafn/docs/content/docs/ai-resources/codex.mdx
+  s_a6703520c60f3e::t_58018a3ab6e696 26-27
+datafn/docs/content/docs/documentation/apple/index.mdx
+  s_a6703520c60f3e::t_2530ef16f496f6 48,51-52
+datafn/docs/content/docs/documentation/apple/setup.mdx
+  s_a6703520c60f3e::t_b6a570aaf1ac01 10,12-13,16,22,28
+datafn/docs/content/docs/documentation/client/frameworks.mdx
+  s_a6703520c60f3e::t_3848f414dfc54e 20-24,160,162,164-165,167-174
+datafn/docs/content/docs/documentation/direct-regional-sync.mdx
+  s_a6703520c60f3e::t_92f84f9bb524d8 148,179
+datafn/docs/content/docs/documentation/server/administration.mdx
+  s_a6703520c60f3e::t_e08c73d3389f00 6
+datafn/docs/content/docs/documentation/server/setup.mdx
+  s_a6703520c60f3e::t_dbbe0ea40f86a9 21-22,24,32
+datafn/docs/content/docs/documentation/sync/revisions.mdx
+  s_a6703520c60f3e::t_d036dbb895cb3e 19,26,31,140,213
+datafn/docs/content/docs/documentation/use-cases/sharing-patterns.mdx
+  s_a6703520c60f3e::t_7f61251834ebd2 3,8,15-20,30,38,46,54,62,70
+datafn/docs/content/docs/getting-started.mdx
+  s_a6703520c60f3e::t_65d43305cd26fb 52-53,55,156,159,161
+datafn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_00fd94149e13f2 12
+datafn/docs/content/docs/quickstart/fastapi.mdx
+  s_a6703520c60f3e::t_bd3d7edde0cdcf 16,19-20
+datafn/docs/content/docs/quickstart/flask.mdx
+  s_a6703520c60f3e::t_4f98b62e1932f4 16,19-20
+datafn/docs/content/docs/quickstart/nextjs.mdx
+  s_a6703520c60f3e::t_b5cdb827f37d6f 144
+datafn/docs/content/docs/quickstart/starlette.mdx
+  s_a6703520c60f3e::t_a8e86507e3479a 16,19-20
+datafn/docs/content/docs/quickstart/swift.mdx
+  s_a6703520c60f3e::t_dc1c8ee3137c09 12-18,24,30
+datafn/docs/content/docs/recipes/authfn-integration.mdx
+  s_a6703520c60f3e::t_88a00f3530b882 161
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_a6703520c60f3e::t_b5c4c0c11ecf5f 93,322
+datafn/docs/content/docs/reference/changelog.mdx
+  s_a6703520c60f3e::t_850e9ad5b800d6 12-14,93,101
+hostfn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_cc66ee9ef8fe31 1,16
+hostfn/docs/app/layout.tsx
+  s_a6703520c60f3e::t_596dd30abbf59e 4,38
+hostfn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_3fca6257bc70a1 1-3
+hostfn/docs/content/docs/cli/deploy.mdx
+  s_a6703520c60f3e::t_c4b7f313cea813 31
+hostfn/docs/content/docs/cli/meta.json
+  s_a6703520c60f3e::t_b25d19f0f693c4 14-15
+hostfn/docs/content/docs/documentation/advanced/backups.mdx
+  s_a6703520c60f3e::t_19d07a26a34a0e 10,13-20
+hostfn/docs/content/docs/documentation/advanced/file-sync.mdx
+  s_a6703520c60f3e::t_a742f4b927573a 10
+hostfn/docs/content/docs/documentation/advanced/health-checks.mdx
+  s_a6703520c60f3e::t_988ae5d8dc651d 87
+hostfn/docs/content/docs/documentation/concepts/overview.mdx
+  s_a6703520c60f3e::t_463c8baff0a566 56,58
+hostfn/docs/content/docs/documentation/deployment/overview.mdx
+  s_a6703520c60f3e::t_be1c590b74971e 3,6,8,26,41,45,47,59,66,72,81,93,103
+hostfn/docs/content/docs/documentation/getting-started/first-deploy.mdx
+  s_a6703520c60f3e::t_a1d544caddf550 54
+hostfn/docs/content/docs/documentation/index.mdx
+  s_a6703520c60f3e::t_de11c7895a5569 17
+hostfn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_2d3168bfbb1464 8,12,52
+package-lock.json
+  s_a6703520c60f3e::t_f4fdf3788815c9 65539-65540,65542-65549
+packages/docs-theme/package.json
+  s_a6703520c60f3e::t_73faf9d171c56e 13-16,43-44,52-59
+packages/docs-theme/src/index.ts
+  s_a6703520c60f3e::t_1b58653bf9e75a 1,9,14-15
+packages/docs-theme/src/layout.tsx
+  s_a6703520c60f3e::t_f1af366d565782 35-59
+packages/docs-theme/src/metadata.ts
+  s_a6703520c60f3e::t_7edd7d203f5b04 61-68
+packages/docs-theme/src/tokens.css
+  s_a6703520c60f3e::t_0a73a115ef4db5 86-116
+packages/docs-theme/tests/theme.test.mjs
+  s_a6703520c60f3e::t_de364e45797b11 5,11,16,45-67,141-161
+searchfn/docs/app/docs/layout.tsx
+  s_a6703520c60f3e::t_3c8af1ee2e3782 1,16
+searchfn/docs/app/layout.tsx
+  s_a6703520c60f3e::t_99ba2415a57551 4,26
+searchfn/docs/components/mdx/mermaid.tsx
+  s_a6703520c60f3e::t_20cd3f62ed6e63 1-3
+searchfn/docs/content/docs/ai-resources/claude.mdx
+  s_a6703520c60f3e::t_c2d24cfa8c1b24 13,41
+searchfn/docs/content/docs/ai-resources/codex.mdx
+  s_a6703520c60f3e::t_01c2ca4147430b 44
+searchfn/docs/content/docs/ai-resources/cursor.mdx
+  s_a6703520c60f3e::t_d38542b7b2d39b 6,8,10,27,43,55
+searchfn/docs/content/docs/ai-resources/meta.json
+  s_a6703520c60f3e::t_a661dcb1160d16 4-11
+searchfn/docs/content/docs/ai-resources/skills.mdx
+  s_a6703520c60f3e::t_33c88b940039f7 30
+searchfn/docs/content/docs/architecture.mdx
+  s_a6703520c60f3e::t_a3ca612d1fbc26 6
+searchfn/docs/content/docs/documentation/administration.mdx
+  s_a6703520c60f3e::t_ab2e471e761883 6-8
+searchfn/docs/content/docs/documentation/apple/setup.mdx
+  s_a6703520c60f3e::t_e5a8b591bec74a 8-9,11,25
+searchfn/docs/content/docs/documentation/core/index.mdx
+  s_a6703520c60f3e::t_7c55608d861a03 7
+searchfn/docs/content/docs/documentation/deploy/cloudflare-workers.mdx
+  s_a6703520c60f3e::t_873752b5c94c15 10,77
+searchfn/docs/content/docs/index.mdx
+  s_a6703520c60f3e::t_48e07a9daaa110 8-9,54,59,75,86
+searchfn/docs/content/docs/quickstart/swift.mdx
+  s_a6703520c60f3e::t_eccb419eaf9d6a 10-11,15,19
+searchfn/docs/content/docs/recipes/datafn-integration.mdx
+  s_a6703520c60f3e::t_668ff25906f549 130,151
+searchfn/docs/content/docs/recipes/hybrid-local-remote.mdx
+  s_a6703520c60f3e::t_92a60446596fea 94
+searchfn/docs/content/docs/recipes/index-snapshot-restore.mdx
+  s_a6703520c60f3e::t_6672cfbb6b858d 66
+searchfn/docs/content/docs/recipes/reindex-no-downtime.mdx
+  s_a6703520c60f3e::t_756fee86667461 70
+searchfn/docs/content/docs/reference/adapters/index.mdx
+  s_a6703520c60f3e::t_92290082b9fd82 36
+searchfn/docs/content/docs/reference/adapters/postgres.mdx
+  s_a6703520c60f3e::t_fd73e360363352 6
+searchfn/docs/content/docs/reference/adapters/sqlite.mdx
+  s_a6703520c60f3e::t_2f07417fd07f8f 6-7
+searchfn/docs/content/docs/reference/changelog.mdx
+  s_a6703520c60f3e::t_9cea26e65fd52c 6-12,18,34-39,45-50,60,62,67
+billfn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_15297ad58c611e 1-7
+datafn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_b9da0ea4ba8abc 1-7
+hostfn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_f68a8d0427e2e9 1-7
+searchfn/docs/app/api/search/route.ts
+  s_a6703520c60f3e::t_8a87856509960d 1-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b590ef0cab6d81d4f7dbbb84fe4ab9880a255ad",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_a6703520c60f3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5d6117c-3ad7-42d1-ba8e-161d3260d584",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

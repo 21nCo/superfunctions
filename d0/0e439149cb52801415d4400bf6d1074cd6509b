@@ -1,0 +1,35 @@
+filefn/docs/content/docs/api/index.md
+  s_f62dcbb0225d91::t_0a2a4b285ff40e 8
+filefn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_96a8fb4b195675 1097
+mdfn/docs/content/docs/reference/core.md
+  s_f62dcbb0225d91::t_7ea16b5f3d0eae 66
+mdfn/docs/content/docs/reference/extensions.md
+  s_f62dcbb0225d91::t_98166c3586382a 48
+mdfn/docs/content/docs/reference/markdown.md
+  s_f62dcbb0225d91::t_429a6aaf431017 40
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_4110c6198be134 593,706,852
+sendfn/docs/content/docs/administration.md
+  s_f62dcbb0225d91::t_00201b2cce0c75 17-18
+sendfn/docs/content/docs/providers.md
+  s_f62dcbb0225d91::t_e3d17d6429f1c3 46,66
+sendfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_ae9248446a23e5 27-28,351,371
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d00e439149cb52801415d4400bf6d1074cd6509b",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

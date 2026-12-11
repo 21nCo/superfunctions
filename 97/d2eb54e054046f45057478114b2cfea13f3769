@@ -1,0 +1,27 @@
+extfn/docs/content/docs/getting-started.md
+  s_3f98371c77b08e::t_a5debc71abe0e1 12
+extfn/docs/content/docs/index.md
+  s_3f98371c77b08e::t_9a807c13a96beb 16
+mdfn/docs/content/docs/reference/client.md
+  s_3f98371c77b08e::t_5f3e6354e13fb6 39
+extfn/docs/static/llms-full.txt
+  s_3f98371c77b08e::t_6bc8ed0c713c4f 90,135
+mdfn/docs/static/llms-full.txt
+  s_3f98371c77b08e::t_bfd299133525b3 253
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "97d2eb54e054046f45057478114b2cfea13f3769",
+  "prompts": {},
+  "sessions": {
+    "s_3f98371c77b08e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77d0a048-dc1c-4db6-8e27-9b536b168ec5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
