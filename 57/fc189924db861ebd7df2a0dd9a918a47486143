@@ -1,0 +1,25 @@
+authfn/core/src/__tests__/audit-contained.test.ts
+  s_2573c5cebc809d::t_5536ceff6083aa 587-588,610-622
+authfn/core/src/core/passwords.ts
+  s_2573c5cebc809d::t_e6aea9e69d9e2b 318,322,341-359
+authfn/docs/content/docs/reference/events.md
+  s_2573c5cebc809d::t_cc465d67161f04 36
+authfn/docs/static/llms-full.txt
+  s_2573c5cebc809d::t_f69a92a6551d25 10525
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "57fc189924db861ebd7df2a0dd9a918a47486143",
+  "prompts": {},
+  "sessions": {
+    "s_2573c5cebc809d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "452fe873-5db0-4d86-90df-e65597985acf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
