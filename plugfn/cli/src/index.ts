@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 import { Command } from 'commander';
+import { createRequire } from 'node:module';
 import { initCommand } from './commands/init.js';
+import { expectedCliMismatch } from './utils/expected-cli.js';
 import { addProviderCommand } from './commands/add-provider.js';
 import { testCommand } from './commands/test.js';
 import {
@@ -13,12 +15,26 @@ import {
   webhooksReplayCommand,
 } from './commands/runtime.js';
 
+const require = createRequire(import.meta.url);
+const { name, version } = require('../package.json') as { name: string; version: string };
+
+const mismatch = expectedCliMismatch({ name, version });
+if (mismatch) {
+  console.error(`plugfn: ${mismatch}`);
+  process.exit(1);
+}
 const program = new Command();
 
 program
   .name('plugfn')
   .description('CLI tool for PlugFn SDK')
-  .version('0.0.4');
+  .version(version);
+
+function runtimeCommand(parent: Command, name: string): Command {
+  return parent.command(name)
+    .option('--config <path>', 'Load a config file (default discovery: plugfn.config.json)')
+    .option('--trust-config', 'Allow code execution from the file explicitly selected by --config');
+}
 
 // Init command
 program
@@ -37,8 +53,7 @@ program
   .action(addProviderCommand);
 
 // Test command
-program
-  .command('test')
+runtimeCommand(program, 'test')
   .description('Test connections and actions')
   .option('-p, --provider <name>', 'Provider to test')
   .option('-u, --user-id <id>', 'User ID to resolve connections for')
@@ -48,53 +63,51 @@ program
   .option('--webhook-fixture <path>', 'JSON file with webhook diagnostic fixture')
   .option('--json', 'Emit machine-readable JSON output')
   .option('--live', 'Run optional provider live health check')
-  .action(testCommand);
+  .action((options) => testCommand(options));
 
 const providers = program.command('providers').description('Inspect registered providers');
-providers
-  .command('list')
+runtimeCommand(providers, 'list')
   .description('List providers registered by the PlugFn runtime')
   .option('--json', 'Emit machine-readable JSON output')
-  .action(providersListCommand);
-providers
-  .command('inspect')
+  .action((options) => providersListCommand(options));
+runtimeCommand(providers, 'inspect')
   .description('Inspect a registered provider')
   .argument('<provider>', 'Provider id')
   .option('--json', 'Emit machine-readable JSON output')
-  .action(providersInspectCommand);
+  .action((provider, options) => providersInspectCommand(provider, options));
 
 const connections = program.command('connections').description('Inspect PlugFn connections');
-connections
-  .command('list')
+runtimeCommand(connections, 'list')
   .description('List connections for a user')
   .option('-p, --provider <name>', 'Provider to filter by')
   .requiredOption('-u, --user-id <id>', 'User ID')
   .option('--json', 'Emit machine-readable JSON output')
-  .action(connectionsListCommand);
+  .action((options) => connectionsListCommand(options));
 
 const sync = program.command('sync').description('Run PlugFn sync jobs');
-sync
-  .command('backfill')
+runtimeCommand(sync, 'backfill')
   .description('Start a full backfill sync job')
   .requiredOption('-p, --provider <name>', 'Provider id')
   .requiredOption('-c, --connection <id>', 'Connection id')
   .requiredOption('-r, --resource <name>', 'Resource name')
   .option('-u, --user-id <id>', 'Actor user ID')
   .option('--json', 'Emit machine-readable JSON output')
-  .action(syncBackfillCommand);
+  .action((options) => syncBackfillCommand(options));
 
 const webhooks = program.command('webhooks').description('Inspect and replay PlugFn webhooks');
-webhooks
-  .command('replay')
+runtimeCommand(webhooks, 'replay')
   .description('Inspect a persisted webhook receipt and deliveries')
   .requiredOption('--receipt <id>', 'Webhook receipt id')
   .option('--json', 'Emit machine-readable JSON output')
-  .action(webhooksReplayCommand);
+  .action((options) => webhooksReplayCommand(options));
 
-program
-  .command('doctor')
+runtimeCommand(program, 'doctor')
   .description('Validate PlugFn runtime wiring')
   .option('--json', 'Emit machine-readable JSON output')
-  .action(doctorCommand);
+  .action((options) => doctorCommand(options));
 
-program.parse(process.argv);
+try {
+  await program.parseAsync(process.argv);
+} catch (error) {
+  program.error(error instanceof Error ? error.message : String(error));
+}

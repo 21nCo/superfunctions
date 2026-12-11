@@ -1,6 +1,6 @@
 {
   "name": "@filefn/client",
-  "version": "0.3.1",
+  "version": "0.4.3",
   "description": "FileFn client SDK for browser file uploads",
   "type": "module",
   "main": "./dist/index.js",
@@ -32,7 +32,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

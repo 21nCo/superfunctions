@@ -132,7 +132,7 @@ adapter applies and that survives JSON change tracking — and are exposed as
 
 When the deleted record is referenced by relations that declare an [`onDelete` policy](/docs/dfql/schema/relations#delete-policies), the server enforces that policy as part of the delete:
 
-- `restrict` — the delete fails with `RELATION_RESTRICTED` if referencing rows exist.
+- `restrict` — the delete fails with `RELATION_RESTRICTED` if referencing rows exist. The restricted row can be a descendant a cascade reached, which the caller never named, so the message names only the relation (`Cannot delete the record; relation "<relation>" still references it`); the server logs the row's identity for operators.
 - `cascade` — referencing records are deleted recursively.
 - `setNull` / `detach` — referencing foreign keys are cleared (and many-many join rows removed).
 

@@ -15,7 +15,7 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 
 `sendfn/admin` declares a Super Console capability and adapter for SendFn resources. The domain adapter binds a project-owned public SendFn client to administrative actions. This package is a contract and integration layer; the host is responsible for authorization, audit, secure credential handling, and deployment.
 
-See the [admin package source](https://github.com/21nCo/super-functions/tree/dev/sendfn/admin) for current resource and action schemas. Do not expose destructive or secret-bearing actions solely because they appear in a capability manifest.
+See the [admin package source](https://github.com/21nCo/superfunctions/tree/dev/sendfn/admin) for current resource and action schemas. Do not expose destructive or secret-bearing actions solely because they appear in a capability manifest.
 
 ---
 
@@ -33,7 +33,7 @@ await client.sms({ userId: "user-123", to: "+1234567890", message: "Your code is
 await client.whatsapp({ userId: "user-123", to: "+1234567890", message: "Reminder" });
 ```
 
-For push, register a device token before calling `client.push`. The package includes templates, suppression handling, and event tracking. See [providers](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/providers.md) and the [TypeScript guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) for exact channel parameters.
+For push, register a device token before calling `client.push`. The package includes templates, suppression handling, and event tracking. See [providers](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md) and the [TypeScript guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) for exact channel parameters.
 
 ---
 
@@ -61,7 +61,7 @@ const client = sendfn({ database, smsProvider: consoleSmsAdapter() });
 await client.sms({ userId: "user-123", to: "+1234567890", message: "Hello" });
 ```
 
-The memory adapter loses its records when the process exits. Console SMS logs instead of delivering. For email, use a configured provider such as `awsSesAdapter` and set `email.fromEmail`. See the [TypeScript source guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) for complete configuration and examples.
+The memory adapter loses its records when the process exits. Console SMS logs instead of delivering. For email, use a configured provider such as `awsSesAdapter` and set `email.fromEmail`. See the [TypeScript source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) for complete configuration and examples.
 
 ---
 
@@ -77,7 +77,7 @@ Set `enableApi: true` and supply `apiConfig.adminKey`, then mount `client.router
 const client = sendfn({ database, enableApi: true, apiConfig: { adminKey: process.env.SENDFN_ADMIN_KEY } });
 ```
 
-In an actual deployment, also configure the providers those routes need. Keep the admin key server-side, use TLS, and place the router behind the application's normal ingress controls. The [TypeScript guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) lists the routes.
+In an actual deployment, also configure the providers those routes need. Keep the admin key server-side, use TLS, and place the router behind the application's normal ingress controls. The [TypeScript guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) lists the routes.
 
 ---
 
@@ -89,7 +89,7 @@ In an actual deployment, also configure the providers those routes need. Keep th
 
 Email calls can include an `idempotencyKey` so a retried request maps to the same logical transaction. Keep the key stable for one logical message and change it for a new send. Provider behavior matters: the edge email adapter rejects an idempotency key when the selected provider does not declare idempotency support.
 
-Do not blindly retry after an ambiguous provider response. Check the transaction status and provider guarantees before retrying. The TypeScript email service stores request fingerprints and ambiguity state to help distinguish these outcomes. See the [source email service](https://github.com/21nCo/super-functions/blob/dev/sendfn/typescript/src/email/service.ts) and [edge adapter](https://github.com/21nCo/super-functions/blob/dev/sendfn/typescript/src/edge.ts).
+Do not blindly retry after an ambiguous provider response. Check the transaction status and provider guarantees before retrying. The TypeScript email service stores request fingerprints and ambiguity state to help distinguish these outcomes. See the [source email service](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/src/email/service.ts) and [edge adapter](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/src/edge.ts).
 
 ---
 
@@ -101,7 +101,7 @@ Do not blindly retry after an ambiguous provider response. Check the transaction
 
 SendFn provides product communications through TypeScript and Python SDKs. The TypeScript package supports email, SMS, WhatsApp, and push with injected providers, a database adapter, transaction and event records, and an optional HTTP router. The Python package has its own version and feature surface.
 
-Start with [getting started](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/getting-started.md), then choose [channels](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/channels.md) and [providers](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/providers.md). Read the [TypeScript](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) or [Python](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/python.md) source guide for exact APIs.
+Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/getting-started.md), then choose [channels](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md) and [providers](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md). Read the [TypeScript](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) or [Python](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) source guide for exact APIs.
 
 ---
 
@@ -115,7 +115,7 @@ SendFn records email, SMS, WhatsApp, and push transactions plus communication ev
 
 The email path can block suppressed recipients, and SES lifecycle notifications can record bounces and complaints. Both options default to on. `options.suppressionEnabled: false` skips the suppression check before email sends, and `options.eventTracking: false` stops the send services from recording events. Neither option affects the SES webhook: when `awsSns` is configured, verified delivery, bounce, and complaint notifications are still recorded as events (including recipient addresses), and complaints and permanent bounces still add suppression entries. To avoid storing lifecycle data, leave `awsSns` unset. A database adapter must preserve the required constraints and transactional behavior; the console provider and memory adapters are development conveniences.
 
-See the [TypeScript source guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) for the expected model names and the [Python guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/python.md) for SQLAlchemy schema helpers.
+See the [TypeScript source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) for the expected model names and the [Python guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) for SQLAlchemy schema helpers.
 
 ---
 
@@ -129,7 +129,7 @@ SendFn separates sending from providers. The TypeScript package includes AWS SES
 
 Keep provider credentials in a secret store or deployment environment. Validate required variables before constructing adapters. The SDK's database adapter persists transactions, events, device tokens, and suppressions, so a production deployment needs durable storage.
 
-The package [configuration guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) shows imports and settings. Check each provider's delivery prerequisites, sender identity, and test versus production endpoints before sending live traffic.
+The package [configuration guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) shows imports and settings. Check each provider's delivery prerequisites, sender identity, and test versus production endpoints before sending live traffic.
 
 ---
 
@@ -152,7 +152,7 @@ For durable SQLAlchemy storage, install the database extra and a database driver
 pip install 'sendfn[database]' psycopg
 ```
 
-Create a `SendfnConfig` with a database adapter and channel configuration, then call `create_sendfn`. `MemoryAdapter` is useful for tests; production SQLAlchemy hosts can use the schema helpers and a durable adapter. The [Python source guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/python.md) contains complete examples, template registration, suppression management, and event queries. Check the Python package's exact feature list before assuming parity with TypeScript.
+Create a `SendfnConfig` with a database adapter and channel configuration, then call `create_sendfn`. `MemoryAdapter` is useful for tests; production SQLAlchemy hosts can use the schema helpers and a durable adapter. The [Python source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) contains complete examples, template registration, suppression management, and event queries. Check the Python package's exact feature list before assuming parity with TypeScript.
 
 ---
 
@@ -162,7 +162,7 @@ Create a `SendfnConfig` with a database adapter and channel configuration, then 
 > Source package guides for TypeScript and Python.
 
 
-The [TypeScript source guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) covers channel configuration, examples, provider setup, HTTP routes, webhooks, and database models. The [Python source guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/python.md) covers installation extras, configuration, templates, suppressions, events, and SQLAlchemy integration. These pages mirror their source READMEs.
+The [TypeScript source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) covers channel configuration, examples, provider setup, HTTP routes, webhooks, and database models. The [Python source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) covers installation extras, configuration, templates, suppressions, events, and SQLAlchemy integration. These pages mirror their source READMEs.
 
 ---
 
@@ -440,8 +440,8 @@ MIT License - see LICENSE file for details.
 ## Links
 
 - [Documentation](https://sendfn.com/docs)
-- [GitHub](https://github.com/21nCo/super-functions)
-- [Issues](https://github.com/21nCo/super-functions/issues)
+- [GitHub](https://github.com/21nCo/superfunctions)
+- [Issues](https://github.com/21nCo/superfunctions/issues)
 
 ---
 
@@ -451,7 +451,7 @@ MIT License - see LICENSE file for details.
 > Current source README for the TypeScript package.
 
 
-The `sendfn` SDK is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
+SendFn (`sendfn`) is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
 
 ## Features
 
@@ -466,21 +466,6 @@ The `sendfn` SDK is a unified communications platform that provides email, SMS, 
 
 ```bash
 npm install sendfn @superfunctions/db @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
-```
-
-## Verify From Repo Root
-
-```bash
-npm install
-npm run build --workspace sendfn/typescript
-npm run lint --workspace sendfn/typescript
-npm test --workspace sendfn/typescript -- --run
-```
-
-Inside the package itself you can also run:
-
-```bash
-npm run release:verify
 ```
 
 ## Quick Start
@@ -675,10 +660,10 @@ and preserve every SNS envelope field, including `Signature`, `SigningCertURL`,
 
 ## Examples
 
-- `examples/basic-email.ts`
-- `examples/custom-templates.ts`
-- `examples/push-notification.ts`
-- `examples/event-handling.ts`
+- [Basic email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/basic-email.ts)
+- [Custom templates](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/custom-templates.ts)
+- [Push notification](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/push-notification.ts)
+- [Event handling](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/event-handling.ts)
 
 ## Database Schema
 
@@ -691,6 +676,42 @@ The database adapter expects the following models to be present in your database
 - `device_tokens`
 - `suppression_list`
 - `communication_events`
+
+## Documentation
+
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/getting-started.md) and [channels](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md)
+- [Providers](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md) and [webhooks](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/webhooks.md)
+- [HTTP API](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/http-api.md), [idempotency](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md) and
+  [persistence and events](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/persistence-and-events.md)
+- [Administration](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/administration.md) and the [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md)
+
+## Development
+
+From the repository root:
+
+```bash
+npm install
+npm run build --workspace sendfn/typescript
+npm run lint --workspace sendfn/typescript
+npm test --workspace sendfn/typescript -- --run
+```
+
+Inside the package itself you can also run:
+
+```bash
+npm run release:verify
+```
+
+## Packages
+
+`sendfn` is the TypeScript SDK; the other SendFn packages are optional.
+
+| Package | What it is |
+| --- | --- |
+| `sendfn` | The SDK: client, channel adapters, templates, suppression handling and the HTTP router |
+| `@sendfn/admin` | Super Console administration capability for SendFn |
+| `@mailfn/sendfn` | MailFn's outbound adapter, which sends through SendFn |
+| `sendfn` (PyPI) | The Python SDK |
 
 ## License
 
@@ -708,6 +729,6 @@ Configure `awsSns.topicArns` with every SNS topic allowed to deliver SES lifecyc
 
 Pass the complete SNS notification JSON to `client.getWebhookHandlers().awsSes.handleSnsNotification`. Preserve signature fields and the original envelope; reshaping it before verification can break validation. Signature verification must complete before bounce or complaint data changes state.
 
-See [AWS SES webhooks in the TypeScript guide](https://github.com/21nCo/super-functions/blob/dev/sendfn/docs/content/docs/reference/typescript.md#aws-ses-webhooks) for setup and a handler example.
+See [AWS SES webhooks in the TypeScript guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md#aws-ses-webhooks) for setup and a handler example.
 
 ---

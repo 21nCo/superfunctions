@@ -22,7 +22,7 @@ describe('@uifn/components neutral boundary', () => {
 
   it('TV-COMP-001-P exposes exactly 69 open compounds and every canonical anatomy part', () => {
     expect(STYLED_COMPONENT_COUNT).toBe(69);
-    expect(STYLED_PART_COUNT).toBe(465);
+    expect(STYLED_PART_COUNT).toBe(466);
     expect(new Set(STYLED_COMPONENT_CATALOG.map((entry) => entry.id)).size).toBe(69);
     expect(createStyledPartRecipe('accordion', 'trigger', {
       state: 'open',

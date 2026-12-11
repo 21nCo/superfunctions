@@ -1,0 +1,52 @@
+{
+  "name": "@clifn/create",
+  "version": "0.1.1",
+  "description": "Create a TypeScript CLI wired for JSON output, update checks and shell completion with cliFn",
+  "type": "module",
+  "bin": {
+    "create-clifn": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "template",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'lint not configured'",
+    "clean": "rm -rf dist .tmp"
+  },
+  "keywords": [
+    "cli",
+    "create",
+    "starter",
+    "template",
+    "clifn",
+    "commander",
+    "completion"
+  ],
+  "author": "21n",
+  "license": "MIT",
+  "dependencies": {
+    "@clifn/core": "0.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "commander": "^12.1.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "clifn/create"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

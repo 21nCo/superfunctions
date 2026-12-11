@@ -50,6 +50,11 @@ const VALID_OPERATIONS = new Set([
   "unrelate",
 ]);
 
+/** Whether `value` is one of the mutation operation names DFQL accepts. */
+export function isMutationOperation(value: unknown): value is string {
+  return typeof value === "string" && VALID_OPERATIONS.has(value);
+}
+
 /**
  * Operations that require a record
  */

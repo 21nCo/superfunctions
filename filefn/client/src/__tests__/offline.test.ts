@@ -28,6 +28,8 @@ vi.mock('../client.js', async (importOriginal) => {
                     uploadSessionId: 'upl_real', totalParts: 1, chunkSizeBytes: 100
                 };
             }),
+            // A keyed init without a status is read before any part is signed.
+            getUploadStatus: vi.fn().mockResolvedValue({ status: 'pending', recordedParts: [] }),
             signPart: vi.fn().mockResolvedValue({ url: 'http://upload' }),
             uploadPartToSignedUrl: vi.fn().mockResolvedValue({ recorded: true }),
             completeUpload: vi.fn().mockImplementation(async () => ({ fileId: lastInitFileId || 'f1', versionId: 'v1' })),

@@ -89,7 +89,9 @@ A push made with the workflow's `GITHUB_TOKEN` does not start other workflows. A
 
 ## CLI
 
+<!-- region:commands -->
 ```bash
+uifn --version
 uifn list --json
 uifn info button --framework react --json
 uifn add button --framework react --cwd . --dry-run --json
@@ -106,11 +108,16 @@ uifn init --preset <code> --dry-run --json
 uifn apply --preset <code> --only theme,font --dry-run --json
 ```
 
-Versioned presets are documented in `docs/PRESET.md`. `init` and `apply` reuse the same transaction, dirty-conflict, and rollback machinery as `add`. The first approved mutation matrix is `react-vite` with `package` or `source` install.
+Versioned presets are documented in [docs/PRESET.md](docs/PRESET.md). `init` and `apply` reuse the same transaction, dirty-conflict, and rollback machinery as `add`. The first approved mutation matrix is `react-vite` with `package` or `source` install.
 
 `add` validates the complete plan before writing. It rejects unsupported frameworks, dependency conflicts, dirty tracked files, traversal, symlink escapes, checksum failures, invalid signatures, dependency cycles, and license/provenance failures. Successful writes are staged on the consumer filesystem and committed atomically; an interruption restores the original bytes.
 
 `--dry-run` returns the exact public plan and writes nothing. Repeating an unchanged install is byte-idempotent.
+
+When `uifn update` replaces older components, it can advance an exact UIfn runtime dependency pin within the same major version. The consumer pin must match each installed component's recorded version, and the update must include every installed component that uses it. A single update can include components from multiple frameworks. Conflicting npm overrides or custom pins require a manifest change. For projects npm recognizes as workspace members, the workspace root manifest supplies the overrides. Standalone projects use their own overrides. If a preset tracks the previous manifest, the same transaction refreshes its recorded hash. Repair invalid preset metadata before running an update that changes the manifest.
+
+After an update changes dependency pins in a project with a `package-lock.json`, refresh that lockfile from the npm project or workspace root with `npm install --package-lock-only --ignore-scripts --lockfile-version=3` before running `npm ci`.
+<!-- endregion:commands -->
 
 ## Consumer metadata
 

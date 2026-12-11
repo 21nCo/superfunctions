@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
 import { GitHubAdvisoryPublisher, GitHubApi } from "@superfunctions/reviewfn-github";
 import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "@superfunctions/reviewfn-testing";
 
+import { added, trusted } from "../../core/test/fixtures/rev37-gates.mjs";
 import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../src/config.js";
 import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../src/panel.js";
 
@@ -488,6 +489,45 @@ describe("reviewfn panel exit codes", () => {
     expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
     expect(JSON.parse(result.stderr).error).toBe("REVIEWFN_PANEL_POLICY_WEAKENED");
   });
+
+  it.each([
+    ["append", undefined],
+    ["remove", "REVIEWFN_PANEL_POLICY_WEAKENED"],
+    ["malformed", "REVIEWFN_CONFIG_INVALID"],
+    ["duplicate", "REVIEWFN_CONFIG_INVALID"],
+    ["extra field", "REVIEWFN_CONFIG_INVALID"],
+  ] as const)("handles the %s gate policy case before creating adapters", async (change, error) => {
+    const basePolicy = panel([slot("one", 1)], { gates: trusted });
+    await repository(basePolicy);
+    const gates = {
+      append: [...trusted, added],
+      remove: trusted.slice(1),
+      malformed: [...trusted, { ...added, argv: [] }],
+      duplicate: [...trusted, trusted[0]],
+      "extra field": [{ ...trusted[0], ["__proto__"]: {} }, ...trusted.slice(1)],
+    }[change];
+    const headPolicy = { ...basePolicy, gates };
+    await writeFile(path.join(root, ".reviewfn", "panel.json"), JSON.stringify(headPolicy));
+    git(root, "commit", "--quiet", "-am", "change gate policy");
+    const harness = codex({ one: input => slotOutput({ inspectedPaths: input.change.changedPaths }) });
+    const execution = new FakeExecutionAdapter();
+    const run = vi.spyOn(execution, "run");
+    const executionFactory = vi.fn(() => execution);
+    const result = await invoke(["--base", base, "--head", "HEAD", "--trusted-config-from-base"], harness, { execution: executionFactory });
+    if (error) {
+      expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
+      expect(JSON.parse(result.stderr).error).toBe(error);
+      expect(result.imported).toEqual([]);
+      expect(executionFactory).not.toHaveBeenCalled();
+      expect(harness.calls).toHaveLength(0);
+    } else {
+      const { report } = await stored();
+      expect([result.code, result.stderr], report.coverageReasons.join("\n")).toEqual([PANEL_EXIT_CODES.complete, ""]);
+      expect(harness.calls).toHaveLength(1);
+      expect(run.mock.calls.flatMap(call => call[2])).toEqual([]);
+      expect(report.panelPolicyDigest).toBe(panelPolicyDigest(headPolicy));
+    }
+  });
 });
 
 describe("harness resolution through installed packages", () => {
@@ -495,7 +535,14 @@ describe("harness resolution through installed packages", () => {
     const installed = await resolvePanelHarnesses(panel([slot("one", 1)]), config);
     expect(installed.harnesses.map(harness => harness.capabilities.id)).toEqual(["codex"]);
     expect(installed.contractVersions).toEqual({});
-    await expect(resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config)).rejects.toMatchObject({ code: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { packageName: "@superfunctions/reviewfn-harness-cli" } });
+    const missing = async (name: string) => { throw Object.assign(new Error(`Cannot find package '${name}' imported from ${import.meta.url}`), { code: "ERR_MODULE_NOT_FOUND" }); };
+    await expect(resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config, async name => name === "@superfunctions/reviewfn-harness-cli" ? missing(name) : import(name))).rejects.toMatchObject({ code: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { packageName: "@superfunctions/reviewfn-harness-cli" } });
+  });
+
+  it("loads the installed generic CLI adapter with its contract version", async () => {
+    const resolved = await resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config);
+    expect(resolved.harnesses.map(harness => [harness.capabilities.id, harness.constructor.name])).toEqual([["codex", "CodexHarnessAdapter"], ["cli", "CliHarnessAdapter"]]);
+    expect(resolved.contractVersions).toEqual({ cli: "1" });
   });
 
   it("loads the installed Claude Code adapter with its contract version", async () => {
@@ -537,5 +584,26 @@ describe("reviewfn init --panel and report --panel", () => {
     for (const argv of [["report", "--input"], ["report", "--panel", "--input"], ["report", "--input="], ["report", "--panel", "--input="]]) await expect(renderStoredReport(parseArguments(argv).flags, root)).rejects.toThrow("--input requires a value.");
     await expect(renderStoredReport(parseArguments(["report", "--root="]).flags, root)).rejects.toThrow("--root requires a value.");
     await expect(renderStoredReport(parseArguments(["report", "--panel", "other.json"]).flags, root)).rejects.toThrow("--panel takes no value; use --input other.json to choose the report.");
+  });
+});
+
+describe("reviewfn panel code references", () => {
+  it("gives every slot the code-reference map, with the pairs of the panel policy", async () => {
+    const policy = panel([slot("one", 1), slot("two", 1)], { contextPairs: [{ when: "src/**", include: ["README.md"] }] });
+    await repository(policy);
+    // A local run reads the working-tree configuration, which now asks for code references.
+    await writeFile(path.join(root, ".reviewfn", "config.json"), JSON.stringify({ ...config, context: [{ adapter: "code-references" }] }));
+    const harness = codex();
+    const result = await invoke(["--base", base, "--head", head], harness);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(PANEL_EXIT_CODES.complete);
+    expect(harness.calls.map(call => call.context.sources.map(source => [source.id, source.type]))).toEqual([[["code-references:map", "other"]], [["code-references:map", "other"]]]);
+    for (const call of harness.calls) {
+      const payload = JSON.parse(call.prompt.slice(call.prompt.indexOf("\n{\n") + 1)) as { codeReferences: Array<{ symbols: Array<{ name: string }>; references: Array<{ symbol: string; matches: Array<{ path: string }> }>; pairedFiles: Array<{ path: string }> }> };
+      expect(payload.codeReferences).toHaveLength(1);
+      expect(payload.codeReferences[0].symbols.map(symbol => symbol.name)).toEqual(["value"]);
+      expect(payload.codeReferences[0].references[0].matches.map(match => match.path)).toEqual(["src/value.ts"]);
+      expect(payload.codeReferences[0].pairedFiles.map(file => file.path)).toEqual(["README.md"]);
+    }
   });
 });

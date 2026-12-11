@@ -2281,17 +2281,28 @@ describe('committed mutation window and concurrent replay (PR #308 round 1 delta
         refundCharge: committed
       };
       const inner = memoryAdapter({ debug: false });
+      // A refund's row is written before its dispatch; the record write after the provider returned is its answer.
+      let recorded = false;
+      const recordWritten = async (model: string) => {
+        if (model === recordModel && !recorded && clock.current.getTime() >= Date.parse('2026-11-01T00:00:03.000Z')) {
+          recorded = true;
+          clock.current = new Date('2026-11-01T00:00:04.000Z');
+          await deliver(billfn, [
+            subscriptionEvent({ eventId: `evt_record_${operation}`, subscriptionId: 'sub_record', status: 'canceled', occurredAt: clock.current.toISOString() })
+          ]);
+          clock.current = new Date('2026-11-01T00:00:05.000Z');
+        }
+      };
       const db = interceptDb(inner, {
         create: async (params, next) => {
           const created = await next();
-          if (params.model === recordModel) {
-            clock.current = new Date('2026-11-01T00:00:04.000Z');
-            await deliver(billfn, [
-              subscriptionEvent({ eventId: `evt_record_${operation}`, subscriptionId: 'sub_record', status: 'canceled', occurredAt: clock.current.toISOString() })
-            ]);
-            clock.current = new Date('2026-11-01T00:00:05.000Z');
-          }
+          await recordWritten(params.model);
           return created;
+        },
+        updateMany: async (params, next) => {
+          const written = await next();
+          await recordWritten(params.model);
+          return written;
         }
       });
       billfn = createBillFn({ db, catalog, now: () => clock.current, providers: { dodo: provider } });
@@ -3142,7 +3153,9 @@ describe('mutation windows, replaced references and regained references (PR #308
       }
     });
     await billfn.quotaProvider.recordUsage({ principalId: 'shared_user', bytes: 0 });
-    await deliver(billfn, [subscriptionEvent({ eventId: 'evt_shared', subscriptionId: 'sub_shared', status: 'active', occurredAt: '2026-10-30T00:00:00.000Z', billingAccountId: 'ba_user_shared_user', productId: 'price_pro_shared' })]);
+    // The provider reports the shared product; the record also names the exact catalog price.
+    const sharedEvent = subscriptionEvent({ eventId: 'evt_shared', subscriptionId: 'sub_shared', status: 'active', occurredAt: '2026-10-30T00:00:00.000Z', billingAccountId: 'ba_user_shared_user', productId: 'pdt_shared' });
+    await deliver(billfn, [{ ...sharedEvent, priceId: 'price_pro_shared' }]);
     const stored = () => billfn.subscriptionProvider.getActiveSubscription({ principalId: 'shared_user' });
     const planOf = async () => (await stored())?.priceId;
     expect(await planOf()).toBe('price_pro_shared');

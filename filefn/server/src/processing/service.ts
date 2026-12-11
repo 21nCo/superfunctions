@@ -5,6 +5,8 @@ import type { FileProviderContext } from '@superfunctions/files';
 import type { FileFnEventEmitter } from '../events.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import type { Logger } from '../observability/logger.js';
+import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
+import { signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
@@ -16,6 +18,8 @@ import {
   normalizeMimeType,
   type ClientArtifactProcessingMetadata,
 } from './client-artifacts.js';
+import { isGrantExpired } from '../authz/grant-expiry.js';
+import { isFileOwner } from '../authz/ownership.js';
 
 export interface Processor {
   name: string;
@@ -150,10 +154,65 @@ export const PROCESSING_RUN_KIND = 'filefn.processing-run';
  * leaves it (and turns each client artifact row into one) for
  * `cleanupOrphanedArtifacts`. A server object's record stays, and nothing
  * deletes its object, since its key may be published again at any moment
- * (see `discardDisplacedObject`). The artifact list, lookup and download
- * operations never return them.
+ * (see `discardDisplacedObject`). File deletion also writes one for each
+ * object it removes (see `recordFileDeletionObject`). The artifact list, lookup
+ * and download operations never return them.
  */
 export const DISPLACED_OBJECT_KIND = 'filefn.displaced-object';
+
+/** What a file deletion's record (see `recordFileDeletionObject`) is of. */
+export type FileDeletionObject = 'version' | 'artifact';
+
+/**
+ * Writes the displaced-object record of the object at `target` that one
+ * version of a file being deleted names, and returns its ID; its
+ * `metadata.processing.fileDeletion` says whether the object is a version's
+ * or a server artifact's. File deletion writes one for each object it
+ * removes that no row of another file names, before the rows naming the
+ * object go, and retires it once storage confirms the delete (an object
+ * already gone counts). A failed delete leaves the record as the object's
+ * only locator. Nothing deletes such an object later: a deduplicated upload
+ * or a processor may name its key again between any reference check and a
+ * delete, so reclaiming it needs coordination with them (FILE-14). Every
+ * other path keeps the record, as it keeps other server records. Writing the
+ * same object twice, as a retried deletion does, keeps one record.
+ */
+export async function recordFileDeletionObject(
+  store: { db: Adapter; namespace: string },
+  object: { fileId: string; versionId: string; storageKey: string },
+  target: string,
+  of: FileDeletionObject,
+): Promise<string> {
+  const artifactId = derivedId('dsp', [DISPLACED_OBJECT_KIND, 'file-deletion', object.fileId, object.versionId, target, object.storageKey]);
+  const find = () => store.db.findOne<FileArtifactRecord>({
+    model: 'fileArtifacts',
+    where: [{ field: 'artifactId', operator: 'eq', value: artifactId }],
+    namespace: store.namespace,
+  });
+  // A retried deletion finds its record: an adapter without a unique
+  // `artifactId` would otherwise keep two.
+  if (await find()) return artifactId;
+  try {
+    await store.db.create({
+      model: 'fileArtifacts',
+      data: {
+        artifactId,
+        fileId: object.fileId,
+        versionId: object.versionId,
+        kind: DISPLACED_OBJECT_KIND,
+        storageKey: object.storageKey,
+        mimeType: 'application/octet-stream',
+        size: 0,
+        metadata: { processing: { source: 'server', storageTarget: target, fileDeletion: of } },
+        createdAt: new Date().toISOString(),
+      },
+      namespace: store.namespace,
+    });
+  } catch (error) {
+    if (!(await find())) throw error;
+  }
+  return artifactId;
+}
 
 /**
  * Kind of the `fileArtifacts` rows that record a client upload's own object
@@ -190,6 +249,8 @@ export interface ProcessingServiceConfig {
   processors?: Processor[];
   flowFn?: FlowFnProvider;
   logger?: Logger;
+  /** Records processing duration when a run reaches `processing.completed`. */
+  metrics?: FileFnMetrics;
   namespace?: string;
   enabled?: boolean;
   maxFileBytes?: number;
@@ -201,6 +262,13 @@ export interface ProcessingServiceConfig {
    * Without it only the file's owner may.
    */
   writeChecker?: { canWriteFile(fileId: string, ctx: FileProviderContext): Promise<boolean> };
+  /**
+   * Decides who may read a file (list and download artifacts, trigger
+   * processing). FileFn passes its file service, so the configured authorizer
+   * and grants decide exactly as they do for the file itself. Without it the
+   * service falls back to owner, visibility and read grants.
+   */
+  readChecker?: { canReadFile(fileId: string, ctx: FileProviderContext): Promise<boolean> };
 }
 
 /** A client-supplied artifact for one file version. */
@@ -537,16 +605,6 @@ function excludeClientCovered<T>(
   });
 }
 
-function isGrantExpired(expiresAt: string | null | undefined): boolean {
-  if (!expiresAt) {
-    return false;
-  }
-  const expiresAtMs = Date.parse(expiresAt);
-  if (Number.isNaN(expiresAtMs)) {
-    return false;
-  }
-  return expiresAtMs <= Date.now();
-}
 
 /**
  * Reads a client artifact body chunk by chunk, a Blob as a stream so it is
@@ -599,10 +657,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     processors = [],
     flowFn,
     logger,
+    metrics,
     namespace = 'filefn',
     enabled = true,
     maxFileBytes = 50 * 1024 * 1024,
     writeChecker,
+    readChecker,
   } = config;
   const background = config.background ?? createBackgroundScheduler(undefined, logger);
 
@@ -643,9 +703,31 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
   function canReadByVisibility(file: FileRecord, ctx: FileProviderContext): boolean {
     if (file.visibility === 'public') return true;
-    if (file.ownerId === ctx.principalId) return true;
+    if (isFileOwner(file, ctx)) return true;
     if (file.visibility === 'shared' && file.tenantId && file.tenantId === ctx.tenantId) return true;
     return false;
+  }
+
+  // The artifacts listed for a file (internal kinds excluded); callers authorize first.
+  async function queryArtifacts(fileId: string, page?: { limit?: number; offset?: number }): Promise<FileArtifactRecord[]> {
+    const artifacts = await db.findMany<FileArtifactRecord>({
+        model: 'fileArtifacts',
+        where: [
+          { field: 'fileId', operator: 'eq', value: fileId },
+          { field: 'kind', operator: 'ne', value: PROCESSING_RUN_KIND },
+          { field: 'kind', operator: 'ne', value: DISPLACED_OBJECT_KIND },
+          { field: 'kind', operator: 'ne', value: UPLOAD_INTENT_KIND },
+        ],
+        orderBy: [
+          { field: 'createdAt', direction: 'desc' },
+          { field: 'artifactId', direction: 'asc' },
+        ],
+        limit: page?.limit,
+        offset: page?.offset,
+        namespace,
+      });
+
+    return artifacts;
   }
 
   async function requireReadableFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
@@ -657,6 +739,23 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
     if (!file) {
       throw errors.notFound('File');
+    }
+
+    // An unauthenticated guest (no principal, or the shared 'anonymous'
+    // principal) reads only public files here, as before, whatever a host
+    // authorizer or the fallback rules would allow it.
+    if ((!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public') {
+      throw errors.forbidden();
+    }
+
+    // The file service's read check applies the host's authorizer, so an
+    // artifact (often the whole content: OCR text, previews, transcodes) is
+    // never readable by someone the authorizer refuses the file to.
+    if (readChecker) {
+      if (await readChecker.canReadFile(fileId, ctx)) {
+        return file;
+      }
+      throw errors.forbidden();
     }
 
     if (canReadByVisibility(file, ctx)) {
@@ -706,7 +805,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     }
     const canWrite = writeChecker
       ? await writeChecker.canWriteFile(fileId, ctx)
-      : Boolean(ctx.principalId) && file.ownerId === ctx.principalId;
+      : isFileOwner(file, ctx);
     if (!canWrite) {
       throw errors.forbidden();
     }
@@ -1557,6 +1656,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const artifactStorageTarget = getArtifactStorageTarget(file);
     const processingErrors: string[] = [];
     const writes = emptyWrites();
+    const startedAt = Date.now();
     const dropDeletedVersion = async (): Promise<ProcessingJobOutcome> => {
       await discardDeletedVersionOutput(input, writes, artifactStorageTarget);
       return { status: 'dropped', reason: 'version-deleted' };
@@ -1611,6 +1711,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       versionId: input.versionId,
       artifactsCreated,
     });
+    recordProcessingDuration(metrics, Date.now() - startedAt, true);
     // Recorded only after the event, so a delivery that fails before this
     // point leaves the job to notify on its next delivery.
     try {
@@ -1749,13 +1850,12 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
       const processingErrors: string[] = [];
       let artifactsCreated = 0;
+      const startedAt = Date.now();
 
       for (const processor of applicableProcessors) {
         const run = await executeProcessor(processor, input, getData);
         if (!run.result) {
-          if (run.error) {
-            processingErrors.push(`${processor.name}: ${run.error}`);
-          }
+          processingErrors.push(`${processor.name}: ${run.error || 'processor reported failure'}`);
           continue;
         }
         const writes = emptyWrites();
@@ -1774,6 +1874,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         versionId: input.versionId,
         artifactsCreated,
       });
+      recordProcessingDuration(metrics, Date.now() - startedAt, processingErrors.length === 0);
 
       return { artifactsCreated, errors: processingErrors };
     },
@@ -2095,26 +2196,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ctx: FileProviderContext,
       page?: { limit?: number; offset?: number },
     ): Promise<FileArtifactRecord[]> {
-      void ctx;
-
-      const artifacts = await db.findMany<FileArtifactRecord>({
-        model: 'fileArtifacts',
-        where: [
-          { field: 'fileId', operator: 'eq', value: fileId },
-          { field: 'kind', operator: 'ne', value: PROCESSING_RUN_KIND },
-          { field: 'kind', operator: 'ne', value: DISPLACED_OBJECT_KIND },
-          { field: 'kind', operator: 'ne', value: UPLOAD_INTENT_KIND },
-        ],
-        orderBy: [
-          { field: 'createdAt', direction: 'desc' },
-          { field: 'artifactId', direction: 'asc' },
-        ],
-        limit: page?.limit,
-        offset: page?.offset,
-        namespace,
-      });
-
-      return artifacts;
+      // With a read check configured, this entry point is authorized too.
+      if (readChecker) {
+        await requireReadableFile(fileId, ctx);
+      }
+      return queryArtifacts(fileId, page);
     },
 
     async listArtifactsForFile(
@@ -2122,9 +2208,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       ctx: FileProviderContext,
       page?: { limit?: number; offset?: number },
     ): Promise<FileArtifactRecord[]> {
+      // Authorized exactly once.
       await requireReadableFile(fileId, ctx);
-      return this.listArtifacts(fileId, ctx, page);
+      return queryArtifacts(fileId, page);
     },
+
 
     async getArtifactDownloadUrl(
       artifactId: string,
@@ -2145,16 +2233,20 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: artifact.fileId }],
         namespace,
       });
-      if (file) {
-        await requireReadableFile(file.fileId, ctx);
+      if (!file) {
+        // An orphaned artifact has no parent file to authorize against: fail
+        // closed in every configuration, with or without a readChecker.
+        throw errors.notFound('Artifact');
       }
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      await requireReadableFile(file.fileId, ctx);
+      const artifactStorageTarget = getArtifactStorageTarget(file);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
           key: artifact.storageKey,
           target: artifactStorageTarget,
           expiresInSeconds: 900,
+          ...signedDownloadConstraints(artifact.mimeType),
         });
         return { url: result.url, headers: result.headers };
       }
@@ -2181,6 +2273,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           key: artifact.storageKey,
           target: artifactStorageTarget,
           expiresInSeconds: 900,
+          ...signedDownloadConstraints(artifact.mimeType),
         });
         return { url: result.url, headers: result.headers };
       }
@@ -2192,7 +2285,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       fileId: string,
       artifactId: string,
       ctx: FileProviderContext,
-    ): Promise<{ stream: ReadableStream; contentType: string; size: number }> {
+    ): Promise<{ stream: ReadableStream; contentType: string; size: number; fileName: string }> {
       await requireReadableFile(fileId, ctx);
       const artifact = await getBoundArtifact(fileId, artifactId);
 
@@ -2211,6 +2304,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         stream: stream as unknown as ReadableStream,
         contentType: artifact.mimeType,
         size: artifact.size,
+        // A download name for the attachment: the kind plus the stored key's extension.
+        fileName: `${artifact.kind}${/\.[A-Za-z0-9]{1,10}$/.exec(artifact.storageKey.split('/').pop() ?? '')?.[0] ?? ''}`,
       };
     },
 

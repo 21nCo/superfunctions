@@ -1,6 +1,6 @@
 {
   "name": "@apifn/react",
-  "version": "0.0.5",
+  "version": "0.0.7",
   "description": "React UI components for ApiFn",
   "type": "module",
   "main": "dist/index.cjs",
@@ -19,7 +19,7 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "@apifn/core": "0.1.0"
+    "@apifn/core": "0.3.0"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",
@@ -40,7 +40,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

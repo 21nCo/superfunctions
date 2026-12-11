@@ -16,7 +16,7 @@ Supported administration surfaces are intentionally limited to APIs PlugFn imple
 Credential export/rotation, OAuth-app CRUD, webhook replay, arbitrary workflow execution/retry, and synthetic usage/failure resources are not advertised because PlugFn has no equivalent public domain API.
 
 ```ts
-import { plugFn } from "plugfn";
+import { plugFn } from "@plugfn/core";
 import { createPlugFnDomainAdminAdapter } from "@plugfn/admin";
 
 const plug = plugFn(config);

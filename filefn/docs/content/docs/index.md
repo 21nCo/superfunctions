@@ -11,7 +11,7 @@ It is intentionally _unopinionated_ where it matters and _opinionated_ where it 
 
 - **Bring your own storage.** filefn talks to any `StorageAdapter` from `@superfunctions/storage` — local disk, S3, GCS, Azure Blob, Cloudflare R2, or a MinIO endpoint. Multipart, signed URLs, and proxy downloads are negotiated at the adapter layer.
 - **Bring your own database.** Files, versions, sessions, parts, permissions, shares, and artifacts are stored through a pluggable adapter contract. In-memory, Drizzle, raw Postgres, or SQLite — all work today.
-- **Pay for what you mount.** Uploads are bundled. Share links, grants, processing, dedup, and quotas are opt-in: skipping a feature removes its routes, schema, and OpenAPI surface entirely.
+- **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, dedup, quotas, and rate limits run only when configured.
 - **Type-safe end to end.** `@filefn/server` (Node), `@filefn/client` (browsers/Node), `filefn` on PyPI, and `FileFnClient` in `AuthFnSwift` (SPM) speak the same envelopes, error codes, and routes — derived from a single OpenAPI contract.
 - **Resumable by design.** Multipart upload sessions, idempotency keys, anonymous upload session tokens, OPFS-staged offline uploads, HEIC preprocessing, and proxy-mode downloads are wired in by default.
 - **Observable by default.** Every meaningful action emits a structured event (`upload.started`, `part.recorded`, `file:uploaded`, `processing.completed`, …) through a single emitter. Sensitive values — signed URLs, session tokens, auth headers — are redacted before they leave the kernel.
@@ -32,8 +32,8 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Multipart uploads | Session-based multipart uploads with signed-URL or proxy modes, anonymous session tokens, part dedup, and idempotency | bundled in `@filefn/server` |
 | Resumable / offline uploads | OPFS staging in the browser, automatic resume on reconnect, HEIC → JPEG transcoding | bundled in `@filefn/client` |
 | Versioning | Every upload becomes a new `fileVersion`; downloads can target a specific version | bundled |
-| Share links | Tokenised, time-limited, optionally auth-required, optionally download-capped public links | opt-in via `auth.required` config |
-| Permissions / grants | Per-user / per-tenant grants (`canRead`, `canWrite`, `canDelete`, `canShare`) with TTLs | opt-in via `authorizer` |
+| Share links | Tokenised, time-limited, optionally auth-required, optionally download-capped public links | on by default; `shares: { enabled: false }` removes the routes; `shares.requireAuth` makes links created from then on require sign-in; links never expire unless given `expiresAt` or capped by `shares.maxTtlSeconds` |
+| Permissions / grants | Per-user / per-tenant grants (`canRead`, `canWrite`, `canDelete`, `canShare`) with TTLs | always mounted; only the file's owner manages its grants |
 | Storage policies | Named policies that gate `contentTypes`, `maxSizeBytes`, `visibility`, storage targets, and storage path layout | bundled |
 | Quotas | Pluggable `QuotaProvider` that participates in upload-session sizing checks and emits `FILEFN_QUOTA_EXCEEDED` | opt-in via `quota` |
 | Rate limiting | Per-route limits (uploadInit/sign/complete, download, shareDownload, artifactDownload) on top of `@superfunctions/middleware` | opt-in via `rateLimit` |

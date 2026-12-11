@@ -1,6 +1,6 @@
 {
   "name": "@clifn/core",
-  "version": "0.2.0",
+  "version": "0.13.1",
   "description": "Reusable CLI primitives runtime for the Superfunctions ecosystem",
   "type": "module",
   "main": "./dist/index.js",
@@ -61,6 +61,30 @@
     "./prompt": {
       "types": "./dist/prompt.d.ts",
       "import": "./dist/prompt.js"
+    },
+    "./paths": {
+      "types": "./dist/paths.d.ts",
+      "import": "./dist/paths.js"
+    },
+    "./terminal": {
+      "types": "./dist/terminal.d.ts",
+      "import": "./dist/terminal.js"
+    },
+    "./update-check": {
+      "types": "./dist/update-check.d.ts",
+      "import": "./dist/update-check.js"
+    },
+    "./completion": {
+      "types": "./dist/completion.d.ts",
+      "import": "./dist/completion.js"
+    },
+    "./openapi": {
+      "types": "./dist/openapi/index.d.ts",
+      "import": "./dist/openapi/index.js"
+    },
+    "./auth": {
+      "types": "./dist/auth/index.d.ts",
+      "import": "./dist/auth/index.js"
     }
   },
   "engines": {
@@ -88,7 +112,12 @@
     "scaffold",
     "credentials",
     "config",
-    "stdio"
+    "paths",
+    "terminal",
+    "stdio",
+    "update-check",
+    "completion",
+    "openapi"
   ],
   "author": "21n",
   "license": "MIT",
@@ -120,5 +149,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "^2.1.2"
   }
 }

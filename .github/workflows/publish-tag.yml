@@ -107,8 +107,27 @@ jobs:
           echo "Channel-only dispatch requires a prerelease tag." >&2
           exit 1
 
-      - name: Install package dependencies
+      # A bare (unscoped) package is its product's front door: it releases at the version of the product's scoped core
+      # and CLI, pins both exactly, runs the CLI through the shared shim, and only once both are on npm. Every other
+      # release passes through. This workflow file and the script come from the same tag commit.
+      - name: Require a bare package to match its published core and CLI
         if: '!inputs.channel_only'
+        run: node ./scripts/assert-bare-release.mjs "${RELEASE_TAG}"
+
+      # npm 10's arborist crashes resolving some packages' peer sets in this isolated install
+      # ("Cannot read properties of null (reading 'edgesOut')", seen on @uifn/svelte with vitest 4).
+      # Use the same npm the publish job uses.
+      - name: Setup npm
+        if: '!inputs.channel_only'
+        run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
+
+      # The IconFn CLI builds from the core workspace. Its packed consumer uses both workspaces' locked tarballs offline.
+      - name: Install locked IconFn dependencies
+        if: "!inputs.channel_only && (steps.resolve.outputs.pkg_name == '@iconfn/core' || steps.resolve.outputs.pkg_name == '@iconfn/cli')"
+        run: npm ci --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
+
+      - name: Install package dependencies
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli'"
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
         run: npm install --workspaces=false --package-lock=false
 

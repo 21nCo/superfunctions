@@ -1,9 +1,9 @@
-import { CONSOLE_LEVELS, EVIDENCE_SCHEMA_VERSION, freezeEvent, takeSeq, type ConsoleEvidenceEvent, type ConsoleLevel } from "../events.js";
-import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
-import { serializeEntry, type SerializedValue } from "../utils/serialization.js";
+import { CONSOLE_EVIDENCE_SCHEMA_VERSION, CONSOLE_LEVELS, freezeEvent, takeSeq, type ConsoleEvidenceEvent, type ConsoleLevel } from "../events.js";
+import { nonnegativeInteger, now } from "../utils/platform.js";
+import { RingBuffer, assertCapacity, type CollectResult, type CollectWindow } from "../utils/ring-buffer.js";
 
 type ConsoleFunction = (...args: unknown[]) => void;
-type Listener = (level: ConsoleLevel, args: unknown[]) => void;
+type Listener = (level: ConsoleLevel, argumentCount: number) => void;
 
 // All console collectors share one set of wrappers. The first start() installs
 // them and the last stop() removes them; collectors that overlap in any order
@@ -23,13 +23,12 @@ function subscribe(listener: Listener): () => void {
       if (typeof original !== "function") continue;
       const wrapper: ConsoleFunction = function (this: unknown, ...args: unknown[]) {
         const result = original.apply(this ?? console, args);
-        // A value whose serialization logs must not recurse into capture.
-        if (!capturing) {
+        if (!capturing && current.size > 0) {
           capturing = true;
           try {
             for (const receive of current) {
               try {
-                receive(level, args);
+                receive(level, args.length);
               } catch {
                 /* Capture must never break the application's logging. */
               }
@@ -74,25 +73,35 @@ export class ConsoleCollector {
 
   constructor(maxSize = 100) {
     assertCapacity(maxSize);
-    this.events = new RingBuffer(maxSize);
+    this.events = new RingBuffer(maxSize, { trackEvictions: true });
   }
 
   start(): void {
     if (this.unsubscribe) return;
-    this.unsubscribe = subscribe((level, args) => {
-      if (this.events.capacity === 0) return;
-      this.events.push(
-        freezeEvent({
-          schemaVersion: EVIDENCE_SCHEMA_VERSION,
-          kind: "console",
-          seq: takeSeq(),
-          timestamp: Date.now(),
-          level,
-          // The argument list is one entry; each argument keeps five levels.
-          args: serializeEntry(args, 0) as SerializedValue[],
-        })
-      );
-    });
+    this.unsubscribe = subscribe((level, argumentCount) => this.#record(level, argumentCount));
+  }
+
+  /** Record metadata already obtained by caller instrumentation. */
+  record(level: ConsoleLevel, argumentCount: number, lineno?: number, colno?: number): void {
+    const count = nonnegativeInteger(argumentCount);
+    if (count === undefined || !CONSOLE_LEVELS.includes(level)) return;
+    this.#record(level, count, nonnegativeInteger(lineno), nonnegativeInteger(colno));
+  }
+
+  #record(level: ConsoleLevel, argumentCount: number, lineno?: number, colno?: number): void {
+    if (this.events.capacity === 0) return;
+    const timestamp = now();
+    if (timestamp === undefined) return;
+    this.events.push(freezeEvent({
+      schemaVersion: CONSOLE_EVIDENCE_SCHEMA_VERSION,
+      kind: "console",
+      seq: takeSeq(),
+      timestamp,
+      level,
+      argumentCount,
+      source: "console",
+      ...(lineno !== undefined && colno !== undefined ? { lineno, colno } : {}),
+    }));
   }
 
   stop(): void {
@@ -103,6 +112,10 @@ export class ConsoleCollector {
   /** Captured events, oldest first, optionally limited to a time window. */
   collect(window?: CollectWindow): ConsoleEvidenceEvent[] {
     return this.events.query(window);
+  }
+
+  collectWithStats(window?: CollectWindow): CollectResult<ConsoleEvidenceEvent> {
+    return this.events.queryWithStats(window);
   }
 
   clear(): void {

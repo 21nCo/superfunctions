@@ -1,4 +1,4 @@
-import type { Provider, ActionContract } from "plugfn";
+import type { Provider, ActionContract } from "@plugfn/core";
 
 /** Reviewed hints, not authorization. Parameters name top-level input fields;
  * structured inputs need consumer interpretation. Parameterless hints refer to

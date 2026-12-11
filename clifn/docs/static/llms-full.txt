@@ -7,6 +7,56 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 
 # Documentation
 
+<!-- page:docs:app-directories.md path:/docs/app-directories -->
+# App directories
+
+> Find per-user config, state and cache paths on Linux, macOS and Windows.
+
+
+Use the same app name for your settings, credentials and update check. Pick one lowercase path segment such as `my-cli`, even when the npm name is scoped. Start with a letter or digit and use up to 64 characters from `a-z`, `0-9`, `.`, `_` and `-`. For Windows, also avoid trailing dots and device names such as `nul` or `con.txt`. Invalid names throw `CLIFN_INVALID_APP_NAME`.
+
+| Purpose | Linux and macOS | Windows |
+| --- | --- | --- |
+| Config and preferences | `$XDG_CONFIG_HOME/<app>` or `~/.config/<app>` | `%APPDATA%\<app>` or `~\AppData\Roaming\<app>` |
+| State that persists between runs | `$XDG_STATE_HOME/<app>` or `~/.local/state/<app>` | `%LOCALAPPDATA%\<app>\State` or `~\AppData\Local\<app>\State` |
+| Discardable cache | `$XDG_CACHE_HOME/<app>` or `~/.cache/<app>` | `%LOCALAPPDATA%\<app>\Cache` or `~\AppData\Local\<app>\Cache` |
+
+Empty or relative overrides fall back to the home-based paths. Windows roots can be drive-absolute or UNC shares. Drive-relative, device and extended-length paths fall back to the defaults. If a fallback needs a home directory and it is unusable, resolution throws `CLIFN_INVALID_HOME_DIRECTORY`.
+
+`resolveAppPaths` only computes names. Call `ensureAppDir` before writing your own files. It creates missing directories and parents, requests mode `0700` on POSIX, accepts an existing directory and reports `ENOTDIR` for a file at the target.
+
+## Save a setting
+
+`createProjectConfig({ appName })` uses `<config>/config.json`, or the name passed as `fileName` within that directory. `createCredentialStore({ appName })` uses `<config>/credentials`. Calling either without arguments keeps its older Conduct default. The [configuration guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/configuration.md) describes the explicit-path and project-local forms.
+
+This example redirects the settings store to a disposable config directory on each platform.
+
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createProjectConfig } from "@clifn/core/config";
+
+const root = mkdtempSync(join(tmpdir(), "my-cli-config-"));
+try {
+  const settings = createProjectConfig({
+    appName: "my-cli",
+    env: { XDG_CONFIG_HOME: root, APPDATA: root },
+  });
+  settings.set("theme", "dark");
+  assert.equal(settings.get("theme"), "dark");
+  assert.equal(settings.path, join(root, "my-cli", "config.json"));
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}
+```
+
+Omit the `env` override in production to use the user's config directory.
+
+---
+
 <!-- page:docs:automation.md path:/docs/automation -->
 # Subprocesses and scaffolding
 
@@ -43,6 +93,38 @@ With `dryRun`, `apply()` writes nothing and returns the planned `written` and `s
 
 ---
 
+<!-- page:docs:built-with-clifn.md path:/docs/built-with-clifn -->
+# Built with cliFn
+
+> See how production CLIs use cliFn with their existing parsers and commands.
+
+
+| CLI | What it uses |
+| --- | --- |
+| extfn | Wraps extension commands with `runAction`. Its build action uses shared diagnostics, environment reading and the runner's subprocess service. [Entry point](https://github.com/21nCo/superfunctions/blob/dev/extfn/cli/src/index.ts), [build command](https://github.com/21nCo/superfunctions/blob/dev/extfn/cli/src/commands/build.ts) |
+| plugfn | Uses `loadConfig` to read local config files and `createOutput` to switch between text and JSON for runtime commands. [Config loader](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/src/utils/load-config-file.ts), [runtime commands](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/src/commands/runtime.ts) |
+| mailfn | Uses `runAction` for shared output and exit handling around mail commands. [Entry point](https://github.com/21nCo/superfunctions/blob/dev/mailfn/cli/src/index.ts) |
+| devfn | Uses `createOutput` to report results, `createScaffold` to write fixtures and `redactValue` to protect sensitive fields. [Entry point](https://github.com/21nCo/superfunctions/blob/dev/devfn/cli/src/index.ts) |
+
+## Adoption boundary
+
+cliFn owns reusable action execution, output, config discovery, environment reading, diagnostics, subprocesses and deterministic scaffolding. Each CLI defines its command graph, validation, deployment or packaging workflow and product-specific reports.
+
+## Representative adoption notes
+
+These integrations illustrate where the shared APIs fit.
+
+- [Superfunctions CLI config loading](https://github.com/21nCo/superfunctions/blob/dev/packages/cli/src/utils/load-library-config.ts) and its [path fallback](https://github.com/21nCo/superfunctions/blob/dev/packages/cli/src/utils/config.ts) are candidates for `config-loader`. Library schema and config semantics belong to Superfunctions.
+- [apifn](https://github.com/21nCo/superfunctions/blob/dev/apifn/cli/src/index.ts) can keep cac and use cliFn for action execution, [config discovery](https://github.com/21nCo/superfunctions/blob/dev/apifn/cli/src/config.ts) and [output](https://github.com/21nCo/superfunctions/blob/dev/apifn/cli/src/utils/output.ts). Its OpenAPI generation, diff, mock and collection rules stay with apifn.
+- [hostfn](https://github.com/21nCo/superfunctions/blob/dev/hostfn/cli/src/index.ts) can keep Commander and share action execution, [log formatting](https://github.com/21nCo/superfunctions/blob/dev/hostfn/cli/src/utils/logger.ts) and subprocess handling. It owns deployment, SSH orchestration and runtime adapters.
+- [plugfn test reporting](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/src/commands/test.ts) can use shared diagnostic formatting. Provider diagnostics, webhook fixtures and integration data shapes are plugfn concerns.
+
+### extfn adoption contract
+
+Use the shared runner, output, diagnostics, config loader, environment readers, subprocess and scaffold APIs for generic CLI concerns as extfn needs them. Keep its parser and extension-specific formatters local, along with Vite orchestration, browser launching, archive layout, manifest scans, plugin wiring and target validation. Add any missing generic capability to cliFn first so other CLIs can use it.
+
+---
+
 <!-- page:docs:cli-builder.md path:/docs/cli-builder -->
 # Build a CLI
 
@@ -53,7 +135,7 @@ With `dryRun`, `apply()` writes nothing and returns the planned `written` and `s
 
 ```ts
 import { parseArgs } from "node:util";
-import { runAction } from "@clifn/core/runner";
+import { resolveRunnerOptions, runAction } from "@clifn/core";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -70,16 +152,81 @@ if (positionals[0] === "greet") {
       return { data: { greeting: `Hello, ${name}!` } };
     },
     { name: values.name ?? "world" },
-    { mode: values.json ? "json" : "text" },
+    resolveRunnerOptions({ json: values.json }),
   );
 }
 ```
 
-In text mode, emit user-facing messages with `ctx.output`. In JSON mode, returned `data` is serialized to stdout. `RunnerOptions` accepts `mode` (`"text"` or `"json"`) along with `quiet`, `verbose`, `color`, `cwd`, `env`, `stdout`, `stderr`, `nonInteractive`, and an `onDiagnostics` listener. The context's `exec` and `scaffold` services inherit its working directory; `exec` also inherits its environment.
+In text mode, emit user-facing messages with `ctx.output`. With `resolveRunnerOptions({ json: true })`, returned `data` goes into a single [JSON result document](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md). Use `onDiagnostics` or the action's output service when your text mode needs to show diagnostics. The runner's `exec` and `scaffold` services inherit its working directory, and `exec` also inherits its environment.
 
-Return `exitCode` for an expected product failure you have handled. An invalid or negative returned exit code normalizes to zero, so set explicit positive codes for failure cases. Thrown failures normalize to code 1. The runner does not print collected diagnostics automatically; use `onDiagnostics` or your own output policy to present them.
+Return an `exitCode` to tell the shell about a handled result. The runner normalizes a negative or invalid returned exit code to zero. In document mode, throw a typed error to produce `ok: false`. The JSON guide describes failure codes and how to handle parse errors before an action starts.
 
-See the [runner source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/runner.ts) and [package examples](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) for `commander` and `cac` integration.
+For Commander and cac, use the parser's command tree to [generate shell completions](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md). The [starter's Commander entry point](https://github.com/21nCo/superfunctions/blob/dev/clifn/create/template/src/cli.ts) shows how to pass global options, handle early exits and skip update checks for shell completion.
+
+---
+
+<!-- page:docs:completion.md path:/docs/completion -->
+# Shell completion
+
+> Generate and install static completions for bash, zsh and fish.
+
+
+The starter has a `completion <shell>` command. For your own parser setup, call `fromCommander(program)` or `fromCac(cli)` on the registered command tree, or supply a `CompletionSpec` by hand for a parser such as `node:util.parseArgs`. cliFn reads parser objects structurally. Keep the parser in your own dependency list.
+
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { Command } from "commander";
+import { completionInstructions, fromCommander, renderCompletion } from "@clifn/core/completion";
+
+const program = new Command().name("my-cli");
+program.command("hello").description("Say hello");
+
+const { script, skipped } = renderCompletion(fromCommander(program), "bash");
+assert.deepEqual(skipped, []);
+assert.match(script, /hello/);
+process.stdout.write(script);
+for (const line of completionInstructions(program.name(), "bash")) {
+  process.stderr.write(line + "\n");
+}
+```
+
+Register the completion action on your program. In text mode stdout should contain the script and stderr can carry install instructions. Keep update checks off this action, since shell startup may run it. In JSON mode the starter returns `shell`, `script` and `instructions` as the result data.
+
+Completion supports names, aliases, flags and static flag choices, with up to three levels of subcommands. Inspect `skipped` for unusable entries such as invalid names or excess depth. Unsupported shells fail with `CLIFN_COMPLETION_UNSUPPORTED_SHELL`. The scripts target bash 3.2 and newer, zsh and fish.
+
+## Install for bash
+
+With bash-completion 2, save the script in the user completion directory and open a new shell:
+
+```sh
+mkdir -p ~/.local/share/bash-completion/completions
+my-cli completion bash > ~/.local/share/bash-completion/completions/my-cli
+```
+
+Alternatively, add `eval "$(my-cli completion bash)"` to `~/.bashrc` for a CLI you trust.
+
+## Install for zsh
+
+Save the generated file in a directory on `fpath`:
+
+```sh
+mkdir -p ~/.zfunc
+my-cli completion zsh > ~/.zfunc/_my-cli
+```
+
+In `~/.zshrc`, add `fpath=(~/.zfunc $fpath)` before any `compinit` call. If the file has no call yet, put `autoload -Uz compinit && compinit` on the next line. Start a new shell. Use the filename from `completionInstructions` for another command name, since some names would collide with zsh's own functions.
+
+## Install for fish
+
+Save the script where fish can autoload it:
+
+```fish
+mkdir -p ~/.config/fish/completions
+my-cli completion fish > ~/.config/fish/completions/my-cli.fish
+```
+
+The generator returns script text and instructions. You choose where to save them and when to regenerate them as the command tree changes.
 
 ---
 
@@ -109,15 +256,36 @@ const loaded = await loadConfig<{ target: string }>({
 });
 ```
 
-The loader accepts local TS, JS, MJS, CJS, and JSON files. TS uses Jiti. Module exports may be direct values, functions, or promises. Remote URLs and unsupported extensions are rejected; failures use `CLIFN_CONFIG_NOT_FOUND`, `CLIFN_CONFIG_INVALID`, or `CLIFN_CONFIG_UNSUPPORTED`. A custom candidate list is limited to 32 entries. `defineConfig()` is an identity helper for typed authoring.
+The loader accepts local TS, JS, MJS, CJS, and JSON files. TS uses Jiti. Module exports may be direct values, functions, or promises. Remote URLs and unsupported extensions are rejected; failures use `CLIFN_CONFIG_NOT_FOUND`, `CLIFN_CONFIG_INVALID`, `CLIFN_CONFIG_UNSUPPORTED`, or (under the data-only policy below) `CLIFN_CONFIG_UNTRUSTED`. A custom candidate list is limited to 32 entries. `defineConfig()` is an identity helper for typed authoring.
+
+### Data-only config for untrusted workspaces
+
+TS, JS, MJS and CJS configs run code when they are loaded. A CLI that runs in workspaces it does not trust, such as a cloned repository, passes `policy: "data-only"` (type `ConfigLoaderPolicy`; the default `"executable"` keeps the behaviour above):
+
+- Discovery reads only `.json` candidates. `config.json` is loaded even when `config.ts` sits beside it, and no TS, JS, MJS or CJS candidate is imported. When no JSON candidate exists but an executable one does, the error is `CLIFN_CONFIG_UNTRUSTED` and names the file.
+- An explicit TS, JS, MJS or CJS `configPath` raises `CLIFN_CONFIG_UNTRUSTED` before the file is checked or imported, unless the host passes `trustExecutableConfig: true`. That is the explicit, non-interactive trust signal, typically set from a flag the user passed. Only the boolean `true` trusts; the loader never prompts, and discovery stays JSON-only even with trust.
+- An unknown `policy` value raises `CLIFN_CONFIG_INVALID` before any file is read.
+
+```ts
+import { loadConfig } from "@clifn/core/config-loader";
+
+const loaded = await loadConfig({
+  cwd: process.cwd(),
+  configPath: flags.config,
+  policy: "data-only",
+  trustExecutableConfig: flags.trustConfig === true,
+});
+```
+
+Catch `CLIFN_CONFIG_UNTRUSTED` to name your CLI's trust flag in the message you show.
 
 ## Store project settings
 
-`createProjectConfig(path?)` provides a JSON store with `read`, `write`, `get`, and `set`. Supply a product-specific path; the legacy default is `conduct.config.json` in `process.cwd()`, resolved once when the module is first loaded. Invalid JSON or a non-object shape raises `InvalidConfigError`. It is separate from the discovered module loader.
+`createProjectConfig(path?)` provides a JSON store with `read`, `write`, `get`, and `set`. Pass `{ appName: "my-cli", fileName? }` for `<config>/config.json` from `resolveAppPaths` (`@clifn/core/paths`), `{ cwd?, fileName }` for a project-local file, or a product-specific path (`{ path }` is the same as the string); `fileName` must stay inside its directory, and malformed options raise `InvalidStoreOptionsError`. The legacy default is `conduct.config.json` in `process.cwd()`, resolved once when the module is first loaded. Invalid JSON or a non-object shape raises `InvalidConfigError`. It is separate from the discovered module loader. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md) for platform paths and an example.
 
 ## Read environment values
 
-`@clifn/core/env` exports `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, and `readBooleanEnv`. Each accepts an injected `env` map for tests. Defaults, empty-string rules, and integer `min`/`max` are explicit. Errors have `CLIFN_ENV_MISSING`, `CLIFN_ENV_INVALID`, or `CLIFN_ENV_OUT_OF_RANGE` codes. See the [export reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) for option types.
+`@clifn/core/env` exports `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, and `readBooleanEnv`. Each accepts an injected `env` map for tests. Defaults, empty-string rules, and integer `min`/`max` are explicit. Errors have `CLIFN_ENV_MISSING`, `CLIFN_ENV_INVALID`, or `CLIFN_ENV_OUT_OF_RANGE` codes. See the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for option types.
 
 ---
 
@@ -127,7 +295,7 @@ The loader accepts local TS, JS, MJS, CJS, and JSON files. TS uses Jiti. Module 
 > Persist named profiles and make authenticated requests with bounded retries.
 
 
-`createCredentialStore(path?)` stores named `{ backend, key }` profiles in an INI file. Pass a product-specific path; the legacy default is `~/.conduct/credentials`. The synchronous store supports `getProfile`, `setProfile`, `hasProfile`, `removeProfile`, and `listProfiles`. A missing profile raises `MissingProfileError`.
+`createCredentialStore(path?)` stores named `{ backend, key }` profiles in an INI file. Pass `{ appName: "my-cli" }` to store them at `<config>/credentials` from `resolveAppPaths` (`@clifn/core/paths`), or a product-specific path (`{ path }` is the same as the string); the legacy default is `~/.conduct/credentials`. The synchronous store supports `getProfile`, `setProfile`, `hasProfile`, `removeProfile`, and `listProfiles`. A missing profile raises `MissingProfileError`.
 
 Credential writes use a sibling lock, a mode-0600 temporary file, fsync, and atomic rename. A write that cannot take the lock throws a plain `Error` whose message is `CLIFN_CREDENTIAL_STORE_BUSY` (there is no `code` property, so match on `error.message`). A writer that crashes while holding the lock leaves the sibling `.lock` file behind, and every later write fails the same way until it is removed: stop all writers, then delete only that `.lock` file before retrying. A credentials path that is a symlink to an existing file is rejected with an `Error` whose message is `CLIFN_CREDENTIAL_SYMLINK`; a dangling symlink is treated as a missing file, and the next write replaces the link itself with a regular file. Filesystem permissions are a fallback, not encryption or an OS keychain. For keychain integration, inject a `CredentialStore` implementation and persist values before reporting success.
 
@@ -166,60 +334,71 @@ Only GET requests retry by default, on HTTP 429 or 5xx and retryable transport f
 <!-- page:docs:getting-started.md path:/docs/getting-started -->
 # Getting started
 
-> Install CliFn and run your first parser-independent action.
+> Generate a TypeScript CLI and add your first command.
 
 
-## Install
+## Create and run the starter
+
+Use Node.js 20 or later. The starter creates an ESM project with Commander, TypeScript and Vitest.
+
+```sh
+npm create @clifn@latest my-cli -- --yes
+cd my-cli
+npm install
+npm run build
+node dist/cli.js hello Ada
+node dist/cli.js hello Ada --json
+npm test
+```
+
+The JSON invocation prints one line to stdout:
+
+```json
+{"ok":true,"data":{"message":"Hello, Ada!"}}
+```
+
+Omit `-- --yes` to answer the starter's prompts in an interactive terminal. The starter prints its next steps and expects a new or empty directory. Run `npm link` to use the installed command name, `my-cli`, in the guides below.
+
+## Add a command
+
+Use `src/commands/hello.ts` as a template. Put the action in `src/commands/`, register it in `src/cli.ts` and call the starter's `run` helper from Commander's action callback. Use `ctx.output` for human messages and return `{ data: ... }` for JSON. Rebuild and exercise both modes. Extend `test/cli.test.ts` to run the built command and inspect its stdout and exit code.
+
+The starter also includes:
+
+- `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md).
+- `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md).
+- An [npm update check](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
+
+## Add cliFn to an existing CLI
 
 ```sh
 npm install @clifn/core
 ```
 
-CliFn is a toolkit, not an executable or parser. Keep your existing command registration in `commander`, `cac`, `node:util.parseArgs`, or another parser. Import the pieces you need by public subpath.
-
-## Run an action
-
-```ts
-import { runAction } from "@clifn/core/runner";
-
-const exitCode = await runAction(
-  async ({ name }, ctx) => {
-    ctx.output.info(`hello ${name}`);
-  },
-  { name: "world" },
-  { mode: "text" },
-);
-
-process.exitCode = exitCode;
-```
-
-`runAction()` provides a normalized working directory, environment, output service, diagnostic sink, subprocess service, scaffold service, and `nonInteractive` flag. An action can return `exitCode`, `data`, and diagnostics; thrown errors become exit code 1. JSON mode emits a stable `CLIFN_RUNNER_FAILED` envelope; text mode writes the failure message. In JSON mode, returned `data` is emitted as JSON. See [CLI builder](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/cli-builder.md) for parser wiring and [output and diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) for formatting.
-
-The [package README](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) contains working examples for `commander`, `cac`, and raw `parseArgs`, along with the established compatibility imports.
+Pass the flags from your parser into `resolveRunnerOptions` and call `runAction` with the handler and its parsed input. The [CLI builder guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/cli-builder.md) shows this with Node's built-in parser.
 
 ---
 
 <!-- page:docs:index.md path:/docs -->
-# CliFn documentation
+# cliFn documentation
 
-> Build reliable command-line tools with parser-agnostic primitives.
+> Build a Node.js CLI with JSON results, shell completion, update notices and per-app settings.
 
 
-`@clifn/core` is a Node.js toolkit for the concerns that recur across command-line applications. It supplies an action runner, text and JSON output, configuration and environment readers, credential storage, an authenticated HTTP client, prompts, JSON stdio, subprocess execution, scaffolding, and diagnostics. Your CLI owns its commands, parser, and product behavior.
+Start a TypeScript CLI with Commander and cliFn:
 
-## Start here
+```sh
+npm create @clifn@latest my-cli -- --yes
+```
 
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/getting-started.md): install the package and run an action.
-- [Build a CLI](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/cli-builder.md): connect your parser to `runAction()` and set exit status.
-- [Output and diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md): human and machine-readable results.
-- [Configuration](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/configuration.md): config modules, JSON project settings, and environment values.
-- [Credentials and HTTP](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/credentials-and-client.md): profile persistence and safe request retries.
-- [Automation](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/automation.md): subprocesses and bounded file generation.
-- [Interaction and stdio](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md): prompts, terminal helpers, and JSON pipes.
+The starter includes a runnable command, tests, global output flags and a CI workflow. For an existing CLI, install `@clifn/core` and call it from your own parser. Your CLI still defines its commands and their behavior.
 
-## Public entry points
-
-Import from documented subpaths such as `@clifn/core/runner`, `@clifn/core/output`, or `@clifn/core/credentials`. The [export reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists all thirteen public subpaths and their principal functions and types. `@clifn/core` itself also exports the shared surface. Avoid importing internal `dist/*` paths.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/getting-started.md) shows how to build the starter and add a command.
+- [JSON output](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) and [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) explain the contract for scripts and interactive users.
+- [App directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md), [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) and [shell completion](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) cover common CLI features.
+- [OpenAPI commands](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) shows how to generate Commander commands from an API contract.
+- [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) links to production CLI source.
+- [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the package and subpath imports.
 
 ---
 
@@ -231,24 +410,189 @@ Import from documented subpaths such as `@clifn/core/runner`, `@clifn/core/outpu
 
 `@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list.
 
-```ts
-import { prompt } from "@clifn/core/prompt";
-import { ui } from "@clifn/core/ui";
+In JSON mode this example uses a parsed `--target` value. It writes the selected target as one JSON document on stdout and logs the selection on stderr.
 
-// Inside a runAction handler; `targetFlag` comes from your parsed options.
-const targets = ["local", "staging"];
-const target = ctx.nonInteractive
-  ? targets.find((choice) => choice === targetFlag)
-  : await prompt.select("Target environment", targets);
-if (!target) throw new Error("--target must be one of local, staging in non-interactive mode");
-if (ctx.nonInteractive || (await prompt.confirm(`Continue with ${target}?`))) {
-  ui.success(`selected ${target}`);
-}
+<!-- example -->
+```ts
+import { resolveRunnerOptions, runAction } from "@clifn/core";
+import { createPrompt } from "@clifn/core/prompt";
+
+process.exitCode = await runAction(async ({ targetFlag }, ctx) => {
+  const prompt = createPrompt({ output: process.stderr, nonInteractive: ctx.nonInteractive });
+  const targets = ["local", "staging"];
+  const target = ctx.nonInteractive
+    ? targets.find((choice) => choice === targetFlag)
+    : await prompt.select("Target environment", targets);
+  if (!target) throw new Error("--target must be one of local, staging in non-interactive mode");
+  if (ctx.nonInteractive || (await prompt.confirm(`Continue with ${target}?`))) {
+    ctx.output.success(`selected ${target}`);
+    return { data: { target } };
+  }
+}, { targetFlag: "local" }, resolveRunnerOptions({ json: true }));
 ```
 
-`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
+The default `prompt` still writes questions to stdout. Pass an output stream and the runner's `nonInteractive` flag to keep prompts off stdout and guard every prompt call. See [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md).
+
+`@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
 
 `@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` on malformed input. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
+
+---
+
+<!-- page:docs:json-output.md path:/docs/json-output -->
+# JSON output
+
+> Keep one result document on stdout and messages on stderr.
+
+
+## Emit a document
+
+Pass `{ mode: "json", jsonStyle: "document" }` to `runAction`, or use `resolveRunnerOptions({ json: true })`. The runner writes one document followed by a newline. Set `process.exitCode` from its return value.
+
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { resolveRunnerOptions, runAction } from "@clifn/core";
+
+let stdout = "";
+let stderr = "";
+const exitCode = await runAction(
+  (_, ctx) => {
+    ctx.output.info("Checking workspace");
+    return { data: { count: 3 } };
+  },
+  undefined,
+  {
+    ...resolveRunnerOptions({ json: true }),
+    stdout: (text) => { stdout += text; },
+    stderr: (text) => { stderr += text; },
+  },
+);
+
+assert.equal(exitCode, 0);
+assert.equal(stdout, '{"ok":true,"data":{"count":3}}\n');
+assert.match(stderr, /Checking workspace/);
+```
+
+A successful run has shape `{ ok: true, data, diagnostics? }`. The returned `data` takes precedence, including an explicit `null`. If it is `undefined` or omitted, the last value passed to `ctx.output.json(value)` supplies `data`. Without either value, `data` is `null`. A selected value that JSON omits, such as a function, a symbol or a `toJSON` result of `undefined`, also produces `data: null`. If serializing the selected value throws or exceeds the document budget, the runner emits a failure document.
+
+A thrown failure has shape `{ ok: false, error: { code, message, details? }, diagnostics? }`. Return `exitCode` when your action completed and needs to report a status to the shell. A positive returned exit code can accompany `ok: true`. Throw a typed error to request an `ok: false` document.
+
+Use `ctx.output` for logs, which go to stderr as JSON lines in document mode. Put data in the return value. Direct writes, including `console.log` and parser help, go around the runner. If a parser failure or `--help` or `--version` ends the command before its action, handle that in the parser adapter. The starter routes these exits through the same document writer, using `USAGE_ERROR` for parse failures and successful data for help and version.
+
+Redaction covers the stdout document. The runner redacts sensitive keys in `data` and in error and diagnostic `details`. Stderr log lines from `ctx.output` print their messages and details as given. Keep sensitive values out of messages, paths and any details you send to stderr. The [diagnostics guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md) covers building reports.
+
+## Failure codes
+
+Clients can branch on `error.code` and use `error.message` for display.
+
+| Code | When it appears |
+| --- | --- |
+| A typed code, for example `CLIFN_MISSING_PROFILE` or your own `TARGET_NOT_FOUND` | The thrown value has a string `code` matching `^[A-Z][A-Z0-9_]{1,63}$`. This takes precedence over the message. |
+| A code such as `CLIFN_CREDENTIAL_STORE_BUSY` | When there is no usable explicit code, a message consisting solely of `CLIFN_` followed by uppercase letters, digits or underscores is used as the code. The runner supplies a display message. |
+| `CLIFN_RUNNER_FAILED` | A failure has no usable code, or the runner cannot prepare or serialize its result. |
+| `USAGE_ERROR` | The starter's parser adapter rejected input, for example an unknown option or a missing argument. |
+
+Thrown failures use a supplied integer `exitCode` from 1 to 125, otherwise 1. The compatibility default `{ mode: "json" }` still writes a series of JSON lines. Choose document mode for consumers that parse stdout as a single JSON value.
+
+---
+
+<!-- page:docs:openapi.md path:/docs/openapi -->
+# OpenAPI commands
+
+> Generate Commander commands from an OpenAPI 3.1 contract with your own API client.
+
+
+Pass an OpenAPI 3.1 document and an existing Commander program to `commandsFromOpenApi` from `@clifn/core/openapi`. Declare the program's global flags before adding generated commands. List the operation IDs or tags you want to expose in `include`. An empty list exposes no operations.
+
+This example runs `demo items list --limit 1 --all --json` with an in-memory client. In your CLI, load your OpenAPI JSON document, implement `call` using your API client and call `await program.parseAsync()` to use the command line. Your client owns the base URL, authentication and retries. It receives the operation ID and its parsed `{ params, query, body }`, then returns the HTTP status and parsed response data.
+
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { Command } from "commander";
+import { commandsFromOpenApi } from "@clifn/core/openapi";
+
+const spec = {
+  openapi: "3.1.0",
+  info: { title: "Items", version: "1.0.0" },
+  paths: {
+    "/items": {
+      get: {
+        operationId: "listItems",
+        tags: ["Items"],
+        parameters: [{ in: "query", name: "limit", schema: { type: "integer" } }],
+        responses: {
+          200: { description: "A page of items", content: { "application/json": {} } },
+        },
+      },
+    },
+  },
+};
+
+const program = new Command("demo").option("--json", "print one result document");
+let stdout = "";
+commandsFromOpenApi(spec, {
+  program,
+  include: ["listItems"],
+  paging: { listItems: { cursorParam: "pageToken", nextField: "nextCursor" } },
+  call: (operationId, { query }) => {
+    assert.equal(operationId, "listItems");
+    assert.equal(query.limit, 1);
+    const data = query.pageToken === "next"
+      ? { items: [{ id: 2 }] }
+      : { items: [{ id: 1 }], nextCursor: "next" };
+    return { status: 200, data };
+  },
+  runnerOptions: { stdout: (text) => { stdout += text; } },
+});
+
+await program.parseAsync(["items", "list", "--limit", "1", "--all", "--json"], { from: "user" });
+assert.equal(process.exitCode, 0);
+assert.equal(stdout, '{"ok":true,"data":[{"id":1},{"id":2}]}\n');
+```
+
+## Command names and input
+
+Each operation becomes `<tag> <verb>`, with its first tag converted to a lowercase, hyphenated group name. A collection GET becomes `list` and a GET whose last segment ends with a path parameter becomes `get`. POST becomes `create`, PUT and PATCH become `update`, and DELETE becomes `delete`. A GET or POST on a path ending in `/search` becomes `search`. Override a verb with `naming: { operationId: "verb" }`.
+
+Path parameters are positional arguments. Scalar query parameters become kebab-case flags, so `pageSize` becomes `--page-size`. The generated command uses the schema's type, enum and default. Pass booleans as `true` or `false`. The callback receives parameter keys under their OpenAPI names.
+
+Pass JSON request bodies as `--data '<json>'`, `--data @file` or `--data -` for stdin. A required body can also come from piped stdin when you omit `--data`. Use `--data=<value>` for a value that starts with a dash other than `-` itself.
+
+Generation validates all selected operations before adding any commands. It throws `OpenApiGenerationError` for invalid specs or selections, collisions and unsupported forms such as header or cookie parameters, non-scalar query parameters and non-JSON bodies. Declare host options first so the generator can detect conflicts.
+
+Generate commands at setup and run one parse at a time per program tree. An overlapping parse throws or rejects with `CLIFN_OPENAPI_BUSY`. The caller handles exit code 2 on that error. The generator resets query flags and `--data` between parses. If you reuse a program, Commander 12 can retain program-level options from earlier parses. Commander 13 and later reset them.
+
+## Results and failures
+
+Generated commands use the program's declared global `--json`, `--quiet`, `--verbose`, `--no-color` and `--yes` flags. A flag given on the command line takes precedence over `runnerOptions`. The action sets `process.exitCode`. In text mode it prints object lists as tables, nonempty records as one line per field and other values on a single `value:` line. A response with no body produces no text. In JSON mode the action writes one [result document](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md).
+
+HTTP responses with status 400 or higher use the codes below. In JSON mode the error includes `code`, `message`, `status` and `detail`. The detail comes from the problem body's `detail` or `title`, with a default for the status. Text mode writes one error line to stderr with the same code and status and escapes control characters in the detail.
+
+| HTTP status | Code | Exit code |
+| --- | --- | --- |
+| 400 | `CLIFN_HTTP_BAD_REQUEST` | 3 |
+| 422 | `CLIFN_HTTP_UNPROCESSABLE` | 3 |
+| 401 | `CLIFN_HTTP_UNAUTHORIZED` | 4 |
+| 403 | `CLIFN_HTTP_FORBIDDEN` | 4 |
+| 404 | `CLIFN_HTTP_NOT_FOUND` | 5 |
+| 409 | `CLIFN_HTTP_CONFLICT` | 6 |
+| 429 | `CLIFN_HTTP_RATE_LIMITED` | 7 |
+| 5xx | `CLIFN_HTTP_SERVER_ERROR` | 8 |
+| Other failure status | `CLIFN_HTTP_FAILURE` | 1 |
+
+Usage failures handled by the generated action exit 2 before the API call. Extra operands use `CLIFN_OPENAPI_UNEXPECTED_ARGUMENT`, missing required query flags use `CLIFN_OPENAPI_MISSING_QUERY`, and missing or malformed bodies use `CLIFN_OPENAPI_MISSING_DATA` or `CLIFN_OPENAPI_INVALID_DATA`.
+
+Commander handles unknown options, missing positional arguments and invalid typed flag values such as `--limit nope` before the action runs. With default parser settings these errors exit 1 and write text to stderr, even with `--json`. If your CLI promises one document on stdout for every JSON invocation, configure `exitOverride()` and `configureOutput()` before registering commands. Catch Commander's error and emit a JSON failure as the [starter](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/getting-started.md) does with `USAGE_ERROR`.
+
+## Cursor paging
+
+Set `paging` by operation ID as in the example. `--cursor <value>` sets the named query parameter for the first request. If the spec declares that parameter with a type other than string, generation fails with `CLIFN_OPENAPI_UNSUPPORTED_PARAMETER`. Paging flag collisions fail during generation with `CLIFN_OPENAPI_NAME_CONFLICT`.
+
+By default the command makes one request and returns the original body. With `--all`, the command collects each response's `items` array in server order and follows the field named by `nextField`. An absent, null or empty cursor ends paging. A malformed page fails with `CLIFN_OPENAPI_INVALID_RESPONSE` and exit code 1. An HTTP failure on any page returns the error in place of the collected items.
+
+`--max-pages [count]` caps the requests made by `--all` and defaults to 10. Supply a positive safe integer. An invalid limit fails with `CLIFN_OPENAPI_INVALID_PAGE_LIMIT` and exit code 2 before the first request. If the last allowed page still has a cursor, the command succeeds with the items collected so far and warns on stderr unless `--quiet` is set. In JSON mode the warning has `level: "warn"` and `details.maxPages`, while stdout holds one result document with the items in `data`. If your CLI manages stderr itself, provide a shared `runnerOptions.stderr` writer to preserve ordering between its diagnostics and the paging warning.
 
 ---
 
@@ -268,7 +612,7 @@ output.info("loading");
 output.json({ ok: true, count: 3 });
 ```
 
-In text mode, messages have stable level prefixes; errors go to stderr. In JSON mode, messages become one JSON record per line and spinners do nothing. `quiet` suppresses non-error messages and tables; `debug` requires `verbose`. `json(value)` writes a JSON line directly. Tables use explicit columns and deterministic row order supplied by the caller. Inject `stdout` and `stderr` callbacks for tests or embedding.
+In text mode, messages have stable level prefixes; errors go to stderr. With standalone `createOutput({ mode: "json" })`, messages become one JSON record per line and spinners do nothing. For a command that promises a single stdout result, use [runner document mode](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md). `quiet` suppresses non-error messages and tables; `debug` requires `verbose`. `json(value)` writes a JSON line directly. Tables use explicit columns and deterministic row order supplied by the caller. Inject `stdout` and `stderr` callbacks for tests or embedding.
 
 ## Diagnostics
 
@@ -289,7 +633,7 @@ const diagnostics = [createDiagnostic({
 process.stdout.write(formatDiagnosticsJson(redactDiagnostics(diagnostics)));
 ```
 
-Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
+Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
 
 ---
 
@@ -301,413 +645,172 @@ Redaction applies to diagnostic `details`; applications should still avoid putti
 
 `@clifn/admin` exports `cliFnAdminCapability`, `cliFnAdminAdapter`, and their `adminCapability` and `adminAdapter` aliases for Super Console registration. Its capability is declared **unavailable** and has no operations. CliFn currently provides local CLI process utilities; it has no durable server-side operator service or remote authorization boundary.
 
-Do not expose credential files, local command execution, or scaffolding as remote admin actions. Consumers building command-line tools should use `@clifn/core` directly. See the [admin source](https://github.com/21nCo/super-functions/blob/dev/clifn/admin/src/index.ts) for the declared schema version, installation scope, and availability reason.
+Do not expose credential files, local command execution, or scaffolding as remote admin actions. Consumers building command-line tools should use `@clifn/core` directly. See the [admin source](https://github.com/21nCo/superfunctions/blob/dev/clifn/admin/src/index.ts) for the declared schema version, installation scope, and availability reason.
 
 ---
 
 <!-- page:docs:reference/core-readme.md path:/docs/reference/core-readme -->
 # Package README
 
-> Complete source-aligned CliFn package guide.
+> The npm package guide for cliFn.
 
 
-Reusable CLI primitives for Superfunctions packages and downstream CLIs.
+cliFn is a toolkit for building Node.js command-line tools. Your parser handles commands, arguments, help and version flags. Call cliFn from your actions for text and JSON results, terminal behavior, per-app settings, update notices and shell completion. Keep Commander, cac, Node's `parseArgs` or whichever parser you already use.
 
-`clifn` remains a single package at `clifn/core`, published as `@clifn/core`. It is the shared parser-agnostic CLI toolkit for generic concerns that repeat across Superfunctions CLIs, while each owning CLI keeps its product-specific command graph and behavior.
+## Start a CLI
 
-Current public subpaths:
+With Node.js 20 or later, generate a TypeScript project:
 
-- `@clifn/core/credentials`
-- `@clifn/core/config`
-- `@clifn/core/client`
-- `@clifn/core/ui`
-- `@clifn/core/stdio`
-- `@clifn/core/prompt`
-
-New additive subpaths are exported for the generic CLI-builder surface:
-
-- `@clifn/core/output`
-- `@clifn/core/runner`
-- `@clifn/core/config-loader`
-- `@clifn/core/env`
-- `@clifn/core/diagnostics`
-- `@clifn/core/exec`
-- `@clifn/core/scaffold`
-
-## Install
-
-```bash
-npm install @clifn/core
+```sh
+npm create @clifn@latest my-cli -- --yes
+cd my-cli
+npm install
+npm run build
+node dist/cli.js hello Ada --json
+npm test
 ```
 
-## Conduct CLI-style usage
+The command prints `{"ok":true,"data":{"message":"Hello, Ada!"}}` followed by a newline. The starter also wires up `config get`, `config set`, `completion <shell>` and npm update checks. Edit `src/cli.ts` to register commands and `src/commands/` to implement them. Use `npm link` to put `my-cli` on your PATH.
 
+For an existing CLI, run `npm install @clifn/core`. The package is ESM and requires Node.js 20 or later.
+
+## Return a JSON result
+
+Pass the parsed flags through `resolveRunnerOptions`. When `json` is true, return `data` for stdout and use `ctx.output` for messages on stderr. The example captures both streams. Omit the custom writers in your CLI and assign the runner's result to `process.exitCode` at the entry point.
+
+<!-- example -->
 ```ts
-import { createCredentialStore } from "@clifn/core/credentials";
-import { createProjectConfig } from "@clifn/core/config";
-import { createApiClient } from "@clifn/core/client";
-import { readJsonStdin, writeJsonStdout } from "@clifn/core/stdio";
+import assert from "node:assert/strict";
+import { resolveRunnerOptions, runAction } from "@clifn/core";
 
-const credentials = createCredentialStore();
-const config = createProjectConfig();
-const profile = String(config.get("profile") ?? "default");
-
-const api = createApiClient({
-  credentials,
-  profile,
-  projectId: String(config.get("projectId") ?? ""),
-});
-
-const input = await readJsonStdin<{ command: string }>();
-process.stderr.write(`running command: ${input.command}\n`);
-const result = await api.post("/runs", input);
-writeJsonStdout(result.data);
-```
-
-## Generic CLI usage
-
-```ts
-import { prompt } from "@clifn/core/prompt";
-import { ui } from "@clifn/core/ui";
-
-const target = await prompt.select("Target environment", [
-  "local",
-  "staging",
-  "production",
-]);
-const confirmed = await prompt.confirm(`Deploy to ${target}?`);
-
-if (!confirmed) {
-  ui.warn("deployment cancelled");
-} else {
-  ui.success(`deployment started for ${target}`);
-}
-```
-
-## Shared CLI-builder quick start
-
-```ts
-import { runAction } from "@clifn/core/runner";
-
+const stdout: string[] = [];
+const stderr: string[] = [];
 const exitCode = await runAction(
-  async ({ name }, ctx) => {
-    ctx.output.info(`hello ${name}`);
+  ({ name }, ctx) => {
+    ctx.output.info("Preparing greeting");
+    return { data: { message: `Hello, ${name}!` } };
   },
-  { name: "world" },
+  { name: "Ada" },
   {
-    verbose: false,
-  }
-);
-
-process.exitCode = exitCode;
-```
-
-## Parser compatibility patterns
-
-`clifn` stays parser-agnostic. The owning CLI keeps parser choice and parser dependencies, while `clifn` supplies the reusable execution and output primitives underneath.
-
-The current repository already uses all three parser styles:
-
-- `hostfn/cli`, `plugfn/cli`, and `extfn/cli` use `commander`
-- `apifn/cli` uses `cac`
-- `datafn/cli` uses raw `node:util.parseArgs`
-
-The parser canaries under `clifn/core/tests/fixtures/*` prove that `runAction()` and the shared output service work in each style without adding parser libraries to `clifn` runtime dependencies.
-
-### `commander`
-
-```ts
-import { Command } from "commander";
-import { runAction } from "@clifn/core/runner";
-
-const program = new Command();
-
-program.option("--json", "Emit machine-readable output");
-program
-  .command("greet")
-  .option("--name <name>", "Name to greet", "world")
-  .action(async (options, command) => {
-    const globals = command.parent?.opts() ?? {};
-
-    process.exitCode = await runAction(
-      async ({ name }, ctx) => {
-        ctx.output.info(`hello ${name}`);
-      },
-      { name: options.name },
-      {
-        mode: globals.json ? "json" : "text",
-      }
-    );
-  });
-
-await program.parseAsync(process.argv);
-```
-
-### `cac`
-
-```ts
-import { cac } from "cac";
-import { runAction } from "@clifn/core/runner";
-
-const cli = cac("demo");
-
-cli.option("--json", "Emit machine-readable output");
-cli
-  .command("greet")
-  .option("--name <name>", "Name to greet")
-  .action(async (options) => {
-    process.exitCode = await runAction(
-      async ({ name }, ctx) => {
-        return {
-          data: {
-            ok: true,
-            name,
-          },
-        };
-      },
-      { name: options.name ?? "world" },
-      {
-        mode: options.json ? "json" : "text",
-      }
-    );
-  });
-
-cli.parse(process.argv, { run: false });
-await cli.runMatchedCommand();
-```
-
-### `node:util.parseArgs`
-
-```ts
-import { parseArgs } from "node:util";
-import { runAction } from "@clifn/core/runner";
-
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    name: { type: "string" },
-    json: { type: "boolean" },
+    ...resolveRunnerOptions({ json: true }),
+    stdout: (text) => { stdout.push(text); },
+    stderr: (text) => { stderr.push(text); },
   },
-});
-
-if (positionals[0] === "greet") {
-  process.exitCode = await runAction(
-    async ({ name }, ctx) => {
-      ctx.output.info(`hello ${name}`);
-    },
-    { name: values.name ?? "world" },
-    {
-      mode: values.json ? "json" : "text",
-    }
-  );
-}
+);
+assert.equal(exitCode, 0);
+assert.equal(stdout.join(""), '{"ok":true,"data":{"message":"Hello, Ada!"}}\n');
+assert.equal(stderr.join(""), '{"level":"info","message":"Preparing greeting"}\n');
 ```
 
-Consumer ownership stays explicit:
+Use the [JSON output guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) to wire parse failures, failure codes and diagnostics into the same document format.
 
-- `clifn` owns the parser-agnostic runner/output/diagnostics/config/env/exec/scaffold helpers
-- the consuming CLI owns command registration, parser wiring, and parser package installation
-- parser libraries such as `commander` and `cac` remain consumer dependencies or test-only canary dependencies, not `clifn` runtime dependencies
+## Resolve terminal behavior
 
-## API Overview
+Map a parser's default `color: true` for a lone `--no-color` option to `"auto"` so environment and terminal rules still apply. Use the runner's `nonInteractive` value to decide whether to prompt.
 
-### Compatibility promise
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { resolveRunnerOptions } from "@clifn/core/terminal";
 
-- Existing imports for `@clifn/core/credentials`, `@clifn/core/config`, `@clifn/core/client`, `@clifn/core/ui`, `@clifn/core/stdio`, and `@clifn/core/prompt` remain valid.
-- The new subpaths are additive and do not replace any existing import path.
-- `@clifn/core/ui` remains the compatibility-facing terminal helper path even as newer shared output primitives land in `@clifn/core/output`.
+const flags = { color: false, yes: true };
+const options = resolveRunnerOptions({
+  color: flags.color === false ? false : "auto",
+  yes: flags.yes,
+});
+assert.equal(options.color, false);
+assert.equal(options.nonInteractive, true);
+```
 
-### `@clifn/core/credentials`
+See the [terminal guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) for precedence and piped output.
 
-- `createCredentialStore(path?)` -> INI profile store.
-- `MissingProfileError` -> typed error when profile is not found.
+## Find per-app directories
 
-### `@clifn/core/config`
+Use your executable name as the app name. This example supplies a home and platform so it returns the same paths on every host.
 
-- `createProjectConfig(path?)` -> JSON project config store.
-- `InvalidConfigError` -> typed error for invalid JSON/object shapes.
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { resolveAppPaths } from "@clifn/core/paths";
 
-### `@clifn/core/client`
+const paths = resolveAppPaths("my-cli", { platform: "linux", env: {}, homedir: "/home/ada" });
+assert.equal(paths.config, "/home/ada/.config/my-cli");
+```
 
-- `createApiClient(config)` -> authenticated HTTP client with retries.
-- `HttpFailureError` -> typed error for non-2xx responses.
-- `HttpRequestError` -> typed error for network/transport failures.
+Omit the second argument in your CLI to use its environment. Pass the same name to `createProjectConfig({ appName: "my-cli" })` for a JSON settings store. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md).
 
-### `@clifn/core/ui`
+## Start an update check
 
-- `ui.success`, `ui.error`, `ui.warn`, `ui.info`
-- `ui.spinner(message)` -> start/stop/succeed/fail
-- `ui.table(rows)` -> deterministic table output
+Start the check before running an action. Pass the actual npm package name and installed version, and pass the executable name separately. This example sets JSON mode, which skips both cache access and the registry request.
 
-### `@clifn/core/stdio`
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { resolveRunnerOptions, runAction, startUpdateCheck } from "@clifn/core";
 
-- `readJsonStdin<T>()` -> parse one JSON document from stdin.
-- `writeJsonStdout(value)` -> serialize one JSON document + trailing newline.
-- `InvalidJsonStdinError` -> typed deterministic parse failure.
+const flags = { json: true };
+const updateCheck = startUpdateCheck({
+  name: "@example/my-cli",
+  currentVersion: "1.0.0",
+  appName: "my-cli",
+  terminal: { json: flags.json },
+});
+let stdout = "";
+let stderr = "";
+const exitCode = await runAction(
+  () => ({ data: { ready: true } }),
+  undefined,
+  {
+    ...resolveRunnerOptions(flags),
+    updateCheck,
+    stdout: (text) => { stdout += text; },
+    stderr: (text) => { stderr += text; },
+  },
+);
+assert.equal(exitCode, 0);
+assert.equal(stdout, '{"ok":true,"data":{"ready":true}}\n');
+assert.equal(stderr, "");
+```
 
-### `@clifn/core/prompt`
+In an interactive text run the runner can write an update notice to stderr once the action finishes. See [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) for opt-outs, cache behavior and timeouts.
 
-- `prompt.select`
-- `prompt.multiSelect`
-- `prompt.text`
-- `prompt.confirm`
+## Generate completion
 
-### New shared CLI-builder modules
+Generate a script from Commander, cac or a small spec. Emit the script itself on stdout for redirection and install instructions on stderr.
 
-These module entrypoints are the generic surface that repository CLIs can share:
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { completionInstructions, renderCompletion } from "@clifn/core/completion";
 
-- `@clifn/core/output`
-  - generic text/JSON output service contract
-  - quiet/verbose behavior
-  - deterministic table rendering
-  - spinner surface
-- `@clifn/core/runner`
-  - parser-agnostic action runner contract
-  - normalized action context with output, diagnostics, exec, scaffold, cwd, env, and non-interactive state
-- `@clifn/core/config-loader`
-  - shared config discovery and typed loading contract for TS/JS/MJS/CJS/JSON configs
-  - uses the same Jiti-informed `.ts` loading path already established in `packages/cli` and `apifn/cli`
-- `@clifn/core/env`
-  - generic environment readers for strings, integers, and booleans
-  - explicit missing, invalid, and out-of-range error codes for shared CLI callers
-- `@clifn/core/diagnostics`
-  - shared diagnostic model plus deterministic sort/redaction/formatting surface
-- `@clifn/core/exec`
-  - subprocess execution contract for buffered capture, streaming, and timeout reporting
-- `@clifn/core/scaffold`
-  - deterministic file and directory scaffolding contract with explicit overwrite policy
+const { script } = renderCompletion({
+  name: "my-cli",
+  options: [],
+  commands: [{ name: "hello", options: [] }],
+}, "bash");
+const instructions = completionInstructions("my-cli", "bash").join("\n") + "\n";
+assert.match(script, /^complete -o default -F \S+ my-cli$/m);
+assert.match(script, /hello/);
+assert.ok(instructions.includes("my-cli completion bash > ~/.local/share/bash-completion/completions/my-cli"));
+process.stdout.write(script);
+process.stderr.write(instructions);
+```
 
-## Adoption boundary
+See the [completion guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) for bash, zsh and fish setup.
 
-`clifn` is the shared home for generic CLI-builder concerns that appear across existing repository CLIs such as:
+## Generate commands from OpenAPI
 
-- `packages/cli` and `apifn/cli` for config loading patterns
-- `hostfn/cli`, `plugfn/cli`, and `apifn/cli` for output and command-runner patterns
-- `plugfn/cli` and `mcpfn/cli` for structured diagnostics and test/reporting surfaces
+Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
 
-Responsibilities that belong in `clifn`:
+## Compatibility notes
 
-- generic action execution
-- generic output formatting and machine-readable output
-- config discovery/loading contracts
-- generic env readers
-- generic diagnostics formatting
-- generic subprocess helpers
-- generic scaffolding helpers
+Existing public imports, defaults and output are preserved. New behavior is opt-in through optional settings or additional exports. The [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the supported entry points.
 
-Responsibilities that stay in the owning CLI:
+- `runAction` with `{ mode: "json" }` keeps the original line-oriented output. Use `jsonStyle: "document"` for one result. `resolveRunnerOptions({ json: true })` selects it for new CLIs.
+- `createCredentialStore()` defaults to `~/.conduct/credentials` and `createProjectConfig()` to `conduct.config.json` in the working directory. Pass `{ appName }` to use your own per-user location, or supply a path explicitly.
+- Legacy `ui` and `prompt` imports remain supported. The default prompt writes questions to stdout. Use `createPrompt({ output: process.stderr, nonInteractive })` to keep stdout available for command results.
 
-- product-specific command graphs
-- business/domain validation
-- domain-specific scan rules
-- deployment or packaging rules tied to one product
-- browser-extension orchestration and manifest-aware behavior
-
-## Representative adoption notes
-
-### `packages/cli`
-
-- Repeated pattern today:
-  - config discovery and loading in `packages/cli/src/utils/load-library-config.ts`
-  - config-path fallback logic in `packages/cli/src/utils/config.ts`
-- `clifn` adoption target:
-  - `@clifn/core/config-loader` for deterministic TS/JS/MJS/CJS/JSON loading
-- Product-owned concerns that stay local:
-  - schema and library semantics specific to `@superfunctions/cli`
-
-### `apifn/cli`
-
-- Repeated pattern today:
-  - `cac` command registration in `apifn/cli/src/index.ts`
-  - config loading in `apifn/cli/src/config.ts`
-  - output helpers in `apifn/cli/src/utils/output.ts`
-- `clifn` adoption target:
-  - keep `cac`, but move generic concerns onto `@clifn/core/runner`, `@clifn/core/output`, and `@clifn/core/config-loader`
-- Product-owned concerns that stay local:
-  - OpenAPI generation, diff semantics, mock/serve behavior, and collection rules
-
-### `hostfn/cli`
-
-- Repeated pattern today:
-  - `commander` command registration and repeated async `try/catch` wrappers in `hostfn/cli/src/index.ts`
-  - logger formatting in `hostfn/cli/src/utils/logger.ts`
-- `clifn` adoption target:
-  - keep `commander`, but move shared action execution and output concerns onto `@clifn/core/runner`, `@clifn/core/output`, and `@clifn/core/exec`
-- Product-owned concerns that stay local:
-  - deployment workflows, SSH/server orchestration, runtime adapters, and host-specific validation
-
-### `plugfn/cli`
-
-- Repeated pattern today:
-  - text/json rendering in `plugfn/cli/src/commands/runtime.ts`
-  - structured diagnostics in `plugfn/cli/src/commands/test.ts`
-- `clifn` adoption target:
-  - `@clifn/core/output` for generic mode switching and transport
-  - `@clifn/core/diagnostics` for stable diagnostic formatting
-  - keep domain-specific formatters local where they encode provider/runtime semantics
-- Product-owned concerns that stay local:
-  - provider diagnostics, webhook fixtures, and integration-specific data shapes
-
-### extfn adoption contract
-
-`extfn/cli` is an explicit future adopter of the generic `clifn` surface, but only for generic CLI concerns.
-
-`extfn/cli` SHOULD use:
-
-- `@clifn/core/runner` for normalized action execution and exit handling
-- `@clifn/core/output` for text/json output, quiet/verbose behavior, and spinner usage
-- `@clifn/core/diagnostics` for stable formatting and redaction of generic diagnostics
-- `@clifn/core/config-loader` for extension config discovery and loading
-- `@clifn/core/env` for generic env parsing
-- `@clifn/core/exec` for subprocess orchestration during builds and packaging
-- `@clifn/core/scaffold` for template-free deterministic file creation
-
-`extfn/cli` MAY keep:
-
-- its preferred parser (`commander`, `cac`, or raw `parseArgs`)
-- product-specific formatter helpers that encode extension semantics
-
-`extfn/cli` MUST stay extfn-owned for:
-
-- Vite-based extension orchestration
-- browser launching behavior
-- extension packaging rules and archive layout
-- manifest-aware scan rules
-- plugin-specific contracts such as extension plugin wiring
-- target-specific extension validation
-
-If `extfn/cli` needs a generic capability that is not yet exported by `clifn`, that capability should be added to `clifn` first instead of being reimplemented as extfn-local CLI infrastructure.
-
-## Notes
-
-- Package path follows repo convention: `clifn/core` workspace, package name `@clifn/core`.
-- `clifn` is designed for public imports only; no private/internal path imports are required.
-- The generic modules prefer repository-shared mechanisms, including the existing `packages/cli` loader pattern, before introducing new runtime dependencies.
-- `@clifn/core/config-loader` rejects remote config URLs and unsupported extensions with explicit error codes.
-- `@clifn/core/env` uses explicit `CLIFN_ENV_*` error codes for missing, invalid, and out-of-range values.
-
-## Conduct v0.3 compatibility note
-
-`clifn` intentionally exposes stable subpath imports for Conduct and other CLIs:
-
-- `@clifn/core/credentials`
-- `@clifn/core/config`
-- `@clifn/core/client`
-- `@clifn/core/ui`
-- `@clifn/core/stdio`
-- `@clifn/core/prompt`
-
-Use these public subpaths directly; do not import from internal `dist/*` paths.
-
-## Application credentials and safe retry defaults
-
-Pass an explicit path to `createCredentialStore` for each product (for example its own config directory); the legacy default remains Conduct-specific. Writes hold an exclusive sibling `.lock`, write and fsync a unique mode-0600 temporary file, then rename it atomically. Concurrent writes fail with `CLIFN_CREDENTIAL_STORE_BUSY` rather than losing updates. After a process crash, stop all writers and inspect/remove only its stale lock before retrying. Symlink credential files are rejected. Filesystem permissions are a fallback, not encryption or an OS keychain.
-
-The synchronous `CredentialStore` interface is injectable into `createApiClient`. A consumer keychain adapter should use a product-specific service name and profile account, store each complete `{backend,key}` value atomically, and expose only profile names in diagnostics. An asynchronous OS keychain can be loaded at CLI startup into a short-lived in-memory implementation; persist changes through the keychain before reporting success. Never serialize keychain values to a config file as an implicit fallback.
-
-Only GET requests retry by default. `request({ ..., retrySafe: true })` opts in when the server guarantees idempotency for that operation; it does not manufacture such a guarantee. Non-replayable request bodies are not retried. A timed-out write may already have succeeded and must be reconciled.
-
-Executable naming belongs to the consumer package.
+See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) for production examples. Guides also cover [config loading and environment variables](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/configuration.md), [diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md), [credentials and HTTP retries](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/credentials-and-client.md), and [subprocesses and scaffolding](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/automation.md).
 
 ---
 
@@ -721,21 +824,55 @@ Executable naming belongs to the consumer package.
 
 | Subpath | Main exports | Detail |
 | --- | --- | --- |
-| `/runner` | `runAction`, `RunnerOptions`, `RunnerContext`, `RunnerActionResult` | Normalized action execution and exit code |
+| `.` | Documented root exports | Convenience entry point for the shared APIs. The OpenAPI generator is available from `/openapi`. |
+| `/runner` | `runAction`, `RunnerOptions`, `RunnerJsonStyle`, `RunnerContext`, `RunnerActionResult` | Normalized action execution and exit code; one redacted JSON result document with `jsonStyle: 'document'` |
 | `/output` | `createOutput`, `OutputOptions`, `OutputService`, `OutputTable`, `Spinner` | Text and JSON output, tables, spinners |
 | `/diagnostics` | `createDiagnostic`, `sortDiagnostics`, `redactDiagnostics`, `formatDiagnosticsText`, `formatDiagnosticsJson`, `Diagnostic` | Stable report formatting and redaction |
-| `/config-loader` | `defineConfig`, `loadConfig`, `ConfigLoaderOptions`, `LoadedConfig`, `ConfigLoaderError` | Discover and load TS/JS/MJS/CJS/JSON config |
+| `/config-loader` | `defineConfig`, `loadConfig`, `ConfigLoaderOptions`, `ConfigLoaderPolicy`, `LoadedConfig`, `ConfigLoaderError` | Discover and load TS/JS/MJS/CJS/JSON config, or JSON only with `policy: "data-only"` |
 | `/env` | `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, `readBooleanEnv`, option types | Typed environment values |
 | `/exec` | `createExec`, `ExecOptions`, `ExecResult`, `ExecTimeoutError` | Subprocesses, capture, streams, timeout |
 | `/scaffold` | `createScaffold`, `ScaffoldOperation`, `ScaffoldResult`, `ScaffoldError` | Bounded directory and file writes |
-| `/credentials` | `createCredentialStore`, `CredentialStore`, `CredentialProfile`, `MissingProfileError` | Named INI credential profiles |
-| `/config` | `createProjectConfig`, `ProjectConfigStore`, `InvalidConfigError` | JSON project settings |
+| `/credentials` | `createCredentialStore`, `CredentialStore`, `CredentialStoreOptions`, `CredentialProfile`, `MissingProfileError`, `InvalidStoreOptionsError` | Named INI credential profiles, by path or app name |
+| `/auth` | `createCliAuth`, `CliAuth`, `CliAuthOptions`, `CliLoginOptions`, `CliLoginResult`, `CliAuthError`, `loopbackPath` | Device-code and loopback OAuth login, token refresh and revocation |
+| `/config` | `createProjectConfig`, `ProjectConfigStore`, `ProjectConfigOptions`, `InvalidConfigError`, `InvalidStoreOptionsError` | JSON project settings, by path, app name or project-local file |
+| `/paths` | `resolveAppPaths`, `ensureAppDir`, `AppPaths`, `AppPathsOptions`, `InvalidAppNameError`, `InvalidHomeDirectoryError` | Per-app config, state and cache directories |
+| `/terminal` | `resolveTerminal`, `resolveRunnerOptions`, `TerminalState`, `RunnerFlags`, `ResolvedRunnerOptions` | Colour, interactivity and CI rules; global flags to runner options |
+| `/update-check` | `startUpdateCheck`, `UpdateCheck`, `UpdateCheckOptions`, `UpdateCheckFetch`, `updateCheckOptOutVariable` | Cached, non-blocking npm `latest` check with a stderr notice |
+| `/completion` | `renderCompletion`, `fromCommander`, `fromCac`, `completionInstructions`, `CompletionSpec`, `CompletionResult`, `CompletionShell`, `CompletionError` | bash, zsh and fish completion scripts from a commander or cac program or a hand-written spec |
+| `/openapi` | `commandsFromOpenApi`, `CommandsFromOpenApiOptions`, `OpenApiCall`, `OpenApiCallInput`, `OpenApiCallResponse`, `OpenApiProgram`, `OpenApiGenerationError`, `OpenApiCommandError`, `OpenApiErrorCode` | [Generate Commander commands from an OpenAPI 3.1 contract](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) and call them through your API client |
 | `/client` | `createApiClient`, `ApiClient`, `ApiClientConfig`, `ApiRequestOptions`, `ApiResponse`, HTTP errors | Authenticated HTTP requests |
 | `/ui` | `ui`, `Spinner` | Compatibility terminal helpers |
 | `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError` | One-document JSON pipes |
-| `/prompt` | `prompt`, `createPrompt`, `PromptApi`, `PromptInputError` | Interactive input |
+| `/prompt` | `prompt`, `createPrompt`, `PromptApi`, `PromptOptions`, `PromptInputError` | Interactive input; non-interactive prompts throw `CLIFN_PROMPT_NON_INTERACTIVE` |
 
-See the [package export map](https://github.com/21nCo/super-functions/blob/dev/clifn/core/package.json), [source files](https://github.com/21nCo/super-functions/tree/dev/clifn/core/src), and the task-oriented guides for behavior, defaults, and failure modes.
+`/openapi` also exports `OpenApiBodyInput`, `OpenApiQueryValue`, `OpenApiCommanderOption`, `OpenApiProgramAncestor`, and `MAX_PROBLEM_DETAIL_LENGTH`.
+
+## CLI OAuth
+
+```ts
+import { createCliAuth } from "@clifn/core/auth";
+
+const auth = createCliAuth({ appName: "my-app" });
+const result = await auth.login({
+  issuer: "https://auth.example.com",
+  clientId: "my-app-cli",
+  resource: "https://api.example.com",
+  scopes: ["memotron:read"],
+  flow: "device",
+});
+```
+
+Emit `result` from your JSON login command. It contains `account` and `scopes`. Supply `resolveAccount` to look up the account with your API. The account is `null` without a resolver. Device instructions and the browser sign-in URL go to stderr. Open that URL manually if the browser fails to launch. For browser login, use `flow: "browser"` and register `http://127.0.0.1/oauth/callback` for your public client. The CLI selects the port. Use the API's resource identifier for AuthFn providers. The token response must include `expires_in` as a positive integer number of seconds. Login saves recognizable credentials from an invalid response for revocation before reporting `invalid_response`. Cancellation before the replacement commits leaves the previous session unchanged. A cancelled exchange does not revoke credentials shared with the installed session. If revocation is incomplete, the client reports a warning alongside the original error and keeps any saved credentials for retry.
+
+Call `auth.getAccessToken()` before an authenticated request so it can refresh near expiry. After a 401, pass `{ rejectedToken: token }` to `getAccessToken()` before retrying once. The retry accepts the current token or the token from the latest rotation of that session. If it throws `session_changed`, stop the retry because the saved token no longer matches. A recognized OAuth 4xx refusal other than `invalid_grant`, or an explicit `temporarily_unavailable` response, allows a later refresh. A lost response or other server failure requires a new login and keeps the saved credentials available for revocation. If a rotation returns an invalid token response or fails to save, the client attempts to revoke recognizable credentials from the response and retains any saved credentials it could not revoke for cleanup. After a failed login or refresh exchange, the client uses credentials already in memory for revocation before reading or updating the cleanup journal. This also covers a failed journal write when the client can identify credentials the saved session does not share. If the issuer rejects the grant with `invalid_grant` or an access-only session needs renewal, the client attempts to revoke the access token and throws `login_required`. If revocation remains retryable, the saved bearer can only be used for revocation through logout or re-login. Keep tokens private.
+
+The app stores one OAuth session under `clifn:<appName>` in the OS keychain. If the client cannot read the keychain before creating an entry, it saves the session to the app's private `credentials` file without attempting a native write or recording a new key for cleanup. The client also uses the private file if a keychain write fails. The credential profile name `clifn-oauth` is reserved. If a legacy profile uses that name, move it to another name before signing in.
+
+Re-login atomically installs the replacement and records the superseded grant for revocation before contacting the issuer. If the issuer returns the same refresh token, the old bearer is kept for logout only; it cannot be used for requests or to trigger a refresh. A failed or interrupted login or refresh can leave a grant recorded for cleanup without making it usable. If a native write is interrupted, the next re-login or logout checks the candidate for credentials. If the keychain confirms the entry is missing and there is no copy in memory, the client clears the pointer and reports `revocation_unavailable`. If the previous keychain entry cannot be read, re-login keeps it for revocation only; a later re-login or logout retries once access returns. When the entry disappears after a successful read, re-login can revoke the grant from that read. If the previously installed entry is confirmed missing and no copy was read, re-login clears its pointer and reports `revocation_unavailable`. If revocation is unsupported, re-login reports `revocation_unsupported`; on a retryable failure, it reports `revocation_unavailable` and keeps outstanding credentials for another attempt. The credential file retains retired native key identifiers until deletion succeeds or the keychain confirms an entry is absent. Login and token retrieval retry those deletes under the session lock and report `keychain_cleanup_incomplete` while entries remain. Each distinct warning is reported at most once per login, even when a device flow polls repeatedly. Warnings go to stderr by default. Supply `onRevocationWarning` to receive each as a `CliAuthError`.
+
+`auth.logout()` makes the active session unusable and attempts revocation for each saved refresh token and bearer, including grants recorded for cleanup. Retryable failures throw `revocation_unavailable` and retain the outstanding credentials for another attempt. This includes unreadable keychain entries, which you can unlock before retrying. Logout revokes any copy it already read. It clears a confirmed missing entry and reports `revocation_unavailable` when there is no such copy. If revocation succeeds but the journal update fails, logout reports `credential_store_error` and can retry local cleanup on a later call. Logout drops credentials whose revocation is unsupported and reports `revocation_unsupported` if no retryable failure remains. An unrevoked bearer may stay valid until it expires. Call `auth.logout({ revoke: false })` to clear local credentials without contacting the issuer. Both modes retry outstanding native deletes and retain key identifiers if deletion cannot be confirmed. Logout then throws `keychain_cleanup_incomplete`, or keeps the revocation error code and includes both messages.
+
+See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/package.json), [source files](https://github.com/21nCo/superfunctions/tree/dev/clifn/core/src), and the task-oriented guides for behavior, defaults, and failure modes.
 
 ---
 
@@ -745,10 +882,89 @@ See the [package export map](https://github.com/21nCo/super-functions/blob/dev/c
 > Public CliFn entry points, exports, and source-aligned package documentation.
 
 
-- [Public exports](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its principal functions, types, and errors.
-- [Package README](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) contains the complete source-aligned usage guide and parser examples.
-- [Admin capability](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/reference/admin.md) explains the separate Super Console package and its current availability.
+- [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its principal functions, types, and errors.
+- [Package README](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) mirrors the npm package guide and its examples.
+- [Admin capability](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/admin.md) explains the separate Super Console package and its current availability.
 
-The precise exports for a published release are the versioned package artifact. These pages describe the source on the [`dev` branch](https://github.com/21nCo/super-functions/tree/dev/clifn/core/src) as of the time the site was prepared.
+The precise exports for a published release are the versioned package artifact. These pages describe the source on the [`dev` branch](https://github.com/21nCo/superfunctions/tree/dev/clifn/core/src) as of the time the site was prepared.
+
+---
+
+<!-- page:docs:terminal.md path:/docs/terminal -->
+# Terminal behavior
+
+> Resolve color, interactivity and CI behavior from global flags and streams.
+
+
+Use `resolveTerminal` to inspect a terminal, or `resolveRunnerOptions` to turn parser flags into runner settings. Color follows this order:
+
+1. A non-empty `NO_COLOR` disables color.
+2. `FORCE_COLOR=0` or `false` disables color. `1`, `2`, `3` and `true` enable it. Other values are ignored.
+3. `TERM=dumb` disables color.
+4. Otherwise, color follows stderr's TTY status.
+
+`resolveTerminal` considers a run interactive when stdin and stderr are TTYs, JSON mode is off, and `CI` is unset, empty, `0` or `false`. Redirecting stdout leaves an interactive stderr and stdin available.
+
+`resolveRunnerOptions` applies explicit `color: true` or `false` to both streams. With automatic color and no environment override, text on stdout also requires a stdout TTY. For a parser that defaults a lone `--no-color` option to true, pass `color: flags.color === false ? false : "auto"`.
+
+<!-- example -->
+```ts
+import assert from "node:assert/strict";
+import { resolveRunnerOptions } from "@clifn/core/terminal";
+
+const options = resolveRunnerOptions({}, {
+  env: {},
+  streams: { stdin: { isTTY: true }, stdout: { isTTY: false }, stderr: { isTTY: true } },
+});
+
+assert.equal(options.color, false);
+assert.equal(options.stderrColor, true);
+assert.equal(options.nonInteractive, false);
+```
+
+Wire `--yes` to `yes` and `--non-interactive` to `nonInteractive`. Either sets `ctx.nonInteractive`, just as JSON mode does. Have your handler use a flag or a documented default when input is unavailable. [Prompts and JSON pipes](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/interaction-and-stdio.md) shows how to pass the decision to the prompt service.
+
+---
+
+<!-- page:docs:update-checks.md path:/docs/update-checks -->
+# Update checks
+
+> Opt in to a cached npm latest check and show the notice on stderr.
+
+
+Start `startUpdateCheck` before your action so the lookup can overlap command work. Pass your npm package name, the installed version and your executable's app name. Give the handle to `runAction`, which prints a notice on stderr after the action finishes in text mode. The exit code and stdout keep their normal meaning.
+
+In this example, replace the package name and version with values from your CLI's own `package.json`. Pass your parsed JSON flag to both the check and the runner.
+
+<!-- requires-network -->
+<!-- example -->
+```ts
+import { resolveRunnerOptions, runAction, startUpdateCheck } from "@clifn/core";
+
+const json = process.argv.includes("--json");
+const updateCheck = startUpdateCheck({
+  name: "@example/my-cli",
+  currentVersion: "1.0.0",
+  appName: "my-cli",
+  terminal: { json },
+});
+
+process.exitCode = await runAction(
+  (_, ctx) => {
+    if (ctx.output.mode === "text") ctx.output.info("Ready");
+    return { data: { ready: true } };
+  },
+  undefined,
+  { ...resolveRunnerOptions({ json }), updateCheck },
+);
+```
+
+## When it runs
+
+- A check is skipped in JSON mode, without interactive stdin and stderr, or when `CI`, `NO_UPDATE_NOTIFIER` or the app-specific opt-out has a non-empty value. The opt-out for `my-cli` is `MY_CLI_NO_UPDATE_CHECK`. The explicit update-check `CI` opt-out includes strings such as `0` and `false`.
+- Keep the check off commands used by shell startup or scripts, such as `completion`. If you want `--quiet` to avoid the request as well as the notice, skip calling `startUpdateCheck`. The runner suppresses the notice for quiet runs.
+- The check requests the package's npm dist-tags and compares the `latest` release. An explicit `registryUrl` can use HTTP or HTTPS. Otherwise, the check uses an HTTPS URL from `npm_config_registry` or `NPM_CONFIG_REGISTRY`, in that order, then falls back to the public npm registry. The check only produces a suggested command. Installation remains up to the user.
+
+The check has a 1,500 ms default deadline measured from when it starts. Registry failures, malformed responses and timeouts are advisory and can be cached, as are successful lookups. The cache lives at `<state>/update-check.json`. Repeated runs reuse fresh results for 24 hours by default. A notice is normally claimed once in that interval, with a race possible when two processes read before either claim is saved. See [app directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md) for the state path.
 
 ---

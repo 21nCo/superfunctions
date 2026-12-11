@@ -1,4 +1,4 @@
-import { plugFn, type AuthProvider, type PlugFn } from "plugfn";
+import { plugFn, type AuthProvider, type PlugFn } from "@plugfn/core";
 import type { Adapter } from "@superfunctions/db";
 
 export function createExamplePlug(options: {

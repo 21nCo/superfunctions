@@ -6,6 +6,7 @@ export { WebSocketCollector } from "./collectors/websocket.js";
 export {
   BREADCRUMB_LEVELS,
   BREADCRUMB_TYPES,
+  CONSOLE_EVIDENCE_SCHEMA_VERSION,
   CONSOLE_LEVELS,
   ERROR_SOURCES,
   EVIDENCE_KINDS,
@@ -20,6 +21,7 @@ export {
   type BreadcrumbLevel,
   type BreadcrumbType,
   type ConsoleEvidenceEvent,
+  type LegacyConsoleEvidenceEvent,
   type ConsoleLevel,
   type ErrorEvidenceEvent,
   type ErrorSource,
@@ -32,7 +34,7 @@ export {
   type WebSocketEventType,
   type WebSocketEvidenceEvent,
 } from "./events.js";
-export { RingBuffer, type CollectWindow } from "./utils/ring-buffer.js";
+export { RingBuffer, type CollectResult, type CollectWindow, type EvictionStats } from "./utils/ring-buffer.js";
 export { redactHeaders, redactObject, redactString, redactUrl } from "./utils/redaction.js";
 export {
   CIRCULAR,

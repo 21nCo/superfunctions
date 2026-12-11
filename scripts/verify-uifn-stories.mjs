@@ -90,6 +90,8 @@ const storybookRequiredFiles = [
   'uifn/sf/src/sf-story-runner.test.ts',
 ];
 const storyRunnerCommands = [
+  // Storybook imports the @uifn/registry package, whose workspace link resolves to its built dist.
+  ['npm', '--workspace', '@uifn/registry', 'run', 'build'],
   ['npm', '--workspace', '@uifn/storybook', 'run', 'test', '--', 'src/__tests__/storybook.test.ts'],
   ['npm', '--workspace', '@uifn/components', 'run', 'test', '--', 'src/__tests__/generated-story-runner.test.ts'],
   ['npm', '--workspace', '@uifn/patterns', 'run', 'test', '--', 'src/patterns-story-runner.test.ts'],

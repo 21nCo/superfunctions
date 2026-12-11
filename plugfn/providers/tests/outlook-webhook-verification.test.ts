@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NoopLogger, ProviderRegistry, WebhookHandler } from 'plugfn';
+import { NoopLogger, ProviderRegistry, WebhookHandler } from '@plugfn/core';
 import { outlookProvider, outlookSubscriptionStore } from '../src/outlook/index.js';
 
 describe('Outlook webhook verification', () => {

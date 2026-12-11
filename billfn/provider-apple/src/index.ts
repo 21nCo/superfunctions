@@ -12,6 +12,7 @@ import type {
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
   BillFnRefundChargeInput,
+  BillFnRefundDispatchPhase,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
   BillFnSyncSubscriptionInput,
@@ -52,6 +53,9 @@ export { APPLE_ROOT_CA_G3, APPLE_ROOT_CA_G3_SHA256 } from './apple-root-ca.js';
  */
 export const APPLE_BUNDLE_ID_METADATA_KEY = 'appleBundleId';
 
+/** How long one Apple HTTP call, including its response body, may take before the deadline fails it. */
+export const APPLE_PROVIDER_HTTP_DEADLINE_MS = 30_000;
+
 export interface AppleNotificationVerifierContext {
   rawBody: string;
   signedPayload: string;
@@ -76,6 +80,13 @@ export interface AppleAdvancedCommerceConfig {
 export interface AppleProviderConfig {
   fetch?: typeof fetch;
   environment?: 'production' | 'sandbox';
+  /**
+   * With `environment: 'production'` (the default), whether sandbox purchases count: StoreKit reads retry against
+   * the sandbox when production does not know a transaction, and notifications from the sandbox are applied.
+   * Off by default, because a sandbox or TestFlight purchase costs nothing. Turn it on only where it is needed,
+   * such as a build under App Review, which buys in the sandbox against the production server.
+   */
+  allowSandbox?: boolean;
   /**
    * The app's bundle ID. With it the built-in verifier checks notifications (x5c chain to the pinned Apple Root CA - G3,
    * Apple's OIDs, ES256 signature, certificate validity, bundle ID). Signed data is accepted for this app or any app in
@@ -183,11 +194,11 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         bundleId
       };
       if (input.price.kind === 'subscription') {
-        const response = await requestStoreKitForPrice(fetchImpl, config, bundleId, `/inApps/v1/subscriptions/${transactionId}`);
+        const response = await requestStoreKitForPrice(fetchImpl, config, bundleId, `/inApps/v1/subscriptions/${encodeStoreKitPathSegment(transactionId)}`);
         return mapAppleSubscriptionResponse(response.payload, expectation, config.catalogPriceIdFor, input.price.priceId);
       }
 
-      const response = await requestStoreKitForPrice(fetchImpl, config, bundleId, `/inApps/v2/history/${transactionId}`);
+      const response = await requestStoreKitForPrice(fetchImpl, config, bundleId, `/inApps/v2/history/${encodeStoreKitPathSegment(transactionId)}`);
       return mapAppleHistoryResponse(response.payload, expectation, config.catalogPriceIdFor, input.price.priceId);
     },
     async fetchSubscription(input: BillFnSyncSubscriptionInput) {
@@ -201,15 +212,31 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       // Sync reads a stored subscription whose reference verification, restore or an operator's import already bound to
       // its app, so it grants no new price. BillFn picks the price it passes by product alone, which with several apps may
       // be another app's price of the same product, so the subscription is read from whichever listed app owns it.
-      const response = await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/subscriptions/${transactionId}`);
+      // A deployment that no longer accepts the sandbox still reads it here, in the same order as before, so a
+      // subscription accepted from the sandbox earlier is found and can end; what the sandbox reports never grants
+      // access (see below).
+      const response = await requestStoreKitForTransaction(
+        fetchImpl,
+        config,
+        `/inApps/v1/subscriptions/${encodeStoreKitPathSegment(transactionId)}`,
+        {},
+        { sandboxForRevocation: true }
+      );
       // An imported purchase was made outside BillFn, so its token is not derived from the billing account.
       const imported = typeof input.subscription.metadata?.[BILLFN_IMPORTED_AT_METADATA_KEY] === 'string';
-      return mapAppleSubscriptionResponse(response.payload, {
+      const state = mapAppleSubscriptionResponse(response.payload, {
         productId: input.price.providerProductId,
         reference: transactionId,
         appAccountToken: imported ? null : createAppleAppAccountToken(input.subscription.billingAccountId),
         bundleId: null
       }, config.catalogPriceIdFor, input.price.priceId);
+      if (response.environment === 'sandbox' && !acceptsSandbox(config)) {
+        // A sandbox subscription has no access in this deployment: it is expired unless it already ended.
+        return TERMINAL_APPLE_STATES.has(state.subscriptionStatus)
+          ? { ...state, autoRenew: false }
+          : { ...state, subscriptionStatus: 'expired', checkoutStatus: 'failed', autoRenew: false };
+      }
+      return state;
     },
     async importSubscription(input: BillFnImportSubscriptionInput) {
       let response: Awaited<ReturnType<typeof requestStoreKitForTransaction>>;
@@ -217,7 +244,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         response = await requestStoreKitForTransaction(
           fetchImpl,
           config,
-          `/inApps/v1/subscriptions/${encodeURIComponent(input.providerReference)}`
+          `/inApps/v1/subscriptions/${encodeStoreKitPathSegment(input.providerReference)}`
         );
       } catch (error) {
         return classifyStoreKitImportError(error);
@@ -263,15 +290,20 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       if (!config.advancedCommerce?.enabled) {
         return manageSubscriptionAction('Apple subscription management is handled by Apple-managed surfaces');
       }
-      const response = await requestAdvancedCommerce(
+      const { data, bodyTimedOut } = await requestAdvancedCommerce(
         fetchImpl,
         config,
         transactionId,
-        `/subscription/cancel/${transactionId}`,
+        'cancel',
         {
           method: 'POST'
         }
       );
+      if (bodyTimedOut) {
+        // The 200 confirms cancellation. Let StoreKit sync or a notification supply the state, since the
+        // response body is missing and writing the pre-request snapshot could overwrite a newer event.
+        return { operationStatus: 'applied', raw: data } satisfies BillFnProviderOperationResult;
+      }
       return {
         operationStatus: 'applied',
         billingState: {
@@ -282,9 +314,9 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
           currentPeriodStart: input.subscription.currentPeriodStart,
           currentPeriodEnd: input.subscription.currentPeriodEnd,
           autoRenew: false,
-          raw: response
+          raw: data
         },
-        raw: response
+        raw: data
       } satisfies BillFnProviderOperationResult;
     },
     async changeSubscription(_input: BillFnChangeSubscriptionInput) {
@@ -294,6 +326,14 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       return manageSubscriptionAction('Apple subscription resume is handled by Apple-managed subscription surfaces');
     },
     async refundCharge(input: BillFnRefundChargeInput) {
+      // Apple refunds or revokes a whole transaction; it has no partial refund, so a partial request is
+      // refused before anything reaches Apple rather than sent as a revoke.
+      if ((input.mode !== undefined && input.mode !== 'full') || input.amount !== undefined) {
+        throw createBillFnError({
+          code: 'BILLFN_VALIDATION_ERROR',
+          message: 'Apple supports only full refunds, without an amount'
+        });
+      }
       const transactionId = input.providerChargeId ?? input.subscription?.providerChargeId ?? input.subscription?.providerSubscriptionId;
       if (!transactionId) {
         throw createBillFnError({
@@ -304,11 +344,11 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       if (!config.advancedCommerce?.enabled) {
         return manageSubscriptionAction('Apple refunds require Advanced Commerce or Apple-managed support flows');
       }
-      const response = await requestAdvancedCommerce(
+      const { data: response } = await requestAdvancedCommerce(
         fetchImpl,
         config,
         transactionId,
-        `/subscription/revoke/${transactionId}`,
+        'revoke',
         {
           method: 'POST',
           body: JSON.stringify({
@@ -341,8 +381,8 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         config,
         bundleId,
         input.price.kind === 'subscription'
-          ? `/inApps/v1/subscriptions/${input.purchaseReference}`
-          : `/inApps/v2/history/${input.purchaseReference}`
+          ? `/inApps/v1/subscriptions/${encodeStoreKitPathSegment(input.purchaseReference)}`
+          : `/inApps/v2/history/${encodeStoreKitPathSegment(input.purchaseReference)}`
       );
       const expectation = {
         productId: input.price.providerProductId,
@@ -378,7 +418,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         signedPayload
       });
 
-      return [mapAppleNotificationEvent(decoded, signedPayload, config.catalogPriceIdFor)];
+      return [mapAppleNotificationEvent(decoded, signedPayload, config.catalogPriceIdFor, acceptsSandbox(config))];
     },
     async fetchNotificationHistory(input: BillFnFetchNotificationHistoryInput): Promise<BillFnNotificationHistoryPage> {
       if (!config.verifyNotification) {
@@ -419,7 +459,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
           rawBody: JSON.stringify({ signedPayload }),
           signedPayload
         });
-        events.push(mapAppleNotificationEvent(decoded, signedPayload, config.catalogPriceIdFor));
+        events.push(mapAppleNotificationEvent(decoded, signedPayload, config.catalogPriceIdFor, acceptsSandbox(config)));
       }
 
       return {
@@ -444,13 +484,14 @@ async function requestStoreKitForTransaction(
   fetchImpl: typeof fetch,
   config: ResolvedAppleProviderConfig,
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  options: StoreKitReadOptions = {}
 ) {
   const bundleIds = config.bundleIds.length > 0 ? config.bundleIds : [undefined];
   let lastError: unknown;
   for (const bundleId of bundleIds) {
     try {
-      return await requestStoreKitWithFallback(fetchImpl, config, bundleId, path, init);
+      return await requestStoreKitWithFallback(fetchImpl, config, bundleId, path, init, options);
     } catch (error) {
       lastError = error;
       if (!isStoreKitNotFound(error)) {
@@ -502,15 +543,28 @@ function isStoreKitNotFound(error: unknown): boolean {
   return details?.status === 404 && errorCode !== undefined && STOREKIT_NOT_FOUND_ERROR_CODES.has(errorCode);
 }
 
+interface StoreKitReadOptions {
+  /**
+   * Read the sandbox after production's "transaction not found" even when sandbox purchases are not accepted. The
+   * caller must use a sandbox answer (`environment: 'sandbox'` in the result) only to end access, never to grant it.
+   */
+  sandboxForRevocation?: boolean;
+}
+
 async function requestStoreKitWithFallback(
   fetchImpl: typeof fetch,
   config: ResolvedAppleProviderConfig,
   bundleId: string | undefined,
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  options: StoreKitReadOptions = {}
 ) {
   const initial = config.environment ?? 'production';
-  const environments: Array<'production' | 'sandbox'> = initial === 'production' ? ['production', 'sandbox'] : ['sandbox'];
+  // Production falls back to the sandbox only when the host allows sandbox purchases, or for a read whose caller
+  // uses a sandbox answer only to end access (`sandboxForRevocation`).
+  const fallback = config.allowSandbox === true || options.sandboxForRevocation === true;
+  const environments: Array<'production' | 'sandbox'> =
+    initial === 'production' ? (fallback ? ['production', 'sandbox'] : ['production']) : ['sandbox'];
   let lastError: unknown;
 
   for (const environment of environments) {
@@ -522,6 +576,11 @@ async function requestStoreKitWithFallback(
         payload
       };
     } catch (error) {
+      if (environment === 'sandbox' && initial === 'production' && config.allowSandbox !== true) {
+        // A sandbox read only for revocation never decides the lookup: whatever it answers, production's
+        // "not found" stands, so the search goes on to the next app as a production-only read would.
+        throw lastError;
+      }
       lastError = error;
       if (!shouldFallbackToSandbox(error, environment)) {
         throw error;
@@ -540,56 +599,141 @@ async function requestAdvancedCommerce(
   fetchImpl: typeof fetch,
   config: ResolvedAppleProviderConfig,
   transactionId: string,
-  path: string,
+  operation: 'cancel' | 'revoke',
   init: RequestInit
 ) {
+  // A revoke refunds: its errors say how far the refund got (`details.refundDispatch`), so BillFn fails the refund
+  // only when the revoke was not sent or Apple refused it.
+  const phased = (phase: BillFnRefundDispatchPhase) => (error: unknown) =>
+    operation === 'revoke' ? withRefundDispatchPhase(error, phase) : error;
+  const transactionPath = encodeStoreKitPathSegment(transactionId);
   const advancedCommerce = config.advancedCommerce ?? {};
-  const bundleId = config.bundleIds.length > 1
-    ? (await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/transactions/${encodeURIComponent(transactionId)}`))
-        .bundleId
-    : config.bundleIds[0];
-  const hostTokenProvider = advancedCommerce.tokenProvider;
-  const token = hostTokenProvider
-    ? await (bundleId === undefined ? hostTokenProvider() : hostTokenProvider({ bundleId }))
-    : await config.tokenFor(bundleId);
-  const baseUrl = (advancedCommerce.baseUrl ?? 'https://api.storekit.itunes.apple.com/advancedCommerce/v1').replace(/\/$/, '');
-  const response = await fetchImpl(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-      ...(init.headers ?? {})
-    }
-  });
-  const raw = await response.text();
-  if (!response.ok) {
-    throw createBillFnError({
-      code: 'BILLFN_PROVIDER_ERROR',
-      message: `Apple Advanced Commerce request failed with status ${response.status}`,
-      details: {
-        status: response.status,
-        body: raw
-      }
-    });
+  let token: string;
+  try {
+    const bundleId = config.bundleIds.length > 1
+      ? (await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/transactions/${transactionPath}`))
+          .bundleId
+      : config.bundleIds[0];
+    const hostTokenProvider = advancedCommerce.tokenProvider;
+    token = hostTokenProvider
+      ? await (bundleId === undefined ? hostTokenProvider() : hostTokenProvider({ bundleId }))
+      : await config.tokenFor(bundleId);
+  } catch (error) {
+    throw phased('not_sent')(error);
   }
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  const baseUrl = (advancedCommerce.baseUrl ?? 'https://api.storekit.itunes.apple.com/advancedCommerce/v1').replace(/\/$/, '');
+  const { response, raw, bodyTimedOut } = await fetchProviderText(
+    fetchImpl,
+    `${baseUrl}/subscription/${operation}/${transactionPath}`,
+    {
+      ...init,
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        ...(init.headers ?? {})
+      }
+    },
+    operation
+  ).catch((error: unknown) => {
+    throw phased('unknown')(error);
+  });
+  if (!response.ok) {
+    // A 4xx answer is Apple refusing the request; a 5xx answer does not say whether Apple applied it.
+    throw phased(response.status >= 500 ? 'unknown' : 'refused')(
+      createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: `Apple Advanced Commerce request failed with status ${response.status}`,
+        details: {
+          status: response.status,
+          body: raw
+        }
+      })
+    );
+  }
+  return { data: raw ? (JSON.parse(raw) as Record<string, unknown>) : {}, bodyTimedOut };
+}
+
+/** The error a revoke throws with how far the refund got as `details.refundDispatch`. */
+function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase): Error {
+  const record = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
+  const code = typeof record.code === 'string' && record.code.startsWith('BILLFN_') ? record.code : 'BILLFN_PROVIDER_ERROR';
+  const details = typeof record.details === 'object' && record.details !== null ? (record.details as Record<string, unknown>) : {};
+  return createBillFnError({
+    code: code as Parameters<typeof createBillFnError>[0]['code'],
+    message: error instanceof Error ? error.message : String(error),
+    details: { ...details, refundDispatch: phase },
+    ...(typeof record.retryable === 'boolean' ? { retryable: record.retryable } : {})
+  });
 }
 
 async function requestJson(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {
-  const response = await fetchImpl(url, {
-    ...init,
-    method: init.method ?? 'GET',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-      ...(init.headers ?? {})
-    }
-  });
-  const raw = await response.text();
+  const { response, raw } = await fetchProviderText(
+    fetchImpl,
+    url,
+    {
+      ...init,
+      method: init.method ?? 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        ...(init.headers ?? {})
+      }
+    },
+    'read'
+  );
   if (!response.ok) {
     throw createProviderError(response.status, raw);
   }
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+}
+
+/** Fetches one Apple response and reads its body, under one deadline for both. */
+async function fetchProviderText(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: Omit<RequestInit, 'signal'>,
+  kind: 'read' | 'cancel' | 'revoke'
+): Promise<{ response: Response; raw: string; bodyTimedOut?: true }> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('Apple HTTP deadline');
+      reject(error);
+      controller.abort(error);
+    }, APPLE_PROVIDER_HTTP_DEADLINE_MS);
+  });
+  let response: Response | undefined;
+  try {
+    const request = async () => {
+      const fetched = await fetchImpl(url, { ...init, signal: controller.signal });
+      controller.signal.throwIfAborted();
+      response = fetched;
+      return { response: fetched, raw: await fetched.text() };
+    };
+    return await Promise.race([request(), expired]);
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      throw error;
+    }
+    if (kind !== 'read' && response && !response.ok) {
+      return { response, raw: '' };
+    }
+    // Apple documents HTTP 200 from the cancellation endpoint as confirmation that auto-renew is off.
+    // https://developer.apple.com/documentation/advancedcommerceapi/cancel-a-subscription
+    if (kind === 'cancel' && response?.status === 200) {
+      return { response, raw: '', bodyTimedOut: true };
+    }
+    throw createBillFnError({
+      code: 'BILLFN_PROVIDER_ERROR',
+      message: kind === 'read'
+        ? 'Apple did not answer before the deadline; the read can be retried'
+        : 'Apple did not answer before the deadline; whether the change was applied is unknown',
+      retryable: kind === 'read'
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function createProviderError(status: number, body: string) {
@@ -601,6 +745,25 @@ function createProviderError(status: number, body: string) {
       body
     }
   });
+}
+
+/** One URL path segment for a transaction or purchase reference; a reference that cannot be encoded is invalid input. */
+function encodeStoreKitPathSegment(reference: string): string {
+  // A dot-only segment stays as it is when encoded, and URL parsing would resolve it out of the path.
+  if (/^\.+$/.test(reference)) {
+    throw createBillFnError({
+      code: 'BILLFN_VALIDATION_ERROR',
+      message: 'Apple transaction reference is not a valid string'
+    });
+  }
+  try {
+    return encodeURIComponent(reference);
+  } catch {
+    throw createBillFnError({
+      code: 'BILLFN_VALIDATION_ERROR',
+      message: 'Apple transaction reference is not a valid string'
+    });
+  }
 }
 
 function buildStoreKitBaseUrl(environment: 'production' | 'sandbox') {
@@ -937,43 +1100,186 @@ function mapAppleNotificationEvent(
     signatureVerified: boolean;
   },
   signedPayload: string,
-  catalogPriceIdFor: CatalogPriceIdResolver
+  catalogPriceIdFor: CatalogPriceIdResolver,
+  sandboxAccepted: boolean
 ): BillFnParsedWebhookEvent {
   const notification = decoded.payload;
   const data = asRecord(notification.data) ?? {};
-  const transaction = decodeSignedPayload(data, 'signedTransactionInfo');
-  const renewal = decodeSignedPayload(data, 'signedRenewalInfo');
+  const decodedTransaction = decodeSignedPayload(data, 'signedTransactionInfo');
   const notificationType = readString(notification, ['notificationType']) ?? 'UNKNOWN';
   const subtype = readString(notification, ['subtype']) ?? undefined;
-  const state = mapAppleNotificationState(notificationType, subtype, transaction, renewal);
+  // A production deployment that does not accept sandbox purchases applies a notification only when every
+  // environment it states is Production (Sandbox, Xcode or LocalTesting purchases cost nothing). Any other one is
+  // acknowledged, and applied only when it takes access away (expired, revoked, refunded), so a subscription
+  // accepted from the sandbox before can still lapse; nothing from it grants or keeps access.
+  const statedEnvironments = [readString(data, ['environment']), readString(decodedTransaction ?? {}, ['environment'])].filter(
+    (environment): environment is string => environment !== null && environment !== undefined
+  );
+  const nonProduction = !sandboxAccepted && statedEnvironments.some((environment) => environment !== 'Production');
+  const fullState = mapAppleNotificationState(
+    notificationType,
+    subtype,
+    decodedTransaction,
+    decodeSignedPayload(data, 'signedRenewalInfo'),
+    readNumber(data, ['status']) ?? undefined
+  );
+  const ignored = nonProduction && !(fullState && TERMINAL_APPLE_STATES.has(fullState.subscriptionStatus));
+  const transaction = ignored ? null : decodedTransaction;
+  const state = ignored ? undefined : fullState;
 
+  const signedAt = millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined;
   return {
     providerEventId: readString(notification, ['notificationUUID']) ?? readString(notification, ['notificationId']) ?? signedPayload,
     type: subtype ? `${notificationType}.${subtype}` : notificationType,
     signatureVerified: decoded.signatureVerified,
-    occurredAt: millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined,
+    occurredAt: signedAt,
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
     priceId: catalogPriceIdFor(transaction) ?? readString(transaction ?? {}, ['productId']) ?? undefined,
     billingState: state,
+    // Apple's REFUND names no refund id. One that refunds the whole transaction settles that transaction's full
+    // refunds awaiting their outcome, dated by Apple's signature time; a partial one settles none of them.
+    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction, notification.subtype)
+      ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const, ...(signedAt ? { occurredAt: signedAt } : {}) } }
+      : {}),
     raw: notification
   };
 }
+
+/** Apple's `revocationPercentage` (milliunits) for a whole-transaction refund. */
+const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
+
+/**
+ * Whether Apple's signed data proves that a REFUND covers the whole transaction. This is an allowlist that fails
+ * closed: each coverage field Apple signs must, when present, have the one shape that proves full coverage, and any
+ * other value, shape (an array or null where a record is expected) or unknown key means the refund is not shown whole.
+ * - subtype (as signed, before it is read as a string): absent, or SEATS with proof that every seat was revoked (any
+ *   other value, including null, an empty string or an array, is not whole);
+ * - `multiSeatInfo` (required for SEATS): a record whose `revokedSeatQuantity` equals the transaction's `quantity`, or,
+ *   without a subtype, a record with no `revokedSeatQuantity` when `revocationType` is REFUND_FULL or
+ *   `revocationPercentage` is 100000 (Apple reports revoking every seat by the transaction's revocation fields);
+ * - `revocationType`: REFUND_FULL; `revocationPercentage`: exactly 100000;
+ * - `advancedCommerceInfo`: a record whose `items` are records, each with refund records carrying only the keys of
+ *   Apple's AdvancedCommerceRefund (App Store Server API: refundAmount, refundDate, refundReason, refundType) and no
+ *   seat revocation (`revokedSeatQuantity`), of a known type, and either one FULL with no amount below the item's
+ *   price or amounts adding up to at least it.
+ * Only a transaction that carries none of these fields counts as whole by default (an ordinary REFUND).
+ */
+function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: unknown): boolean {
+  if (subtype !== undefined && subtype !== 'SEATS') {
+    return false;
+  }
+  if (subtype === 'SEATS' || transaction.multiSeatInfo !== undefined) {
+    const seats = asPlainRecord(transaction.multiSeatInfo);
+    const revoked = seats?.revokedSeatQuantity;
+    // Revoking every seat without the SEATS subtype is reported by the transaction's own revocation fields instead.
+    const revokedByTransaction =
+      subtype === undefined &&
+      revoked === undefined &&
+      (transaction.revocationType === 'REFUND_FULL' || transaction.revocationPercentage === WHOLE_TRANSACTION_REVOCATION_PERCENTAGE);
+    if (!seats || (!revokedByTransaction && (!isPositiveInteger(revoked) || revoked !== transaction.quantity))) {
+      return false;
+    }
+  }
+  if (transaction.revocationType !== undefined && transaction.revocationType !== 'REFUND_FULL') {
+    return false;
+  }
+  if (transaction.revocationPercentage !== undefined && transaction.revocationPercentage !== WHOLE_TRANSACTION_REVOCATION_PERCENTAGE) {
+    return false;
+  }
+  return transaction.advancedCommerceInfo === undefined || refundsEveryAdvancedCommerceItem(transaction.advancedCommerceInfo);
+}
+
+/** The keys of Apple's AdvancedCommerceRefund that say nothing about seats; a refund entry with any other is not whole. */
+const ADVANCED_COMMERCE_REFUND_KEYS: ReadonlySet<string> = new Set(['refundAmount', 'refundDate', 'refundReason', 'refundType']);
+
+/** Whether an Advanced Commerce transaction's refunds cover each of its items. */
+function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
+  const items = asPlainRecord(value)?.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    return false;
+  }
+  return items.every((item) => {
+    const record = asPlainRecord(item);
+    const refunds = record?.refunds;
+    if (!record || !Array.isArray(refunds) || refunds.length === 0) {
+      return false;
+    }
+    const entries = refunds.map(asPlainRecord);
+    // Every entry's fields are checked before either path below counts the item covered.
+    if (
+      entries.some(
+        (entry) =>
+          !entry ||
+          Object.keys(entry).some((key) => !ADVANCED_COMMERCE_REFUND_KEYS.has(key)) ||
+          !ADVANCED_COMMERCE_REFUND_TYPES.has(entry.refundType) ||
+          (entry.refundAmount !== undefined && !isPositiveInteger(entry.refundAmount))
+      )
+    ) {
+      return false;
+    }
+    const refundRecords = entries as Record<string, unknown>[];
+    const price = record.price;
+    const coversPrice = (amount: unknown) => isPositiveInteger(amount) && isPositiveInteger(price) && amount >= price;
+    if (
+      refundRecords.some((entry) => entry.refundType === 'FULL' && (entry.refundAmount === undefined || coversPrice(entry.refundAmount)))
+    ) {
+      return true;
+    }
+    let refunded = 0;
+    for (const entry of refundRecords) {
+      if (!isPositiveInteger(entry.refundAmount)) {
+        return false;
+      }
+      refunded += entry.refundAmount;
+    }
+    return coversPrice(refunded);
+  });
+}
+
+/** A JSON object: not null and not an array. */
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+const ADVANCED_COMMERCE_REFUND_TYPES: ReadonlySet<unknown> = new Set(['FULL', 'PRORATED', 'CUSTOM']);
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Whether sandbox purchases and notifications count for this adapter. */
+function acceptsSandbox(config: AppleProviderConfig): boolean {
+  return (config.environment ?? 'production') === 'sandbox' || config.allowSandbox === true;
+}
+
+/** States that only take access away; a notification from a non-production environment may still apply them. */
+const TERMINAL_APPLE_STATES: ReadonlySet<string> = new Set(['expired', 'canceled']);
 
 function mapAppleNotificationState(
   notificationType: string,
   subtype: string | undefined,
   transaction: Record<string, unknown> | null,
-  renewal: Record<string, unknown> | null
+  renewal: Record<string, unknown> | null,
+  /** The notification's `data.status` (1-5): the subscription's status, which the signed transaction does not carry. */
+  notificationStatus?: number
 ): BillFnVerifiedBillingState | undefined {
   if (notificationType === 'TEST') {
     return undefined;
   }
 
-  const transactionState = mapTransactionPayload(transaction, renewal);
-  if (!transactionState) {
+  const baseState = mapTransactionPayload(transaction, renewal);
+  if (!baseState) {
     return undefined;
   }
+  const transactionState: BillFnVerifiedBillingState =
+    notificationStatus === undefined
+      ? baseState
+      : {
+          ...baseState,
+          subscriptionStatus: normalizeAppleStatus(notificationStatus),
+          checkoutStatus: notificationStatus === 2 ? 'failed' : 'succeeded'
+        };
 
   switch (notificationType) {
     case 'SUBSCRIBED':
@@ -983,10 +1289,16 @@ function mapAppleNotificationState(
         subscriptionStatus: 'active',
         checkoutStatus: 'succeeded'
       };
+    case 'GRACE_PERIOD_EXPIRED':
+      // The grace period ended while Apple keeps retrying the renewal: billing retry, which grants no access.
+      return notificationStatus === undefined
+        ? { ...transactionState, subscriptionStatus: 'paused', checkoutStatus: 'succeeded' }
+        : transactionState;
     case 'DID_FAIL_TO_RENEW':
       return {
         ...transactionState,
-        subscriptionStatus: subtype === 'GRACE_PERIOD' ? 'grace' : 'past_due',
+        // Without the grace period subtype the subscription is in billing retry, which grants no access.
+        subscriptionStatus: subtype === 'GRACE_PERIOD' ? 'grace' : 'paused',
         checkoutStatus: 'succeeded'
       };
     case 'EXPIRED':
@@ -1007,18 +1319,16 @@ function mapAppleNotificationState(
         autoRenew: false
       };
     case 'DID_CHANGE_RENEWAL_STATUS':
-      return {
-        ...transactionState,
-        subscriptionStatus: 'active',
-        checkoutStatus: 'succeeded',
-        autoRenew: subtype === 'AUTO_RENEW_DISABLED' ? false : transactionState.autoRenew
-      };
     case 'DID_CHANGE_RENEWAL_PREF':
-      return {
-        ...transactionState,
-        subscriptionStatus: 'active',
-        checkoutStatus: 'succeeded'
-      };
+      // A renewal preference change says nothing about payment. The subscription's status comes from the
+      // notification's data.status; without it the change carries no state, rather than marking a subscription
+      // in billing retry or expired as active.
+      if (notificationStatus === undefined) {
+        return undefined;
+      }
+      return notificationType === 'DID_CHANGE_RENEWAL_STATUS'
+        ? { ...transactionState, autoRenew: subtype === 'AUTO_RENEW_DISABLED' ? false : transactionState.autoRenew }
+        : transactionState;
     default:
       return transactionState;
   }
@@ -1219,7 +1529,10 @@ function normalizeAppleStatus(statusCode: number): BillFnVerifiedBillingState['s
     case 2:
       return 'expired';
     case 3:
+      // Billing retry: Apple is still trying to collect the renewal and nothing was paid, so it grants no access.
+      return 'paused';
     case 4:
+      // Billing grace period: the developer chose to keep access while Apple retries.
       return 'grace';
     case 5:
       return 'canceled';

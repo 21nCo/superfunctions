@@ -19,7 +19,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@datafn/core": "0.1.0"
+    "@datafn/core": "0.2.0"
   },
   "devDependencies": {
     "svelte": "^4.0.0",
@@ -36,7 +36,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

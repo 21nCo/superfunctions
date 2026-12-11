@@ -5,6 +5,7 @@ import type { FileFnEventEmitter } from '../events.js';
 import type { Logger } from '../observability/logger.js';
 import { FILE_DELETED_CLAIM, type QuotaProvider } from '../upload-sessions/service.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
+import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createFileDeletedEvent } from '../events.js';
 import { artifactSourceOf } from '../processing/client-artifacts.js';
@@ -12,10 +13,13 @@ import {
   DISPLACED_OBJECT_KIND,
   PROCESSING_RUN_KIND,
   UPLOAD_INTENT_KIND,
+  recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
+import { isGrantExpired } from '../authz/grant-expiry.js';
+import { isFileOwner } from '../authz/ownership.js';
 
 /** Kinds of the rows recording an artifact object no artifact row names (see the processing service). */
 const RECORD_KINDS = [DISPLACED_OBJECT_KIND, UPLOAD_INTENT_KIND];
@@ -148,15 +152,15 @@ function createDefaultAuthorizer(): Authorizer {
   return {
     async canRead(file, ctx) {
       if (file.visibility === 'public') return true;
-      if (file.ownerId === ctx.principalId) return true;
+      if (isFileOwner(file, ctx)) return true;
       if (file.visibility === 'shared' && file.tenantId && file.tenantId === ctx.tenantId) return true;
       return false;
     },
     async canWrite(file, ctx) {
-      return file.ownerId === ctx.principalId;
+      return isFileOwner(file, ctx);
     },
     async canDelete(file, ctx) {
-      return file.ownerId === ctx.principalId;
+      return isFileOwner(file, ctx);
     },
   };
 }
@@ -184,16 +188,6 @@ function isAfterCursor(file: FileRecord, cursor: CursorTuple): boolean {
   return file.fileId.localeCompare(cursor.fileId) > 0;
 }
 
-function isGrantExpired(expiresAt: string | null | undefined): boolean {
-  if (!expiresAt) {
-    return false;
-  }
-  const expiresAtMs = Date.parse(expiresAt);
-  if (Number.isNaN(expiresAtMs)) {
-    return false;
-  }
-  return expiresAtMs <= Date.now();
-}
 
 function tryParseCursor(cursor: string): CursorTuple | null {
   try {
@@ -303,13 +297,51 @@ export function createFileService(config: FileServiceConfig) {
     return false;
   }
 
-  /** Deletes one stored object; a storage error (the object may already be gone) reports false. */
-  async function deleteObjectBestEffort(ref: string): Promise<boolean> {
+  /**
+   * Deletes one stored object a file deletion recorded (see
+   * `recordFileDeletionObject`) and then its record. An object storage
+   * reports missing counts as deleted. A failed delete is logged and keeps the
+   * record, the object's only locator (see `recordFileDeletionObject`). Never
+   * throws: the file is already gone, so a retried call would not find it.
+   */
+  async function deleteRecordedObject(ref: string, recordId: string, fileId: string, of: 'version' | 'artifact'): Promise<void> {
     try {
       await storage.deleteObject(parseStorageRef(ref));
-      return true;
+    } catch (error) {
+      if (!isObjectAlreadyDeleted(error)) {
+        // A failing logger must not fail the deletion: its rows are already gone.
+        try {
+          const sent: unknown = logger?.warn('deleted file object not deleted; it stays recorded', {
+            fileId,
+            object: of,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          if (sent && typeof (sent as PromiseLike<unknown>).then === 'function') {
+            (sent as PromiseLike<unknown>).then(undefined, () => {});
+          }
+        } catch {
+          // Ignored, as above.
+        }
+        return;
+      }
+    }
+    try {
+      await db.delete({
+        model: 'fileArtifacts',
+        where: [{ field: 'artifactId', operator: 'eq', value: recordId }],
+        namespace,
+      });
     } catch {
-      return false;
+      // The object is gone; a record left behind names nothing stored.
+    }
+  }
+
+  /** Deletes one stored object best effort; the object a client artifact row named stays recorded either way. */
+  async function deleteClientObject(ref: string): Promise<void> {
+    try {
+      await storage.deleteObject(parseStorageRef(ref));
+    } catch {
+      // Best effort: the client artifact's record stays until a confirmed delete.
     }
   }
 
@@ -341,6 +373,7 @@ export function createFileService(config: FileServiceConfig) {
         key: artifact.storageKey,
         target: artifactStorageTarget,
         expiresInSeconds: signedUrlTtlSeconds,
+        ...signedDownloadConstraints(artifact.mimeType),
       });
       return { url: result.url, headers: result.headers };
     }
@@ -491,6 +524,7 @@ export function createFileService(config: FileServiceConfig) {
           key: version.storageKey,
           target: storageTarget,
           expiresInSeconds: signedUrlTtlSeconds,
+          ...signedDownloadConstraints(version.mimeType),
         });
         return { url: result.url, headers: result.headers };
       }
@@ -506,6 +540,7 @@ export function createFileService(config: FileServiceConfig) {
       stream: ReadableStream;
       contentType: string;
       size: number;
+      fileName: string;
     }> {
       const file = await this.getFile(fileId, ctx);
       const targetVersionId = versionId || file.currentVersionId;
@@ -521,6 +556,7 @@ export function createFileService(config: FileServiceConfig) {
         stream: stream as unknown as ReadableStream,
         contentType: version.mimeType,
         size: version.size,
+        fileName: file.name,
       };
     },
 
@@ -540,6 +576,16 @@ export function createFileService(config: FileServiceConfig) {
         ],
         namespace,
       });
+
+      // Thumbnails and previews must render in the browser: only inline-safe
+      // raster artifacts qualify, whatever their kind says.
+      // A guest (no principal, or the shared 'anonymous' one) reads artifacts
+      // of public files only, as the artifact routes do, so a descriptor never
+      // names an artifact URL its proxy would refuse.
+      const guestOnPrivate = (!ctx.principalId || ctx.principalId === 'anonymous') && file.visibility !== 'public';
+      const previewArtifacts = (guestOnPrivate ? [] : artifacts).filter(
+        (artifact) => contentTypeEssence(artifact.mimeType).startsWith('image/') && isInlineSafeContentType(artifact.mimeType),
+      );
 
       const originalDescriptor = async (): Promise<RenderDescriptor> => {
         const original = await this.getDownloadUrl(fileId, versionId, ctx);
@@ -583,85 +629,55 @@ export function createFileService(config: FileServiceConfig) {
         return originalDescriptor();
       }
 
+      const placeholder = (
+        state: 'unsupported' | 'processing',
+        placeholderKind: RenderPlaceholderKind,
+        warnings?: string[],
+      ): RenderDescriptor =>
+        createPlaceholderDescriptor({
+          fileId,
+          versionId,
+          intent: options.intent,
+          state,
+          mimeType: version.mimeType,
+          name: file.name,
+          size: version.size,
+          placeholderKind,
+          ...(warnings ? { warnings } : {}),
+        });
+      // An image: its preview artifact, else the original when it renders
+      // inline; SVG and other images served only as downloads get no preview.
+      const imagePreview = (kinds: string[], unsupportedKind: 'generic-file' | 'unsupported-preview') => {
+        const artifact = selectArtifactByKind(previewArtifacts, kinds);
+        if (artifact) return artifactDescriptor(artifact);
+        if (isInlineSafeContentType(version.mimeType)) return originalDescriptor();
+        return placeholder('unsupported', unsupportedKind);
+      };
+      const pdfPreview = (kinds: string[]) => {
+        const artifact = selectArtifactByKind(previewArtifacts, kinds);
+        if (artifact) return artifactDescriptor(artifact);
+        // A guest is never shown a private file's preview: not "processing",
+        // which a UI would poll forever.
+        if (guestOnPrivate) return placeholder('unsupported', 'generic-file');
+        return placeholder('processing', 'pdf-processing', ['PDF preview artifact is not available yet.']);
+      };
+
       if (options.intent === 'thumbnail') {
-        if (isImageMimeType(version.mimeType)) {
-          const artifact = selectArtifactByKind(artifacts, ['thumbnail-small', 'thumbnail-medium']);
-          if (artifact) {
-            return artifactDescriptor(artifact);
-          }
-          return originalDescriptor();
-        }
-
-        if (isPdfMimeType(version.mimeType)) {
-          const artifact = selectArtifactByKind(artifacts, ['pdf-preview-page-1-small', 'pdf-preview-page-1-medium']);
-          if (artifact) {
-            return artifactDescriptor(artifact);
-          }
-          return createPlaceholderDescriptor({
-            fileId,
-            versionId,
-            intent: options.intent,
-            state: 'processing',
-            mimeType: version.mimeType,
-            name: file.name,
-            size: version.size,
-            placeholderKind: 'pdf-processing',
-            warnings: ['PDF preview artifact is not available yet.'],
-          });
-        }
-
-        return createPlaceholderDescriptor({
-          fileId,
-          versionId,
-          intent: options.intent,
-          state: 'unsupported',
-          mimeType: version.mimeType,
-          name: file.name,
-          size: version.size,
-          placeholderKind: 'generic-file',
-        });
+        if (isImageMimeType(version.mimeType)) return imagePreview(['thumbnail-small', 'thumbnail-medium'], 'generic-file');
+        if (isPdfMimeType(version.mimeType)) return pdfPreview(['pdf-preview-page-1-small', 'pdf-preview-page-1-medium']);
+        return placeholder('unsupported', 'generic-file');
       }
 
-      if (isImageMimeType(version.mimeType)) {
-        const artifact = selectArtifactByKind(artifacts, ['thumbnail-large']);
-        if (artifact) {
-          return artifactDescriptor(artifact);
-        }
+      if (isImageMimeType(version.mimeType)) return imagePreview(['thumbnail-large'], 'unsupported-preview');
+      if (isPdfMimeType(version.mimeType)) return pdfPreview(['pdf-preview-page-1-large', 'pdf-preview-page-1-medium']);
+
+      // Only media the browser may play from the original (it is otherwise
+      // served as a download).
+      if (isMediaPreviewMimeType(version.mimeType) && isInlineSafeContentType(version.mimeType)) {
         return originalDescriptor();
       }
 
-      if (isPdfMimeType(version.mimeType)) {
-        const artifact = selectArtifactByKind(artifacts, ['pdf-preview-page-1-large', 'pdf-preview-page-1-medium']);
-        if (artifact) {
-          return artifactDescriptor(artifact);
-        }
-        return createPlaceholderDescriptor({
-          fileId,
-          versionId,
-          intent: options.intent,
-          state: 'processing',
-          mimeType: version.mimeType,
-          name: file.name,
-          size: version.size,
-          placeholderKind: 'pdf-processing',
-          warnings: ['PDF preview artifact is not available yet.'],
-        });
-      }
-
-      if (isMediaPreviewMimeType(version.mimeType)) {
-        return originalDescriptor();
-      }
-
-      return createPlaceholderDescriptor({
-        fileId,
-        versionId,
-        intent: options.intent,
-        state: 'unsupported',
-        mimeType: version.mimeType,
-        name: file.name,
-        size: version.size,
-        placeholderKind: 'unsupported-preview',
-      });
+      return placeholder('unsupported', 'unsupported-preview');
     },
 
     async deleteFile(fileId: string, ctx: FileProviderContext): Promise<void> {
@@ -824,6 +840,12 @@ export function createFileService(config: FileServiceConfig) {
       // A failure in any later step leaves the artifact rows and the file row in
       // place, so a retry still finds and removes them.
       //
+      // Each object this deletion removes is recorded (see
+      // `recordFileDeletionObject`) before the rows naming it go, and the
+      // record is retired once storage confirms the delete. A failed delete
+      // keeps it as the object's only locator (see `recordFileDeletionObject`),
+      // and a version's bytes are released here all the same: the file is gone.
+      //
       // Versions go before artifacts are listed. A queued processing job checks
       // its version after writing, so an artifact it writes before the version
       // removal is in the list below, and one it writes later is removed by the job.
@@ -831,16 +853,31 @@ export function createFileService(config: FileServiceConfig) {
       const fileStorageTarget = resolveStorageTarget(filePolicy);
       const artifactStorageTarget = resolveArtifactStorageTarget(filePolicy);
       const versionBytesByStorageRef = new Map<string, number>();
+      const versionIdByStorageRef = new Map<string, string>();
       for (const version of versions) {
         const ref = storageRef(fileStorageTarget, version.storageKey);
         const existing = versionBytesByStorageRef.get(ref) ?? 0;
         versionBytesByStorageRef.set(ref, Math.max(existing, version.size));
+        // The smallest version ID, so a retry, whatever order it reads the rows in, writes the same record.
+        const recorded = versionIdByStorageRef.get(ref);
+        if (recorded === undefined || version.versionId < recorded) versionIdByStorageRef.set(ref, version.versionId);
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
         { db, namespace, policies },
         new Set(versionBytesByStorageRef.keys()),
         { fileId },
       );
+      const versionRecordIds = new Map<string, string>();
+      for (const ref of versionBytesByStorageRef.keys()) {
+        if (versionRefsReferencedElsewhere.has(ref)) continue;
+        const { key } = parseStorageRef(ref);
+        versionRecordIds.set(ref, await recordFileDeletionObject(
+          { db, namespace },
+          { fileId, versionId: versionIdByStorageRef.get(ref)!, storageKey: key },
+          fileStorageTarget,
+          'version',
+        ));
+      }
 
       await db.deleteMany({
         model: 'fileVersions',
@@ -849,18 +886,16 @@ export function createFileService(config: FileServiceConfig) {
       });
 
       let totalBytesFreed = 0;
-      for (const [ref, bytes] of versionBytesByStorageRef) {
-        if (versionRefsReferencedElsewhere.has(ref)) {
-          continue;
-        }
-        if (await deleteObjectBestEffort(ref)) {
-          totalBytesFreed += bytes;
-        }
+      for (const [ref, recordId] of versionRecordIds) {
+        totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 
       if (quota && totalBytesFreed > 0) {
         await quota.recordUsage({
-          principalId: file.ownerId,
+          // The reserved owner 'anonymous' is the provider's unset principal,
+          // the account its uploads were charged to.
+          principalId: file.ownerId && file.ownerId !== 'anonymous' ? file.ownerId : undefined,
           tenantId: file.tenantId ?? undefined,
           bytes: -totalBytesFreed,
         });
@@ -885,9 +920,15 @@ export function createFileService(config: FileServiceConfig) {
         artifact.storageKey,
       );
       const artifactStorageRefs = new Set<string>();
+      const serverArtifactByRef = new Map<string, FileArtifactRecord>();
       for (const artifact of artifacts) {
         if (artifact.kind !== PROCESSING_RUN_KIND && !displacedServerObject(artifact)) {
           artifactStorageRefs.add(refOf(artifact));
+          if (artifactSourceOf(artifact) !== 'client' && !RECORD_KINDS.includes(artifact.kind)) {
+            const recorded = serverArtifactByRef.get(refOf(artifact));
+            // The smallest version ID, as for version objects above.
+            if (recorded === undefined || artifact.versionId < recorded.versionId) serverArtifactByRef.set(refOf(artifact), artifact);
+          }
         }
       }
 
@@ -896,6 +937,11 @@ export function createFileService(config: FileServiceConfig) {
         artifactStorageRefs,
         { fileId },
       );
+      const artifactRecordIds = new Map<string, string>();
+      for (const [ref, artifact] of serverArtifactByRef) {
+        if (artifactRefsReferencedElsewhere.has(ref)) continue;
+        artifactRecordIds.set(ref, await recordFileDeletionObject({ db, namespace }, artifact, artifactStorageTarget, 'artifact'));
+      }
 
       // A client object's key is its upload's alone, so the record of one
       // stays until `cleanupOrphanedArtifacts` confirms its delete, whatever
@@ -945,9 +991,9 @@ export function createFileService(config: FileServiceConfig) {
       });
 
       for (const ref of artifactStorageRefs) {
-        if (!artifactRefsReferencedElsewhere.has(ref)) {
-          await deleteObjectBestEffort(ref);
-        }
+        if (artifactRefsReferencedElsewhere.has(ref)) continue;
+        const recordId = artifactRecordIds.get(ref);
+        await (recordId ? deleteRecordedObject(ref, recordId, fileId, 'artifact') : deleteClientObject(ref));
       }
 
       events.emit('file:deleted', createFileDeletedEvent({
@@ -984,6 +1030,19 @@ export function createFileService(config: FileServiceConfig) {
       });
 
       return { versions };
+    },
+
+    /** Whether the principal may read an existing file: the authorizer or a read grant. Missing files read as false. */
+    async canReadFile(fileId: string, ctx: FileProviderContext): Promise<boolean> {
+      const file = await db.findOne<FileRecord>({
+        model: 'files',
+        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+        namespace,
+      });
+      if (!file) {
+        return false;
+      }
+      return canReadFile(file, ctx, await getReadableGrantFileIds(ctx));
     },
 
     async canWriteFile(fileId: string, ctx: FileProviderContext): Promise<boolean> {

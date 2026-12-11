@@ -181,7 +181,7 @@ export function createAuthFnRegionalClient(
   const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient = {
     createTransportAuth: (input) =>
       createAuthFnClient(options.clientOptions ?? {}).createTransportAuth(input),
-    getSession: () => clientFor(currentRegionId).getSession(),
+    getSession: (input) => clientFor(currentRegionId).getSession(input),
     getAccountDetails: () => clientFor(currentRegionId).getAccountDetails(),
     deleteAccount: () => clientFor(currentRegionId).deleteAccount(),
     signUpWithPassword: async (input) => {

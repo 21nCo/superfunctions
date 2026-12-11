@@ -26,6 +26,7 @@ The preset installs global theme, direction, forced-colors, and reduced-motion c
 ## Maintainer commands
 
 ```bash
+npm --workspace @uifn/registry run build
 npm run generate:check
 npm run typecheck
 npm test
@@ -33,4 +34,4 @@ npm run build
 npm run build:workbenches
 ```
 
-Run `npm --workspace @uifn/storybook run typecheck`, `test`, and `build` for the complete package gate. Its result remains provisional until the separately signed external compatibility gate is complete.
+Run `npm --workspace @uifn/registry run build` first (storybook imports the `@uifn/registry` package, whose workspace link resolves to its built `dist`), then `npm --workspace @uifn/storybook run typecheck`, `test`, and `build` for the complete package gate. Its result remains provisional until the separately signed external compatibility gate is complete.

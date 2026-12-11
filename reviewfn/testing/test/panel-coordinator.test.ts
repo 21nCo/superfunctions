@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, validatePanelReport,
+  DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, combineContextManifests, contextLimits, findingFingerprint, renderPanelMarkdownReport, sha256, slotConfiguration, validatePanelReport,
   type ChangeHunks, type Evidence, type Finding, type HarnessOutput, type PanelCoordinatorDependencies, type PanelHarnessAdapter, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput, type SlotWorkspace, type WorkspaceCheck,
 } from "@superfunctions/reviewfn-core";
 import { FakeContextAdapter, FakeExecutionAdapter, FakePanelHarness, FakeSourceControlAdapter, MemoryArtifactStore, abortableDelay, slotOutput } from "../src/index.js";
@@ -58,9 +58,9 @@ const reporting = (...titles: string[]) => () => slotOutput({ evidence: [evidenc
 const clean = () => slotOutput({ inspectedPaths: ["src/value.ts", "src/other.ts"] });
 const failing = (terminal: HarnessOutput["terminal"] = "failed") => () => slotOutput({ terminal, inspectedPaths: [], error: `${terminal} fixture` });
 
-function coordinator(harness: FakePanelHarness, overrides: Partial<PanelCoordinatorDependencies> = {}): { coordinator: PanelCoordinator; artifacts: MemoryArtifactStore; source: FakeSourceControlAdapter } {
+function coordinator(harness: FakePanelHarness, overrides: Partial<PanelCoordinatorDependencies> = {}, changedPaths = ["src/other.ts", "src/value.ts"]): { coordinator: PanelCoordinator; artifacts: MemoryArtifactStore; source: FakeSourceControlAdapter } {
   const artifacts = new MemoryArtifactStore();
-  const source = new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths: ["src/other.ts", "src/value.ts"] });
+  const source = new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths });
   return { coordinator: new PanelCoordinator({ sourceControl: source, contexts: [new FakeContextAdapter("fixture", manifest)], execution: new FakeExecutionAdapter(), artifacts, harnesses: [harness], workspaceRoot, abortGraceMs: 100, ...overrides }), artifacts, source };
 }
 
@@ -229,6 +229,124 @@ describe("PanelCoordinator isolation and voiding", () => {
     await expectValid(result, setup, panelPolicy);
   });
 
+  it("runs profile slots with the trusted profile, records unverified models and limitations, and voids a raw model mismatch", async () => {
+    const unreported = { argv: ["--model", "{model}"], promptVia: "stdin" as const, outputVia: "stdout-last-json" as const, envAllowlist: ["PATH"], modelReport: "none", capabilities: { structuredOutput: false, sandbox: "tree-verified-only" as const } };
+    const reported = { ...unreported, modelReport: "json-path:model", capabilities: { structuredOutput: false, sandbox: "enforced-read-only" as const } };
+    const cli = new FakePanelHarness({ id: "cli", behaviors: { "cli-a": () => ({ ...clean(), observed: { model: "served-other" } }), "cli-b": clean, "cli-r": () => ({ ...clean(), observed: { model: "model-cli-r", modelMismatch: true, limitations: ["model_unverified"] } }) } });
+    const profiled = (id: string, profile: string) => slot(id, 1, `model-${id}`, { harness: { adapter: "cli", version: "1", executable: "agent", profile } });
+    const panelPolicy = panel([profiled("cli-a", "unreported"), profiled("cli-b", "unreported"), profiled("cli-r", "reported")], { profiles: { unreported, reported } });
+    const setup = coordinator(cli, { harnessContractVersions: { cli: "1" } });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(cli.preflights.map(item => item.harness)).toEqual(expect.arrayContaining([{ adapter: "cli", version: "1", executable: "agent", profile: "unreported", profileDefinition: unreported }]));
+    const runs = new Map(result.report.slotRuns.map(run => [run.slotId, run]));
+    // Without a model report, the configured model stands unconfirmed, so both runs are one identity and the second collapses.
+    expect(runs.get("cli-a")).toMatchObject({ terminal: "completed", limitations: ["model_unverified", "sandbox_tree_verified_only"], identity: { model: "model-cli-a", modelVerified: false, harnessExecutable: "agent", harnessProfile: "unreported" } });
+    expect(runs.get("cli-b")).toMatchObject({ terminal: "collapsed", identity: { model: "model-cli-b", modelVerified: false } });
+    expect(runs.get("cli-r")).toMatchObject({ terminal: "void", voidReasons: ["model_mismatch"], identity: { model: "model-cli-r", modelMismatch: true } });
+    // A model-reporting profile verifies the model, so a harness-reported model_unverified is dropped.
+    expect(runs.get("cli-r")).not.toHaveProperty("limitations");
+    await expectValid(result, setup, panelPolicy);
+    // A pull request is refused for the generic CLI harness before any slot's executable is preflighted or run.
+    const refusing = new FakePanelHarness({ id: "cli" });
+    await expect(coordinator(refusing, { harnessContractVersions: { cli: "1" } }).coordinator.run(request(panelPolicy, { pullRequest: 3 }))).rejects.toMatchObject({ code: "REVIEWFN_PREFLIGHT_FAILED", details: { diagnostics: expect.arrayContaining([expect.objectContaining({ code: "REVIEWFN_PR_AUTH_REQUIRED", message: expect.stringMatching(/^Slot cli-a: /) })]) } });
+    expect([refusing.preflights, refusing.calls]).toEqual([[], []]);
+    // A cli slot naming no profile never runs, and never with the file configuration's executable.
+    const bare = slot("bare", 1, undefined, { harness: { adapter: "cli", version: "1" } });
+    expect(() => slotConfiguration({ ...config, harness: { adapter: "cli", version: "1", executable: "file-agent" } }, bare, undefined, panelPolicy.profiles)).toThrow(expect.objectContaining({ code: "REVIEWFN_CONFIG_INVALID", message: expect.stringMatching(/bare uses the cli harness, which runs only a profile .* it names neither/) }));
+    // Only the cli harness is profile-driven: another adapter naming a declared profile and an executable is refused too.
+    const profiledCodex = slot("profiled", 1, undefined, { harness: { adapter: "codex", version: "1", executable: "agent", profile: "unreported" } });
+    expect(() => slotConfiguration(config, profiledCodex, "1", { unreported })).toThrow(expect.objectContaining({ code: "REVIEWFN_CONFIG_INVALID", message: expect.stringMatching(/harness codex, which takes no profile or executable/) }));
+    const unprofiled = new FakePanelHarness({ id: "cli" });
+    await expect(coordinator(unprofiled, { harnessContractVersions: { cli: "1" } }).coordinator.run(request(panel([bare], { profiles: { unreported } })))).rejects.toMatchObject({ code: "REVIEWFN_PREFLIGHT_FAILED", details: { diagnostics: [expect.objectContaining({ code: "REVIEWFN_PANEL_SCHEMA", message: expect.stringMatching(/names neither/) })] } });
+    expect([unprofiled.preflights, unprofiled.calls]).toEqual([[], []]);
+  });
+
+  it("records model_unverified only for a run whose model is unverified, whatever the harness reports", async () => {
+    const harness = new FakePanelHarness({ behaviors: { plain: () => ({ ...clean(), observed: { limitations: ["model_unverified"] } }) } });
+    const panelPolicy = panel([slot("plain", 1)]);
+    const setup = coordinator(harness);
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(result.report.slotRuns[0]).toMatchObject({ terminal: "completed", identity: { model: "model-plain" } });
+    expect(result.report.slotRuns[0]).not.toHaveProperty("limitations");
+    expect(result.report.slotRuns[0].identity).not.toHaveProperty("modelVerified");
+    await expectValid(result, setup, panelPolicy);
+  });
+
+  it("records a reporting profile's model as unverified when neither preflight nor the run observed one", async () => {
+    const reporter = (modelReport: string) => ({ argv: ["--model", "{model}"], promptVia: "stdin" as const, outputVia: "stdout-last-json" as const, envAllowlist: [], modelReport, capabilities: { structuredOutput: false, sandbox: "enforced-read-only" as const } });
+    const profiles = { json: reporter("json-path:model"), stderr: reporter("stderr-regex:model=(\\S+)") };
+    const cli = new FakePanelHarness({ id: "cli", behaviors: { seen: () => ({ ...clean(), observed: { model: "model-seen" } }), flagged: () => ({ ...clean(), observed: { modelMismatch: true } }), matched: () => ({ ...clean(), observed: { modelMismatch: false } }) } });
+    // Preflight resolves (echoes) each configured model; only "observed" and "drifted" say they observed it.
+    const preflight = cli.preflight.bind(cli);
+    cli.preflight = async config => {
+      const result = await preflight(config);
+      if (config.inference.model === "model-drifted") return { ...result, resolved: { ...result.resolved!, model: "model-other", modelObserved: true } };
+      return config.inference.model === "model-observed" ? { ...result, resolved: { ...result.resolved!, modelObserved: true } } : result;
+    };
+    const profiled = (id: string, profile: string) => slot(id, 1, `model-${id}`, { harness: { adapter: "cli", version: "1", executable: "agent", profile } });
+    const panelPolicy = panel([profiled("json-a", "json"), profiled("json-b", "json"), profiled("stderr-a", "stderr"), profiled("stderr-b", "stderr"), profiled("seen", "json"), profiled("flagged", "stderr"), profiled("matched", "json"), profiled("observed", "stderr"), profiled("drifted", "json")], { profiles });
+    const setup = coordinator(cli, { harnessContractVersions: { cli: "1" } });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    const runs = new Map(result.report.slotRuns.map(run => [run.slotId, run]));
+    // Slots differing only in requested model are one identity when no model was observed: the second of each collapses,
+    // and an unverified run collapses into the verified run ("seen", "observed") of its executable, profile and version.
+    for (const [id, terminal] of [["json-a", "collapsed"], ["json-b", "collapsed"], ["stderr-a", "collapsed"], ["stderr-b", "collapsed"]]) {
+      expect(runs.get(id)).toMatchObject({ terminal, limitations: ["model_unverified"], identity: { model: `model-${id}`, modelVerified: false } });
+    }
+    // A model the run reports verifies the identity.
+    expect(runs.get("seen")).toMatchObject({ terminal: "completed", identity: { model: "model-seen" } });
+    expect(runs.get("seen")).not.toHaveProperty("limitations");
+    expect(runs.get("seen")!.identity).not.toHaveProperty("modelVerified");
+    // The reporter's raw mismatch verdict voids the run even without a model label.
+    expect(runs.get("flagged")).toMatchObject({ terminal: "void", voidReasons: ["model_mismatch"], identity: { model: "model-flagged", modelMismatch: true } });
+    expect(runs.get("flagged")!.identity).not.toHaveProperty("modelVerified");
+    // A raw match verifies the configured model without a model label.
+    expect(runs.get("matched")).toMatchObject({ terminal: "completed", identity: { model: "model-matched" } });
+    expect(runs.get("matched")!.identity).not.toHaveProperty("modelVerified");
+    // A model preflight explicitly observed verifies the identity, and an observed other model voids the run.
+    expect(runs.get("observed")).toMatchObject({ terminal: "completed", identity: { model: "model-observed" } });
+    expect(runs.get("observed")!.identity).not.toHaveProperty("modelVerified");
+    expect(runs.get("drifted")).toMatchObject({ terminal: "void", voidReasons: ["model_mismatch"], identity: { model: "model-other" } });
+    expect(result.quorum[0]).toMatchObject({ completed: 3 });
+    await expectValid(result, setup, panelPolicy);
+  });
+
+  it("returns a very large set of policy schema issues as preflight diagnostics, never a RangeError", async () => {
+    const huge = { argv: Array.from({ length: 200_000 }, () => 0), promptVia: "stdin", outputVia: "stdout-last-json", envAllowlist: [], modelReport: "none", capabilities: { structuredOutput: false, sandbox: "tree-verified-only" } };
+    const cli = new FakePanelHarness({ id: "cli" });
+    const panelPolicy = panel([slot("cli-a", 1, undefined, { harness: { adapter: "cli", version: "1", executable: "agent", profile: "huge" } })], { profiles: { huge } as unknown as PanelPolicy["profiles"] });
+    const setup = coordinator(cli, { harnessContractVersions: { cli: "1" } });
+    expect((await setup.coordinator.preflight(request(panelPolicy))).length).toBeGreaterThanOrEqual(200_000);
+    await expect(setup.coordinator.run(request(panelPolicy))).rejects.toMatchObject({ code: "REVIEWFN_PREFLIGHT_FAILED", details: { diagnostics: expect.arrayContaining([expect.objectContaining({ code: "REVIEWFN_PANEL_SCHEMA" })]) } });
+    expect(cli.calls).toEqual([]);
+  });
+
+  it("runs the panel policy it was given, whatever the caller changes during the run", async () => {
+    const unreported = { argv: ["--model", "{model}"], promptVia: "stdin" as const, outputVia: "stdout-last-json" as const, envAllowlist: [], modelReport: "none", capabilities: { structuredOutput: false, sandbox: "tree-verified-only" as const } };
+    const cli = new FakePanelHarness({ id: "cli" });
+    const panelPolicy = panel([slot("cli-s", 1, undefined, { harness: { adapter: "cli", version: "1", executable: "agent", profile: "unreported" } })], { profiles: { unreported } });
+    const original = structuredClone(panelPolicy);
+    const preflight = cli.preflight.bind(cli);
+    cli.preflight = async config => { panelPolicy.profiles!.unreported.argv = ["--changed"]; panelPolicy.slots[0].inference.model = "model-changed"; return preflight(config); };
+    const setup = coordinator(cli, { harnessContractVersions: { cli: "1" } });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(cli.input("cli-s").configuration.harness).toEqual(cli.preflights[0].harness);
+    expect(cli.input("cli-s").configuration).toMatchObject({ harness: { profileDefinition: { argv: ["--model", "{model}"] } }, inference: { model: "model-cli-s" } });
+    expect(result.report.slots).toEqual(original.slots);
+    await expectValid(result, setup, original);
+  });
+
+  it("records the configured model when the harness's raw comparison matched it, and voids a raw mismatch", async () => {
+    const harness = new FakePanelHarness({ behaviors: { test: () => ({ ...clean(), observed: { model: "model-test", modelMismatch: false } }), other: () => ({ ...clean(), observed: { model: "model-other", modelMismatch: true } }) } });
+    const inference = (model: string) => ({ provider: "fake", model, auth: "none", credentialEnv: "PANEL_TEST_KEY" });
+    const panelPolicy = panel([slot("test", 1, undefined, { inference: inference("model-test") }), slot("other", 1, undefined, { inference: inference("model-other") })]);
+    // The credential reads like part of the model, so the redacted reported model no longer matches the configured one.
+    const setup = coordinator(harness, { environment: { PANEL_TEST_KEY: "test" } });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(result.report.slotRuns.map(run => [run.slotId, run.terminal, run.identity.model])).toEqual([["test", "completed", "model-test"], ["other", "void", expect.any(String)]]);
+    await expectValid(result, setup, panelPolicy);
+  });
+
   it("never counts a run whose harness reports another version than the slot pins, nor one that used a forbidden tool", async () => {
     const harness = new FakePanelHarness({ behaviors: { drift: () => ({ ...clean(), observed: { harnessVersion: "2" } }), tools: () => ({ ...clean(), observed: { disallowedTools: ["shell"] } }) } });
     const panelPolicy = panel([slot("drift", 1), slot("tools", 1)]);
@@ -386,7 +504,7 @@ describe("PanelCoordinator incremental review", () => {
     const source = new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths: ["src/other.ts", "src/value.ts"], hunks: { [base]: full(), [middle]: sinceDelta } });
     const verifyAnchor = source.verifyAnchor.bind(source);
     source.verifyAnchor = async (root: string, anchor: { commit: string; path: string }) => anchor.path === "src/temp.ts" ? anchor.commit === middle : verifyAnchor(root, anchor);
-    const setup = coordinator(harness, { sourceControl: source });
+    const setup = coordinator(harness, { sourceControl: source, environment: { FIXTURE_TOKEN: "temp" } });
     const result = await setup.coordinator.run(request(panelPolicy, { since: middle }));
     expect(result.report.changeDetail?.deltaPaths).toEqual(["src/other.ts", "src/temp.ts"]);
     expect(result.report.requirementsReport?.inspectedPaths).toContain("src/temp.ts");
@@ -440,7 +558,7 @@ describe("PanelCoordinator shared run path", () => {
 
 async function slotDocument(setup: ReturnType<typeof coordinator>, artifact: string | undefined): Promise<Record<string, unknown>> {
   expect(artifact).toBeDefined();
-  return JSON.parse(Buffer.from((await setup.artifacts.get(artifact!))!).toString("utf8"));
+  return setup.artifacts.readJson(artifact!);
 }
 
 describe("PanelCoordinator harness versions", () => {
@@ -876,6 +994,152 @@ describe("PanelCoordinator checkout lifecycle", { timeout: 20_000 }, () => {
 });
 
 describe("PanelCoordinator slot outcome records", { timeout: 20_000 }, () => {
+  it.each([
+    { requirementsSlot: null, missingInRequirements: false, sensitiveSymbol: true },
+    { requirementsSlot: "a", missingInRequirements: false, sensitiveSymbol: false },
+    { requirementsSlot: "a", missingInRequirements: true, sensitiveSymbol: true },
+  ])("redacts retained findings and report prose (requirements slot $requirementsSlot, missing path $missingInRequirements, sensitive symbol $sensitiveSymbol)", async ({ requirementsSlot, missingInRequirements, sensitiveSymbol }) => {
+    const [frozenSource] = manifest.sources;
+    const citationContext = { ...manifest, sources: [{ ...frozenSource, content: `Fixture heading\n${frozenSource.content}` }] };
+    const frozen = combineContextManifests([citationContext], contextLimits(policy));
+    const contextDigest = sha256(JSON.stringify(frozen, null, 2));
+    const credentials = ["output", "findings", "title", "diff", "completed", "data", "issue", "test", "value", contextDigest.slice(0, 4)];
+    const changedPaths = ["src/diff.ts", "src/findings.ts"];
+    const missingPath = "src/[REDACTED]-missing.ts";
+    const unverifiedPath = "src/diff-missing.ts";
+    const unchangedPath = "test/value.test.ts";
+    const inspectedPaths = [...changedPaths, unchangedPath];
+    const uninspected = [{ scope: changedPaths[0], reason: "More checks are needed." }];
+    if (missingInRequirements) changedPaths.push(missingPath);
+    const environment = Object.fromEntries(credentials.map((value, index) => [`FIXTURE_TOKEN_${index}`, value]));
+    const original = credentials.map(value => `echo ${value}`).join(" / ");
+    const redacted = credentials.map(() => "echo [REDACTED]").join(" / ");
+    const event = { sequence: 1, at: manifest.sources[0].retrievedAt, type: "completed" as const, data: { nested: credentials.map(value => ({ [value]: value })) } };
+    const events = [{ ...event, data: { nested: credentials.map(() => ({ "[REDACTED]": "[REDACTED]" })) } }];
+    const symbol = "diffLines";
+    const lineAnchor = { ...evidence().code!, path: unchangedPath };
+    const anchor = sensitiveSymbol ? { ...lineAnchor, symbol } : lineAnchor;
+    const storedAnchor = sensitiveSymbol ? {
+      ...lineAnchor,
+      commit: expect.stringMatching(/^\[REDACTED\]~/),
+      path: expect.stringMatching(/^\/\[REDACTED\]~/),
+      symbol: "[REDACTED]Lines",
+    } : lineAnchor;
+    const source = { sourceId: frozenSource.id, anchor: "L1", excerpt: frozenSource.content };
+    const sourceLocation = { sourceId: source.sourceId, anchor: "L2" };
+    const receiptId = "test-receipt";
+    const evidenceItems: Evidence[] = [
+      { id: "item-diff", kind: "diff", description: original, code: { ...evidence().code!, path: changedPaths[0] } },
+      { id: "item-title", kind: "code", description: original, code: anchor },
+      { id: "E2", kind: "source", description: original, source },
+      { id: "E3", kind: "test", description: original, receiptId },
+    ];
+    const evidenceIds = evidenceItems.map(item => item.id);
+    const contextEvidence: Evidence = { id: "E4", kind: "artifact", description: "Frozen context", artifactDigest: contextDigest };
+    const execution = new FakeExecutionAdapter([{
+      id: receiptId, command: ["fixture-check"], cwd: ".", commit: head, startedAt: event.at, finishedAt: event.at,
+      runtimeMs: 0, exitCode: 0, signal: null, timedOut: false, canceled: false, stdoutDigest: sha256(""), stderrDigest: sha256(""), limitations: [],
+    }]);
+    const linkedTitle = "Incorrect return";
+    const linkedRequirementId = "R-title";
+    const reportedFinding = { ...finding(original), anchor, evidenceIds, requirementIds: requirementsSlot ? [linkedRequirementId] : [] };
+    const harness = new FakePanelHarness({ behaviors: {
+      a: () => {
+        const raw = requirementsHarnessOutput([reportedFinding]);
+        const requirement = { ...raw.requirements[0], sources: [source] };
+        raw.requirements = [{ ...requirement, id: "R-diff" }, { ...requirement, id: linkedRequirementId, statement: "Keep the fixture stable" }];
+        raw.assessments = raw.requirements.map(({ id }) => ({ ...raw.assessments[0], requirementId: id, evidenceIds: [evidenceIds[1], contextEvidence.id] }));
+        return {
+          ...raw, evidence: requirementsSlot ? [...evidenceItems, contextEvidence] : evidenceItems,
+          inspectedPaths: missingInRequirements ? [...inspectedPaths, unverifiedPath] : inspectedPaths,
+          uninspected, events: [event],
+        };
+      },
+      b: () => slotOutput({ evidence: [evidenceItems[0]], findings: [{ ...finding(linkedTitle, "high", evidenceIds[0]), requirementIds: [linkedRequirementId] }], inspectedPaths }),
+    } });
+    const panelPolicy = panel(requirementsSlot ? [slot("a", 1), slot("b", 2)] : [slot("a", 1)], { requirementsSlot });
+    const contexts = [new FakeContextAdapter("fixture", citationContext)];
+    const setup = coordinator(harness, { contexts, environment, execution }, changedPaths);
+    setup.source.verifyAnchor = async (_root, raw) => {
+      const ref = raw as typeof anchor;
+      return ref.commit === head && (changedPaths.includes(ref.path) || ref.path === unchangedPath)
+        && (!ref.symbol || (ref.path === unchangedPath && "fixture();\nfunction diffLines() {}".includes(ref.symbol)));
+    };
+    const result = await setup.coordinator.run(request(panelPolicy));
+    const [run] = result.report.slotRuns;
+    expect(result.report.slotRuns.every(slotRun => slotRun.terminal === "completed")).toBe(true);
+    const document = await slotDocument(setup, run.outputArtifact);
+    const savedOutput = document.output as HarnessOutput;
+    const storedIds = savedOutput.findings[0].evidenceIds;
+    const fingerprint = findingFingerprint(reportedFinding);
+    expect(new Set(storedIds).size).toBe(evidenceItems.length);
+    const redactedEvidence = evidenceItems.map((item, index) => ({
+      ...item, id: storedIds[index], description: redacted,
+      ...(item.kind === "source" ? { source: sourceLocation } : {}),
+      ...(item.kind === "code" ? { code: storedAnchor } : {}),
+    }));
+    expect(document).toMatchObject({ slotId: "a", terminal: "completed", output: {
+      findings: [{
+        title: redacted, fingerprint, evidenceIds: storedIds, anchor: storedAnchor,
+        requirementIds: requirementsSlot ? [savedOutput.requirements[1].id] : [],
+      }],
+      evidence: requirementsSlot ? [...redactedEvidence, contextEvidence] : redactedEvidence,
+      inspectedPaths: missingInRequirements ? [...inspectedPaths, expect.any(String)] : inspectedPaths, uninspected, events,
+    } });
+    for (const slotRun of result.report.slotRuns) {
+      expect(slotRun.outputDigest).toBe(sha256((await setup.artifacts.get(slotRun.outputArtifact!))!));
+    }
+    const persisted = await slotDocument(setup, result.reportArtifact) as unknown as typeof result.report;
+    if (sensitiveSymbol) {
+      expect(await setup.source.verifyAnchor(repo, savedOutput.evidence[1].code!)).toBe(false);
+      expect(await setup.source.verifyAnchor(repo, savedOutput.findings[0].anchor!)).toBe(false);
+      expect(persisted.findings.map(finding => finding.fingerprint)).not.toContain(fingerprint);
+      expect(persisted.coverageReasons).toContainEqual(expect.stringMatching(/Slot a finding .* was excluded: Anchor .* does not reference the reviewed head/));
+    } else {
+      expect(persisted.findings.map(finding => finding.fingerprint)).toContain(fingerprint);
+      expect(persisted.evidence).toEqual(expect.arrayContaining(redactedEvidence.map(item => ({ ...item, id: `a/${item.id}` }))));
+    }
+    if (missingInRequirements) {
+      const slotPaths = savedOutput.inspectedPaths;
+      const missingReason = `Changed path ${missingPath} has no inspected or explicitly uninspected scope.`;
+      expect(slotPaths).not.toContain(missingPath);
+      expect(slotPaths).not.toContain(unverifiedPath);
+      expect(persisted.requirementsReport?.inspectedPaths).toEqual(slotPaths);
+      expect(persisted.coverageReasons).toContain(`REVIEWFN_REPORT_INVALID /requirementsReport: ${missingReason}`);
+      expect(result.validation.issues.map(issue => issue.message)).toContain(missingReason);
+    }
+    expect(persisted.coverageReasons).toContain("Slot a did not inspect src/[REDACTED].ts: More checks are needed.");
+    expect(persisted.coverageReasons.join("\n")).not.toContain("src/diff");
+    expect(result.report.coverageReasons).toEqual(persisted.coverageReasons);
+    const markdownReasons = renderPanelMarkdownReport(persisted).split("## Coverage limits")[1]?.split("## Slots")[0];
+    expect(markdownReasons).toContain("Slot a did not inspect");
+    expect(markdownReasons).not.toContain("src/diff");
+    if (requirementsSlot) {
+      const requirementsReport = persisted.requirementsReport!;
+      const requirementsArtifact = [...setup.artifacts.values.keys()].find(key => key.startsWith("review-report-"));
+      expect(await slotDocument(setup, requirementsArtifact)).toEqual(requirementsReport);
+      expect(requirementsReport.findings).toEqual(savedOutput.findings);
+      expect(requirementsReport.uninspected).toEqual(uninspected);
+      expect(requirementsReport.coverageReasons).toContain("Uninspected src/[REDACTED].ts: More checks are needed.");
+      expect(requirementsReport.coverageReasons.join("\n")).not.toContain("src/diff");
+      const linkedFinding = persisted.findings.find(finding => finding.title === linkedTitle)!;
+      const linkedRequirements = requirementsReport.requirements.filter(requirement => linkedFinding.requirementIds.includes(requirement.id));
+      expect(linkedRequirements).toMatchObject([{ statement: "Keep the fixture stable", sources: [sourceLocation] }]);
+      const eventArtifact = requirementsReport.normalizedEventArtifact!;
+      expect(await setup.artifacts.readJson(eventArtifact)).toEqual(events);
+    }
+    for (const output of [document, persisted]) {
+      const json = JSON.stringify(output);
+      expect(json).not.toContain(source.excerpt);
+      expect(json).not.toContain(symbol);
+    }
+    const validation = await validatePanelReport(persisted, policy, {
+      sourceControl: setup.source, root: repo, context: frozen, artifacts: setup.artifacts, panelPolicy,
+    });
+    expect(validation).toEqual(result.validation);
+    expect(validation.valid).toBe(!missingInRequirements);
+  });
+
   it("stores an output artifact with the final terminal and reasons for every slot run, however it ended", async () => {
     const controller = new AbortController();
     const harness = new FakePanelHarness({ behaviors: { first: clean, twin: async input => { controller.abort(); await abortableDelay(60_000, input.signal); return clean(); } } });
@@ -962,7 +1226,7 @@ describe("PanelCoordinator late cancellation", () => {
     const controller = new AbortController();
     const harness = new FakePanelHarness({ behaviors: { only: clean } });
     const panelPolicy = panel([slot("only", 1)]);
-    const setup = coordinator(harness);
+    const setup = coordinator(harness, { environment: { FIXTURE_TOKEN: "canceled" } });
     const put = setup.artifacts.put.bind(setup.artifacts);
     setup.artifacts.put = async (kind, content) => { if (kind === "panel-slot-output") controller.abort(); return put(kind, content); };
     const result = await setup.coordinator.run(request(panelPolicy, { signal: controller.signal }));

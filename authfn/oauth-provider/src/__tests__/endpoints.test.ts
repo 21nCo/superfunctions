@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '../../../../packages/db/src/adapters/memory/index.js';
-import { authfn } from 'authfn';
+import { authfn, type AuthFnRuntimeConfig } from 'authfn';
+import {
+  createInMemoryAuthFnPlacementDirectory,
+  createInMemoryAuthFnRoutingReplayStore
+} from 'authfn/core/gateway-routing';
+import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
+import { createAuthFnRouter } from 'authfn/http/router';
+import { createMetadataRoute } from '../metadata/index.js';
 import { secretsEqual } from '../http.js';
 import { authFnOAuthProviderPlugin } from '../index.js';
 import { trimTrailingSlashes } from '../runtime.js';
@@ -39,6 +46,36 @@ describe('metadata (RFC 8414)', () => {
       scopes_supported: ['memotron:read', 'memotron:write', 'pointron:read', 'pointron:write'],
       authorization_response_iss_parameter_supported: true
     });
+  });
+});
+
+describe('metadata on a regional cell', () => {
+  it('is an AuthFn global route a cell serves without a gateway routing assertion', async () => {
+    const config = {
+      basePath: '/auth',
+      plugins: [{ name: 'multiRegion' }],
+      environment: authFnMultiRegionEnvironment({
+        routing: {
+          mode: 'gateway',
+          publicAuthority: ORIGIN,
+          placementDirectory: createInMemoryAuthFnPlacementDirectory(),
+          identityKeyForIdentifier: (identifier) => identifier,
+          identityKeyForUserId: (userId) => userId,
+          cell: {
+            regionId: 'eu-west-1',
+            audience: 'cell:eu-west-1',
+            keyring: { active: { keyId: 'routing-test', secret: 'routing-test-secret-with-enough-entropy' } },
+            replayStore: createInMemoryAuthFnRoutingReplayStore()
+          }
+        }
+      })
+    } as unknown as AuthFnRuntimeConfig;
+    let runs = 0;
+    const route = { ...createMetadataRoute({} as never), handler: () => { runs += 1; return Response.json({ ok: true }); } };
+    const router = createAuthFnRouter(config, {}, [route]);
+    const response = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/oauth-authorization-server'));
+    expect(response.status).toBe(200);
+    expect(runs).toBe(1);
   });
 });
 

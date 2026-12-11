@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createTestServer } from './test-server.js';
+import { cookieHeaderFromSetCookies, createGoogleFetcher } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { authFnMultiRegionEnvironment, authFnMultiRegionPlugin } from '@authfn/multi-region';
@@ -15,13 +16,6 @@ import { issueSession } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
 import { AuthFnValidationError, isAuthFnErrorWithCookies } from '../core/errors.js';
 import { satisfyTwoFactorChallenge } from '../core/two-factor.js';
-
-function cookieHeaderFromSetCookies(setCookies: string[]): string {
-  return setCookies
-    .map((cookie) => cookie.slice(0, cookie.indexOf(';')))
-    .filter((pair) => !pair.endsWith('='))
-    .join('; ');
-}
 
 describe('web handoff return target (F-09)', () => {
   it.each([
@@ -450,23 +444,6 @@ describe('API key creation policy (F-13)', () => {
 });
 
 describe('social sign-in binding and handoff (F-08, F-10)', () => {
-  function createIdToken(claims: Record<string, unknown>): string {
-    const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
-    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
-    return `${header}.${payload}.signature`;
-  }
-
-  function createResponse(body: string) {
-    return {
-      ok: true,
-      status: 200,
-      headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
-      async text() {
-        return body;
-      }
-    };
-  }
-
   function createConfig(pluginConfig: SocialOAuthPluginConfig): AuthFnRuntimeConfig {
     return {
       database: memoryAdapter({ debug: false }),
@@ -474,15 +451,7 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
       plugins: [authFnSocialOAuthPlugin(pluginConfig)],
       pluginRuntime: {
         socialOAuth: {
-          fetcher: async (url: string) => {
-            if (url !== 'https://oauth2.googleapis.com/token') throw new Error(`unexpected fetch: ${url}`);
-            return createResponse(JSON.stringify({
-              access_token: 'test-access-token',
-              token_type: 'Bearer',
-              scope: 'openid email profile',
-              id_token: createIdToken({ sub: 'google-user-01', email: 'ada@example.com', email_verified: true })
-            }));
-          },
+          fetcher: createGoogleFetcher(),
           providers: {
             google: {
               clientId: 'test-google-client-id',
@@ -510,12 +479,32 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
     ));
   }
 
+  /** A native sign-in whose callback minted a social handoff code. */
+  async function mintNativeHandoffCode() {
+    const config = createConfig({ requireHandoffChallenge: true });
+    const auth = createTestServer(config);
+    const verifier = 'test-verifier-'.padEnd(64, 'v');
+    const handoffChallenge = createHash('sha256').update(verifier).digest('base64url');
+    const started = await start(auth, { returnTo: 'nucleum://oauthsignin', handoffChallenge });
+    const completed = await callback(auth, (await started.json()).data.stateId as string);
+    const code = new URLSearchParams(new URL(completed.headers.get('location')!).hash.slice(1)).get('token')!;
+    return { config, auth, verifier, code };
+  }
+
+  function exchangeHandoff(auth: ReturnType<typeof createTestServer>, code: string, verifier: string) {
+    return auth.router.handle(new Request('https://account.example.com/auth/social/handoff/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, verifier })
+    }));
+  }
+
   it('rejects an invalid handoff code lifetime when the plugin is created', () => {
-    for (const value of [Number.NaN, 0, -1, 1.5, 3601, Number.MAX_SAFE_INTEGER]) {
+    for (const value of [Number.NaN, 0, -1, 1.5, 301, Number.MAX_SAFE_INTEGER]) {
       expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: value })).toThrow(/positive whole number/);
     }
     expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: 120 })).not.toThrow();
-    expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: 3600 })).not.toThrow();
+    expect(() => authFnSocialOAuthPlugin({ handoffCodeTtlSeconds: 300 })).not.toThrow();
   });
 
   it('only completes a browser-bound sign-in in the browser that started it', async () => {
@@ -618,7 +607,7 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
     const strict = createTestServer({ ...createConfig({ requireHandoffChallenge: true }), database });
     const started = await start(lax, { returnTo: 'nucleum://oauthsignin' });
     const stateId = (await started.json()).data.stateId as string;
-    const completed = await callback(strict, stateId);
+    const completed = await callback(strict, stateId, cookieHeaderFromSetCookies(started.headers.getSetCookie()));
     const location = completed.headers.get('location') ?? '';
     expect(location).not.toContain('token=st_');
     expect(completed.headers.getSetCookie().some((cookie) => cookie.includes('.session='))).toBe(false);
@@ -636,18 +625,12 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
     const misuse = await callback(auth, grantStateId);
     expect(misuse.ok).toBe(false);
 
-    const exchanged = await auth.router.handle(new Request('https://account.example.com/auth/social/handoff/exchange', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, verifier })
-    }));
+    const exchanged = await exchangeHandoff(auth, code, verifier);
     expect(exchanged.status).toBe(200);
   });
 
-  it('refuses session-token handoff to web URLs and requires a handoff challenge when configured', async () => {
-    const auth = createTestServer(createConfig({ allowWebSessionTokenHandoff: false, requireHandoffChallenge: true }));
-    const web = await start(auth, { returnTo: 'https://app.example.com/post-auth', handoffMode: 'session-token' });
-    expect(web.status).toBe(400);
+  it('requires a handoff challenge for native redirects when configured and rejects malformed challenges', async () => {
+    const auth = createTestServer(createConfig({ requireHandoffChallenge: true }));
     const nativeWithoutChallenge = await start(auth, { returnTo: 'nucleum://oauthsignin' });
     expect(nativeWithoutChallenge.status).toBe(400);
     const badChallenge = await start(auth, { returnTo: 'nucleum://oauthsignin', handoffChallenge: 'short' });
@@ -683,6 +666,54 @@ describe('social sign-in binding and handoff (F-08, F-10)', () => {
     );
     expect(exchanged.ok).toBe(false);
     expect((await exchanged.json()).error.code).toBe('AUTHFN_OAUTH_STATE_REPLAYED');
+  });
+
+  it('refuses a handoff code once the link it was minted for is gone, even after the provider is linked again', async () => {
+    const { config, auth, verifier, code } = await mintNativeHandoffCode();
+
+    // The mailbox owner claims the account (which removes the link), then
+    // links the same provider again.
+    const original = await config.database.findOne<Record<string, unknown>>({
+      model: 'oauth_accounts',
+      where: [{ field: 'provider', operator: 'ne', value: null }],
+      namespace: 'authfn'
+    });
+    await config.database.deleteMany({
+      model: 'oauth_accounts',
+      where: [{ field: 'id', operator: 'eq', value: original!.id }],
+      namespace: 'authfn'
+    });
+    await config.database.create({
+      model: 'oauth_accounts',
+      data: { ...original, id: 'oauth_test_relinked', providerAccountId: 'test-relinked-account' },
+      namespace: 'authfn'
+    });
+
+    const exchanged = await exchangeHandoff(auth, code, verifier);
+    expect(exchanged.status).toBe(400);
+    expect((await exchanged.json()).error.code).toBe('AUTHFN_OAUTH_CALLBACK_INVALID');
+  });
+
+  it('refuses a handoff code minted without the id of its link', async () => {
+    const { config, auth, verifier, code } = await mintNativeHandoffCode();
+    // As stored by a version before the link id was recorded.
+    const stateId = `social-handoff:${createHash('sha256').update(code).digest('hex')}`;
+    const stored = await config.database.findOne<{ subject_payload: string }>({
+      model: 'oauth_states',
+      where: [{ field: 'state_id', operator: 'eq', value: stateId }],
+      namespace: 'authfn'
+    });
+    const subject = JSON.parse(stored!.subject_payload) as { metadata: Record<string, unknown> };
+    expect(subject.metadata.oauthAccountId).toEqual(expect.any(String));
+    const { oauthAccountId: _linkId, ...legacyMetadata } = subject.metadata;
+    await config.database.updateMany({
+      model: 'oauth_states',
+      where: [{ field: 'state_id', operator: 'eq', value: stateId }],
+      data: { subject_payload: JSON.stringify({ ...subject, metadata: legacyMetadata }) },
+      namespace: 'authfn'
+    });
+    const exchanged = await exchangeHandoff(auth, code, verifier);
+    expect(exchanged.status).toBe(400);
   });
 
   it('returns a one-time code instead of a session token and exchanges it only with the verifier', async () => {

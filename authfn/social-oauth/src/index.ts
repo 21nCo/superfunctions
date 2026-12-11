@@ -50,7 +50,8 @@ import {
   deleteOAuthAccountByConnectionId,
   findOAuthAccountByProviderAccountId,
   requireOAuthAccountForUser,
-  upsertOAuthAccount
+  upsertOAuthAccount,
+  type AuthFnOAuthAccountRecord
 } from 'authfn/core/oauth-accounts';
 import {
   AuthFnConflictError,
@@ -131,6 +132,7 @@ interface NativeAppleCompleteBody {
   identityToken?: string;
   authorizationCode?: string;
   user?: {
+    /** Accepted for compatibility and ignored: the email comes from the verified identity token. */
     email?: string;
     name?: {
       firstName?: string;
@@ -157,6 +159,7 @@ interface ResolvedSocialIdentity {
   profile: AuthFnSocialProfile;
   connectionId: string;
   existingAccountId?: string;
+  existingAccount?: AuthFnOAuthAccountRecord;
   linkedExistingUser?: boolean;
 }
 
@@ -175,16 +178,20 @@ interface ResolvedProviderSettings {
   profileResolver?: AuthFnSocialProfileResolver;
 }
 
-const MAX_SOCIAL_HANDOFF_CODE_TTL_SECONDS = 3600;
+const MAX_SOCIAL_HANDOFF_CODE_TTL_SECONDS = 300;
 
 export function authFnSocialOAuthPlugin(
   config: SocialOAuthPluginConfig = {}
 ): AuthFnPlugin<'socialOAuth', SocialOAuthPluginRuntimeConfig, true> {
+  if (config.allowWebSessionTokenHandoff) {
+    throw new AuthFnConfigError('Web session-token redirects were removed. See "Migrating to 0.3" in the Social OAuth docs.', {
+      option: 'allowWebSessionTokenHandoff'
+    });
+  }
   const options: SocialOAuthPluginConfig = {
     schema: config.schema,
     defaultHandoffMode: config.defaultHandoffMode,
-    bindBrowserState: config.bindBrowserState,
-    allowWebSessionTokenHandoff: config.allowWebSessionTokenHandoff,
+    bindBrowserState: config.bindBrowserState ?? true,
     requireHandoffChallenge: config.requireHandoffChallenge,
     handoffCodeTtlSeconds: config.handoffCodeTtlSeconds
   };
@@ -220,7 +227,6 @@ function createSocialRoutes(
   const config: ResolvedSocialOAuthPluginConfig = {
     defaultHandoffMode: schemaConfig.defaultHandoffMode,
     bindBrowserState: schemaConfig.bindBrowserState,
-    allowWebSessionTokenHandoff: schemaConfig.allowWebSessionTokenHandoff,
     requireHandoffChallenge: schemaConfig.requireHandoffChallenge,
     handoffCodeTtlSeconds: schemaConfig.handoffCodeTtlSeconds,
     providers: runtimeConfig?.providers ?? {},
@@ -372,6 +378,33 @@ function createSocialRoutes(
         const user = await findUserById(ctx.config, userId);
         if (!user) {
           throw new AuthFnOAuthCallbackInvalidError('Social handoff user no longer exists', { userId });
+        }
+        // Same check as core's isAuthFnUserDisabled, which published authfn 0.8.0
+        // does not export yet. AUTH-34: use core's helper once authfn 0.9.0
+        // ships with the plugins re-released on it.
+        if (user.metadata?.disabled === true) {
+          throw new AuthFnOAuthCallbackInvalidError('Social handoff user is disabled', { userId });
+        }
+        // The code was minted by a social sign-in through a linked provider
+        // account. If that link is gone (for example, the account was claimed
+        // by the owner of its mailbox since), the code no longer stands, even
+        // if the same provider has been linked again: the exact link row it
+        // was minted for must still exist.
+        // A code without that link id (minted before AUTH-32) is refused; it
+        // lives for minutes, and the user signs in again.
+        const mintedFor = readOptionalString(metadata.oauthAccountId);
+        const link = mintedFor
+          ? await ctx.config.database.findOne({
+              model: 'oauth_accounts',
+              where: [
+                { field: 'id', operator: 'eq', value: mintedFor },
+                { field: 'userId', operator: 'eq', value: user.id }
+              ],
+              namespace: ctx.config.namespace ?? 'authfn'
+            })
+          : null;
+        if (!link) {
+          throw new AuthFnOAuthCallbackInvalidError('Social handoff account link no longer exists', { userId });
         }
         const methods = Array.isArray(metadata.methods)
           ? metadata.methods.filter((method): method is string => typeof method === 'string')
@@ -574,7 +607,8 @@ function createSocialRoutes(
             userId: user.id,
             regionId: runtime.regionId,
             methods: [SOCIAL_PROVIDER_METHODS[providerId]],
-            challenge: handoffChallenge
+            challenge: handoffChallenge,
+            oauthAccountId
           });
           const completion = {
             provider: providerId,
@@ -594,9 +628,10 @@ function createSocialRoutes(
           // The hook may have changed the target, so it is checked again with
           // the policies /social/start applied, before the flow is reported
           // complete. A refused code never leaves the server.
-          assertAllowedReturnTarget(providerSettings, completion.redirectTo as string | undefined, 'redirect');
+          const finalTarget = completion.redirectTo as string | undefined;
+          assertAllowedReturnTarget(providerSettings, finalTarget, 'redirect');
           assertAllowedHandoff(config, {
-            returnTo: completion.redirectTo as string | undefined,
+            returnTo: finalTarget,
             callbackMode: 'redirect',
             handoffMode: 'session-token',
             handoffChallenge
@@ -604,7 +639,7 @@ function createSocialRoutes(
           // Built from the values just checked, before anything else is
           // awaited, so later changes to the completion object do not apply.
           const handoffLocation = appendHandoffCodeToReturnTarget(
-            completion.redirectTo as string,
+            finalTarget!,
             handoffCode,
             runtime.regionId
           );
@@ -655,22 +690,24 @@ function createSocialRoutes(
           completion as unknown as Record<string, unknown>
         );
         let redirectLocation: string | undefined;
-        if (completion.callbackMode === 'redirect') {
+        const { callbackMode, handoffMode, redirectTo } = completion;
+        if (callbackMode === 'redirect') {
           // The hook may have changed the target, so the allowlist and the
           // handoff policy are checked again before the flow is reported
           // complete. A refused session's token and cookies never leave the
           // server. The location is built from the checked values before
           // anything else is awaited.
-          assertAllowedReturnTarget(providerSettings, completion.redirectTo, 'redirect');
+          assertAllowedReturnTarget(providerSettings, redirectTo, 'redirect');
           assertAllowedHandoff(config, {
-            returnTo: completion.redirectTo,
-            callbackMode: completion.callbackMode,
-            handoffMode: completion.handoffMode,
-            handoffChallenge
+            returnTo: redirectTo,
+            callbackMode,
+            handoffMode,
+            handoffChallenge,
+            issuingSession: true
           });
-          redirectLocation = completion.handoffMode === 'session-token'
-            ? appendSessionHandoffToReturnTarget(completion.redirectTo!, issued)
-            : serializeReturnTarget(completion.redirectTo!);
+          redirectLocation = handoffMode === 'session-token'
+            ? appendNativeSessionHandoffToReturnTarget(redirectTo!, issued)
+            : serializeReturnTarget(redirectTo!);
         }
 
         await emitAuthEvent(ctx.config, {
@@ -878,7 +915,12 @@ function createSocialRoutes(
           providerSettings,
           profile
         );
-        const account = await upsertOAuthAccount(ctx.config, {
+        // A token without an email says nothing about the email, so the
+        // already linked account found while resolving the identity is used
+        // as stored rather than rewritten: writing it back could erase the
+        // email it holds.
+        const storedAccount = profile.email === undefined ? resolved.existingAccount : undefined;
+        const account = storedAccount ?? await upsertOAuthAccount(ctx.config, {
           userId: resolved.user.id,
           provider: 'apple',
           providerAccountId: profile.providerAccountId,
@@ -1212,7 +1254,8 @@ async function resolveLocalIdentityFromProfile(
       user: linkedUser,
       profile,
       connectionId: existingAccount.connectionId,
-      existingAccountId: existingAccount.id
+      existingAccountId: existingAccount.id,
+      existingAccount
     };
   }
   assertAuthFnDatabaseKeyLength(profile.providerAccountId, 'providerAccountId');
@@ -1501,15 +1544,18 @@ function resolveAppleProfile(tokenSet: SocialTokenSet): AuthFnSocialProfile {
     });
   }
 
+  // The email and its verified flag come only from the token, and the email
+  // counts as verified only when the token says so.
+  const emailVerified = claims.emailVerified === true;
   return {
     providerAccountId: claims.sub,
     email: normalizeEmail(claims.email),
-    emailVerified: claims.emailVerified ?? true,
+    emailVerified,
     name: claims.name,
     profile: cleanObject({
       sub: claims.sub,
       email: normalizeEmail(claims.email),
-      emailVerified: claims.emailVerified ?? true,
+      emailVerified,
       name: claims.name
     })
   };
@@ -1533,8 +1579,11 @@ function resolveAppleFormPostProfile(
     });
   }
 
+  // `user` is unsigned request data (Apple posts it through the browser), so it
+  // supplies the display name only. The email and its verified flag come only
+  // from the verified identity token.
   const user = parseAppleUserPayload(userPayload);
-  const email = normalizeEmail(user?.email ?? claims.email);
+  const email = normalizeEmail(claims.email);
   if (!email) {
     throw new AuthFnOAuthCallbackInvalidError('Apple OAuth form_post callback missing email claim', {
       provider: 'apple'
@@ -1542,15 +1591,16 @@ function resolveAppleFormPostProfile(
   }
 
   const name = resolveAppleDisplayName(user) ?? claims.name;
+  const emailVerified = claims.emailVerified === true;
   return {
     providerAccountId: claims.sub,
     email,
-    emailVerified: claims.emailVerified ?? true,
+    emailVerified,
     name,
     profile: cleanObject({
       sub: claims.sub,
       email,
-      emailVerified: claims.emailVerified ?? true,
+      emailVerified,
       name,
       firstName: user?.name?.firstName,
       lastName: user?.name?.lastName
@@ -1579,18 +1629,18 @@ async function resolveAppleNativeProfile(
     });
   }
 
-  const email = normalizeEmail(readOptionalString(claims.email) ?? userPayload?.email);
-  if (!email) {
-    throw new AuthFnOAuthCallbackInvalidError('Apple native identity token missing email claim', {
-      provider: 'apple'
-    });
-  }
+  // The request body is unsigned, so `user` supplies the display name only.
+  // The email and its verified flag come only from the verified identity
+  // token. A token without an email resolves the identity by subject alone:
+  // an Apple ID already linked still signs in, and a new one creates an
+  // account without an email, so nothing is linked or marked verified by email.
+  const email = normalizeEmail(readOptionalString(claims.email));
 
   const firstName = readOptionalString(userPayload?.name?.firstName);
   const lastName = readOptionalString(userPayload?.name?.lastName);
   const payloadName = [firstName, lastName].filter(Boolean).join(' ').trim();
   const name = readOptionalString(claims.name) ?? (payloadName || undefined);
-  const emailVerified = readBooleanClaim(claims.email_verified) ?? true;
+  const emailVerified = email !== undefined && readBooleanClaim(claims.email_verified) === true;
 
   return {
     providerAccountId: subject,
@@ -1600,7 +1650,7 @@ async function resolveAppleNativeProfile(
     profile: cleanObject({
       sub: subject,
       email,
-      emailVerified,
+      emailVerified: email === undefined ? undefined : emailVerified,
       name,
       firstName,
       lastName,
@@ -1627,8 +1677,9 @@ async function verifyAppleIdentityToken(
   }
 }
 
+// Reads only the name from Apple's unsigned `user` payload. Its `email` is
+// deliberately ignored: the email must come from the verified identity token.
 function parseAppleUserPayload(value: string | undefined): {
-  email?: string;
   name?: {
     firstName?: string;
     lastName?: string;
@@ -1642,7 +1693,6 @@ function parseAppleUserPayload(value: string | undefined): {
     const parsed = JSON.parse(value) as Record<string, unknown>;
     const name = readRecord(parsed.name);
     return {
-      email: readOptionalString(parsed.email),
       name: name
         ? {
             firstName: readOptionalString(name.firstName),
@@ -2037,7 +2087,7 @@ function buildSessionHandoffPayload(
   };
 }
 
-function appendSessionHandoffToReturnTarget(
+function appendNativeSessionHandoffToReturnTarget(
   returnTo: string,
   issued: Awaited<ReturnType<typeof issueSession>>
 ): string {
@@ -2616,9 +2666,8 @@ function readHandoffChallenge(value: unknown): string | undefined {
 }
 
 /**
- * Applies the server-side handoff policy: session tokens are only delivered to
- * web URLs when explicitly allowed, and native handoffs can be required to use
- * the code-and-verifier exchange.
+ * Web redirects require a code-and-verifier exchange for session handoff.
+ * Hosts can require the same exchange for native redirects.
  */
 function assertAllowedHandoff(
   config: ResolvedSocialOAuthPluginConfig,
@@ -2627,17 +2676,17 @@ function assertAllowedHandoff(
     callbackMode: 'redirect' | 'json';
     handoffMode: AuthFnSocialHandoffMode;
     handoffChallenge: string | undefined;
+    issuingSession?: true;
   }
 ): void {
   if (input.handoffMode !== 'session-token' || input.callbackMode !== 'redirect') {
     return;
   }
-  if (config.allowWebSessionTokenHandoff === false && isWebReturnTarget(input.returnTo)) {
-    throw new AuthFnValidationError('Session-token handoff is only available for native return targets', {
-      field: 'handoffMode'
-    });
-  }
-  if (config.requireHandoffChallenge && !input.handoffChallenge) {
+  // A hook can change a session response into a web redirect even if the
+  // original response mode did not mint a code (for example, JSON).
+  const webHandoffUnavailable = isWebReturnTarget(input.returnTo)
+    && (input.issuingSession || !input.handoffChallenge);
+  if (webHandoffUnavailable || (config.requireHandoffChallenge && !input.handoffChallenge)) {
     throw new AuthFnValidationError('Session-token handoff requires handoffChallenge', {
       field: 'handoffChallenge'
     });
@@ -2650,7 +2699,7 @@ function isWebReturnTarget(returnTo: string | undefined): boolean {
   }
   try {
     const protocol = new URL(returnTo).protocol.toLowerCase();
-    return protocol === 'http:' || protocol === 'https:';
+    return isWebScheme(protocol);
   } catch {
     // A relative target is a page on the web.
     return isSameOriginPath(returnTo);
@@ -2837,6 +2886,8 @@ async function createSocialHandoffCode(
     regionId?: string;
     methods: string[];
     challenge: string;
+    /** The provider-account link the sign-in went through. */
+    oauthAccountId?: string;
   }
 ): Promise<string> {
   const code = `shc_${randomBytes(24).toString('base64url')}`;
@@ -2858,7 +2909,8 @@ async function createSocialHandoffCode(
         kind: SOCIAL_HANDOFF_KIND,
         userId: input.userId,
         methods: input.methods,
-        challenge: input.challenge
+        challenge: input.challenge,
+        oauthAccountId: input.oauthAccountId
       }
     },
     createdAt: now.toISOString(),
@@ -2868,7 +2920,7 @@ async function createSocialHandoffCode(
 }
 
 /**
- * Sends the one-time code to the native return target. The code travels in the
+ * Sends the one-time code to the return target. The code travels in the
  * `token` fragment parameter so existing native shells forward it unchanged;
  * `handoff=code` tells the client to exchange it with its verifier.
  */

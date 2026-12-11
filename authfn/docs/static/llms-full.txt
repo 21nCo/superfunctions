@@ -35,7 +35,7 @@ export function dynamoAdapter(client: DynamoDB): Adapter {
 }
 ```
 
-The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/super-functions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
+The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/superfunctions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
 
 ## Operations
 
@@ -120,8 +120,8 @@ If your adapter is generally useful, consider sending it upstream. The bundled a
 
 ## Related
 
-- [`@superfunctions/db` source](https://github.com/21nCo/super-functions/tree/dev/packages/db) — the contract.
-- [Existing adapters](https://github.com/21nCo/super-functions/tree/dev/packages/db/src/adapters) — reference implementations.
+- [`@superfunctions/db` source](https://github.com/21nCo/superfunctions/tree/dev/packages/db) — the contract.
+- [Existing adapters](https://github.com/21nCo/superfunctions/tree/dev/packages/db/src/adapters) — reference implementations.
 
 ---
 
@@ -284,12 +284,15 @@ migrations:
 
 ```js
 // superfunctions.config.mjs
+import { schemaVersionsTable } from './src/db/schema.js';
+
 export default {
   adapter: {
     type: 'drizzle',
     drizzle: {
       dialect: 'mysql',
       connectionString: process.env.DATABASE_URL,
+      schemaVersionsTable,
     },
   },
   libraries: ['./src/auth.ts'],
@@ -307,8 +310,68 @@ preserves compatible v1 `TEXT` columns and advances AuthFn's recorded schema
 version. Do not run a second Drizzle Kit schema diff for this v1-to-v2 MySQL
 step.
 
-For new MySQL installations, PostgreSQL, and local SQLite, generate and apply
-the migration with Drizzle Kit:
+### AuthFn v4 token-table upgrades on MySQL
+
+`superfunctions generate-migration` refuses to advance a MySQL AuthFn namespace
+from a recorded version below v4 to v4 or later. For Drizzle, pass your MySQL
+Drizzle definition of `_superfunctions_schema_versions` as
+`adapter.drizzle.schemaVersionsTable`, as shown above. The CLI reads version 0
+if your Drizzle config omits the table definition or the table has no row for
+the namespace. The command stops before previewing or writing any migrations,
+including with `--dry-run` or when other libraries are selected in the same
+invocation. The guard allows AuthFn targets through v3, namespaces with a
+recorded version of v4 or later, and invocations that select only other
+libraries. Track MySQL upgrade support in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
+
+### AuthFn v4 token-table upgrades on PostgreSQL
+
+Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
+If a mixed upgrade could target multiple schemas, restrict `search_path` to the schema containing
+the application tables. If no planned table exists there yet, supply a qualified model mapping to
+establish the application schema.
+Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
+use a model schema or a resolvable datasource schema. The CLI refuses a retry when it cannot
+verify the tracker relation or the namespace row read by the adapter. Restore the original tracker
+if it was renamed or dropped, and restore any missing recorded rows.
+
+The CLI also refuses a retry when the pending AuthFn migration would only update its tracker version.
+For a fresh upgrade, this refusal applies if AuthFn or any other library in the same batch would only
+update its tracker version. In either version-only case, the CLI refuses even with an intact tracker.
+Keep the current schema and tracker versions until tracker verification is supported
+([AUTH-83](https://linear.app/21n/issue/AUTH-83)).
+
+The tracker version column must store the current and target versions exactly as nonnegative safe
+integers. For mixed upgrades, use a namespace column whose equality distinguishes the selected namespaces.
+Mixed AuthFn upgrades record the identities of the application schema and the tracker until
+all files apply. If either is renamed or replaced during the upgrade, restore it under its
+original name before resuming. The migration
+role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
+keep the history receipt table beside the tracker. It stores the last operation per namespace and batch.
+The CLI and migration runner refuse receipt tables with inheritance children, a partition bound,
+or nondeterministic column collations. Correct the named relationship or column before retrying.
+If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
+in the same direction with its original files. Kysely retries the history write using the receipt.
+Resume with the same configuration and libraries or apply the remaining original files. Correct
+any token mapping or `search_path` disagreement before generating again.
+
+The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` that accepts at least
+255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves
+unrelated validated checks. Declare the AuthFn config inline or with unshadowed local constants
+used only in the config. Use a nonempty namespace if specified and omit custom `__proto__` entries.
+Use a nonempty, NUL-free ID that fits the marker. Keep the current schema if the CLI names an
+unresolved plugin, including one declared with `authFnPlugins(...)`, until [AUTH-68](https://linear.app/21n/issue/AUTH-68).
+
+Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
+triggers, row security or policies. Resolve duplicate physical models, column additions, marker
+indexes and catalog name collisions. Rename identifiers containing CR, LF, U+2028 or U+2029.
+Before replacing attached partition indexes, replica identity indexes, unique indexes with
+`NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
+changes with the owning application. Apply in a transaction without concurrent schema changes.
+
+### Generating migrations with Drizzle Kit
+
+For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and
+local SQLite, generate and apply the migration with Drizzle Kit:
 
 ```bash
 npx drizzle-kit generate
@@ -415,7 +478,7 @@ Whatever adapter you pick, your enabled plugin set determines the schema you
 need. The [Drizzle guide](./drizzle) includes complete Superfunctions and
 Drizzle Kit configuration plus the commands to generate and apply a migration.
 The CLI imports the configured app declaration, reads `authApp.getSchema()`,
-and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/super-functions/tree/dev/clifn) for full options.
+and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/superfunctions/tree/dev/clifn) for full options.
 
 ## Namespacing
 
@@ -479,7 +542,7 @@ That's it.
 
 ## Related
 
-- [Quickstart](../quickstart) — every quickstart starts with `memoryAdapter`.
+- [Quickstart](/docs/quickstart) — every quickstart starts with `memoryAdapter`.
 - [Adapters → Drizzle](./drizzle), [Postgres](./postgres), [SQLite](./sqlite) — production-grade adapters.
 
 ---
@@ -1011,12 +1074,12 @@ OAuth is wired through the social-OAuth plugin. authfn ships first-class support
 
 | Provider | Setup |
 | --- | --- |
-| Google | [Plugins → Social OAuth → Google](../plugins/social-oauth/google) |
-| Apple | [Plugins → Social OAuth → Apple](../plugins/social-oauth/apple) |
-| GitHub | [Plugins → Social OAuth → GitHub](../plugins/social-oauth/github) |
-| Anything else | [Plugins → Social OAuth → Custom providers](../plugins/social-oauth/custom-providers) |
+| Google | [Plugins → Social OAuth → Google](/docs/plugins/social-oauth/google) |
+| Apple | [Plugins → Social OAuth → Apple](/docs/plugins/social-oauth/apple) |
+| GitHub | [Plugins → Social OAuth → GitHub](/docs/plugins/social-oauth/github) |
+| Anything else | [Plugins → Social OAuth → Custom providers](/docs/plugins/social-oauth/custom-providers) |
 
-Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
+Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
 
 ---
 
@@ -1028,6 +1091,14 @@ Provider descriptors (the URLs, default scopes, profile-resolution code) live in
 
 # Admin
 
+> **Legacy compatibility surface.** `createAuthFnAdmin` predates the shared
+> Super Console administration contract. Its destructive routes do not by
+> themselves provide bound confirmation, durable idempotency, or the shared
+> attempted/terminal audit sequence. Do not expose this router as a new
+> operator control plane. New self-hosted administration should bind
+> `createAuthFnAdminAdapter(service)` into Super Console or another
+> `@superfunctions/admin` dispatcher.
+
 `@authfn/admin` is a small package that mounts admin-only HTTP routes alongside your kernel. It uses the same database, the same namespace, and the same observability sink. You bring the **authorization** — a callback that decides whether a given request is allowed to perform a given admin action.
 
 The package also exports a separate [Super Console integration](/docs/admin/super-console) for scoped user and session operations and operator authentication. The routes below describe the direct admin API; a Super Console host uses the capability adapter and its own dispatcher.
@@ -1036,7 +1107,7 @@ The package also exports a separate [Super Console integration](/docs/admin/supe
 npm install @authfn/admin
 ```
 
-## Setup
+## Legacy setup
 
 ```ts
 import { authfn, authFnPlugins } from 'authfn';
@@ -1085,8 +1156,8 @@ app.route('/auth/admin', toHono(admin.router));
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
 | `GET` | `/admin/users` | `listAuthFnAdminUsers` | List users with paging/search. |
-| `DELETE` | `/admin/users/:userId` | `deleteAuthFnAdminUserById` | Cascading delete by user id. |
-| `DELETE` | `/admin/users` | `deleteAuthFnAdminUsersByEmail` | Cascading delete by email (handles ambiguity). |
+| `DELETE` | `/admin/users/:id` | `deleteAuthFnAdminUserById` | Cascading delete by user id. |
+| `DELETE` | `/admin/users/by-email/:email` | `deleteAuthFnAdminUsersByEmail` | Cascading delete by email (handles ambiguity). |
 
 All routes use the standard authfn envelopes and emit `authfn.account.deleted` plus admin-specific observability events.
 
@@ -1118,7 +1189,7 @@ authorize: async (ctx, input) => {
 
 ## Static-token authorizer
 
-For internal tools or scripts, the bundled `createStaticAdminKeyAuthorizer` accepts a fixed token from a header:
+For legacy internal tools or scripts, the bundled `createStaticAdminKeyAuthorizer` accepts a fixed token from a header. Super Console's bundled `createAuthFnOperatorAuth` accepts only an operator's user session (cookie or bearer session token) and rejects API keys, so service-credential automation through Super Console needs a host-supplied operator auth that supports service principals:
 
 ```ts
 import { createStaticAdminKeyAuthorizer } from '@authfn/admin';
@@ -1165,6 +1236,24 @@ createAuthFnAdmin({
 | `AUTHFN_ADMIN_CONFIG_INVALID` | Construction-time config error. |
 | `AUTHFN_VALIDATION_ERROR` | Missing or malformed parameters. |
 
+## New administration integrations
+
+The same package now exports `authFnAdminCapability` and
+`createAuthFnAdminAdapter`. The capability declares AuthFn resources,
+permissions, target binding, confirmation, idempotency, audit, REST/OpenAPI,
+and MCP metadata. Its injected service remains responsible for AuthFn domain
+authorization and namespace/region isolation; the shared dispatcher supplies
+the cross-function safety contract. Durable, replica-shared idempotency
+depends on the host injecting a durable atomic idempotency store:
+`MemoryAdminIdempotencyStore` is for tests and embedded development only and is
+neither durable nor shared across processes.
+
+The low-level router remains temporarily available for compatibility. If an
+existing deployment cannot migrate immediately, its surrounding gateway must
+add equivalent confirmation, idempotency, immutable audit, rate limiting, and
+operator authentication controls. An `authorize` callback alone is not that
+full contract.
+
 ## Why a separate package?
 
 Two reasons:
@@ -1207,7 +1296,7 @@ User deletion runs AuthFn's account-deletion cascade, which removes the user, th
 
 `createAuthFnOperatorAuth` takes an AuthFn config plus two host callbacks: `resolveOperator` maps an authenticated AuthFn session to an allowed console operator, and `authorizeScope` checks a requested admin scope. The integration uses the configured AuthFn plugins, hooks, rate limits, two-factor flow, CSRF policy, and cookie names. An ordinary signed-in AuthFn user does not become a console operator unless `resolveOperator` approves that session.
 
-The [capability source](https://github.com/21nCo/super-functions/blob/dev/authfn/admin/src/index.ts) defines the operation schemas. The [operator integration source](https://github.com/21nCo/super-functions/blob/dev/authfn/admin/src/superconsole.ts) defines authentication and scope callbacks. Use the [direct route guide](/docs/admin) when a custom internal tool needs only user list and delete routes.
+The [capability source](https://github.com/21nCo/superfunctions/blob/dev/authfn/admin/src/index.ts) defines the operation schemas. The [operator integration source](https://github.com/21nCo/superfunctions/blob/dev/authfn/admin/src/superconsole.ts) defines authentication and scope callbacks. Use the [direct route guide](/docs/admin) when a custom internal tool needs only user list and delete routes.
 
 ---
 
@@ -1430,9 +1519,9 @@ Generated sizes vary with the corpus and API schema. Prefer the short index for 
 
 # API Reference
 
-authfn generates an OpenAPI spec from the plugins you've enabled. This section will mirror that spec.
+authfn generates an OpenAPI document from the plugins you enable. The interactive reference at [/docs/api/authfn](/docs/api/authfn) renders [`content/api/authfn.json`](https://github.com/21nCo/superfunctions/blob/dev/authfn/docs/content/api/authfn.json), which `scripts/generate-openapi.mjs` regenerates on every docs build.
 
-> Stub page — wire in the generated OpenAPI document under `content/api/` and let docsfn render it as an interactive reference.
+That document covers 29 paths and 32 operations, with the password, email OTP, social OAuth, API key, two-factor, multi-region and native handoff plugins enabled. `@authfn/oauth-provider` is not included; its package README documents it. Your deployment's document depends on the plugins you actually mount.
 
 ---
 
@@ -1507,7 +1596,7 @@ This is the policy you almost certainly want for OTP-first apps where users may 
 Allow a logged-in user to add a password credential through the password sign-up endpoint, when they don't already have one.
 
 - `false` (default): password sign-up always tries to create a new user.
-- `true`: when authenticated and no password credential exists, treat the request as "add password to my account".
+- `true`: when authenticated and no password credential exists, treat the request as "add password to my account". A session cookie counts only with a valid `x-authfn-csrf` header.
 - Object form: require the user's email to be verified before allowing the upgrade.
 
 This is how you wire "set a password" inside an OTP-only or OAuth-only sign-up flow.
@@ -2077,9 +2166,9 @@ The first-party SDKs throw a typed `AuthFnError` (Node), `AuthFnError` (Swift), 
 
 ## Request IDs
 
-Every response carries a `requestId`. Every observability event carries the same `requestId`. Every server log line that authfn emits is prefixed with the `requestId`. This is the canonical correlation key.
+Every response carries a `requestId`. Every observability event for that request carries the same `requestId`, and the value is cached for the life of the request. The id in the JSON body matches the `X-Request-Id` response header.
 
-If you want to honor an inbound `X-Request-Id` header (e.g. from your gateway), authfn does so transparently: the inbound header value is reused across every event and response. Otherwise the kernel generates a [ULID](https://github.com/ulid/spec) and uses that.
+An inbound `X-Request-Id` is reused when it is 1–128 characters and each character is printable ASCII without spaces (character codes 0x21–0x7E). A missing header, a longer value, whitespace, or any other character is discarded. Authfn then generates an id of the form `req_` plus 16 hex characters.
 
 ## Streaming and binary responses
 
@@ -2242,7 +2331,7 @@ import {
 throw new AuthFnConflictError('email already registered', { field: 'email' });
 ```
 
-The full class list is exported under [SDKs → Core → Error classes](../sdk/core/error-classes).
+The full class list is exported under [SDKs → Core → Public types and errors](/docs/sdk/core#public-types-and-errors).
 
 ## Related
 
@@ -3098,6 +3187,31 @@ delivery providers, or impossible parameter combinations. Throw
 
 # Rate limiting
 
+**The AuthFn HTTP rate limiter is off by default.** AuthFn logs this startup warning once per JavaScript realm. The built-in OTP and other route protections described below still apply.
+
+```text
+[authfn] WARNING: rate limiting is OFF. ...
+```
+
+Enable it with a `resolveClientIp` that reads the client's IP from your platform or a proxy you trust. Without `resolveClientIp`, every request is counted as the one IP `unknown`: the per-IP limits then apply to all your traffic together, so a handful of clients can lock everyone out. AuthFn warns about that too. A limiter at the edge (below) also helps, but the startup warning stays until `rateLimit` is enabled.
+
+Pick the source that matches where AuthFn runs:
+
+```ts
+// Direct internet traffic to Cloudflare Workers with the visitor IP header preserved.
+resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
+
+// Behind one reverse proxy you control that appends the client IP to x-forwarded-for:
+resolveClientIp: (request) => request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim(),
+```
+
+Each example holds only under its condition:
+
+- **Cloudflare:** use this example for direct internet ingress where Cloudflare's `CF-Connecting-IP` header reaches the Worker. If a request transform removes the header, those clients share the `unknown` bucket. On same-zone Worker subrequests, `CF-Connecting-IP` reflects the calling Worker's `x-real-ip`. On cross-zone Worker subrequests, Cloudflare supplies a shared address. For Worker callers, read a verified client IP only from an authenticated caller. See [Cloudflare's request header documentation](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip).
+- **Reverse proxy:** AuthFn's origin must accept traffic only from that proxy (a private network, firewall rules or mutual TLS). If the origin is also reachable directly, a client can send its own `x-forwarded-for`.
+
+Never read a header a client can set directly (such as the first `x-forwarded-for` entry, or `x-real-ip` without a proxy that overwrites it): a client could then choose its own key and escape the limits.
+
 authfn can enforce per-route limits through `createServer({ rateLimit })`. You should still put a limiter at the edge of your platform — a CDN, a WAF, a gateway — where it can deny traffic before any application code runs.
 
 ```ts
@@ -3106,7 +3220,7 @@ authApp.createServer({
   rateLimit: {
     enabled: true,
     mode: 'local', // 'strict' | 'best-effort' | 'local'
-    // Safe only when Cloudflare removes client-supplied copies of this header.
+    // Direct Cloudflare ingress with the visitor IP header preserved.
     resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
     policies: {
       password: { ipLimit: 10, windowSeconds: 60 },
@@ -3165,7 +3279,10 @@ import { rateLimiter } from 'hono-rate-limiter';
 app.use('/auth/sign-in/*', rateLimiter({
   windowMs: 60 * 1000,
   limit: 10,
-  keyGenerator: (c) => `${c.req.header('x-forwarded-for')}:${c.req.path}`,
+  // Use the same trusted source as your resolveClientIp (see above). This
+  // example assumes direct Cloudflare ingress with the visitor IP header preserved.
+  // Behind your own proxy, read the last x-forwarded-for entry it appended.
+  keyGenerator: (c) => `${c.req.header('cf-connecting-ip') ?? 'unknown'}:${c.req.path}`,
 }));
 
 app.route('/auth', toHono(auth.router));
@@ -3922,7 +4039,7 @@ npm run test:e2e
 - [Plugins → API keys](../plugins/api-keys)
 - [Recipes → Adding 2FA](../recipes/adding-2fa)
 - [Recipes → CLI authentication](../recipes/cli-auth)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/account-settings)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/account-settings)
 
 ---
 
@@ -4065,7 +4182,7 @@ npm run test:e2e
 - [Plugins → Multi-region](../plugins/multi-region)
 - [Concepts → Regions](../core-concepts/regions)
 - [Recipes → Multi-region deployment](../recipes/multi-region-deployment)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/multi-region-routing)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/multi-region-routing)
 
 ---
 
@@ -4128,7 +4245,7 @@ await page.fill('[data-testid=otp-code]', code);
 - [Plugins → Email OTP](../plugins/email-otp)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/otp-recovery)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/otp-recovery)
 
 ---
 
@@ -4194,7 +4311,7 @@ The example is a clean reference for the **multi-device session UI**: the client
 - [Plugins → Password](../plugins/password)
 - [Concepts → Sessions](../core-concepts/sessions)
 - [SDKs → Client](../sdk/client)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/password-sessions)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/password-sessions)
 
 ---
 
@@ -4252,7 +4369,7 @@ npm run test:e2e
 
 - [Plugins → Social OAuth](../plugins/social-oauth)
 - [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/social-oauth)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/social-oauth)
 
 ---
 
@@ -4420,7 +4537,7 @@ Whatever your framework looks like, the integration always reduces to:
 2. Call `auth.router.handle(request)`.
 3. Translate the resulting `Response` to your framework's outgoing representation.
 
-If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/super-functions/tree/dev/packages/http) is short — most adapters are < 100 lines.
+If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/superfunctions/tree/dev/packages/http) is short — most adapters are < 100 lines.
 
 ---
 
@@ -5098,6 +5215,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Bet
 | Two-factor (TOTP) | RFC 6238 TOTP with recovery codes, time-window tolerance, and pluggable encryption | `@authfn/two-factor` |
 | Multi-region | Region-aware lookup and request-specific runtime environment resolution | `@authfn/multi-region` |
 | Native handoff | Web ↔ native session handoff for iOS/Android wrappers | `@authfn/native-handoff` |
+| OIDC issuer | Framework-neutral discovery document, JWKS and ES256 ID-token minting (lifetime capped at one hour) for workload identity | `@authfn/oidc-issuer` |
 | Admin API and Super Console | Direct user routes plus scoped user/session capability and operator authentication | `@authfn/admin` |
 | OpenAPI | Auto-generated spec from your enabled plugins, served from the kernel | bundled in `authfn` |
 
@@ -5193,7 +5311,7 @@ When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn`
 1. Looks up the key by `secretHash`; returns `null` if no key matches.
 2. Throws `AUTHFN_API_KEY_REVOKED` if `revokedAt` is set.
 3. Returns `null` if `expiresAt` is at or before the current time.
-4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used.
+4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used. Session cookies and bearer session tokens of a disabled user are refused the same way while the flag is set (including for placement contexts). The session records are kept, so clearing the flag restores bearer tokens; a browser whose cookies were cleared by a `GET /session` in the meantime signs in again.
 5. Updates `lastUsedAt`.
 6. Synthesizes an `AuthFnSession` with `type: 'api-key'`, `methods: ['api-key']`, `scopes` set to the key's stored scopes that the registry can grant (`[]` when it has none), and `credential: { type: 'api-key', id: <keyId> }`.
 
@@ -5861,6 +5979,8 @@ sequenceDiagram
 
 Set `accountLinking.otpSignUpExistingUser: true` to make OTP sign-up for an existing email succeed as a sign-in. The OTP itself is proof of email control, so this is safe for almost all consumer apps. See [Concepts → Account linking](../core-concepts/account-linking).
 
+A successful `sign-in` (or `sign-up` linked to an existing user), or a `verify-email` code entered by anyone other than a signed-in holder of the account, on an account whose email is not verified yet is the first proof that the caller controls the mailbox. AuthFn then removes everything set up on the account before (password, API keys, second factor, linked social accounts, handoff codes, OAuth client grants), revokes its sessions and marks the email verified, so access set up by someone who signed up with the address beforehand stops working. See [Password → Unverified accounts](./password#unverified-accounts). A `verify-email` request with `requireAccountHolder: true` is refused with `AUTHFN_UNAUTHENTICATED`, and its code stays unused, unless it comes from the account's own live session. Clients that only mean to verify a signed-in user's address send it, so an expired session cannot turn into a claim: the Swift client's `verifyOtp` and `verifyEmail` always do (`verifyEmail(email:code:claimAccount: true)` proves the mailbox without a session, on purpose), and the JavaScript client's `verifyOtp` takes `requireAccountHolder: true`.
+
 ## Email anti-enumeration
 
 `POST /otp/send` returns `200 OK { sent: true }` regardless of whether the email exists. The OTP is sent and recorded as a challenge. If the email doesn't correspond to a real user, verification will still happen — but no session will be issued; the kernel returns the appropriate `AUTHFN_*` error.
@@ -6390,7 +6510,7 @@ authApp.createServer({
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
 | `compromisedPasswordChecker` | factory | `undefined` | A function that checks the password against breach data (e.g. HIBP). Called on sign-up and reset. Throws `AuthFnValidationError` if compromised. |
-| `requireEmailVerifiedForSignIn` | factory | `false` | If `true`, sign-in fails with `AUTHFN_EMAIL_NOT_VERIFIED` until the user verifies their email. |
+| `requireEmailVerifiedForSignIn` | factory | `false` | If `true`, sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. A wrong password or a missing account returns `AUTHFN_INVALID_CREDENTIALS` with no account id. |
 | `pluginRuntime.password.otp.delivery` | runtime | required for reset | Per-flow OTP delivery for password resets. |
 | `pluginRuntime.password.otp.challengeTtlSeconds` | runtime | `600` (10 min) | TTL for password-reset OTPs. |
 | `pluginRuntime.password.otp.maxAttempts` | runtime | `5` | Maximum verification attempts per challenge. |
@@ -6400,12 +6520,16 @@ authApp.createServer({
 
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/sign-up/password` | `signUpWithPassword` | Create a user and issue a session. Body: `{ email, password, profile?, sessionMode? }`. |
-| `POST` | `/auth/sign-in/password` | `signInWithPassword` | Sign in. May respond with `AUTHFN_2FA_REQUIRED` if 2FA is enrolled. |
+| `POST` | `/auth/sign-up/password` | `signUpWithPassword` | Create a user and issue a session. Body: `{ email, password, profile?, sessionMode? }`. `profile` must be a JSON object of at most 4 KB; it becomes the user's `metadata` (see [Sign-up profile](#sign-up-profile)). |
+| `POST` | `/auth/sign-in/password` | `signInWithPassword` | Sign in. May respond with `AUTHFN_2FA_REQUIRED` if 2FA is enrolled. An unknown account, an account with no password set, and a wrong password all return the same `AUTHFN_INVALID_CREDENTIALS` error. |
 | `POST` | `/auth/password/reset/start` | `startPasswordReset` | Send a password-reset OTP. Always returns `200 OK` regardless of email existence (anti-enumeration). |
-| `POST` | `/auth/password/reset/complete` | `completePasswordReset` | Verify the OTP and set a new password. |
+| `POST` | `/auth/password/reset/complete` | `completePasswordReset` | Verify the OTP, set a new password and revoke every existing session of the user. |
 
 All routes return the standard envelope. See [API reference](../api) for full schemas.
+
+Password endpoints accept request bodies up to 64 KiB. A larger body, including one streamed without `Content-Length`, is rejected with HTTP 413 before the route runs. If the body takes longer than five seconds to arrive, the response is HTTP 408. Both errors use `AUTHFN_VALIDATION_ERROR`. A password longer than 1024 UTF-8 bytes is rejected with HTTP 400 before any password hashing.
+
+Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments without password-reset delivery need to arrange an operator-assisted reset for those accounts.
 
 ## Schema
 
@@ -6415,7 +6539,7 @@ All routes return the standard envelope. See [API reference](../api) for full sc
 
 ## Hashing
 
-Passwords are hashed with **argon2id** with vetted parameters (the kernel uses a default cost suitable for modern hardware; you can override via the plugin's `passwordHashing` config if needed).
+The TypeScript kernel uses **scrypt** with N=16384, r=8, p=1, a 16-byte salt and a 64-byte digest. New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Sign-in applies the byte limit and verifies the stored hash at that fixed cost. On Node.js, the derivation runs off the event loop. Each runtime allows up to four active operations and sixteen waiting operations. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
 
 ## Sign-up flow
 
@@ -6473,9 +6597,25 @@ sequenceDiagram
   Kernel-->>Client: 200 OK { ok, data: { reset: true } }
 ```
 
+A completed reset revokes all of the user's sessions (cookie and bearer) and any unfinished two-factor sign-in, including those started by someone who knew the old password. API keys are not revoked (on a verified account). On an account whose email was not verified yet, the reset also claims the account: see [Unverified accounts](#unverified-accounts).
+
 ## Account-linking interactions
 
-When a user is already authenticated and `accountLinking.passwordForAuthenticatedUser` is `true`, calling `POST /auth/sign-up/password` with the user's own email **adds** a password credential to the existing account instead of creating a new user. See [Concepts → Account linking](../core-concepts/account-linking).
+When a user is already authenticated and `accountLinking.passwordForAuthenticatedUser` is `true`, calling `POST /auth/sign-up/password` with the user's own email **adds** a password credential to the existing account instead of creating a new user. A session cookie counts as authentication here only together with a valid `x-authfn-csrf` header (`@authfn/client` sends it); without it the request is treated as unauthenticated and returns `AUTHFN_CONFLICT`. A bearer session token works as before. See [Concepts → Account linking](../core-concepts/account-linking).
+
+## Unverified accounts
+
+Password sign-up does not verify the email, so anyone can sign up with an address they don't own, and with the session it returns add more ways in. The first proof of the mailbox claims the account for whoever made it. That proof is any of:
+
+- signing in (or up, with `otpSignUpExistingUser`) with an email code;
+- a `verify-email` code entered by anyone other than a signed-in holder of the account (a session cookie with its CSRF token, or a bearer session token). A request that carries a live session cookie of the same account without a valid CSRF token is refused with `AUTHFN_CSRF_INVALID` and the code stays unused, so a browser whose CSRF cookie expired before its session cannot wipe its own account. While the account is disabled (`metadata.disabled`), email codes for `sign-in`, linked `sign-up`, `verify-email`, and `reset-password` on an unverified account are refused with `AUTHFN_SESSION_REVOKED` and the code stays unused, so nothing is claimed or wiped;
+- a completed password reset.
+
+AuthFn then removes everything set up on the account before: the password (a reset keeps the new one), API keys, the second factor with its recovery codes and pending challenges, linked social accounts, native handoff codes and grants to OAuth clients (`@authfn/oauth-provider`). It revokes every session and marks the email verified before issuing the new session. Only installed plugins' data is touched: if a plugin is removed from the server and later added back against the same database, credentials it stored before a claim (API keys, linked accounts, second factors, OAuth client grants and remembered consents) become usable again. Before re-enabling a plugin, revoke what it holds for accounts claimed while it was off (for example, every OAuth grant and consent of a user whose email was verified after the plugin was removed). An account whose email is already verified is not affected.
+
+## Sign-up profile
+
+The `profile` sent to `/sign-up/password` (and to `/otp/verify` with purpose `sign-up`) becomes the new user's `metadata` unless a `beforeUserCreate` hook replaces it. It is data the caller chose: it must be a JSON object of at most 4 KB, and the `disabled` key, which AuthFn itself reads, is dropped. Don't read roles, plans, tenants or other authorization state from user metadata that came from a sign-up profile; set those from a `beforeUserCreate` hook or your own server code.
 
 ## Errors
 
@@ -6483,8 +6623,8 @@ When a user is already authenticated and `accountLinking.passwordForAuthenticate
 | --- | --- |
 | `AUTHFN_VALIDATION_ERROR` | Missing email/password, password fails policy, or `compromisedPasswordChecker` returned `compromised: true`. |
 | `AUTHFN_CONFLICT` | Email already in use (and account linking didn't apply). |
-| `AUTHFN_INVALID_CREDENTIALS` | Sign-in: wrong email or password. |
-| `AUTHFN_EMAIL_NOT_VERIFIED` | Sign-in blocked because `requireEmailVerifiedForSignIn` is on. |
+| `AUTHFN_INVALID_CREDENTIALS` | Sign-in: unknown account, account with no password set, or wrong password. |
+| `AUTHFN_EMAIL_NOT_VERIFIED` | Sign-in blocked because `requireEmailVerifiedForSignIn` is on and the password matched. |
 | `AUTHFN_2FA_REQUIRED` | Sign-in succeeded for primary; 2FA challenge needs to complete. |
 | `AUTHFN_REGION_MISMATCH` | Multi-region: this email lives in another region. |
 | `AUTHFN_OTP_INVALID` / `AUTHFN_OTP_EXPIRED` / `AUTHFN_OTP_REPLAYED` | Password reset OTP failures. |
@@ -6575,7 +6715,7 @@ Sign in with Apple has a few quirks compared to other OAuth providers:
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6619,13 +6759,18 @@ sequenceDiagram
   Browser->>Apple: present sign-in
   User->>Apple: authenticate
   Apple-->>Browser: form_post to /social/callback/apple
-  Browser->>Kernel: POST /social/callback/apple { code, id_token, state }
-  Kernel->>Apple: token exchange
-  Apple-->>Kernel: identity token
+  Browser->>Kernel: POST /social/callback/apple { state, code and/or id_token, [user] }
+  alt no id_token posted
+    Kernel->>Apple: token exchange for the code
+    Apple-->>Kernel: identity token
+  else id_token posted
+    Kernel->>Apple: fetch signing keys (cached JWKS)
+    Note over Kernel: verify signature, issuer, audience, nonce
+  end
   Kernel-->>Browser: 302 to returnTo + cookies
 ```
 
-The kernel verifies the Apple identity token against `https://appleid.apple.com/auth/keys` (cached JWKS). The token's `sub` becomes `providerAccountId`.
+With the default `response_type=code`, Apple posts a `code` and the kernel exchanges it at Apple's token endpoint for the identity token. If the post carries an `id_token` (with or without a `code`), the kernel uses that token and does not exchange any code, and verifies it against `https://appleid.apple.com/auth/keys` (cached JWKS). Either way the token's `sub` becomes `providerAccountId`. See [Email and verification](#email-and-verification) for where the email comes from.
 
 ## Native iOS / macOS flow
 
@@ -6645,18 +6790,36 @@ sequenceDiagram
   Apple-->>System: identityToken, authorizationCode
   System-->>App: appleIDCredential
   App->>Kernel: POST /social/native/apple/complete { stateId, identityToken, authorizationCode }
-  Kernel->>Apple: token exchange (using clientSecretResolver)
-  Apple-->>Kernel: token set
+  Kernel->>Apple: fetch signing keys (cached JWKS)
+  Note over Kernel: verify signature, issuer, audience (clientId or nativeClientIds), nonce
   Kernel-->>App: 200 OK + bearer credential
 ```
 
+The kernel verifies the `identityToken` itself; it does not exchange the `authorizationCode`.
+
 `nativeClientIds` should include the bundle ids that your app may sign in from. Multiple bundle ids are supported (development vs production).
 
-The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](../sdk/swift).
+The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
 
 ## First-time-only name
 
 Apple sends the user's name on the very first authorization only — subsequent flows return only the `sub` and email. The kernel persists the name on `authfn_users.metadata` if you provide one in the initial request body (`profile.name`). The native iOS API will give you a `fullName` you should pass through.
+
+## Email and verification
+
+authfn takes the email, and whether it is verified, only from Apple's identity token, never from the `user` value. That value, which Apple posts on the first authorization (and the `user` object the native complete route accepts), is not signed, so authfn never takes an email from it: the web `form_post` identity-token path and the native route read only the name from it, and the code-exchange path ignores it entirely. Where the token comes from decides how it is checked:
+
+- **Code exchange** (`/social/callback/apple` with a `code`): the token is the one Apple's token endpoint returns to the server over TLS for that code.
+- **Web `form_post` identity token** (`/social/callback/apple` with an `id_token`) and the **native route** (`/social/native/apple/complete`): the token arrives through the client, so authfn checks its signature against Apple's keys, its issuer and audience, and that its nonce matches the sign-in it started.
+
+The email counts as verified only when the token's `email_verified` claim is `true`; a missing claim counts as unverified. A new account gets `emailVerifiedAt` only for a verified email. Whether an unverified email may link to an existing account is set by `accountLinking.oauthByVerifiedEmail.requireProviderEmailVerified` (default `true`, which refuses the link).
+
+These guarantees cover the built-in Apple profile resolution. A custom `profileResolver` for Apple replaces it on the code-exchange path and receives the callback request, so it must take the email and its verified flag only from the identity token, never from the posted `user` value.
+
+When the token has no `email` claim:
+
+- the web callback rejects the sign-in;
+- the native route resolves the sign-in by the Apple subject alone. An Apple ID already linked to an account signs in as before and keeps the email and profile stored for it; a new one creates an account with no email. It never links by email.
 
 ## Email relay
 
@@ -6697,7 +6860,7 @@ A complete custom provider plugin generally:
 5. Calls into the kernel's user lookup / create / link logic.
 6. Issues a session.
 
-This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/super-functions/tree/dev/packages/oauth-providers) is the reference implementation.
+This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/superfunctions/tree/dev/packages/oauth-providers) is the reference implementation.
 
 ## Path 2: profileResolver on an aliased bundled provider
 
@@ -6712,7 +6875,7 @@ This path is supported but not recommended for production.
 1. Implementing `OAuthProviderPolicy` with the provider's authorization URL, token URL, scopes, and identity-resolution logic.
 2. Registering it in `createDefaultProviderPolicyRegistry()` (or by passing a custom registry).
 
-We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/super-functions/issues).
+We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/superfunctions/issues).
 
 ## When in doubt
 
@@ -6728,7 +6891,7 @@ The kernel's job is to issue sessions and broadcast events. Anything else is fai
 ## Related
 
 - [Plugins → Authoring](../authoring) — full plugin authoring guide.
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
 
 ---
 
@@ -6749,7 +6912,7 @@ The GitHub provider uses standard OAuth 2.0. The default profile resolver fetche
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6838,7 +7001,7 @@ The Google provider uses standard OAuth 2.0 + OIDC. authfn fetches the user prof
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth/); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6893,7 +7056,7 @@ google: {
 
 ## One-tap (Google Identity Services)
 
-If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](../recipes/google-one-tap).
+If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](/docs/recipes/google-one-tap).
 
 ## Scopes
 
@@ -6925,11 +7088,7 @@ import { authfn, authFnPlugins } from 'authfn';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 
 const authApp = authfn({
-  plugins: authFnPlugins(
-    authFnSocialOAuthPlugin({
-      defaultHandoffMode: 'session-token',
-    }),
-  ),
+  plugins: authFnPlugins(authFnSocialOAuthPlugin()),
 });
 
 authApp.createServer({
@@ -6965,7 +7124,7 @@ authApp.createServer({
 interface SocialOAuthPluginConfig {
   defaultHandoffMode?: 'none' | 'session-token';
   bindBrowserState?: boolean;
-  allowWebSessionTokenHandoff?: boolean;
+  allowWebSessionTokenHandoff?: false;
   requireHandoffChallenge?: boolean;
   handoffCodeTtlSeconds?: number;
 }
@@ -6993,11 +7152,11 @@ interface AuthFnSocialProviderConfig {
 
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
-| `defaultHandoffMode` | factory | `'none'` | `'session-token'` lets the callback embed a one-time handoff for native apps. |
-| `bindBrowserState` | factory | `false` | Every sign-in whose callback can set session cookies (redirect or JSON, either handoff mode) sets a short-lived HttpOnly binding cookie at start, one per pending state (`__Host-` on https); the callback refuses a state whose cookie is missing or different (`AUTHFN_OAUTH_STATE_INVALID`). Only code-and-verifier handoffs, whose callback sets no cookies, are unbound, so native flows must send `handoffChallenge` when this is on. |
-| `allowWebSessionTokenHandoff` | factory | `true` | Set `false` so only native (non-http) `returnTo` targets can use `handoffMode: 'session-token'`; a web target then fails with `AUTHFN_VALIDATION_ERROR`. |
+| `defaultHandoffMode` | factory | `'none'` | `'session-token'` requests a handoff on web redirects and requires `handoffChallenge`. Native return targets infer `'session-token'`. |
+| `bindBrowserState` | factory | `true` | For cookie-bound sign-ins, the browser must store the short-lived HttpOnly binding cookie set by `/social/start` (`__Host-` on HTTPS). The callback refuses a missing or different cookie with `AUTHFN_OAUTH_STATE_INVALID`. See [Handoff mode](#handoff-mode) for fetch credentials and the verifier-bound fallback. Native shells that cannot carry the binding cookie can set this to `false`. |
+| `allowWebSessionTokenHandoff` | factory | omitted | Deprecated. `false` is accepted for compatibility. `true` throws a configuration error. |
 | `requireHandoffChallenge` | factory | `false` | Native session-token handoffs must send `handoffChallenge`; see [Handoff code exchange](#handoff-code-exchange). |
-| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 3600. |
+| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 300. |
 | `providers` | `pluginRuntime.socialOAuth` | required | Map of provider id → config. |
 | `fetcher` | `pluginRuntime.socialOAuth` | global `fetch` | Inject a custom fetcher (proxy, instrumentation). |
 | `tokenHttpClient` | `pluginRuntime.socialOAuth` | default | Override the token endpoint client. |
@@ -7017,7 +7176,7 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo, callbackMode? }`. |
+| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo?, callbackMode?, handoffMode?, handoffChallenge? }`. |
 | `GET` | `/auth/social/callback/:provider` | `callbackSocialOAuth` | Provider's `redirect_uri` lands here. |
 | `POST` | `/auth/social/callback/:provider` | `callbackSocialOAuthForm` | For Apple's `form_post` response_mode. |
 | `POST` | `/auth/social/handoff/exchange` | `exchangeSocialHandoff` | Exchange a one-time handoff code and its verifier for a bearer session. Body: `{ code, verifier }`. |
@@ -7027,19 +7186,31 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 ## Handoff mode
 
-When the callback fires *and* the response is destined for a native app (because `defaultHandoffMode: 'session-token'` is set, or `handoffMode: 'session-token'` was supplied at start), the kernel:
+- A web redirect with `handoffMode: 'none'` sets session cookies at the callback. The browser completing the callback must carry the binding cookie from `/social/start` by default.
+- A web redirect with `handoffMode: 'session-token'` requires `handoffChallenge`. This applies to absolute `http(s)` URLs and relative paths, including when the server infers the handoff mode from `defaultHandoffMode`.
+- A native return target can still receive a session token without a challenge. Set `requireHandoffChallenge: true` to require a code handoff for native redirects too.
+- With `callbackMode: 'json'`, `handoffMode: 'session-token'` returns the session handoff in the response body.
 
-1. Issues a session as usual.
-2. Creates a one-time handoff code (via the [native handoff plugin](../native-handoff), which must be enabled).
-3. Redirects (or returns JSON) with the code instead of a session cookie.
+For a cookie-bound sign-in, make the `/social/start` request in the browser that will complete the callback. The browser must store the binding cookie from the response's `Set-Cookie` header. Use the same hostname for `/social/start` and the configured provider callback URL. The cookie is host-only, so the browser withholds it from other hostnames on the same site.
 
-The native app then exchanges the code for a session through `POST /auth/handoff/native/exchange`. This avoids cookie storage in browsers that the native wrapper can't share.
+A same-origin fetch can use the default `credentials: 'same-origin'`. A cross-origin fetch needs `credentials: 'include'` and a server that allows credentialed CORS from the app's origin. With `credentials: 'omit'`, the browser ignores `Set-Cookie` and the callback fails with `AUTHFN_OAUTH_STATE_INVALID`. [Fetch Standard](https://fetch.spec.whatwg.org/#concept-request-credentials-mode)
 
-See [Plugins → Native handoff](../native-handoff) for the full flow.
+Cross-site fetches need an HTTPS AuthFn endpoint so the binding cookie can use `Secure` and `SameSite=None`. A `SameSite=Lax` binding cookie also cannot accompany Apple's cross-site form POST callback. Even with HTTPS and `credentials: 'include'`, third-party cookie blocking can prevent the browser from storing the binding cookie. Safari blocks third-party cookies by default. [WebKit tracking prevention](https://webkit.org/tracking-prevention/#full-third-party-cookie-blocking)
+
+Web apps that cannot carry the binding cookie should use the [verifier-bound code handoff](#handoff-code-exchange) with `handoffChallenge`. When using `createBrowserHandoff`, add the app's bare origin (for example, `https://app.example.com`) to the provider's `allowlistedReturnTo`. The helper adds a fragment to the return URL. See [Browser social handoff](../../sdk/client#browser-social-handoff) for the client setup.
 
 ## Handoff code exchange
 
-A session token in a redirect URL can be read by any app that registers the same URL scheme. To avoid that, the client keeps a random verifier (43-128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` together with `handoffMode: 'session-token'` and a native `returnTo`. The callback then issues no session. It redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...`, and the client exchanges the code with `POST /social/handoff/exchange` (`client.exchangeSocialHandoff({ code, verifier })`). The code is single use, expires after `handoffCodeTtlSeconds`, is stored hashed, and is refused without the matching verifier. The code travels in the `token` fragment parameter so native shells that already forward `token` keep working. Set `requireHandoffChallenge: true` once every client sends a challenge.
+The client keeps a random verifier (43–128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` with `handoffMode: 'session-token'` and a web or native `returnTo`. The callback redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...` without issuing a session or setting cookies. The client calls `POST /social/handoff/exchange` directly with `{ code, verifier }` and receives the session in the response body. `client.exchangeSocialHandoff({ code, verifier })` makes that request. The code is stored hashed, can be redeemed once with its matching verifier, and expires after `handoffCodeTtlSeconds`.
+
+Browser apps can let `createBrowserHandoff` from `@authfn/client` keep the verifier, bind the return to the flow that started it, and retire it after one use; see [SDK → Client → Browser social handoff](../../sdk/client#browser-social-handoff).
+
+## Migrating to 0.3
+
+- Remove `allowWebSessionTokenHandoff` from the plugin options. A web redirect cannot carry a session token.
+- For web handoff, send `handoffChallenge` and redeem the code. `createBrowserHandoff` in `@authfn/client` 0.5.0 or later handles both steps.
+- `bindBrowserState` is now on by default. Use `handoffMode: 'none'` for a web session cookie only if the callback browser can store the binding cookie from `/social/start` and send it back. Check the [fetch and cross-site cookie requirements](#handoff-mode). If your web deployment cannot carry the binding cookie, use the verifier-bound code handoff. Native shells that cannot carry the binding cookie can set `bindBrowserState: false`.
+- If you override `handoffCodeTtlSeconds`, use a value of at most 300 seconds.
 
 ## Schema
 
@@ -7077,7 +7248,7 @@ profileResolver: async ({ providerId, tokenSet, fetcher }) => {
 
 ## Account linking
 
-By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](../core-concepts/account-linking).
+By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](/docs/core-concepts/account-linking).
 
 ## Allowlists
 
@@ -7088,7 +7259,7 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 - `https://app.example.com` (or `http:`) matches any target with the same origin.
 - A custom scheme such as `myapp://oauthsignin` matches targets with the same scheme, host and port (`myapp://oauthsignin/done` matches; `otherapp://oauthsignin` and `myapp://other` don't). Custom-scheme URLs have no web origin, so they are never compared by origin.
 - An entry without a host, such as `myapp:callback`, matches only itself.
-- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It counts as a web target: session tokens are never put in its fragment when `allowWebSessionTokenHandoff` is `false`.
+- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It follows the same handoff rules as an absolute web URL.
 
 `javascript:`, `vbscript:`, `data:`, `file:`, `blob:`, `about:` and `filesystem:` targets are refused even if listed.
 
@@ -7116,11 +7287,11 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 
 ## Related
 
-- [Concepts → Account linking](../core-concepts/account-linking)
+- [Concepts → Account linking](/docs/core-concepts/account-linking)
 - [Plugins → Native handoff](../native-handoff)
 - [Plugins → Two-factor](../two-factor)
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Examples → social-oauth](../examples/social-oauth)
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider)
+- [Examples → social-oauth](/docs/examples/social-oauth)
 
 ---
 
@@ -7169,6 +7340,8 @@ All of these options are `pluginRuntime.twoFactor` fields. The factory takes onl
 | `window` | `1` | Skew tolerance — codes from the previous, current, and next window are accepted. |
 | `challengeTtlSeconds` | `300` (5 min) | Lifetime of a challenge after primary sign-in. |
 | `recoveryCodeCount` | `10` | Number of recovery codes generated at enrollment. |
+| `maxFailedAttempts` | `10` | TOTP checks in a run for one enrollment, across challenges and the confirm, challenge and disable routes, before it is locked. A correct code that is accepted and recorded ends the run, unless another check was counted after it. A changed limit applies from the next check, and checks already counted in the current run stay counted (a run already past a lowered limit locks on its next check). Whole number from 1 to 1000. |
+| `lockoutSeconds` | `900` (15 min) | How long a locked enrollment refuses TOTP codes with `AUTHFN_RATE_LIMITED`. Whole number from 60 to 31536000 (one year): a lock is dated just before it is written, so it must outlast a slow write. Both limits are checked when the server starts; a bad value fails with `AUTHFN_CONFIG_INVALID`. |
 | `encryptionKeyRef` | `'default'` | Identifier passed to your `encryptionKeyResolver`. |
 | `encryptionKeyResolver` | required for production | Returns a `Buffer` used to encrypt the TOTP secret at rest. |
 
@@ -7187,7 +7360,7 @@ The TOTP secret is encrypted at rest using AES-256-GCM with the key returned by 
 
 | Table | Purpose |
 | --- | --- |
-| `authfn_two_factor_enrollments` | `{ id, userId, secretEncrypted, lastUsedCounter, confirmedAt, createdAt, updatedAt }`. |
+| `authfn_two_factor_enrollments` | `{ id, userId, secretEncrypted, lastUsedCounter, failedAttemptCount, lockedUntil, confirmedAt, createdAt, updatedAt }`. `failedAttemptCount` and `lockedUntil` were added for the failed-attempt limit, and the AuthFn schema version is now 3: add both columns before deploying this version, or every code check fails on them. Both are nullable: `failedAttemptCount` an integer, `lockedUntil` a timestamp (`failed_attempt_count` and `locked_until` with snake_case column names). `generate-migration` reads plugin calls statically and may leave plugin tables out, so check that its output adds them, or add them by hand, and regenerate your ORM schema before starting the new kernel. |
 | `authfn_two_factor_recovery_codes` | `{ id, enrollmentId, codeHash, usedAt, createdAt }` — one row per code. |
 | `authfn_two_factor_challenges` | `{ id, userId, primaryMethod, expiresAt, consumedAt, createdAt, updatedAt }` — one row per pending challenge. |
 
@@ -7221,7 +7394,17 @@ sequenceDiagram
   Kernel-->>Client: 200 OK + cookies
 ```
 
-Within `challengeTtlSeconds`, the user must submit either a TOTP code or a recovery code. Recovery codes are single-use; a successful use marks the row as `usedAt: <now>`.
+Within `challengeTtlSeconds`, the user must submit either a TOTP code or a recovery code. Recovery codes are single-use: a successful use marks the row as `usedAt: <now>` with a write that only applies while the code is unused, so two concurrent requests cannot both spend it, and a challenge can be finished only once. Recovery codes are 80 random bits (`XXXXX-XXXXX-XXXXX-XXXXX`), stored as a hash that includes the enrollment id; codes issued by earlier versions keep working.
+
+Every TOTP check counts against the enrollment's `maxFailedAttempts`, whichever challenge or route it comes through, and with or without the HTTP rate limiter. The attempt is counted before the code is compared, so concurrent requests cannot check more codes than the limit. The check that completes a run of `maxFailedAttempts` is still made, then the enrollment is locked for `lockoutSeconds`; a correct code ends the run, unless other checks were counted after it, which keep counting.
+
+Recovery codes are outside this limit and keep working while TOTP is locked: at 80 random bits (40 for codes issued by earlier versions) they cannot be guessed, and this way someone who knows the password cannot lock the owner out of every second factor. Someone who knows the password can still lock TOTP sign-in for `lockoutSeconds` at a time; the owner then signs in with a recovery code.
+
+A recovery code submitted to finish a sign-in challenge is spent only after that request has claimed the challenge, so two requests racing on one challenge spend at most one code. If the code turns out to have been spent elsewhere meanwhile, the challenge is given back; if the write fails with an unknown outcome, the challenge stays used and the user signs in again.
+
+During a rolling deploy, recovery codes issued by this version are not accepted by servers still on an earlier one; finish the deploy before users enroll. The Python port does not enforce `maxFailedAttempts` yet, and its route builder installs no rate limiter for the two-factor routes: a Python deployment must put its own rate limiting in front of `/2fa/challenge`, `/2fa/confirm` and `/2fa/disable`. It also does not read a lock the TypeScript kernel set; on a shared database, serve 2FA from the TypeScript kernel. It verifies both hash formats, finishes a challenge only once, and spends a code only while it is unused; it needs a database adapter with `update_many`, which `AuthFn` checks at startup when the two-factor plugin is installed.
+
+A TOTP code is recorded as used only after its request has claimed the sign-in challenge, so a request that loses the challenge to another one leaves its code usable, and only a code that finished the challenge ends the run of attempts. When the same sign-in is submitted twice, a duplicate that read the challenge while it was still open counts an attempt (one that reads it after it was finished is refused without counting), and it never ends the run itself. An accepted code ends the run only if no attempt was counted after its own: a duplicate that counted before the accepted request is cleared with the run, one that counted after it stays counted. Charges left this way add up until a sign-in ends its run, so a client that keeps sending such duplicates can lock TOTP for `lockoutSeconds` even though each sign-in succeeds (a recovery code still works). Clients should not submit the same code twice: disable the submit button while a request is in flight. A schema override (`authFnTwoFactorPlugin({ schema })`) written for an earlier version gets the two new columns added with their default names.
 
 ## Disabling 2FA
 
@@ -7248,6 +7431,7 @@ The recipe in [Recipes → Adding 2FA](../recipes/adding-2fa) walks through both
 | --- | --- |
 | `AUTHFN_2FA_INVALID_CODE` | Submitted code is wrong (TOTP or recovery). |
 | `AUTHFN_2FA_REQUIRED` | Sign-in succeeded for the primary method; 2FA challenge needs to complete. |
+| `AUTHFN_RATE_LIMITED` | With `details.reason: 'enrollment-locked'`, the enrollment is locked after too many wrong codes; `details.resetAt` is when the lock ends, and recovery codes still work. With `details.reason: 'attempt-not-recorded'`, this check could not be counted (concurrent requests, or a write the database could not confirm): retry shortly. Without a reason, the HTTP rate limiter refused the route. |
 | `AUTHFN_NOT_FOUND` | `disable`/`challenge` for a non-enrolled user. |
 | `AUTHFN_VALIDATION_ERROR` | Missing fields, malformed code. |
 
@@ -7957,15 +8141,15 @@ The authfn examples ship a working SvelteKit + Postgres + Drizzle stack you can 
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 …and depend on the products you need:
 
 ```swift
-.product(name: "AuthFnClient", package: "super-functions"),
-.product(name: "AuthFnSwiftUI", package: "super-functions"), // optional, SwiftUI helpers
-.product(name: "AuthFnWebViewBridgeHost", package: "super-functions"), // optional, web handoff
+.product(name: "AuthFnClient", package: "superfunctions"),
+.product(name: "AuthFnSwiftUI", package: "superfunctions"), // optional, SwiftUI helpers
+.product(name: "AuthFnWebViewBridgeHost", package: "superfunctions"), // optional, web handoff
 ```
 
 ## 2. Create a client
@@ -8262,6 +8446,13 @@ The kernel rejects with `AUTHFN_CONFLICT`. To change an existing password, use t
 
 # Building an admin tool
 
+> This recipe describes the legacy low-level AuthFn router. For new operator
+> tooling, use Super Console with `createAuthFnAdminAdapter`; it shares bound
+> confirmation, idempotency, attempted/terminal audit, REST/OpenAPI, and McpFn
+> semantics with every enabled Superfunction. Idempotency is durable and shared
+> across replicas only when the host injects a durable atomic idempotency store;
+> `MemoryAdminIdempotencyStore` is neither.
+
 ## Goal
 
 Give your support team a UI to look up and delete users, gated behind your corporate IAM (Okta, Entra, in-house OIDC, …).
@@ -8315,9 +8506,11 @@ The UI is a thin shell over the admin routes:
 
 - `GET /internal/auth-admin/users?search=ada@` — search.
 - `DELETE /internal/auth-admin/users/:userId` — delete by id.
-- `DELETE /internal/auth-admin/users?email=ada@example.com` — delete by email.
+- `DELETE /internal/auth-admin/users/by-email/ada%40example.com` — delete by email.
 
-Always confirm destructive actions:
+The browser prompt below is only a user-experience guard. It is not a
+server-bound confirmation token and does not make the legacy route equivalent
+to the shared administration dispatcher:
 
 ```svelte
 <button on:click={() => confirmAndDelete(user)}>Delete</button>
@@ -8332,7 +8525,11 @@ Always confirm destructive actions:
 
 ## Audit
 
-Every admin action emits an `authfn.account.deleted` event with the `actorId` your `authorize` callback returned. Pipe this to your immutable audit log for compliance use cases.
+The legacy delete operation emits an `authfn.account.deleted` observation with
+the `actorId` returned by your authorization callback. That domain observation
+is not the shared pre-mutation intent plus terminal-outcome audit contract.
+Pipe it to protected telemetry during migration, but use the AuthFn capability
+adapter for new compliance-sensitive administration.
 
 ## Related
 
@@ -8849,10 +9046,15 @@ Confirm that a newly signed-up user controls the email address they gave you. Un
 ```ts
 // 1. After sign-up:
 await client.sendOtp({ email, purpose: 'verify-email' });
-// 2. User receives email, enters code in your UI:
-await client.verifyOtp({ email, code, purpose: 'verify-email' });
+// 2. User receives email, enters code in your UI. requireAccountHolder makes
+//    this the signed-in user's own verification: if their session expired,
+//    the request is refused (AUTHFN_UNAUTHENTICATED) with the code left
+//    unused; ask them to sign in again and resubmit.
+await client.verifyOtp({ email, code, purpose: 'verify-email', requireAccountHolder: true });
 // 3. authfn marks emailVerifiedAt = now.
 ```
+
+Without `requireAccountHolder`, a code entered without the account's own session counts as someone proving the mailbox first, and removes everything set up on the account before (see [Password → Unverified accounts](../plugins/password#unverified-accounts)).
 
 The kernel sets `authfn_users.emailVerifiedAt` on a successful `verify-email` OTP. Read it from `getAccountDetails()`:
 
@@ -8865,13 +9067,20 @@ if (account.ok) {
 
 ## Gating routes by verification
 
-Use a hook to gate sign-in:
+Gate your application routes from your own code (below), so an unverified user can still sign in with their password and then submit the code with `requireAccountHolder`.
+
+You can also refuse password sign-in until the email is verified:
 
 ```ts
 authFnPasswordPlugin({ requireEmailVerifiedForSignIn: true })
 ```
 
-…or check yourself from your application code:
+With that setting, a user whose session expires before they verify cannot sign in with their password to get a new session for the guarded request. There are two ways back, and both are a first proof of the mailbox, so both claim the account (removing API keys, second factors, linked accounts and anything else set up before):
+
+- an email-code sign-in, which also removes the password. Adding a new one from that session needs `accountLinking.passwordForAuthenticatedUser`; without it, that request is refused with `AUTHFN_CONFLICT`, and a password reset (where configured) sets a new password instead;
+- a password reset, which installs the new password and keeps it, so they then sign in with it.
+
+To gate in your application code:
 
 ```ts
 const session = await auth.provider.authenticate(request);
@@ -9435,7 +9644,12 @@ Issuance runs against the authoritative **regional** AuthFn database. Set `regio
 
 Derive subject, home region, and placement epoch **only after** AuthFn session validation succeeds. Strip every incoming `x-authfn-routing-*` header. Ignore client-supplied subject, region, epoch, issuer, and audience values.
 
-## TypeScript
+## Issue and verify a context
+
+The TypeScript and Python issuers produce the same context, with two differences. API-key `scopes` differ (see the Python tab and the claims table). And the Python issuer does not yet refuse a session whose user is disabled, whether it arrives as a cookie or a bearer token: the TypeScript issuer rejects both, but the Python one issues a context until the session expires or is revoked. With the Python issuer, check the authenticated user's disabled status yourself before issuing, for either kind of session. Revoking their sessions is not enough on its own: Python sign-in does not check the flag either, so the user can sign in again and get a new session. The Python issuer takes every argument shown explicitly; only the TypeScript issuer can take some of them from gateway configuration (see below).
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
 
 ```ts
 import {
@@ -9483,34 +9697,8 @@ const remote = createAuthFnPlacementContextVerifier({
 const verified = remote.verifySigned(assertion);
 ```
 
-The context is frozen and contains:
-
-| Claim | Meaning |
-| --- | --- |
-| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
-| `homeRegion` | Authoritative placement region. |
-| `placementEpoch` | Placement fence. Downstream grants should copy this. |
-| `issuer` | Canonical AuthFn public authority. |
-| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
-| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
-| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
-| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
-| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
-| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
-| `requestId` | Correlation id. |
-| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
-| `userId` | Omitted unless `includeUserId: true`. |
-
-Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
-
-### API-key actor shape
-
-For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
-
-Gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
-
-## Python
+</Tab>
+<Tab value="Python">
 
 ```python
 from authfn import create_placement_context_issuer, create_placement_context_verifier
@@ -9537,6 +9725,37 @@ verified = remote.verify_signed(issued["assertion"])
 ```
 
 The Python issuer does not apply the host scope registry yet: its `scopes` claim lists every stored string scope of the API key, or is omitted when the key has no stored scope list. Only the TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+) signs registry-filtered scopes. Re-check scopes against your registry before trusting a Python-signed claim.
+
+</Tab>
+</Tabs>
+
+The context is frozen and contains:
+
+| Claim | Meaning |
+| --- | --- |
+| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
+| `homeRegion` | Authoritative placement region. |
+| `placementEpoch` | Placement fence. Downstream grants should copy this. |
+| `issuer` | Canonical AuthFn public authority. |
+| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
+| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
+| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
+| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
+| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
+| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
+| `requestId` | Correlation id. |
+| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
+| `userId` | Omitted unless `includeUserId: true`. |
+
+Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
+
+### API-key actor shape
+
+For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
+
+In TypeScript, gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
+
 
 ## Opaque subject lifecycle
 
@@ -9715,7 +9934,7 @@ generated schema and the same migration.
 
 ## What is verified
 
-The [SQLite storage conformance suite](https://github.com/21nCo/super-functions/tree/dev/authfn/core/src/__tests__/sqlite)
+The [SQLite storage conformance suite](https://github.com/21nCo/superfunctions/tree/dev/authfn/core/src/__tests__/sqlite)
 runs in CI against better-sqlite3 on Node 22 and against a local D1 database
 in workerd (Miniflare). It applies the migration below to an empty database
 and covers:
@@ -9896,11 +10115,19 @@ the same response as a sequential duplicate.
 
 # Changelog
 
-The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/super-functions/releases?q=authfn).
+The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/superfunctions/releases?q=authfn).
 
 The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and client packages (`@authfn/client`, `@authfn/svelte`, `@authfn/admin`) release independently.
 
 The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
+
+## Unreleased
+
+- AuthFn's TypeScript router and canonical gateway reject bodies over 64 KiB with HTTP 413, including streams without `Content-Length`. Bodies that take more than five seconds to arrive return HTTP 408. Gateways serving OAuth client registration or device authorization can list those operations in `oauthBodyErrorOperations` to return OAuth errors for bodies rejected at ingress. The configured OAuth endpoints apply their own body limits.
+- Passwords longer than 1024 UTF-8 bytes are rejected before scrypt. Node.js runs scrypt off the event loop at the existing cost. Password hashing and verification share a limit of four active and sixteen queued operations. Requests above that limit receive a retryable HTTP 429.
+- Existing passwords above the byte limit need to be reset before the user can sign in again.
+- Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
+- An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
 
 ## Release cadence
 
@@ -9920,7 +10147,7 @@ When a release requires action, you'll find a numbered "Migration" section in th
 
 ## Subscribing
 
-Watch the `21nCo/super-functions` repo on GitHub with **Releases only** to be notified.
+Watch the `21nCo/superfunctions` repo on GitHub with **Releases only** to be notified.
 
 ---
 
@@ -9955,7 +10182,7 @@ const authApp = authfn({
 const auth = authApp.createServer({
   database,                     // @superfunctions/db Adapter
   stores: { kv, atomicKv },     // optional shared stores
-  rateLimit: { enabled: true },
+  rateLimit: { enabled: true, resolveClientIp }, // off by default; see below
   environment: { resolve(request) { /* ... */ } },
   hooks: { /* ... */ },
   pluginRuntime: {
@@ -10056,7 +10283,7 @@ Optional KV / atomic KV stores used for caching, coordination, and rate limiting
 
 ### `rateLimit`
 
-Optional request rate limiting for AuthFn HTTP routes. See [concepts → rate limiting](../core-concepts/rate-limiting).
+Optional request rate limiting for AuthFn HTTP routes. **Off by default**: AuthFn logs a warning at startup until it is enabled (an edge limiter does not silence it), and another one when it is enabled without `resolveClientIp` (every client then counts as the one IP `unknown`). See [concepts → rate limiting](../core-concepts/rate-limiting).
 
 ```ts
 rateLimit: {
@@ -10182,13 +10409,13 @@ Examples:
 
 ## Status codes
 
-The envelope shape is the same for `2xx` (success) and `4xx`/`5xx` (error). The HTTP status mirrors `error.code`'s mapped status — so `AUTHFN_VALIDATION_ERROR` is `400`, `AUTHFN_UNAUTHENTICATED` is `401`, `AUTHFN_RATE_LIMITED` is `429`, and so on. See [errors](./errors).
+The envelope shape is the same for `2xx` (success) and `4xx`/`5xx` (error). `AUTHFN_VALIDATION_ERROR` normally uses HTTP 400. Request body checks can return 408 when a body times out or 413 when it exceeds 64 KiB. `AUTHFN_UNAUTHENTICATED` uses 401 and `AUTHFN_RATE_LIMITED` uses 429. See [errors](./errors).
 
 ## Headers
 
 | Header | Meaning |
 | --- | --- |
-| `X-Request-Id` | Mirrors `requestId` in the body. Useful for log correlation. |
+| `X-Request-Id` | Mirrors `requestId` in the body. An inbound value is kept only when it is 1–128 printable ASCII characters with no spaces; otherwise authfn generates one. |
 | `X-Authfn-Region` | Region id that handled the request (multi-region only). |
 | `Set-Cookie: authfn_session=...; ...` | Set after a successful sign-in or refresh. |
 | `Set-Cookie: authfn_csrf=...` | Companion CSRF cookie. |
@@ -10241,7 +10468,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_OAUTH_CALLBACK_INVALID` | 400 | no | OAuth callback parameters are wrong (missing code, error from provider, …). |
 | `AUTHFN_OAUTH_PROVIDER_UNSUPPORTED` | 400 | no | The configured plugin doesn't recognize the provider id. |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
-| `AUTHFN_RATE_LIMITED` | 429 | yes | Per-route rate limiter rejected the request. `details.retryAfter`. |
+| `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | 503 | yes | Canonical identity placement could not be read or atomically updated. Gateway mode fails closed. |
@@ -10286,7 +10513,7 @@ The exhaustive type lives in `authfn/core/src/core/errors.ts`. The full error cl
 | `AUTHFN_INVALID_CREDENTIALS` | Generic "Invalid email or password" — never "user not found". |
 | `AUTHFN_2FA_REQUIRED` | Render the 2FA code input. |
 | `AUTHFN_OTP_INVALID` / `OTP_EXPIRED` / `OTP_REPLAYED` | "That code didn't work. Send a new one." |
-| `AUTHFN_RATE_LIMITED` | Disable the submit button for `details.retryAfter` seconds; show a countdown. |
+| `AUTHFN_RATE_LIMITED` | If `details.resetAt` is present, disable the submit button until then and show a countdown; otherwise show a generic "try again shortly". For the two-factor enrollment lock (`details.reason: 'enrollment-locked'`), keep recovery-code entry available: recovery codes still work during it. When the HTTP rate limiter refuses a two-factor route (`details.scope: 'two-factor'` with a `dimension`), recovery codes are refused too until `resetAt`. |
 | `AUTHFN_REGION_MISMATCH` | The regional client follows `details.redirectTo` automatically — usually invisible. |
 | `AUTHFN_VALIDATION_ERROR` | Render per-field errors from `details.fields`. |
 | `AUTHFN_INTERNAL_ERROR` | Generic apology; log the request id from the response. |
@@ -10645,6 +10872,8 @@ Tracking tables for consent records and (rare) provider revocation failures. Use
 | `userId` | text FK |  |
 | `secretEncrypted` | text | TOTP secret, encrypted at rest with `pluginRuntime.twoFactor.encryptionKeyResolver`. |
 | `lastUsedCounter` | number | Last accepted TOTP window; used for replay protection. |
+| `failedAttemptCount` | number, nullable | TOTP checks counted against the failed-attempt limit. Only ever increases; every `maxFailedAttempts`-th check locks the enrollment. |
+| `lockedUntil` | timestamp, nullable | While in the future, TOTP codes are refused; recovery codes still work. |
 | `confirmedAt` | timestamp | Set after successful `/2fa/confirm`. |
 | `createdAt` / `updatedAt` | timestamp |  |
 
@@ -10803,7 +11032,7 @@ interface AuthFnClientOptions {
 ```ts
 interface AuthFnClient {
   // Sessions
-  getSession(): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   listSessions(): Promise<AuthFnListSessionsEnvelope | AuthFnErrorEnvelope>;
   revokeSession(input: { sessionId: string }): Promise<…>;
   signOut(input?: { allSessions?: boolean }): Promise<…>;
@@ -10887,6 +11116,111 @@ if (result.ok && result.data.token) {
   credentialStore.setToken(result.data.token);
 }
 ```
+
+## Browser social handoff
+
+`createBrowserHandoff` runs the [handoff code exchange](../plugins/social-oauth#handoff-code-exchange) in a browser app. It keeps the verifier in a store you choose, binds the return to the handoff that started it, and makes the stored state single use.
+
+```ts
+import {
+  createAuthFnClient,
+  createBrowserHandoff,
+  createIndexedDbHandoffStore,
+} from '@authfn/client';
+
+const client = createAuthFnClient({ baseUrl: 'https://api.example.com/auth' });
+const handoff = createBrowserHandoff({
+  store: createIndexedDbHandoffStore(),
+  allowedOrigins: ['https://app.example.com'],
+  exchange: client.exchangeSocialHandoff,
+});
+
+// Sign-in button
+const begun = await handoff.begin({ returnTo: 'https://app.example.com/post-auth' });
+const started = await client.startSocialSignIn({ provider: 'google', ...begun.start });
+if (started.ok) location.assign(started.data.redirectTo);
+
+// On /post-auth
+const result = await handoff.complete(location.href);
+if (result.status !== 'not-callback' && result.cleanUrl) history.replaceState(null, '', result.cleanUrl);
+if (result.status === 'completed') credentialStore.setToken(result.handoff.token);
+if (result.status === 'two-factor-required') askForSecondFactor(result.challengeId, result.primaryMethod);
+```
+
+- `begin` creates a random verifier and a handoff id, stores them for `ttlMs` (default 10 minutes, at most 60), and returns the `/social/start` input. `returnTo` must be an `http(s)` URL on an allowed origin, without a fragment or the callback's own query parameters (`auth_error*`, `authfnCode`, `challengeId`, `primaryMethod`). The id travels in the `returnTo` fragment (`#authfn_handoff=<id>`), so the provider's `allowlistedReturnTo` must list the app's bare origin (`https://app.example.com`), not one exact URL. Use `@authfn/social-oauth` 0.3.0 or later on the server for bound web code handoffs. `begin` needs Web Crypto (`crypto.getRandomValues` and `crypto.subtle`), which browsers provide only in secure contexts (`https`, or `http` on `localhost`); elsewhere it throws before storing anything.
+- `complete` accepts only an `http(s)` return without credentials (no `user:password@`) on an allowed origin, on the origin and path the handoff began on, carrying `handoff=code` for that handoff id. In a browser it also requires the page's own origin (`location.origin`) to be the callback's origin, and refuses before reading the store otherwise. A return on another origin than the handoff's changes nothing in the store, even when the handoff has expired, the store cannot claim atomically, or the first read failed and a second read finds it, so the return on the right origin still works. It then claims the stored record, replacing it with a tombstone that no longer holds the verifier, and checks the expiry again before it calls `exchange`. Any return that names a live handoff uses it up, whatever the outcome; start again after a failure.
+- Several windows over one store are concurrent participants, and one begun handoff completes at most once, even when a retried `/social/start` minted a second code. The claim must therefore be atomic across windows: the server consumes each code once, not each handoff. `createIndexedDbHandoffStore` keeps records in an IndexedDB database of the origin and claims in one readwrite transaction, which the browser runs one at a time across every tab, popup and renderer process of the origin. Without IndexedDB the store reports `atomic: false`, `begin` throws, and `complete` returns `store-not-atomic` without exchanging; use another sign-in path there.
+- Web Storage is not a safe store: a popup gets its own copy of the opener's `sessionStorage`, and `localStorage` reaches other processes asynchronously, so neither can claim atomically, even under `navigator.locks`. A custom store implements `get`, `set`, `delete`, `keys` and a `compareAndSet` that is atomic across all participants, and declares `atomic: true`; a store with any other `atomic` value, or none, is refused like `atomic: false`. `createMemoryHandoffStore` is atomic only within one page and does not survive a reload. Both bundled stores declare `originScoped: true`: they hold records for the page's origin only, so with several allowed origins `begin` throws when `returnTo` is on another origin than the page's (`location.origin`), whose return could never find the record. A custom store shared across origins leaves `originScoped` unset.
+- When the user has two-factor authentication, the callback issues no code: it returns `?authfnCode=AUTHFN_2FA_REQUIRED&challengeId=…&primaryMethod=…`. `primaryMethod` is one of `oauth-google`, `oauth-apple` and `oauth-github`; any other return is `malformed-callback`. `complete` retires the handoff and returns `{ status: 'two-factor-required', challengeId, primaryMethod, regionId?, cleanUrl }`; continue with `client.completeTwoFactorChallenge({ challengeId, code })`.
+- With the region-aware client, read the region once (`const regionId = regional.getCurrentRegionId()`), pass it to `begin` (a region id is 1 to 255 characters with no control characters and no leading or trailing whitespace, such as `aws:eu-west-1`), and start the sign-in through a client of that region (`createAuthFnClient({ ...clientOptions, baseUrl: resolveBaseUrl(regionId) }).startSocialSignIn(...)`) rather than through `regional`, so a region change while `begin` runs cannot start in one region and exchange in another. Use `exchange: createRegionalHandoffExchange({ regionalClient: regional, resolveBaseUrl, clientOptions })` with the same `resolveBaseUrl` and `clientOptions` you gave `createAuthFnRegionalClient`. The region is stored with the handoff, so the exchange reaches the region that issued the code even though the page after the redirect starts in the default region. Each exchange goes through a client of its own region and does not change which region other calls use while it runs; once the exchange returns a session, `regional` moves to that region. A two-factor result carries the stored `regionId`, because the challenge exists only there: call `regional.setCurrentRegionId(result.regionId)` before `regional.completeTwoFactorChallenge(...)`. The `regionId` in the callback URL is never used for routing.
+- Results other than `cleanUrl`, events (`onEvent`) and stored tombstones never contain the verifier or the code. `cleanUrl` removes the handoff's own parameters by name (`authfn_handoff`, `token`, `handoff`, `regionId` in the fragment and the server's callback query parameters) and leaves every other parameter as the URL has it, so a copy under another name stays. Failure messages are fixed text, never the exchange's own message. `client.exchangeSocialHandoff` serializes its body once, before anything is awaited, and reports only an allowlisted shape, because a fetch adapter or proxy can reflect the request into errors, headers or bodies. Its `onRequestMetric` metric holds `method`, `path`, `url`, `status`, `ok` and `durationMs`, plus `requestId` and the account fields only when each matches its expected form (an id, a number, a region or colo name) and shares no run of 8 characters with the code or verifier, as written or percent-decoded (up to three times); `serverTiming` is never reported, and a fetch failure is the fixed `AuthFnTransportError` name and message. An error envelope holds the server's error code when it is an `AUTHFN_…`-style code, the fixed message `AuthFn request failed (<status>)` (or `AuthFn request failed before a response was received`), `details: { status }` and a request id under the same rule (else `authfn-redacted`); no response text, error message, stack or cause. Four codes also keep the details current hosts act on, each only when it has its form and shares no such run with the code or verifier: `AUTHFN_REGION_MISMATCH` keeps `regionId` (a region id), `authority` and `redirectTo` (absolute `http(s)` URLs of at most 2048 characters, without credentials) and `continueLocally` (a boolean); `AUTHFN_REDIRECT_REQUIRES_NAVIGATION` keeps `redirectTo` (such a URL, or a reference relative to the exchange request, such as `/next`, `next`, `../continue` or `?step=2`, with no scheme and no `//` or backslash authority, that resolves against the request URL to such a URL; it is kept as sent, and when the request URL is not absolute such a reference is kept too, since with no scheme and no authority it cannot leave the origin it resolves against); `AUTHFN_RATE_LIMITED` keeps `resetAt` (an ISO-8601 date and time with a zone, on a date that exists); `AUTHFN_VALIDATION_ERROR` keeps `field` when it is `code`, `verifier` or `userId`. A URL detail is also dropped when the URL as `new URL` rebuilds it shares such a run, or when its hostname (lowercased and IDNA-mapped, so upper case, fullwidth letters or a soft hyphen cannot hide a secret) shares one with the lowercased code or verifier. Every other detail is dropped. An error code or `field` that is exactly one of the client's fixed labels (the codes the client builds, such as `AUTHFN_NETWORK_ERROR`, `AUTHFN_INTERNAL_ERROR`, `AUTHFN_REDIRECT_REQUIRES_NAVIGATION` and `AUTHFN_OAUTH_CALLBACK_FAILED`, the codes the exchange documents, and the field names `code`, `verifier` and `userId`) is that label, so it is kept even when the code or verifier contains it. A success envelope is passed on unchanged unless a string anywhere in it, other than its request id, shares such a run with the code or verifier; it then becomes the `AUTHFN_INTERNAL_ERROR` error envelope above. A response whose body cannot be read (for example an aborted stream) is `AUTHFN_NETWORK_ERROR`, retryable, with the fixed transport message and `details: { status }`. Metrics and envelopes of other requests are unchanged.
+- Store failures never leak store text: every store call that throws or rejects becomes `AuthFnBrowserHandoffStorageError` with a fixed message and no cause. `begin` throws it (after retiring a write that may have committed), `prune` and `abandon` throw it only when they cannot proceed, and `complete` returns a typed failure instead.
+- A record is retired by one rule, in this order of priority: at most one exchange, then no verifier left behind, then a later return still reading `already-used`. The record is replaced by a tombstone with compare-and-set. If the store throws, or the record could not be read, it is read again: a tombstone another window committed is left exactly as it is (this return reports `already-used`), and anything else is replaced with compare-and-set. Only if that re-read or its compare-and-set fails is the tombstone written plainly, and only if that write throws too is the record deleted, and then a later return reads `unknown-handoff`. A window whose claim fails never exchanges. Navigation, removing the callback parameters with `cleanUrl`, and keeping the session token stay with your app.
+
+`complete` returns `{ status: 'completed', session, handoff, requestId, cleanUrl }`, `{ status: 'two-factor-required', … }`, `{ status: 'not-callback' }` for a page without a handoff return, or `{ status: 'failed', reason }`. A failed result has `cleanUrl`, without any credentials, whenever the callback is an `http(s)` URL:
+
+| `reason` | Meaning |
+|---|---|
+| `origin-mismatch` | The return is not an `http(s)` URL without credentials on an allowed origin (a `blob:` URL of that origin does not count), or not on the one the handoff began on. |
+| `flow-mismatch` | The return is not the code-and-verifier return of the handoff it names (another path, no `handoff=code`, or no handoff id). |
+| `unknown-handoff` | No handoff with that id is stored here. |
+| `expired` | The handoff outlived `ttlMs`. If another window retired it first, the return reports `already-used`. Every stored record carries the time it was written (`issuedAt`), and a record is malformed only by its own content (a lifetime over 60 minutes from `issuedAt`), so a clock that steps back never retires a live handoff. |
+| `already-used` | Another window, a reload or a duplicate return already claimed it, or the server reports the code used. |
+| `malformed-state` | The stored record could not be read (including a pending record whose origin is not a canonical `http(s)` origin or whose lifetime is not at least 1 ms), or the store failed; the record is retired to a tombstone (deleted only if the store cannot write), and a tombstone another window committed is kept (that return reports `already-used` when the store can tell). |
+| `malformed-callback` | The return's parameters are missing or invalid. |
+| `provider-error` | The callback redirected with `auth_error`; `error.code` holds the callback's `auth_error_code` (else `AUTHFN_OAUTH_CALLBACK_FAILED`), and `requestId` the callback's `auth_request_id`, each only unless it shares 8 characters with the verifier. |
+| `exchange-rejected` | The server refused the code (`error.code` holds its code), or answered with a success that is not a session as the server issues one: a `session` of type `session` with a non-blank `id` and `actorId`, `actorType` `user`, a `subject` with the same `actorId` and `actorType` `user`, `resourceIds` and `methods` arrays of strings, and `scopes`, when present, an array of strings; a `handoff` object of type `session-token` with a non-blank `token`, `sessionId` equal to `session.id`, and `regionId` and `expiresAt` each a string or `null`. A success in which any string but the request id repeats 8 characters of the code or verifier is refused the same way, including from a custom `exchange`. The regional exchange moves the client only for a session `complete` accepts. |
+| `exchange-canceled` | The exchange threw, failed before a response, or its response body could not be read. |
+| `store-not-atomic` | The store cannot claim atomically across windows; nothing was exchanged, and the handoff is retired where the store can reach it. |
+
+`prune()` retires expired or malformed records and removes expired tombstones (`begin` also prunes); it returns how many it confirmed, and leaves a record the store fails on. It looks only at keys made of its `keyPrefix` and a handoff id, so another instance with a nested prefix (for example `authfn.handoff.admin.`) on the same store keeps its records. `abandon(handoffId)` retires one that the user gave up on.
+
+## Restorable session
+
+`createRestorableSession` restores a session hint at startup, shows it tentatively until the authority confirms it, and drops results that went stale after a sign-out, a sign-in as another account or a regional move.
+
+```ts
+import {
+  createAuthFnClient,
+  createIndexedDbSessionHintStore,
+  createRestorableSession,
+} from '@authfn/client';
+
+const client = createAuthFnClient({ baseUrl: 'https://api.example.com/auth' });
+const session = createRestorableSession({
+  authority: 'https://api.example.com/auth',
+  store: createIndexedDbSessionHintStore(),
+  fetchSession: ({ signal }) => client.getSession({ signal }),
+  // Optional: host-approved values kept with the hint.
+  persist: (current) => ({ workspace: String(current.metadata?.workspace ?? '') }),
+});
+
+session.subscribe((state) => render(state)); // also a Svelte readable
+await session.start();
+
+// After the app signs in or out through the client:
+const signedIn = await client.signInWithPassword({ email, password });
+if (signedIn.ok && signedIn.data.session) await session.signedIn(signedIn.data.session);
+if ((await client.signOut()).ok) await session.signedOut();
+```
+
+| `status` | Meaning |
+|---|---|
+| `idle` | Not started. |
+| `restoring` | No hint is shown; the authority has not answered yet. |
+| `tentative` | A restored `hint`, not yet confirmed by the authority. |
+| `unverified` | The authority gave no answer (offline, transport or server error) or a malformed one (`AUTHFN_MALFORMED_SESSION`), or its answer could not be ordered against the store (`AUTHFN_SESSION_STORE_CONFLICT`). `transient` is the error's `retryable`; the `hint`, if any, is still tentative: the hint this tab last held, never one the store has signed out. It is usually the stored one, but it may be held in memory only: when this tab's sign-in lost to, or its authority's answer contradicts, a session another tab stored, or a sign-in the app reported could not be written. A restart restores the stored record, not this hint. Never a sign-out. |
+| `authenticated` | The authority answered with `session`; `hint` is what is persisted, unless the answer is held in memory against another tab's session or the store cannot be read or written. |
+| `signed-out` | An authoritative sign-out: the authority answered `session: null` (`cause: 'authority'`), the app reported one (`'sign-out'`), or the store records one, written by another tab or found at startup (`'storage'`). A failed revalidation leaves it signed out. |
+| `disposed` | `dispose()` was called. |
+
+- **Fencing.** Every refresh reads its authority's record before it asks the authority, and writes the answer only over that revision: a record another tab stored in between is kept and adopted, never replaced by the answer. A record it reads that is newer than the one the session reflects is applied first, even from a store without `subscribe`: a stored sign-out shows `signed-out` (`cause: 'storage'`) and stays through a failed revalidation, and another session is shown as restored if `restore` approves it. Before an `unverified` result is shown the record is read again, so an offline or malformed answer never keeps a hint another tab has since signed out (it shows `signed-out`, `cause: 'storage'`) or replaced (the replacement is restored if `restore` approves it and revalidated once; otherwise no hint is kept); a newer record of a session this tab's authority already answered differently for leaves the hint that authority validated. While a sign-in or sign-out the app reported has no record ordered against it (its write failed), it stays shown, whether a record is read, notified, found by a refused write or found by `start()`, and only a write or answer for its authority that began after it settles it (the acknowledgement of a write sent before it, or for another authority, does not; moving to another authority and back finds it still unsettled): an authority answer is written over a record of the session the transition replaced (or this tab's earlier write), and over any other record the authority is asked once more. Another tab's hint of the held session replaces the held one only if `restore` approves it, also while authenticated. Every `signedIn`, `signedOut`, `setAuthority`, adopted record of another session, restored record replacing the shown session, authoritative change of identity (the authority answering `null` or another session) and `dispose` starts a new `generation` and aborts the refresh in flight, as does an adopted sign-out; a newer `refresh()` supersedes an older one. A refresh result is applied in memory, and written to the store, only while its generation and refresh are still the latest; the store checks that fence inside its atomic write, so a result superseded before its write never lands (IndexedDB checks it again before its transaction commits and rolls the write back). A result is shown only after its write succeeded or a later read shows the record unchanged; it is shown in memory alone only while the store cannot be read, and a record that a failed read missed is applied before anything else and revalidated once. After an answer shown in memory alone, the first record a refresh or `start()` can read is applied like any newer record: a stored sign-out shows `signed-out` (`cause: 'storage'`), and another session is revalidated and never overwritten by a contradicting answer. A host callback (abort or state listener, `subscribe`, `persist` or `restore`) that reports a refresh, transition, authority change or `dispose` wins over the operation that called it; `dispose()` refuses a sign-in or sign-out first reported from its own abort listeners. Every promise `start`, `refresh`, `signedIn`, `signedOut` and `setAuthority` return resolves with the state current when it settles, after a short chain of microtasks queued meanwhile has run (a state listener that queues `signedOut()` or `dispose()` is reflected), never with a snapshot the work took earlier; a later `start()` resolves with the current state too. Something queued later can still run before your code resumes. Fence your own work the same way: keep `state.generation` and check `session.isCurrent(generation)` before acting on its result.
+- **Sign-in and sign-out are kept.** A `signedIn` or `signedOut` the app reported is persisted even if a refresh, `setAuthority` or `dispose()` follows; only a later sign-in or sign-out on the same authority replaces it. It is written over the revision the session had seen when the app reported it. A stored record of the session it replaced (the last stored session this tab saw, shown or not, or the one it held), such as another tab's revalidation of it, is written over, as is any write this tab started before the transition, acknowledged or not (recognized by the record's `writeId`, an opaque random id of each write, and `writer`, an opaque random id of the session object); a different sign-in or a sign-out another tab stored since is kept, and the session revalidates to let the authority decide; a sign-out kept this way is shown (`signed-out`, `cause: 'storage'`) until the authority answers, and stays through a failed revalidation. A transition reported before this session read any record of its authority (before or during `start()`'s read, or right after `setAuthority`) replaces the first record it reads afterwards, whoever stored it: a sign-out is always written over it, and a sign-in unless that record already holds exactly the reported hint (a record of the same session with an older hint is replaced too), so neither an online nor an offline restart restores the replaced account.
+- **Tabs converge.** A tab that holds an answer and sees another tab's record of a different session (by a notification, a refresh's read or a sign-in that lost to it) shows it as restored and revalidates it. Until one of its authority's answers is ordered against that record, every refresh revalidates it again, so an offline, malformed or superseded revalidation never lets the tab write over it. If its own authority answers with yet another session or a sign-out (for example, tabs with different credentials), it keeps that answer in memory (a sign-out shows `signed-out` with cause `authority`), leaves the other tab's record alone on this and every later refresh and does not revalidate that session again, so the tabs settle instead of overwriting or signing out each other. The tab that stored the record writes the sign-out once its own authority answers one. That hold lasts only until the tab's authority answers for that session (or the tab's answer agrees with a newer record of it, the tab writes its own record, or another record is stored): a later answer, a sign-out included, is then written like any other.
+- **Storage contract.** The store keeps one record `{ revision, hint, writer, writeId }` per authority; `hint: null` records an authoritative sign-out, and `writer` and `writeId` are optional (a record without them counts as another writer's). `read(authority)` returns it, and every writer replaces it only through `compareAndSet({ authority, expectedRevision, record: { revision: expectedRevision + 1, hint, writer, writeId }, isCurrent })`, atomically across every tab (revision `0` when nothing readable is stored); the store calls `isCurrent(stored)` in the same atomic step, right before it writes, with the value it holds for the authority (`null` when none), and does not write unless it returns `true`. The fence compares that whole value (every field, including `writeId`, which no two writes share) with the record the writer read, so a store that was reset and reused a revision for another record that carries a `writeId` (every record this session writes does), even an identical sign-out, is never overwritten by a write that read the old one. Two records without `writeId` that have the same revision and hint cannot be told apart, so a store that can be reset and reuse revisions must keep `writeId` or give each record one. `subscribe` reports changes. A tab only reads, adopts and writes the record of its own authority, so tabs on different authorities never overwrite or sign out each other. A store whose revision goes back (it was reset) is reported to `onError`. `createIndexedDbSessionHintStore({ databaseName, key })` compares in one IndexedDB readwrite transaction and announces writes on a `BroadcastChannel` to other tabs and to every session sharing the store instance; give it a database of its own (not the handoff store's). `createMemorySessionHintStore()` serves tests and server rendering.
+- **What is persisted.** The hint holds `authority`, `actorId`, `sessionId`, `validatedAt`, `expiresAt` and the `persist` metadata (at most 16 keys of strings up to 256 characters, finite numbers, booleans or `null`); never a token, email, scope or attribute. Hints read from the store are validated; an unreadable record is never a sign-out: it is not restored, and when another tab stores one the session revalidates and writes over it. An authority answer is used only when it is a complete user session whose subject is its actor, with known `methods`, string `scopes` and a parseable `expiresAt` when present, other optional fields absent, `null` or strings, in a success envelope with a string `requestId`; `signedIn` throws a `TypeError` for anything else.
+- **Host decisions.** `restore(hint, { authority, now })` decides which hints are shown tentatively (default: validated by the current authority and not expired; `false` never restores). `start()` and `setAuthority(authority)` show what the authority's record says: an approved hint tentatively, or a stored sign-out; once the session holds an answer for that authority (a sign-in or sign-out the app reported, or an authority answer) or a record it already read, `start()` applies a record another tab stored since exactly like `refresh()`, whatever the state shows (including `unverified`). `setAuthority` switches to another regional authority, restores that authority's hint and revalidates there; `restore` also decides whether the previous authority's hint stays shown until the new authority's record or answer replaces it. Returning to an authority whose sign-in or sign-out was never written shows the newest result published there instead: the transition (`signed-out` with cause `sign-out`, or the sign-in's hint as `tentative`) or, once the authority answered after it (even with the answer shown in memory alone because the write failed), that answer (`signed-out` with cause `authority`, or its hint as `tentative`), then `unverified` if the authority does not answer (a sign-out stays `signed-out`). It never shows the previous authority's hint, a record the transition replaced, or a sign-in or sign-out a later answer superseded. Resolving which authority applies, what `unverified` allows offline and when to `start()` stay with the app. A sign-in, sign-out, `setAuthority`, `refresh()` or `dispose()` reported from inside a host callback (`persist`, `restore`, a state listener, an abort listener of `fetchSession` or the store's `subscribe`) wins over the work that called it, which stops without cancelling it. A tentative or unverified hint another tab stores for the same session is shown only if `restore` approves it. Store failures and failures of `persist` or `restore` go to `onError`; while the store cannot be read, the authority's answer still applies in memory.
+- `client.getSession({ signal })` aborts when `signal` does; an aborted request, even one still waiting for its `bearerToken`, before or after the response headers arrived (including an abort from `onRequestMetric` on a redirect), settles at the abort as a retryable `AUTHFN_NETWORK_ERROR` and is never dispatched once aborted, even when a custom `fetch` or the response body ignores the signal; a response that arrives after the abort is never returned.
 
 ## Region-aware client
 
@@ -11382,7 +11716,7 @@ The output is byte-for-byte equivalent to the Node kernel's `auth.openApi()` for
 
 ## Cross-language deployments
 
-A common pattern is a Python data-science backend that uses a Node-served authfn for sign-in. As long as both share the same database (and the same `namespace`), they're interchangeable. The session cookie / bearer token works against either.
+A common pattern is a Python data-science backend that uses a Node-served authfn for sign-in. As long as both share the same database (and the same `namespace`), sessions are interchangeable: the session cookie / bearer token works against either. The sign-in routes are not all equivalent: the Python kernel does not enforce the TypeScript kernel's two-factor failed-attempt limit or its lock, nor the per-email OTP budget. On a database shared with the TypeScript kernel, serve 2FA and the OTP routes (both sending and verifying codes: the kernels hash codes differently, so a code sent by Python is not accepted by TypeScript) from the TypeScript kernel only: throttling the Python routes does not honour a lock the TypeScript kernel set. A Python-only deployment must throttle those routes itself.
 
 If you go this route, lock the kernel versions on both sides to versions that share the same wire contract. The [changelog](../reference/changelog) documents wire-contract bumps.
 
@@ -11578,7 +11912,7 @@ See [Examples → account-settings](../examples/account-settings).
 - **Web → native handoff** with two host modes.
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 Products:

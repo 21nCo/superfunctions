@@ -1,6 +1,6 @@
 {
   "name": "@filefn/processing",
-  "version": "0.3.2",
+  "version": "0.4.2",
   "description": "FileFn file processing pipelines",
   "type": "module",
   "main": "./dist/index.js",
@@ -35,7 +35,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

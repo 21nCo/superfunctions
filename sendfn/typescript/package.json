@@ -1,6 +1,6 @@
 {
   "name": "sendfn",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Unified communications platform SDK for email and push notifications",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -66,7 +66,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
@@ -90,7 +90,7 @@
   "dependencies": {
     "@aws-sdk/client-ses": "^3.400.0",
     "@superfunctions/delivery": "0.1.1",
-    "@superfunctions/db": "0.1.4",
+    "@superfunctions/db": "0.4.2",
     "@superfunctions/http": "0.1.2",
     "apns2": "^11.0.0",
     "firebase-admin": "^12.0.0",

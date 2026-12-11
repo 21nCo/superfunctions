@@ -143,6 +143,17 @@ for (const workflow of WORKFLOWS) {
   });
 }
 
+test('publish-tag.yml: the bare package gate runs on the resolved tag before anything is installed', () => {
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const names = steps.map(step => step.name ?? step.uses);
+  const bare = names.indexOf('Require a bare package to match its published core and CLI');
+  assert.notEqual(bare, -1, 'publish-tag.yml build job has no bare package gate');
+  assert.ok(bare > names.indexOf('Resolve publish target'), 'the bare gate runs after the tag resolves');
+  assert.ok(bare < names.indexOf('Install package dependencies'), 'the bare gate runs before any install');
+  assert.equal(steps[bare].run, 'node ./scripts/assert-bare-release.mjs "${RELEASE_TAG}"');
+  assert.equal(steps[bare].if, '!inputs.channel_only');
+});
+
 test('the publish jobs depend on the build job, so a refused gate publishes nothing', () => {
   for (const file of ['publish-tag.yml', 'publish-python.yml']) {
     const text = readFileSync(path.join(workflowsDir, file), 'utf8');
@@ -167,6 +178,29 @@ test('publish-tag.yml: every run but a channel-only dispatch first proves its ow
   const belongs = names.indexOf('Require the run to belong to the release tag commit');
   assert.ok(belongs !== -1 && belongs < names.indexOf('Require this repository to own the release'));
   assert.equal(steps[belongs].if, '!inputs.channel_only');
+});
+
+// The build job is parsed the same way the release gates read it, so a YAML shape those gates cannot read fails
+// this test. verify-registry has no permissions block, which that parser requires, so its setup-node step is read
+// from the job's own text. Both steps the audit found on a floating tag use the v4.4.0 commit already pinned by
+// the other jobs (actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020).
+test('publish-tag.yml: Node setup actions are full commit SHAs, including the build and verify-registry steps', () => {
+  const text = readFileSync(path.join(workflowsDir, 'publish-tag.yml'), 'utf8');
+  const pin = 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020';
+  const uses = [...text.matchAll(/^ {8}uses: (actions\/setup-node@\S+)(?: # (\S+))?$/gm)];
+  assert.equal(uses.length, 4, 'publish-tag.yml has four setup-node steps');
+  for (const match of uses) {
+    assert.match(match[1], /^actions\/setup-node@[0-9a-f]{40}$/, match[1]);
+    assert.equal(match[2], 'v4.4.0');
+  }
+  assert.doesNotMatch(text, /actions\/setup-node@v\d/);
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const setup = steps.find(step => step.name === 'Setup Node.js');
+  assert.equal(setup.uses, `${pin} # v4.4.0`);
+  const verifyStart = text.indexOf('\n  verify-registry:\n');
+  const verifyEnd = text.indexOf('\n  reconcile-channel:\n');
+  assert.ok(verifyStart !== -1 && verifyEnd > verifyStart);
+  assert.match(text.slice(verifyStart, verifyEnd), new RegExp(`uses: ${pin} # v4\\.4\\.0`));
 });
 
 const ownersManifest = (kind, release, owner) => {

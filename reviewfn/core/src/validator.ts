@@ -1,6 +1,9 @@
 import { sha256 } from "./canonical.js";
 import { sinceRangeError, verifyChangeDetail, type ChangeDetailVerification } from "./change.js";
+import { isReviewContextSource, sourceReferenceChecker } from "./context/source-references.js";
 import type { ChangeHunks, CodeAnchor, ArtifactStore, ContextManifest, SourceReference, Assessment, Evidence, ReportPublisher, ReviewPolicy, ReviewReport, SourceControlAdapter, TestReceipt, Verdict } from "./types.js";
+
+export { sourceReferenceChecker };
 
 export interface ValidationResult {
   valid: boolean;
@@ -26,23 +29,6 @@ export function deriveVerdict(report: Pick<ReviewReport, "execution" | "coverage
   if (report.findings.some((finding) => policy.blockingSeverities.includes(finding.severity) && ["new", "still_valid"].includes(finding.lifecycle))) return "changes_requested";
   if (report.findings.some(finding => ["needs_revalidation", "resolved", "superseded"].includes(finding.lifecycle))) return "needs_verification";
   return "ready";
-}
-
-/**
- * Checker for source references against the frozen context: the source must be available, carry content, and have an
- * accepted type (comments only when they may clarify), and the reference must cite a literal excerpt or a valid
- * one-based line range. Without a context nothing is verifiable.
- */
-export function sourceReferenceChecker(context: ContextManifest | undefined, policy: ReviewPolicy): (ref: SourceReference) => boolean {
-  const sources = new Map(context?.sources.map(source => [source.id, source]) ?? []);
-  return (ref: SourceReference): boolean => {
-    const source = sources.get(ref.sourceId);
-    if (!source || source.status !== "available" || !source.content || !policy.sourceAuthority.acceptedTypes.includes(source.type) || (source.type === "comment" && !policy.sourceAuthority.commentsMayClarify)) return false;
-    // Explicit literal excerpts or one-based line ranges are verifiable; arbitrary labels are not.
-    if (ref.excerpt) return source.content.includes(ref.excerpt) && ref.excerpt.trim().length > 0;
-    const match = /^L(\d+)(?:-L?(\d+))?$/.exec(ref.anchor);
-    return !!match && Number(match[1]) > 0 && Number(match[2] ?? match[1]) >= Number(match[1]) && Number(match[2] ?? match[1]) <= source.content.split(/\r?\n/).length;
-  };
 }
 
 /** A waiver must be a verifiable reference to a source the policy names as a waiver authority. */
@@ -86,25 +72,35 @@ export function verifiedDeltaOf(report: Pick<ReviewReport, "change" | "changeDet
  * so without source control and a nonempty root only head anchors pass, and source control is never called. This checks
  * the commit only; `verifyAnchor` checks the lines.
  */
-export function anchorCommitChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl?: SourceControlAdapter, root?: string): (anchor: CodeAnchor) => Promise<boolean> {
+export function anchorCommitChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl?: SourceControlAdapter, root?: string, signal?: AbortSignal): (anchor: CodeAnchor) => Promise<boolean> {
   const since = report.changeDetail?.since;
   const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
-  const absentAtHead = async (path: string): Promise<boolean> => !!sourceControl?.pathExists && !!root && !(await sourceControl.pathExists(root, report.change.headCommit, path));
-  return async (anchor: CodeAnchor): Promise<boolean> => anchor.commit === report.change.headCommit
+  const absentAtHead = async (path: string): Promise<boolean> => !signal?.aborted && !!sourceControl?.pathExists && !!root && !(await sourceControl.pathExists(root, report.change.headCommit, path));
+  return async (anchor: CodeAnchor): Promise<boolean> => !signal?.aborted && (anchor.commit === report.change.headCommit
     || (anchor.commit === report.change.mergeBaseCommit && report.change.changedPaths.includes(anchor.path) && await absentAtHead(anchor.path))
-    || (verifiedDelta !== undefined && anchor.commit === since && deltaRemoved.has(anchor.path) && await absentAtHead(anchor.path));
+    || (verifiedDelta !== undefined && anchor.commit === since && deltaRemoved.has(anchor.path) && await absentAtHead(anchor.path)));
+}
+
+/** Inspected paths can exist at head or in an earlier tree when the reviewed change removed them. */
+export function inspectedPathChecker(report: Pick<ReviewReport, "change" | "changeDetail">, verifiedDelta: ChangeHunks | undefined, sourceControl: SourceControlAdapter, root: string, signal?: AbortSignal): (path: string) => Promise<boolean> {
+  const { change } = report;
+  const since = report.changeDetail?.since;
+  const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
+  const changedPaths = new Set(change.changedPaths);
+  const exists = async (commit: string, path: string) => !signal?.aborted && await sourceControl.verifyAnchor(root, { commit, path, startLine: 1 });
+  return async path => await exists(change.headCommit, path)
+    || (changedPaths.has(path) && await exists(change.mergeBaseCommit, path))
+    || (since !== undefined && deltaRemoved.has(path) && await exists(since, path));
 }
 
 export async function validateReport(report: ReviewReport, policy: ReviewPolicy, sourceControl?: SourceControlAdapter, root?: string, context?: ContextManifest, artifacts?: ArtifactStore): Promise<ValidationResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
   const changeDetail = await verifyChangeDetail(report, artifacts);
-  const since = report.changeDetail?.since;
   // Paths the verified delta `since..head` lists: removed paths (deleted, or binary) may exist only at `since`,
   // e.g. a file added after the merge base and deleted by a fix push, which the full change never lists.
   const verifiedDelta = verifiedDeltaOf(report, changeDetail);
   const deltaPathSet = new Set(verifiedDelta?.files.map(file => file.path) ?? []);
-  const deltaRemoved = new Set(verifiedDelta?.files.filter(file => file.status === "deleted" || file.status === "binary").map(file => file.path) ?? []);
   if (context && context.digest !== report.contextManifestDigest) errors.push("Frozen context digest does not match the report.");
   const referenceValid = sourceReferenceChecker(context, policy);
   if (report.execution === "completed") {
@@ -116,7 +112,7 @@ export async function validateReport(report: ReviewReport, policy: ReviewPolicy,
     for (const changed of deltaPaths) if (!report.inspectedPaths.includes(changed) && !report.uninspected.some(item => item.scope === changed && item.reason.trim().length > 0)) errors.push(`Delta path ${changed} has no inspected or explicitly uninspected scope.`);
     for (const category of new Set([...policy.requiredCategories, ...(report.configuration.reviewCategories ?? [])])) if (!report.requirements.some(requirement => requirement.category === category)) errors.push(`Extraction coverage for required category ${category} is unverified.`);
     for (const source of context?.sources ?? []) {
-      if (source.status !== "available" || !policy.sourceAuthority.acceptedTypes.includes(source.type) || (source.type === "comment" && !policy.sourceAuthority.commentsMayClarify)) continue;
+      if (isReviewContextSource(source) || source.status !== "available" || !policy.sourceAuthority.acceptedTypes.includes(source.type) || (source.type === "comment" && !policy.sourceAuthority.commentsMayClarify)) continue;
       if (typeof source.content !== "string") {
         errors.push(`Available source ${source.id} has no content.`);
         continue;
@@ -196,11 +192,9 @@ export async function validateReport(report: ReviewReport, policy: ReviewPolicy,
   }
   if (sourceControl && root) {
     const allowedCommit = anchorCommitChecker(report, verifiedDelta, sourceControl, root);
+    const inspectedPathValid = inspectedPathChecker(report, verifiedDelta, sourceControl, root);
     for (const inspected of report.inspectedPaths) {
-      const inHead = await sourceControl.verifyAnchor(root, { commit: report.change.headCommit, path: inspected, startLine: 1 });
-      const deletedFromBase = !inHead && report.change.changedPaths.includes(inspected) && await sourceControl.verifyAnchor(root, { commit: report.change.mergeBaseCommit, path: inspected, startLine: 1 });
-      const deletedSince = !inHead && !deletedFromBase && since !== undefined && deltaRemoved.has(inspected) && await sourceControl.verifyAnchor(root, { commit: since, path: inspected, startLine: 1 });
-      if (!inHead && !deletedFromBase && !deletedSince) errors.push(`Inspected path ${inspected} does not exist in the reviewed change.`);
+      if (!(await inspectedPathValid(inspected))) errors.push(`Inspected path ${inspected} does not exist in the reviewed change.`);
     }
     for (const item of report.evidence) {
       if (item.code && !(await allowedCommit(item.code))) errors.push(`Evidence ${item.id} does not reference reviewed head ${report.change.headCommit}.`);

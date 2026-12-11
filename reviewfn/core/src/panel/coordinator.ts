@@ -4,19 +4,19 @@ import path from "node:path";
 
 import { createAttemptId, digestJson, stableStringify } from "../canonical.js";
 import {
-  assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, normalizeHarnessOutput,
+  assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, normalizeHarnessOutput, normalizeReviewOutput,
   preflightContexts, preflightExecution, preflightSince, prepareReview, type PreparedReview, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
-import { redactJson, redactText } from "../redaction.js";
+import { createSlotIdDigest, isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type SlotIdDigest } from "../redaction.js";
 import type { Evidence, Finding, HarnessCapabilities, HarnessInput, HarnessOutput, PreflightDiagnostic, PreflightResult, ReviewFnConfig, ReviewPolicy, ReviewReport, ReviewRunRequest } from "../types.js";
 import { defaultLensRegistry, type LensRegistry } from "./lenses.js";
 import { effectiveMaxConcurrentSlots } from "./policy.js";
 import { buildSlotPrompt, PANEL_PROMPT_VERSION, type PriorStageFinding, type SlotScope } from "./prompt.js";
 import { lensOutputSchema, validateLensPayload } from "./schema.js";
 import { PANEL_CANCELED_REASON } from "./types.js";
-import type { PanelFinding, PanelFindingSeverity, PanelPolicy, PanelReport, PanelReportValidationResult, PanelSlot, SlotIdentity, SlotRun, SlotRunTerminal, SlotVoidReason } from "./types.js";
-import { credentialFingerprint, derivePanelVerdict, panelPolicyDigest, panelStructureIssues, slotIdentityKey, validatePanelPolicy, validatePanelReport } from "./validate.js";
+import type { HarnessProfile, PanelFinding, PanelFindingSeverity, PanelPolicy, PanelReport, PanelReportValidationResult, PanelSlot, SlotIdentity, SlotRun, SlotRunLimitation, SlotRunTerminal, SlotVoidReason } from "./types.js";
+import { credentialFingerprint, derivePanelVerdict, panelPolicyDigest, panelStructureIssues, slotCollapseTargets, slotHarnessIssues, validatePanelPolicy, validatePanelReport } from "./validate.js";
 import { GitSlotWorkspaceProvider, removeTree, type GitSlotWorkspaceOptions, type SlotWorkspace, type SlotWorkspaceProvider, type WorkspaceCheck } from "./workspace.js";
 
 /** Coverage reason code when a stage has fewer completed runs with distinct identities than its quorum. */
@@ -25,8 +25,6 @@ export const PANEL_SLOT_OUTPUT_ARTIFACT_KIND = "panel-slot-output";
 export const PANEL_REPORT_ARTIFACT_KIND = "panel-report";
 const DEFAULT_ABORT_GRACE_MS = 10_000;
 const DEFAULT_COMPARISON_TIMEOUT_MS = 60_000;
-/** The terminal outcomes a harness may report; `void` and `collapsed` are decided by the panel, never by a harness. */
-const HARNESS_TERMINALS: ReadonlySet<string> = new Set<HarnessOutput["terminal"]>(["completed", "failed", "canceled", "quota_exhausted", "timed_out", "malformed"]);
 const MAX_LISTED_PATHS = 20;
 /** The harness version recorded when neither preflight nor the adapter reported one; it never matches a pin. */
 const UNOBSERVED_VERSION = "unobserved";
@@ -41,11 +39,18 @@ export interface SlotObservation {
   harnessVersion?: string;
   /** The model the provider actually served. */
   model?: string;
+  /**
+   * The harness compared the raw reported model with the configured one and they differ. It voids the run even when
+   * `model`, as redacted and cut to length, reads the same as the configured model. `false` (they match) records the configured model.
+   */
+  modelMismatch?: boolean;
   /** Provider account identity; only its fingerprint is recorded. */
   accountIdentity?: string;
   /** Tools the harness used that its tool policy forbids. */
   disallowedTools?: string[];
   usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number };
+  /** Limitations of the run the harness observed; only the closed `SlotRunLimitation` values are recorded. */
+  limitations?: SlotRunLimitation[];
 }
 
 export interface SlotHarnessOutput extends HarnessOutput {
@@ -148,6 +153,7 @@ interface RunContext {
   prepared: PreparedReview;
   runId: string;
   secrets: string[];
+  slotIdDigest: SlotIdDigest;
   resolved: Map<string, PreflightResult["resolved"]>;
   provider: SlotWorkspaceProvider;
   runSignal: AbortSignal;
@@ -177,12 +183,35 @@ function emptyOutput(terminal: HarnessOutput["terminal"], error: string): SlotHa
  * then required. The slot's `harness.version` is what the harness must report, which is compared with the observed
  * version, not configured.
  */
-export function slotConfiguration(config: ReviewFnConfig, slot: PanelSlot, contractVersion?: string): ReviewFnConfig {
+export function slotConfiguration(config: ReviewFnConfig, slot: PanelSlot, contractVersion?: string, profiles?: PanelPolicy["profiles"]): ReviewFnConfig {
   const same = config.harness.adapter === slot.harness.adapter;
   if (!same && !nonblank(contractVersion)) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `Slot ${slot.id} uses harness ${slot.harness.adapter}, whose adapter contract version is not configured.`);
   const version = same ? config.harness.version : contractVersion!;
+  // A profile-driven slot runs its own executable with the trusted policy's profile; a file configuration never supplies either.
+  const pairing = slotHarnessIssues(slot, "/harness");
+  if (pairing.length) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", pairing.map(issue => issue.message).join(" "));
+  const { executable, profile } = slot.harness;
+  if (profile !== undefined) {
+    const definition = profiles && Object.hasOwn(profiles, profile) ? profiles[profile] : undefined;
+    if (!definition || executable === undefined) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `Slot ${slot.id} names harness profile ${profile}, which the panel policy does not declare with an executable.`);
+    return { ...config, harness: { adapter: slot.harness.adapter, version, executable, profile, profileDefinition: structuredClone(definition) }, inference: { ...slot.inference } };
+  }
   return { ...config, harness: { adapter: slot.harness.adapter, version, ...(same && config.harness.executable ? { executable: config.harness.executable } : {}) }, inference: { ...slot.inference } };
 }
+
+/** The trusted policy's profile a slot names, if any. */
+function slotProfile(slot: PanelSlot, policy: PanelPolicy): HarnessProfile | undefined {
+  const { profile } = slot.harness;
+  return profile !== undefined && policy.profiles && Object.hasOwn(policy.profiles, profile) ? policy.profiles[profile] : undefined;
+}
+
+/** The limitations a slot's harness profile always carries: an unreported model, and a sandbox only the checkout comparison verifies. */
+function profileLimitations(profile: HarnessProfile | undefined): SlotRunLimitation[] {
+  if (!profile) return [];
+  return [...(profile.modelReport === "none" ? ["model_unverified" as const] : []), ...(profile.capabilities.sandbox === "tree-verified-only" ? ["sandbox_tree_verified_only" as const] : [])];
+}
+
+const SLOT_LIMITATIONS: ReadonlySet<string> = new Set<SlotRunLimitation>(["model_unverified", "sandbox_tree_verified_only"]);
 
 /**
  * A signal that aborts when `parent` aborts or, with `timeoutMs`, when the timeout elapses (calling `onTimeout` first).
@@ -295,15 +324,17 @@ export class PanelCoordinator {
     this.contractVersions = new Map(Object.entries(dependencies.harnessContractVersions ?? {}));
   }
 
-  private slotConfig(config: ReviewFnConfig, slot: PanelSlot): ReviewFnConfig {
-    return slotConfiguration(config, slot, this.contractVersions.get(slot.harness.adapter));
+  private slotConfig(config: ReviewFnConfig, slot: PanelSlot, profiles: PanelPolicy["profiles"]): ReviewFnConfig {
+    return slotConfiguration(config, slot, this.contractVersions.get(slot.harness.adapter), profiles);
   }
 
   public async preflight(request: PanelRunRequest): Promise<PreflightDiagnostic[]> {
-    return (await this.preflightRun(request)).diagnostics;
+    return (await this.preflightRun({ ...request, panelPolicy: structuredClone(request.panelPolicy) })).diagnostics;
   }
 
   public async run(request: PanelRunRequest): Promise<PanelRunResult> {
+    // The run reads one copy of the panel policy, so a later change to the caller's object never reaches it.
+    request = { ...request, panelPolicy: structuredClone(request.panelPolicy) };
     if (request.signal?.aborted) throw new ReviewFnError("REVIEWFN_CANCELED", "Panel review canceled before preflight.");
     const { diagnostics, resolved } = await this.preflightRun(request);
     const errors = diagnostics.filter(diagnostic => diagnostic.level === "error");
@@ -316,11 +347,12 @@ export class PanelCoordinator {
     // lens (ID, version and instructions) and the adapter contract version it is configured with.
     const slotInputs = policy.slots.filter(slot => slot.stage !== "verifier").map(slot => {
       const lens = this.lenses.get(slot.lens)!;
-      return { slotId: slot.id, lens: { id: lens.id, version: lens.version, instructionsDigest: digestJson(lens.instructions) }, harnessContractVersion: this.slotConfig(request.config, slot).harness.version };
+      return { slotId: slot.id, lens: { id: lens.id, version: lens.version, instructionsDigest: digestJson(lens.instructions) }, harnessContractVersion: this.slotConfig(request.config, slot, request.panelPolicy.profiles).harness.version };
     });
     const runId = digestJson({ kind: "reviewfn-panel", change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, panelPolicyDigest: policyDigest, slots: slotInputs, tests: prepared.tests.map(({ startedAt, finishedAt, runtimeMs, ...receipt }) => receipt), promptVersion: PANEL_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
     const environment = this.dependencies.environment ?? process.env;
     const secrets = harnessSecrets([request.config.inference.credentialEnv, ...policy.slots.map(slot => slot.inference.credentialEnv)], environment);
+    const slotIdDigest = createSlotIdDigest();
     const runController = new AbortController();
     const forwardAbort = () => runController.abort();
     // Cancellation stays connected until run() returns: an abort at any point before then is reflected in the result.
@@ -333,7 +365,7 @@ export class PanelCoordinator {
       try {
         // The checkout directory is owned from here: a provider that fails to initialize still leaves nothing behind.
         const provider = (this.dependencies.workspaces ?? (options => new GitSlotWorkspaceProvider(options)))({ objectStore: request.root, headCommit: prepared.change.headCommit, referenceCommits: [prepared.change.mergeBaseCommit, prepared.change.baseCommit, ...(request.since === undefined ? [] : [request.since])], parent });
-        const context: RunContext = owned = { request, prepared, runId, secrets, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
+        const context: RunContext = owned = { request, prepared, runId, secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
         const stageOne = await this.runStage(1, context, undefined);
         // Stage 2 always runs, whatever stage 1 found, and is told what stage 1 reported.
         const stageTwo = await this.runStage(2, context, await this.priorFindings(stageOne, context, policyDigest));
@@ -362,16 +394,20 @@ export class PanelCoordinator {
     const resolved = new Map<string, PreflightResult["resolved"]>();
     const validation = validatePanelPolicy(request.panelPolicy);
     if (!validation.valid) {
-      diagnostics.push(...validation.issues.map(issue => ({ code: issue.code, level: "error" as const, message: `panel policy ${issue.path || "/"}: ${issue.message}` })));
+      for (const issue of validation.issues) diagnostics.push({ code: issue.code, level: "error", message: `panel policy ${issue.path || "/"}: ${issue.message}` });
       return { diagnostics, resolved };
     }
     const harnesses = new Map(this.dependencies.harnesses.map(harness => [harness.capabilities.id, harness]));
     const reviewSlots = request.panelPolicy.slots.filter(slot => slot.stage !== "verifier");
+    // A slot its harness refuses for this request never reaches the harness: no preflight, so no executable or profile is run.
+    const refused = new Set<string>();
     for (const slot of reviewSlots) {
       if (!this.lenses.has(slot.lens)) diagnostics.push({ code: "REVIEWFN_PANEL_LENS_UNKNOWN", level: "error", message: `Slot ${slot.id} uses lens ${slot.lens}, which is not registered.` });
       if (!harnesses.has(slot.harness.adapter)) diagnostics.push({ code: "REVIEWFN_PANEL_HARNESS_MISSING", level: "error", message: `Slot ${slot.id} uses harness ${slot.harness.adapter}, which is not installed.` });
       else if (slot.harness.adapter !== request.config.harness.adapter && !nonblank(this.contractVersions.get(slot.harness.adapter))) diagnostics.push({ code: "REVIEWFN_PANEL_HARNESS_CONTRACT_UNKNOWN", level: "error", message: `Slot ${slot.id} uses harness ${slot.harness.adapter}, which differs from the configured harness; set its adapter contract version in harnessContractVersions.` });
-      diagnostics.push(...harnessAuthDiagnostics(request, slot.harness.adapter, slot.inference.auth).map(item => ({ ...item, message: `Slot ${slot.id}: ${item.message}` })));
+      const refusal = harnessAuthDiagnostics(request, slot.harness.adapter, slot.inference.auth);
+      if (refusal.length) refused.add(slot.id);
+      diagnostics.push(...refusal.map(item => ({ ...item, message: `Slot ${slot.id}: ${item.message}` })));
     }
     const verifiers = request.panelPolicy.slots.filter(slot => slot.stage === "verifier");
     if (verifiers.length) diagnostics.push({ code: "REVIEWFN_PANEL_VERIFIER_DEFERRED", level: "warning", message: `Verifier slots ${verifiers.map(slot => slot.id).join(", ")} are not run by this release; panel findings are reported unverified.` });
@@ -381,8 +417,8 @@ export class PanelCoordinator {
     const results = new Map<string, Promise<PreflightResult>>();
     for (const slot of reviewSlots) {
       const harness = harnesses.get(slot.harness.adapter);
-      if (!harness || (slot.harness.adapter !== request.config.harness.adapter && !nonblank(this.contractVersions.get(slot.harness.adapter)))) continue;
-      const config = this.slotConfig(request.config, slot);
+      if (!harness || refused.has(slot.id) || (slot.harness.adapter !== request.config.harness.adapter && !nonblank(this.contractVersions.get(slot.harness.adapter)))) continue;
+      const config = this.slotConfig(request.config, slot, request.panelPolicy.profiles);
       const key = stableStringify({ adapter: slot.harness.adapter, harness: config.harness, inference: config.inference });
       let pending = results.get(key);
       const first = !pending;
@@ -448,14 +484,18 @@ export class PanelCoordinator {
     const harness = this.dependencies.harnesses.find(item => item.capabilities.id === slot.harness.adapter);
     const resolved = context.resolved.get(slot.id);
     const credential = slot.inference.credentialEnv ? (this.dependencies.environment ?? process.env)[slot.inference.credentialEnv] : undefined;
+    const unverified = slotProfile(slot, context.request.panelPolicy)?.modelReport === "none" || (slot.harness.profile !== undefined && !(resolved?.modelObserved === true && nonblank(resolved.model)));
     return {
       harnessAdapter: slot.harness.adapter,
       // The slot's pin is never recorded as a version: it is what the reported version is checked against.
       harnessVersion: nonblank(resolved?.harnessVersion) ? resolved.harnessVersion : nonblank(harness?.capabilities.version) ? harness.capabilities.version : UNOBSERVED_VERSION,
       provider: slot.inference.provider,
-      model: nonblank(resolved?.model) ? resolved.model : slot.inference.model,
+      // An unverified model stands for the configured one: nothing reported can confirm or contradict it.
+      model: !unverified && nonblank(resolved?.model) ? resolved.model : slot.inference.model,
       auth: slot.inference.auth,
       ...(credential ? { credentialFingerprint: credentialFingerprint(credential) } : {}),
+      ...(slot.harness.profile !== undefined ? { harnessExecutable: slot.harness.executable, harnessProfile: slot.harness.profile } : {}),
+      ...(unverified ? { modelVerified: false as const } : {}),
     };
   }
 
@@ -470,9 +510,13 @@ export class PanelCoordinator {
     // than the configured one voids the run, even one that ended before the harness ran (identity from preflight).
     const finish = (terminal: SlotRunTerminal, reasons: string[], output: SlotHarnessOutput, extra: Partial<SlotRun> = {}, promptDigest = "", transcriptArtifact?: string): SlotRecord => {
       const identity = extra.identity ?? baseIdentity;
+      // The profile's limitations hold for every run of the slot, whatever its terminal; the harness may add others it observed.
+      // model_unverified holds only for an identity whose model is unverified; a harness report never adds it to a verified one.
+      const { limitations: observedLimitations, ...recorded } = extra;
+      const limitations = [...new Set([...(identity.modelVerified === false ? ["model_unverified" as const] : []), ...profileLimitations(slotProfile(slot, request.panelPolicy)), ...(observedLimitations ?? [])])].filter(item => item !== "model_unverified" || identity.modelVerified === false);
       const voidReasons = [...(extra.voidReasons ?? [])];
       const allReasons = [...reasons];
-      if (slot.inference.model !== "configured" && identity.model !== slot.inference.model && !voidReasons.includes("model_mismatch")) {
+      if (slot.inference.model !== "configured" && (identity.model !== slot.inference.model || identity.modelMismatch === true) && !voidReasons.includes("model_mismatch")) {
         voidReasons.unshift("model_mismatch");
         allReasons.push(`Preflight resolved model ${identity.model}, not the configured ${slot.inference.model}.`);
       }
@@ -482,15 +526,17 @@ export class PanelCoordinator {
       const finished = now().toISOString();
       const finishedAt = Date.parse(finished) < Date.parse(startedAt) ? startedAt : finished;
       return {
-        slot, output: redactJson(output, context.secrets), reasons: allReasons.map(reason => redactText(reason, context.secrets)), promptDigest, ...(transcriptArtifact ? { transcriptArtifact } : {}),
-        run: { slotId: slot.id, ...extra, identity, terminal: voidReasons.length ? "void" : terminal, voidReasons, startedAt, finishedAt },
+        slot, output, reasons: allReasons.map(reason => redactText(reason, context.secrets)), promptDigest, ...(transcriptArtifact ? { transcriptArtifact } : {}),
+        run: { slotId: slot.id, ...recorded, identity, terminal: voidReasons.length ? "void" : terminal, voidReasons, startedAt, finishedAt, ...(limitations.length ? { limitations } : {}) },
       };
     };
-    if (context.runSignal.aborted) return finish("canceled", ["The panel run was canceled before the slot started."], emptyOutput("canceled", "The panel run was canceled before the slot started."));
+    const finishEmpty = (terminal: HarnessOutput["terminal"], reason: string, error = reason) =>
+      finish(terminal, [reason], redactHarnessOutput(emptyOutput(terminal, error), context.secrets));
+    if (context.runSignal.aborted) return finishEmpty("canceled", "The panel run was canceled before the slot started.");
     const stageBudget = `Stage ${slot.stage} exhausted its ${request.policy.limits.harnessTimeoutMs} ms budget`;
     // The harness must stop early enough to leave the abort grace, the comparison and its grace before the deadline.
     const harnessDeadline = deadline - timings.reserveMs;
-    if (harnessDeadline - Date.now() <= 0) return finish("timed_out", [`${stageBudget} before the slot started.`], emptyOutput("timed_out", "Stage budget exhausted."));
+    if (harnessDeadline - Date.now() <= 0) return finishEmpty("timed_out", `${stageBudget} before the slot started.`, "Stage budget exhausted.");
     const maxOutputBytes = Math.min(slot.budget.maxOutputBytes, request.policy.limits.maxOutputBytes);
     let workspace: SlotWorkspace | undefined;
     let clearHarnessTimer: (() => void) | undefined;
@@ -507,15 +553,15 @@ export class PanelCoordinator {
       if (created.abandoned || created.error !== undefined) {
         const terminal = context.runSignal.aborted ? "canceled" : creationTimedOut ? "timed_out" : "failed";
         const reason = terminal === "canceled" ? "The panel run was canceled while the slot checkout was created." : terminal === "timed_out" ? `${stageBudget} while the slot checkout was created.` : `The slot checkout could not be created: ${message(created.error)}`;
-        return finish(terminal, [reason], emptyOutput(terminal, reason));
+        return finishEmpty(terminal, reason);
       }
       workspace = created.value!;
       // No harness starts after the run was canceled, even when the checkout was created in the meantime.
-      if (context.runSignal.aborted) return finish("canceled", ["The panel run was canceled before the slot's harness started."], emptyOutput("canceled", "The panel run was canceled before the slot's harness started."));
+      if (context.runSignal.aborted) return finishEmpty("canceled", "The panel run was canceled before the slot's harness started.");
       const slotLimit = Math.min(slot.budget.timeoutMs, request.policy.limits.harnessTimeoutMs);
       if (harnessDeadline - Date.now() <= 0) {
         const reason = `${stageBudget} before the slot's harness could start.`;
-        return finish("timed_out", [reason], emptyOutput("timed_out", reason));
+        return finishEmpty("timed_out", reason);
       }
       const timeoutMs = Math.max(1, Math.min(slotLimit, harnessDeadline - Date.now()));
       let timedOut = false;
@@ -523,7 +569,7 @@ export class PanelCoordinator {
       clearHarnessTimer = harnessSignal.clearTimer;
       const signal = harnessSignal.signal;
       const lens = this.lenses.get(slot.lens)!;
-      const config = this.slotConfig(request.config, slot);
+      const config = this.slotConfig(request.config, slot, request.panelPolicy.profiles);
       // The requirements slot reviews the full change, but its report must account for every delta path, so it is shown the delta too.
       const delta = request.since !== undefined && prepared.changeDetail.delta ? { delta: prepared.changeDetail.delta, since: request.since } : {};
       const scope: SlotScope = requirements ? { mode: "full", hunks: prepared.changeDetail.hunks, ...delta }
@@ -534,7 +580,6 @@ export class PanelCoordinator {
       const harness = this.dependencies.harnesses.find(item => item.capabilities.id === slot.harness.adapter)!;
       const input: SlotHarnessInput = { runId: context.runId, workspace: workspace.path, change: prepared.change, context: prepared.context, policy: slotPolicy, configuration: config, testReceipts: prepared.tests, prompt: prompt.prompt, ...(requirements ? {} : { outputSchema: lensOutputSchema }), signal, slot };
       const settled = await settle(Promise.resolve().then(() => harness.run(input)), signal, timings.graceMs);
-      harnessSignal.clearTimer();
       const reasons: string[] = [];
       let raw: SlotHarnessOutput;
       if (settled.abandoned) raw = emptyOutput(timedOut ? "timed_out" : "canceled", "The harness did not stop after it was aborted; the slot was abandoned.");
@@ -542,15 +587,28 @@ export class PanelCoordinator {
       else raw = settled.value as SlotHarnessOutput;
       const observed: SlotObservation = raw && typeof raw === "object" && raw.observed && typeof raw.observed === "object" ? raw.observed : {};
       const payloadBytes = structuredPayloadBytes(raw);
-      let output: SlotHarnessOutput = normalizeHarnessOutput(raw, { secrets: context.secrets, aborted: context.runSignal.aborted, payloadErrors: requirements ? undefined : payload => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }) });
+      // Lens slots have no requirements or assessments. Only the requirements slot validates and retains those fields.
+      const inputOutput = requirements || !raw ? raw : { ...raw, requirements: [], assessments: [] };
+      const normalization = {
+        secrets: context.secrets,
+        slotIdDigest: context.slotIdDigest,
+        payloadErrors: requirements ? undefined : (payload: Record<string, unknown>) => validateLensPayload({ findings: payload.findings, evidence: payload.evidence, inspectedPaths: payload.inspectedPaths, uninspected: payload.uninspected }),
+      };
+      // Reference probes use the slot's remaining inference budget and skip oversized payloads.
+      const normalized = payloadBytes <= maxOutputBytes
+        ? await settle(normalizeReviewOutput(inputOutput, prepared, request, this.dependencies.sourceControl, { ...normalization, signal }), signal, timings.graceMs)
+        : undefined;
+      harnessSignal.clearTimer();
+      if (normalized?.error !== undefined) throw normalized.error;
+      let output: SlotHarnessOutput = normalized?.value ?? normalizeHarnessOutput(inputOutput, { ...normalization, aborted: context.runSignal.aborted });
       // Only a harness terminal is taken from the harness; anything else (missing, unknown, or the panel's own `void` and
       // `collapsed`) makes the run malformed, with no findings, so it neither counts nor skips the panel's checks.
-      if (!HARNESS_TERMINALS.has(output.terminal)) {
+      if (!isHarnessTerminal(output.terminal)) {
         const reported: unknown = raw && typeof raw === "object" ? (raw as { terminal?: unknown }).terminal : undefined;
-        const shown = typeof reported === "string" ? JSON.stringify(redactText(reported.slice(0, 64), context.secrets)) : reported === undefined ? "none" : `a ${typeof reported}`;
-        output = { terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "terminal outcome", reason: `The harness reported terminal ${shown}, which is not a harness terminal outcome.` }], events: Array.isArray(output.events) ? output.events : [] };
+        const shown = typeof reported === "string" ? JSON.stringify(redactText(reported, context.secrets).slice(0, 64)) : reported === undefined ? "none" : `a ${typeof reported}`;
+        const reason = redactText(`The harness reported terminal ${shown}, which is not a harness terminal outcome.`, context.secrets);
+        output = { terminal: "malformed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: redactText("terminal outcome", context.secrets), reason }], events: output.events };
       }
-      if (!requirements) output = { ...output, requirements: [], assessments: [] };
       // The output limit applies to each channel on its own (structured payload, transcript, events), as a harness
       // enforces it on its streams: any channel over it exceeds the slot budget. What is stored stays within the limit.
       const overruns = [
@@ -577,14 +635,26 @@ export class PanelCoordinator {
             ? { terminal: "timed_out", reason: `The checkout comparison did not finish within its ${comparisonMs} ms bound, so the checkout was not shown to be unchanged.` }
             : { terminal: "failed", reason: `The checkout was not compared with head: ${check.reason ?? "the comparison did not complete"}` };
       }
+      const reporting = slotProfile(slot, request.panelPolicy)?.modelReport !== "none";
+      const reportedModel = reporting && nonblank(observed.model) ? observed.model : undefined;
+      // A reporter's raw verdict on an explicitly configured model, with or without a model label.
+      const verdict = reporting && slot.inference.model !== "configured" && typeof observed.modelMismatch === "boolean" ? observed.modelMismatch : undefined;
       const identity: SlotIdentity = {
         ...baseIdentity,
         ...(nonblank(observed.harnessVersion) ? { harnessVersion: redactText(observed.harnessVersion, context.secrets) } : {}),
-        ...(nonblank(observed.model) ? { model: redactText(observed.model, context.secrets) } : {}),
+        ...(verdict === false ? { model: slot.inference.model } : reportedModel !== undefined ? { model: redactText(reportedModel, context.secrets) } : {}),
+        // The harness's raw comparison is kept with the identity: redaction or truncation can make the recorded model read
+        // as the configured one, and the mismatch must still void the run and survive in the report.
+        ...(verdict === true ? { modelMismatch: true as const } : {}),
       };
+      // A model the run reports, or its reporter's raw verdict without a model label, verifies the identity.
+      if (reportedModel !== undefined || verdict !== undefined) delete identity.modelVerified;
       if (!identity.credentialFingerprint && nonblank(observed.accountIdentity)) identity.credentialFingerprint = credentialFingerprint(observed.accountIdentity);
       const voidReasons: SlotVoidReason[] = [];
-      if (slot.inference.model !== "configured" && identity.model !== slot.inference.model) { voidReasons.push("model_mismatch"); reasons.push(`The harness served model ${identity.model}, not the configured ${slot.inference.model}.`); }
+      if (slot.inference.model !== "configured" && (identity.model !== slot.inference.model || identity.modelMismatch === true)) {
+        voidReasons.push("model_mismatch");
+        reasons.push(identity.model === slot.inference.model ? `The harness reported a model other than the configured ${slot.inference.model}.` : `The harness served model ${identity.model}, not the configured ${slot.inference.model}.`);
+      }
       if (!check.unchanged && !check.incomplete) { voidReasons.push("workspace_mutated"); reasons.push(check.reason ?? "The slot changed its checkout."); }
       const disallowed = Array.isArray(observed.disallowedTools) ? observed.disallowedTools.filter(nonblank).map(tool => redactText(tool, context.secrets)) : [];
       if (disallowed.length) { voidReasons.push("disallowed_tool_use"); reasons.push(`The harness used disallowed tools: ${disallowed.join(", ")}.`); }
@@ -601,11 +671,12 @@ export class PanelCoordinator {
         try { transcript = (await this.dependencies.artifacts.put("redacted-transcript", redactText(output.transcript, context.secrets), prepared.retention.transcriptDays)).id; }
         catch (error) { reasons.push(`The slot transcript could not be stored: ${message(error)}`); }
       }
-      return finish(terminal, reasons, output, { identity, voidReasons, ...(usage ? { usage } : {}) }, prompt.digest, transcript);
+      const limitations = Array.isArray(observed.limitations) ? observed.limitations.filter((item): item is SlotRunLimitation => typeof item === "string" && SLOT_LIMITATIONS.has(item)) : [];
+      return finish(terminal, reasons, output, { identity, voidReasons, ...(usage ? { usage } : {}), ...(limitations.length ? { limitations } : {}) }, prompt.digest, transcript);
     } catch (error) {
       const terminal = context.runSignal.aborted ? "canceled" : "failed";
       const reason = `The slot failed unexpectedly: ${message(error)}`;
-      return finish(terminal, [reason], emptyOutput(terminal, reason));
+      return finishEmpty(terminal, reason);
     } finally {
       clearHarnessTimer?.();
       // Removal is owned by the run, not awaited here: it neither holds the slot's place nor uses the stage's time.
@@ -649,7 +720,7 @@ export class PanelCoordinator {
       const requirements = records.find(record => record.slot.id === context.request.panelPolicy.requirementsSlot);
       if (requirements?.run.terminal === "completed") {
         requirements.run.terminal = "canceled";
-        requirements.reasons.push("The panel run was canceled before the requirements report was recorded, so the requirements slot's result was not accepted.");
+        requirements.reasons.push(redactText("The panel run was canceled before the requirements report was recorded, so the requirements slot's result was not accepted.", context.secrets));
       }
     }
     const quorum = collapseAndCount(records, context.request.panelPolicy);
@@ -680,12 +751,12 @@ export class PanelCoordinator {
       const document = {
         slotId: record.slot.id, stage: record.slot.stage, lens: lens ? { id: lens.id, version: lens.version } : { id: record.slot.lens },
         ...(record.promptDigest ? { promptDigest: record.promptDigest } : {}),
-        terminal: run.terminal, voidReasons: run.voidReasons, reasons: record.reasons, identity: run.identity, startedAt: run.startedAt, finishedAt: run.finishedAt,
+        terminal: run.terminal, voidReasons: run.voidReasons, reasons: record.reasons, identity: redactStructuredValues(run.identity, context.secrets), startedAt: run.startedAt, finishedAt: run.finishedAt,
         ...(record.transcriptArtifact ? { redactedTranscriptArtifact: record.transcriptArtifact } : {}),
         output: { findings: output.findings, evidence: output.evidence, inspectedPaths: output.inspectedPaths, uninspected: output.uninspected, requirements: output.requirements, assessments: output.assessments, events: output.events },
       };
       try {
-        const artifact = await this.dependencies.artifacts.put(PANEL_SLOT_OUTPUT_ARTIFACT_KIND, JSON.stringify(redactJson(document, context.secrets), null, 2), context.prepared.retention.reportDays);
+        const artifact = await this.dependencies.artifacts.put(PANEL_SLOT_OUTPUT_ARTIFACT_KIND, JSON.stringify(document, null, 2), context.prepared.retention.reportDays);
         stored.push(artifact.id);
         run.outputArtifact = artifact.id;
         run.outputDigest = artifact.digest;
@@ -708,7 +779,7 @@ export class PanelCoordinator {
       if (output.terminal === "completed") output.terminal = record.run.terminal === "canceled" ? "canceled" : "failed";
       output.error = `Requirements slot ${record.slot.id} is ${record.run.terminal}: ${record.reasons.join(" ")}`;
     }
-    const config = this.slotConfig(context.request.config, record.slot);
+    const config = this.slotConfig(context.request.config, record.slot, context.request.panelPolicy.profiles);
     const request = { ...context.request, config };
     try {
       const { report, reportArtifact } = await assembleReviewReport(this.dependencies, {
@@ -829,10 +900,11 @@ export class PanelCoordinator {
     if (uninspected.length) coverageReasons.push(`No completed slot inspected ${uninspected.slice(0, MAX_LISTED_PATHS).join(", ")}${uninspected.length > MAX_LISTED_PATHS ? ` and ${uninspected.length - MAX_LISTED_PATHS} more path(s)` : ""}.`);
     coverageReasons.push(...input.cleanupErrors);
     const report: PanelReport = { ...base, evidence: [...evidence.values()].filter(item => cited.has(item.id)), findings, coverage: "complete", coverageReasons: [] };
-    // Cleanup and requirements-report errors carry raw error messages: redact every reason before it is returned or stored.
+    // Coverage reasons can include verified paths or raw error messages.
     // The cancellation marker is fixed text that consumers match exactly (panelReportCanceled), never a secret, so it is
     // kept verbatim: a collected secret it happens to contain must not hide the cancellation from publication.
-    const validation = await settleReport(report, coverageReasons.map(reason => canceled && reason === PANEL_CANCELED_REASON ? reason : redactText(reason, context.secrets)), request.policy, options);
+    const redactReason = (reason: string) => canceled && reason === PANEL_CANCELED_REASON ? reason : redactText(reason, context.secrets);
+    const validation = await settleReport(report, coverageReasons, request.policy, options, redactReason);
     // Cancellation is observed until the report is stored: one during validation restarts in canceled mode.
     if (!input.canceled && context.runSignal.aborted) return undefined;
     const stored = await this.dependencies.artifacts.put(PANEL_REPORT_ARTIFACT_KIND, JSON.stringify(report, null, 2), prepared.retention.reportDays);
@@ -844,19 +916,16 @@ export class PanelCoordinator {
 
 /**
  * Collapse duplicate identities within each stage and count quorum. The first completed run of an identity in policy
- * order counts; a later completed run of that identity is collapsed. Other terminals neither count nor collapse.
+ * order counts; a later completed run of that identity is collapsed (slotCollapseTargets). Other terminals neither count nor collapse.
  */
 function collapseAndCount(records: SlotRecord[], policy: PanelPolicy): PanelQuorumStatus[] {
   return ([1, 2] as const).map(stage => {
-    const counted = new Set<string>();
-    for (const record of records.filter(item => item.slot.stage === stage)) {
-      if (record.run.terminal !== "completed") continue;
-      const key = slotIdentityKey(record.run.identity);
-      if (counted.has(key)) record.run.terminal = "collapsed";
-      else counted.add(key);
-    }
+    const completed = records.filter(item => item.slot.stage === stage && item.run.terminal === "completed");
+    const targets = slotCollapseTargets(completed.map(record => ({ slotId: record.slot.id, stage, identity: record.run.identity })));
+    for (const record of completed) if (targets.get(record.slot.id) !== record.slot.id) record.run.terminal = "collapsed";
+    const counted = completed.filter(record => record.run.terminal === "completed").length;
     const required = stage === 1 ? policy.quorum.stage1 : policy.quorum.stage2;
-    return { stage, required, completed: counted.size, met: counted.size >= required };
+    return { stage, required, completed: counted, met: counted >= required };
   });
 }
 
@@ -878,8 +947,8 @@ function slotCandidates(record: SlotRecord): { findings: PanelFinding[]; evidenc
  * Set the report's coverage from `reasons`, derive its verdict and validate it. A report that fails validation keeps
  * its issues as coverage reasons, with coverage incomplete and the verdict re-derived.
  */
-async function settleReport(report: PanelReport, reasons: string[], policy: ReviewPolicy, options: Parameters<typeof validatePanelReport>[2]): Promise<PanelReportValidationResult> {
-  report.coverageReasons = [...new Set(reasons)];
+async function settleReport(report: PanelReport, reasons: string[], policy: ReviewPolicy, options: Parameters<typeof validatePanelReport>[2], redactReason: (reason: string) => string): Promise<PanelReportValidationResult> {
+  report.coverageReasons = [...new Set(reasons.map(redactReason))];
   report.coverage = report.coverageReasons.length ? "incomplete" : "complete";
   const derive = () => {
     const verdict = derivePanelVerdict(report, policy);
@@ -889,7 +958,8 @@ async function settleReport(report: PanelReport, reasons: string[], policy: Revi
   let validation = await validatePanelReport(report, policy, options);
   if (!validation.valid) {
     report.coverage = "incomplete";
-    report.coverageReasons = [...new Set([...report.coverageReasons, ...validation.issues.map(issue => `${issue.code} ${issue.path || "/"}: ${issue.message}`)])];
+    const validationReasons = validation.issues.map(issue => redactReason(`${issue.code} ${issue.path || "/"}: ${issue.message}`));
+    report.coverageReasons = [...new Set([...report.coverageReasons, ...validationReasons])];
     derive();
     validation = await validatePanelReport(report, policy, options);
   }

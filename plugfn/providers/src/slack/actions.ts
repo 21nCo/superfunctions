@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Action } from "plugfn";
+import type { Action } from "@plugfn/core";
 import { restAction, jsonObject, remoteId } from "../shared/rest-action.js";
 const base = "https://slack.com/api";
 const cursor = z.object({

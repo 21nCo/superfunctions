@@ -1,5 +1,90 @@
 # Changelog
 
+## 0.0.24
+
+- Keep the scoped and bare UIfn front doors aligned.
+
+## 0.0.23
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.22
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.21
+
+- `Toast.Action` and `Toast.Close` render as `type="button"` without a redundant `role`, so a toast inside a form no longer submits it.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.18
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.17
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.16
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.15
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.14
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.13
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.12
+
+- `Input` and `Textarea` accept a `field` input, a `FieldControlBinding` read from a field's control part with `getFieldControlBinding`. The control then takes the field's control id, its name unless it has its own, its disabled, read-only, required and invalid state, and its `aria-describedby` and `aria-errormessage`. `@uifn/core/primitives/field` exports `getFieldControlBinding` and `resolveFieldControlInputs`.
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.11
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.10
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.9
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry` 0.0.9.
+
+## 0.0.8
+
+- Align the core version with `@uifn/registry` and the `uifn` front-door package.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.6
+
+- Keep the core version aligned with the UIfn CLI and front-door package.
+
+## 0.0.5
+
+- Align the core version with the bare package and registry CLI.
+
+## 0.0.4 - 2026-11-30
+
+- Version-only release, in step with `@uifn/registry` 0.0.4 and the new `uifn` front-door package. No code changes.
+
 ## 0.0.3 - 2026-11-03
 
 - Declared `"sideEffects": false`. Every module only declares bindings when imported, so bundlers can drop primitives an app does not import. A new test parses every shipped module and denies module-level code by default. It accepts only imports with bindings, re-exports, declarations and default exports. It walks each of them in full: binding patterns (defaults and computed keys), initializers, enum values, non-ambient namespace bodies and class definitions. It skips only function, method and accessor bodies with their parameters, instance field initializers, types and ambient declarations. It reports side-effect imports, any other top-level statement, calls other than the allow-listed freeze/contract builders, `new`, tagged templates, `await`, `delete`, assignments and `++`/`--` anywhere in that code, including class `extends` expressions and computed member names, plus decorators and static initializers. Property reads, spreads and destructuring are accepted, because they run user code only through getters or iterators.

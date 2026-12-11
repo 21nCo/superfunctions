@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AuthFnRuntimeConfig } from 'authfn';
 import { deleteAccountForUser } from 'authfn/core/account';
+import { createAuthFnRouter } from 'authfn/http/router';
 import { composePluginHooks } from 'authfn/plugin-runner';
 import {
   authFnMultiRegionEnvironment,
@@ -393,6 +394,67 @@ describe('authFnMultiRegionPlugin gateway mode', () => {
       state: 'tombstoned',
       epoch: 5
     });
+  });
+
+  it('serves its own global routes unsigned on a cell, but never an application plugin route on a global path', async () => {
+    const plugin = authFnMultiRegionPlugin();
+    const environment = authFnMultiRegionEnvironment({
+      routing: {
+        mode: 'gateway',
+        publicAuthority: 'https://account.example.com',
+        placementDirectory: createInMemoryAuthFnPlacementDirectory(),
+        identityKeyForIdentifier: (identifier) => `email:${identifier}`,
+        identityKeyForUserId: (userId) => `user:${userId}`,
+        cell: {
+          regionId: 'eu-west-1',
+          audience: 'cell:eu-west-1',
+          keyring: { active: { keyId: 'routing-2026-08', secret: 'routing-test-secret-with-enough-entropy' } },
+          replayStore: { claim: async () => true }
+        }
+      }
+    });
+    let hostRuns = 0;
+    const hostPlugin = {
+      name: 'hostResources',
+      routes: () => [{
+        method: 'GET' as const,
+        path: '/.well-known/host-resource',
+        handler: () => {
+          hostRuns += 1;
+          return Response.json({ host: true });
+        }
+      }]
+    };
+    const config = {
+      plugins: [plugin, hostPlugin],
+      environment,
+      database: { deleteMany: async () => 1 },
+      namespace: 'authfn',
+      basePath: '/auth'
+    } as unknown as AuthFnRuntimeConfig;
+    const context = { config, namespace: 'authfn', basePath: '/auth', hooks: {}, environment };
+    const router = createAuthFnRouter(config, {}, [
+      ...plugin.routes!(context),
+      ...hostPlugin.routes()
+    ]);
+
+    const env = await router.handle(new Request('https://eu.internal.example.com/auth/environment'));
+    expect(env.status).toBe(200);
+    const lookup = await router.handle(new Request('https://eu.internal.example.com/auth/regions/lookup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'ada@example.com' })
+    }));
+    expect(lookup.status).not.toBe(401);
+    const host = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/host-resource'));
+    expect(host.status).toBe(401);
+    await expect(host.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_ROUTING_ASSERTION_INVALID' } });
+    expect(hostRuns).toBe(0);
+    // A request that carries an assertion is always verified, even on a global route.
+    const forged = await router.handle(new Request('https://eu.internal.example.com/auth/environment', {
+      headers: { 'x-authfn-routing-assertion': 'forged.token' }
+    }));
+    expect(forged.status).toBe(401);
   });
 
   it('returns the canonical authority without exposing placement or accepting malformed identifiers', async () => {

@@ -6,16 +6,66 @@
  * GET  /vector     signs the AWS S3 presigned-URL example inside workerd.
  * POST /roundtrip  drives the adapter against the S3-compatible server named by
  *                  the S3_* bindings and reports what it observed.
+ * POST /binding    exercises the adapter through a native R2 binding.
  */
 import { runConformanceTests } from '@superfunctions/storage';
-import { createR2StorageAdapter } from '@superfunctions/storage-r2';
+import { createR2StorageAdapter, type R2BucketBinding } from '@superfunctions/storage-r2';
 import { presignUrl } from '../../src/sigv4.js';
 
 interface Env {
+  BUCKET: R2BucketBinding;
   S3_ENDPOINT?: string;
   S3_BUCKET?: string;
   S3_ACCESS_KEY_ID?: string;
   S3_SECRET_ACCESS_KEY?: string;
+}
+
+async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
+  const storage = createR2StorageAdapter({ binding });
+  const conformance = await runConformanceTests(storage);
+  const key = 'binding/hello world + %.txt';
+  const encoder = new TextEncoder();
+  const write = async (key: string, chunks: Uint8Array[]) => {
+    const writer = (await storage.openUploadStream!({ key, contentType: 'text/plain' })).getWriter();
+    for (const chunk of chunks) await writer.write(chunk);
+    await writer.close();
+  };
+  const read = async (key: string, range?: { start: number; endInclusive: number }) =>
+    new Response(await storage.openDownloadStream!({ key, range })).text();
+  const errorCode = (error: { code?: string }) => error.code;
+
+  await write(key, [encoder.encode('hello '), encoder.encode('binding')]);
+  const stat = await storage.statObject({ key });
+  const full = await read(key);
+  const range = await read(key, { start: 6, endInclusive: 7 });
+
+  const partSize = 5 * 1024 * 1024;
+  const firstPart = new Uint8Array(partSize).fill(97);
+  const lastPart = encoder.encode('xyz');
+  const aborted = (await storage.openUploadStream!({ key })).getWriter();
+  await aborted.write(firstPart);
+  await aborted.write(lastPart);
+  await aborted.abort('test upload cancelled');
+  const afterAbort = await read(key);
+
+  const largeKey = `${key}.large`;
+  await write(largeKey, [firstPart.subarray(0, 100), firstPart.subarray(100), lastPart]);
+  const large = await storage.statObject({ key: largeKey });
+  const acrossParts = await read(largeKey, { start: partSize - 2, endInclusive: partSize + 1 });
+  await storage.deleteObject({ key: largeKey });
+
+  const emptyKey = `${key}.empty`;
+  await write(emptyKey, []);
+  const empty = await read(emptyKey);
+  const emptySize = (await storage.statObject({ key: emptyKey })).size;
+  await storage.deleteObject({ key: emptyKey });
+
+  await storage.deleteObject({ key });
+  await storage.deleteObject({ key });
+  const missingStat = await storage.statObject({ key }).catch(errorCode);
+  const missingDownload = await read(key).catch(errorCode);
+
+  return Response.json({ conformance, stat, full, range, afterAbort, large, acrossParts, empty, emptySize, missingStat, missingDownload });
 }
 
 async function vector(): Promise<Response> {
@@ -117,6 +167,7 @@ export default {
     try {
       if (request.method === 'GET' && pathname === '/vector') return await vector();
       if (request.method === 'POST' && pathname === '/roundtrip') return await roundtrip(env);
+      if (request.method === 'POST' && pathname === '/binding') return await bindingRoundtrip(env.BUCKET);
       return new Response('not found', { status: 404 });
     } catch (error) {
       return new Response(error instanceof Error ? `${error.name}: ${error.message}` : String(error), { status: 500 });

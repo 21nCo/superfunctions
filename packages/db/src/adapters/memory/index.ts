@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
-import { NotFoundError } from '../../adapter/errors.js';
+import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -346,7 +346,10 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 
           // Enforce uniqueness: create must fail if record with this ID already exists
           if (table.has(id)) {
-            throw new Error(`UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`);
+            throw new ConstraintViolationError(
+              `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
+              `${tableName}_pkey`,
+            );
           }
 
           const record = { ...params.data, id } as Record<string, any>;

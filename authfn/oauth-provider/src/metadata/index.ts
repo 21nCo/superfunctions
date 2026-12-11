@@ -16,7 +16,7 @@ export function createMetadataRoute(runtime: OAuthProviderRuntime): Route {
     path: OAUTH_METADATA_PATH,
     meta: createAuthFnRouteMeta('oauthAuthorizationServerMetadata', 'OAuth 2.1 authorization server metadata', {
       mode: 'none'
-    }),
+    }, { scope: 'global' }),
     handler: async (request) => {
       const endpoints = await resolveEndpoints(runtime, request);
       const registration = runtime.config.registration;

@@ -204,7 +204,7 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 describe('@billfn/core', () => {
   it('keeps schema model names logical for custom namespaces and enforces provider reference uniqueness', () => {
     const schema = getSchema({ namespace: 'custom_billfn' });
-    expect(schema.version).toBe(6);
+    expect(schema.version).toBe(7);
     expect(schema.schemas.map((table) => table.modelName)).toContain('subscriptions');
     expect(schema.schemas.some((table) => table.modelName.startsWith('custom_billfn_'))).toBe(false);
     const subscriptions = schema.schemas.find((table) => table.modelName === 'subscriptions');
@@ -1025,6 +1025,8 @@ describe('@billfn/core', () => {
             providerSubscriptionId: 'sub_bootstrap',
             providerChargeId: 'charge_bootstrap',
             billingState: {
+              // A session named only by its BillFn id links an event that pays for the session's product.
+              providerProductId: 'pdt_pro_month',
               subscriptionStatus: 'active',
               checkoutStatus: 'succeeded',
               providerSubscriptionId: 'sub_bootstrap',

@@ -20,7 +20,9 @@ import {
   type DatafnRelationMatch,
 } from "@datafn/core";
 import type { Adapter, TransactionAdapter } from "@superfunctions/db";
+import { logWithoutFailing, type DatafnLogger } from "../../logger.js";
 import type { DFQLMutation } from "./dfql.js";
+import { fkResourceFieldForRelation, htreeFkField } from "../relations/foreign-key.js";
 
 // Local alias — avoids TS2709 ("Cannot use namespace as type") for the @datafn/core re-export.
 type RelationSimpleCapability = "timestamps" | "audit";
@@ -93,26 +95,8 @@ async function validateRelationTargets(
   return { ok: true };
 }
 
-function htreeFkField(relation: DatafnRelationSchema): string {
-  return relation.fkField || relation.foreignKey || relation.inverse || "parentId";
-}
-
 function htreePathField(relation: DatafnRelationSchema): string {
   return relation.pathField || "parentPath";
-}
-
-function fkResourceFieldForRelation(
-  relation: DatafnRelationSchema,
-  side: "from" | "to",
-): string {
-  if (relation.fkResourceField) return relation.fkResourceField;
-  if (relation.type === "htree") {
-    return `${htreeFkField(relation).replace(/Id$/, "")}Resource`;
-  }
-  const base = side === "to"
-    ? (relation.relation || "target")
-    : (relation.inverse || relation.relation || "source");
-  return `${base.replace(/Id$/, "")}Resource`;
 }
 
 function endpointIsPolymorphic(endpoint: string | readonly string[]): boolean {
@@ -126,7 +110,8 @@ function fkResourcePatch(
 ): Record<string, unknown> {
   const endpoint = side === "to" ? relation.to : relation.from;
   if (!endpointIsPolymorphic(endpoint)) return {};
-  return { [fkResourceFieldForRelation(relation, side)]: resource };
+  const field = fkResourceFieldForRelation(relation);
+  return field ? { [field]: resource } : {};
 }
 
 function joinHtreePath(parentPath: unknown, parentId: string | null): string {
@@ -637,6 +622,90 @@ function joinTablesForDeletedResource(
   );
 }
 
+type RelationRefusal = { ok: false; code: string; message: string; path: string };
+
+/**
+ * A restrict policy's refusal. The restricted row can be a descendant the
+ * caller never named (or may not read), reached through a cascade, so the
+ * message names only the relation; the row's identity is kept in operator-only
+ * diagnostics (not enumerable, so a copy or JSON of the result leaves them
+ * out), which only the server's logs show.
+ */
+function relationRestricted(relation: string, diagnostics: Record<string, unknown>): RelationRefusal {
+  const refusal: RelationRefusal = {
+    ok: false,
+    code: "RELATION_RESTRICTED",
+    message: relationRestrictedMessage(relation),
+    path: "id",
+  };
+  Object.defineProperty(refusal, "diagnostics", {
+    value: Object.freeze({ relation, ...diagnostics }),
+    enumerable: false,
+  });
+  return refusal;
+}
+
+function relationRestrictedMessage(relation: string): string {
+  return `Cannot delete the record; relation "${relation}" still references it`;
+}
+
+/** A replayed restrict refusal whose relation is not one of the schema's. */
+const RELATION_RESTRICTED_CONSTANT_MESSAGE = "Cannot delete the record; a relation still references it";
+
+/**
+ * The errors of a stored result, as a replay reports them. A stored
+ * RELATION_RESTRICTED refusal can predate the message above: earlier releases
+ * stored `Cannot delete <id>; relation "<relation>" still references it`, where
+ * the id can be a descendant the caller never named. A replay therefore never
+ * returns a stored refusal's text: it rebuilds the current message, keeping
+ * only a relation name the schema declares (a constant otherwise), with the
+ * same code and path, and terminal. Other errors are returned as stored.
+ * The stored result itself is not changed.
+ */
+export function publicReplayErrors(
+  schema: DatafnSchema,
+  errors: ReadonlyArray<{ code: string; message: string; path: string; retryable: boolean }> | undefined,
+): Array<{ code: string; message: string; path: string; retryable: boolean }> {
+  if (!Array.isArray(errors)) return [];
+  return errors.map((error) => {
+    if (error?.code !== "RELATION_RESTRICTED") return error;
+    const named = /; relation "([^"]*)" still references it$/.exec(String(error.message ?? ""))?.[1];
+    const declared = named !== undefined && (schema.relations ?? []).some((relation) =>
+      [relation.relation, relation.inverse, relation.type].includes(named),
+    );
+    return {
+      code: "RELATION_RESTRICTED",
+      message: declared ? relationRestrictedMessage(named) : RELATION_RESTRICTED_CONSTANT_MESSAGE,
+      path: "id",
+      retryable: false,
+    };
+  });
+}
+
+/** The operator-only details of a relation policy refusal, for a server log entry's context (empty otherwise). */
+function relationRefusalLogDiagnostics(result: unknown): { diagnostics?: Readonly<Record<string, unknown>> } {
+  const diagnostics = (result as { diagnostics?: Readonly<Record<string, unknown>> } | null)?.diagnostics;
+  return diagnostics ? { diagnostics } : {};
+}
+
+/**
+ * Logs a relation policy refusal for operators. The refusal is already
+ * decided, so the host logger can never change it: a logger that throws, or
+ * an asynchronous one whose transport fails, is swallowed, and the failure is
+ * reported on the console (without the refusal's diagnostics) instead.
+ */
+export function logRelationRefusal(
+  logger: DatafnLogger | undefined,
+  message: string,
+  context: { operation: string; resource: string; code: string },
+  result: unknown,
+): void {
+  logWithoutFailing(logger, "info", message, { ...context, ...relationRefusalLogDiagnostics(result) }, {
+    message: "DataFn logger failed to record a relation refusal",
+    context,
+  });
+}
+
 async function applyFkDeletePolicy(options: {
   adapter: Adapter;
   schema: DatafnSchema;
@@ -680,12 +749,10 @@ async function applyFkDeletePolicy(options: {
     });
 
     if (rows.length > 0 && policy === "restrict") {
-      return {
-        ok: false,
-        code: "RELATION_RESTRICTED",
-        message: `Cannot delete ${deletedId}; relation "${relation.relation ?? relation.inverse ?? relation.type}" still references it`,
-        path: "id",
-      };
+      return relationRestricted(relation.relation ?? relation.inverse ?? relation.type, {
+        id: deletedId,
+        referencedBy: resource,
+      });
     }
 
     if (policy === "setNull" || policy === "detach") {
@@ -804,12 +871,10 @@ async function validateFkDeletePolicy(options: {
     }
     const rows = await adapter.findMany({ model: resource, where, namespace });
     if (rows.length > 0 && policy === "restrict") {
-      return {
-        ok: false,
-        code: "RELATION_RESTRICTED",
-        message: `Cannot delete ${deletedId}; relation "${relation.relation ?? relation.inverse ?? relation.type}" still references it`,
-        path: "id",
-      };
+      return relationRestricted(relation.relation ?? relation.inverse ?? relation.type, {
+        id: deletedId,
+        referencedBy: resource,
+      });
     }
     if (policy === "cascade") {
       for (const row of rows) {
@@ -869,12 +934,11 @@ async function validateRelationDeletePolicies(
           namespace,
         });
         if (rows.length > 0) {
-          return {
-            ok: false,
-            code: "RELATION_RESTRICTED",
-            message: `Cannot delete ${id}; relation "${relation.relation ?? relation.type}" still references it`,
-            path: "id",
-          };
+          return relationRestricted(relation.relation ?? relation.type, {
+            resource,
+            id,
+            joinTable: tableName,
+          });
         }
       }
     } else if (relation.type === "many-one" && endpointIncludes(relation.to, resource)) {
@@ -891,7 +955,7 @@ async function validateRelationDeletePolicies(
         namespace,
         visited,
         resourceField: endpointIsPolymorphic(relation.to)
-          ? fkResourceFieldForRelation(relation, "to")
+          ? fkResourceFieldForRelation(relation)
           : undefined,
         deletedResource: resource,
       });
@@ -910,7 +974,7 @@ async function validateRelationDeletePolicies(
         namespace,
         visited,
         resourceField: endpointIsPolymorphic(relation.from)
-          ? fkResourceFieldForRelation(relation, "from")
+          ? fkResourceFieldForRelation(relation)
           : undefined,
         deletedResource: resource,
       });
@@ -929,7 +993,7 @@ async function validateRelationDeletePolicies(
         namespace,
         visited,
         resourceField: endpointIsPolymorphic(relation.from)
-          ? fkResourceFieldForRelation(relation, "from")
+          ? fkResourceFieldForRelation(relation)
           : undefined,
         deletedResource: resource,
       });
@@ -995,12 +1059,11 @@ export async function applyRelationDeletePolicies(
         });
 
         if (rows.length > 0 && policy === "restrict") {
-          return {
-            ok: false,
-            code: "RELATION_RESTRICTED",
-            message: `Cannot delete ${id}; relation "${relation.relation ?? relation.type}" still references it`,
-            path: "id",
-          };
+          return relationRestricted(relation.relation ?? relation.type, {
+            resource,
+            id,
+            joinTable: tableName,
+          });
         }
 
         if (policy === "detach" || policy === "cascade" || policy === "setNull") {
@@ -1042,7 +1105,7 @@ export async function applyRelationDeletePolicies(
         changes,
         extraNullFields: fkResourcePatch(relation, "to", null),
         resourceField: endpointIsPolymorphic(relation.to)
-          ? fkResourceFieldForRelation(relation, "to")
+          ? fkResourceFieldForRelation(relation)
           : undefined,
         deletedResource: resource,
       });
@@ -1063,7 +1126,7 @@ export async function applyRelationDeletePolicies(
         changes,
         extraNullFields: fkResourcePatch(relation, "from", null),
         resourceField: endpointIsPolymorphic(relation.from)
-          ? fkResourceFieldForRelation(relation, "from")
+          ? fkResourceFieldForRelation(relation)
           : undefined,
         deletedResource: resource,
       });
@@ -1087,7 +1150,7 @@ export async function applyRelationDeletePolicies(
           ...fkResourcePatch(relation, "from", null),
         },
         resourceField: endpointIsPolymorphic(relation.from)
-          ? fkResourceFieldForRelation(relation, "from")
+          ? fkResourceFieldForRelation(relation)
           : undefined,
         deletedResource: resource,
       });

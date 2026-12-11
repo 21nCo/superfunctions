@@ -5,6 +5,7 @@ import { stableStringify } from "../canonical.js";
 import { ReviewFnError } from "../errors.js";
 import { resolveTrustedExecutable } from "../executable.js";
 import { safeRead } from "../safe-files.js";
+import { gateWeakenings } from "./gate-policy.js";
 import { runGit } from "./git.js";
 import { PANEL_DEFAULT_MAX_CONCURRENT_SLOTS, type PanelPolicy, type PanelSlot } from "./types.js";
 import { validatePanelPolicy } from "./validate.js";
@@ -13,7 +14,7 @@ import { validatePanelPolicy } from "./validate.js";
 export const PANEL_POLICY_PATH = ".reviewfn/panel.json";
 const MAX_POLICY_BYTES = 1024 * 1024;
 
-/** A valid panel policy, or `REVIEWFN_CONFIG_INVALID` naming every structural issue. */
+/** A valid panel policy, or `REVIEWFN_CONFIG_INVALID` naming the validation issues. */
 export function parsePanelPolicy(input: unknown): PanelPolicy {
   const validation = validatePanelPolicy(input);
   if (!validation.valid) {
@@ -34,13 +35,15 @@ function pairKey(slot: PanelSlot): string {
 
 /**
  * Apply a repository copy of the panel policy to the trusted one. The copy may only tighten: raise quorums, add slots
- * with new lenses to a harness and model pair the trusted policy already has in that stage, or lower budgets and
- * concurrency. Trusted slots keep their order, and are listed before added slots. Any other difference is
- * `REVIEWFN_PANEL_POLICY_WEAKENED`, listing every weakening.
+ * with new lenses to a harness and model pair the trusted policy already has in that stage, lower budgets and
+ * concurrency, or append gate declarations for isolated execution. Trusted slots and gates keep their order and
+ * precede additions. `REVIEWFN_PANEL_POLICY_WEAKENED` lists the changes that violate these rules.
  */
 export function applyRepositoryPanelPolicy(trustedInput: PanelPolicy, repositoryInput: unknown): PanelPolicy {
-  const trusted = parsePanelPolicy(trustedInput);
-  const repository = parsePanelPolicy(repositoryInput);
+  return applyValidatedRepositoryPanelPolicy(parsePanelPolicy(trustedInput), parsePanelPolicy(repositoryInput));
+}
+
+function applyValidatedRepositoryPanelPolicy(trusted: PanelPolicy, repository: PanelPolicy): PanelPolicy {
   const reasons: string[] = [];
   for (const stage of ["stage1", "stage2"] as const) {
     if (repository.quorum[stage] < trusted.quorum[stage]) reasons.push(`lowers quorum.${stage} from ${trusted.quorum[stage]} to ${repository.quorum[stage]}`);
@@ -48,6 +51,20 @@ export function applyRepositoryPanelPolicy(trustedInput: PanelPolicy, repository
   if (effectiveMaxConcurrentSlots(repository) > effectiveMaxConcurrentSlots(trusted)) reasons.push(`raises maxConcurrentSlots from ${effectiveMaxConcurrentSlots(trusted)} to ${effectiveMaxConcurrentSlots(repository)}`);
   if (repository.incremental !== trusted.incremental) reasons.push(`changes incremental from ${trusted.incremental} to ${repository.incremental}`);
   if (repository.requirementsSlot !== trusted.requirementsSlot) reasons.push(`changes requirementsSlot from ${String(trusted.requirementsSlot)} to ${String(repository.requirementsSlot)}`);
+  // Harness profiles decide what runs on the host (argv, environment, model and sandbox reporting), so they come only
+  // from trusted configuration: a repository copy may drop an unused one, but never add or change one.
+  const trustedProfiles = trusted.profiles ?? {};
+  for (const [name, profile] of Object.entries(repository.profiles ?? {})) {
+    // An entry set to undefined declares no profile, in either copy, as the validator reads it.
+    if (profile === undefined) continue;
+    if (!Object.hasOwn(trustedProfiles, name) || trustedProfiles[name] === undefined) reasons.push(`adds harness profile ${name}`);
+    else if (stableStringify(profile) !== stableStringify(trustedProfiles[name])) reasons.push(`changes harness profile ${name}`);
+  }
+  // Code-reference context rules come only from trusted configuration, like profiles.
+  for (const key of ["contextPairs", "contextExcludeGlobs"] as const) {
+    if (stableStringify(repository[key] ?? null) !== stableStringify(trusted[key] ?? null)) reasons.push(`changes ${key}`);
+  }
+  reasons.push(...gateWeakenings(trusted.gates ?? [], repository.gates ?? []));
   const repositoryIds = new Set(repository.slots.map(slot => slot.id));
   trusted.slots.forEach((slot, index) => {
     const candidate = repository.slots[index];
@@ -135,7 +152,10 @@ export async function loadPanelPolicy(options: PanelPolicyLoadOptions): Promise<
   const trustedInput = await readPanelPolicyAtRevision(options.root, options.base, relative, options.signal);
   if (trustedInput === undefined) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The trusted base revision has no panel policy at ${relative}.`);
   const trusted = parsePanelPolicy(trustedInput);
-  const repository = await readPanelPolicyAtRevision(options.root, options.head, relative, options.signal);
-  if (repository === undefined || stableStringify(repository) === stableStringify(trusted)) return { policy: trusted, source: "base" };
-  return { policy: applyRepositoryPanelPolicy(trusted, repository), source: "base+repository" };
+  const repositoryInput = await readPanelPolicyAtRevision(options.root, options.head, relative, options.signal);
+  if (repositoryInput === undefined) return { policy: trusted, source: "base" };
+  // Canonical equality is meaningful only after the repository copy passes the closed policy schema.
+  const repository = parsePanelPolicy(repositoryInput);
+  if (stableStringify(repository) === stableStringify(trusted)) return { policy: trusted, source: "base" };
+  return { policy: applyValidatedRepositoryPanelPolicy(trusted, repository), source: "base+repository" };
 }

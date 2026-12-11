@@ -180,7 +180,12 @@ export interface AuthFnEnvironment {
 
 export interface AuthFnClient {
   createTransportAuth(input?: AuthFnTransportAuthOptions): HttpTransportAuthProvider;
-  getSession(): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  /**
+   * `signal` aborts the request; an aborted request, while its bearer token
+   * resolves or before or after the response headers arrived, settles as a
+   * retryable `AUTHFN_NETWORK_ERROR` without waiting further.
+   */
+  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;
   deleteAccount(): Promise<AuthFnDeleteAccountEnvelope | AuthFnErrorEnvelope>;
   signUpWithPassword(input: {
@@ -211,6 +216,14 @@ export interface AuthFnClient {
     code: string;
     profile?: Record<string, unknown>;
     sessionMode?: 'cookie' | 'bearer' | 'hybrid';
+    /**
+     * For `verify-email`: set it when the signed-in holder verifies their own
+     * address. The server then refuses the request, leaving the code unused,
+     * unless it comes from the account's own live session, so an expired
+     * session cannot turn it into a mailbox claim that removes the
+     * account's earlier setup.
+     */
+    requireAccountHolder?: boolean;
   }): Promise<AuthFnSessionEnvelope | AuthFnVerifyOtpEnvelope | AuthFnErrorEnvelope>;
   completePasswordReset(input: {
     email: string;

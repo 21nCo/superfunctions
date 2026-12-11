@@ -13,7 +13,8 @@ import { test } from "node:test";
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const releases = JSON.parse(readFileSync(join(repoRoot, "release-packages.json"), "utf8"));
 const entries = Array.isArray(releases) ? releases : releases.packages;
-const billfnPackages = entries.filter((entry) => entry.path.startsWith("billfn/"));
+// The bare billfn package re-exports @billfn/core and ships no dist; the bare release gate checks its tarball.
+const billfnPackages = entries.filter((entry) => entry.path.startsWith("billfn/") && entry.kind !== "bare");
 
 const planted = [
   "dist/index.js",

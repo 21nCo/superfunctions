@@ -68,6 +68,8 @@ export function StoryHarness(props) {
     const regularDescendants = descendants.filter((child) => child.element !== 'td');
     const cellDescendants = descendants.filter((child) => child.element === 'td');
     const children = () => {
+      // A native select renders its own options from the items.
+      if (part.element === 'select') return undefined;
       const rendered = [ownText(part), ...regularDescendants.flatMap((child) => instancesFor(child, part.value).map(renderPart))].filter(Boolean);
       if (cellDescendants.length) rendered.push(<tbody><tr>{cellDescendants.map(renderPart)}</tr></tbody>);
       return rendered.length

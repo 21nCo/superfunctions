@@ -1,0 +1,145 @@
+name: CodeQL
+
+# Mirrors the former code scanning default setup (same languages, default
+# query suite, weekly scan), with one difference: on pull requests the Swift
+# analysis, which needs a macOS runner, only runs when the PR changes files the
+# Swift build reads. Pushes to dev, the weekly scan and manual runs always run
+# the full Swift analysis.
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  schedule:
+    - cron: "27 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+# Only first attempts of pull request runs share a group (a new commit cancels
+# the older run). Pushes, scheduled and manual runs, and re-runs get their own
+# group, so no dev commit is dropped from a queue and re-running an older
+# commit never cancels the latest scan.
+concurrency:
+  group: codeql-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  swift-changes:
+    name: Detect Swift changes
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
+    steps:
+      - name: Checkout the pull request merge commit and its base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check whether the Swift analysis is needed
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Event $EVENT_NAME always runs the Swift analysis."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The checkout is the merge commit this run analyzes; its first
+          # parent is the base branch, so the diff is exactly what the PR
+          # changes at this commit (re-runs of older commits included).
+          # --no-renames lists both the old and the new path of a rename.
+          # -z prints raw NUL-separated paths (no quoting of unusual names).
+          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/pr-files"; then
+            echo "Could not diff the merge commit; running the Swift analysis."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=false
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            # In case patterns `*` also matches `/`, so these match at any depth.
+            # The two example app folders are Xcode synchronized folders: any
+            # file added there (an asset catalog, a plist) joins the build.
+            # searchfn/swift-package is a symlink a Swift manifest resolves.
+            # Edits to this workflow alone don't count: the push to dev after
+            # merge always runs the full Swift analysis with them.
+            case "$f" in
+              *.swift | *Package.resolved | */swift/* | */swift-package | \
+              *.xcodeproj/* | *.xcworkspace/* | *.xcassets/* | *.xcconfig | \
+              *.xcprivacy | *.entitlements | *.modulemap | *.plist | *.storekit | \
+              uifn/examples/swiftui-workbench/* | datafn/examples/apple-webview-host/* | \
+              .swift-version)
+                # File names are not logged: a crafted name could carry text
+                # the runner reads as a workflow command.
+                changed=true
+                break
+                ;;
+            esac
+          done < "$RUNNER_TEMP/pr-files"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Swift analysis needed: $changed"
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: swift-changes
+    # Runs even when change detection fails or times out: only an explicit
+    # "false" skips the Swift leg, and the other languages never depend on it.
+    if: github.repository == '21nCo/superfunctions' && (!cancelled())
+    # A Swift leg with nothing to analyze takes a Linux runner and skips its
+    # steps, so it finishes green without waiting for a macOS runner.
+    runs-on: ${{ (matrix.language == 'swift' && needs.swift-changes.outputs.changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      security-events: write
+    env:
+      RUN_ANALYSIS: ${{ matrix.language != 'swift' || needs.swift-changes.outputs.changed != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: rust
+            build-mode: none
+          - language: swift
+            build-mode: autobuild
+    steps:
+      - name: Skip Swift analysis
+        if: env.RUN_ANALYSIS != 'true'
+        run: echo "This pull request changes no Swift-relevant files; the Swift analysis runs on dev after merge and in the weekly scan."
+
+      - name: Checkout repository
+        if: env.RUN_ANALYSIS == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        if: env.RUN_ANALYSIS == 'true'
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Perform CodeQL Analysis
+        if: env.RUN_ANALYSIS == 'true'
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:${{ matrix.language }}"
