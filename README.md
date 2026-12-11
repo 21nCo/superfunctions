@@ -401,10 +401,8 @@ current workflow repair.
 <p>
   Powered by
   <a href="https://e2b.dev">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://e2b.dev/brand/e2b-logotype-white-s.svg">
-      <img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg" height="15" align="absmiddle">
-    </picture>
+    <img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle">
+    <img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle">
   </a>
 </p>
 
