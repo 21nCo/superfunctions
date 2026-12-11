@@ -205,6 +205,8 @@ export interface AuthFnTwoFactorChallengeRecord {
   updatedAt: Date;
 }
 
+export type AuthFnPasswordHashCost = 'current' | 'legacy';
+
 export interface AuthFnPasswordCredentialRecord {
   id: string;
   userId: string;
@@ -281,6 +283,8 @@ export type AuthFnEventType =
   | 'authfn.account_linking.conflict'
   | 'authfn.account.deleted'
   | 'authfn.password.signup.rollback_failed'
+  | 'authfn.password.hash_invalid'
+  | 'authfn.password.hash_upgrade_failed'
   | 'authfn.session.issued'
   | 'authfn.session.revoked'
   | 'authfn.otp.sent'
