@@ -198,4 +198,14 @@ describe('bounded public download descriptor',()=>{
    expect(cleared).toHaveBeenCalled();expect(requests).toEqual([]);
   } finally {any.mockRestore();cleared.mockRestore();}
  });
+
+ it('keeps copies of the bytes read, not views of the buffers they came from',async()=>{
+  const body=JSON.stringify({url:'/proxy/x'});let at=0;let previous:Buffer|undefined;
+  const reused=createFileFnClient({baseUrl,fetch:async()=>new Response(new ReadableStream<Uint8Array>({pull(controller){
+   previous?.fill(0x7a); // A source that reuses its buffers: a kept view would now read 'z'.
+   if(at===body.length){controller.close();return;}
+   const backing=Buffer.alloc(4096);backing.write(body[at++]!);previous=backing;controller.enqueue(backing.subarray(0,1));
+  }},{highWaterMark:0}))});
+  expect(await reused.downloadDescriptor('file_1',{maxResponseBytes:body.length})).toEqual({url:'/proxy/x'});
+ });
 });

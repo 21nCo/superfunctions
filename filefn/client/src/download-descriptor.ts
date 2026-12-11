@@ -86,8 +86,9 @@ export async function descriptorBody(response: Response, bounds: DescriptorBound
       if (item.value.byteLength === 0) continue;
       size += item.value.byteLength;
       if (size > bounds.maxResponseBytes) throw new Error('Download descriptor response exceeds byte limit');
-      // A copy of just the view's bytes, so a large backing buffer is not kept alive.
-      chunks.push(item.value.slice());
+      // A copy of just the view's bytes, so a large backing buffer is not kept alive
+      // (Node's Buffer#slice is a view, so the constructor is used, which always copies).
+      chunks.push(new Uint8Array(item.value));
     }
     const bytes = new Uint8Array(size); let at = 0;
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
