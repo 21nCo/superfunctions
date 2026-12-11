@@ -347,6 +347,10 @@ export class AwsSesAdapter implements EmailProvider {
     } else if (failure.name === 'ThrottlingException') {
       code = 'THROTTLING';
       retryable = true;
+    } else if (TRANSIENT_SES_ERRORS.has(failure.name) || sesStatus(failure) === 429) {
+      // The SDK makes one attempt, so a transient SES answer is retried by EmailService instead.
+      code = 'SES_UNAVAILABLE';
+      retryable = true;
     }
 
     return {
@@ -358,6 +362,18 @@ export class AwsSesAdapter implements EmailProvider {
         retryable,
       },
     };
+  }
+}
+
+// SES error codes AWS documents as transient: SES answered and did not accept the request.
+const TRANSIENT_SES_ERRORS = new Set(['Throttling', 'ServiceUnavailable', 'InternalFailure', 'RequestTimeout', 'TooManyRequestsException']);
+
+function sesStatus(failure: Error): number | undefined {
+  try {
+    const status = (failure as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode;
+    return typeof status === 'number' ? status : undefined;
+  } catch {
+    return undefined;
   }
 }
 

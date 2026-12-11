@@ -232,7 +232,9 @@ try {
 ```
 
 The SES adapter makes one SDK attempt (`maxAttempts: 1`, `retryMode: 'standard'`, so `AWS_RETRY_MODE=adaptive` cannot add a client-side rate-limit wait that ignores cancellation). The existing higher-level
-EmailService retry policy remains unchanged. SES does not provide idempotent send:
+EmailService retry policy remains unchanged: SES throttling and transient service answers
+(`ServiceUnavailable`, `InternalFailure`, `RequestTimeout`, HTTP 429) come back as retryable
+errors for it to retry, while a lost response or a cancelled attempt is never retryable. SES does not provide idempotent send:
 a timeout, cancellation, connection loss, or missing receipt can mean the message
 was accepted. Durable callers must retain that uncertainty rather than automatically
 replay it. A raw MIME idempotency header does not provide SES deduplication.

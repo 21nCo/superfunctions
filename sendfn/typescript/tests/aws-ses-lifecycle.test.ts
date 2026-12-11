@@ -30,12 +30,16 @@ describe('owned SES transport', () => {
   });
   it('never internally retries a retryable provider response', async () => {
     const f = await fixture(res => { res.statusCode = 503; res.end('<ErrorResponse><Error><Code>ServiceUnavailable</Code><Message>local</Message></Error></ErrorResponse>'); });
-    expect((await f.provider.sendEmail(message)).success).toBe(false);
+    const result = await f.provider.sendEmail(message);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatchObject({ code: 'SES_UNAVAILABLE', retryable: true });
     expect(f.requests()).toBe(1);
   });
   it('does not replay an accepted request whose response is lost', async () => {
     const f = await fixture(res => res.socket!.destroy());
-    expect((await f.provider.sendEmail(message)).success).toBe(false);
+    const result = await f.provider.sendEmail(message);
+    expect(result.success).toBe(false);
+    expect(result.error?.retryable).toBe(false);
     await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(1);
   });
