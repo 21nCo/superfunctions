@@ -1,7 +1,8 @@
 import { createOutput } from '@clifn/core';
 import { resolveRuntime, type DiagnosticDependencies } from './test.js';
+import type { ConfigFileOptions } from '../utils/load-config-file.js';
 
-export interface RuntimeCommandOptions {
+export interface RuntimeCommandOptions extends ConfigFileOptions {
   json?: boolean;
   provider?: string;
   userId?: string;
@@ -14,7 +15,7 @@ export async function providersListCommand(
   options: RuntimeCommandOptions,
   dependencies: DiagnosticDependencies = {}
 ) {
-  const { runtime } = await resolveRuntime(dependencies);
+  const { runtime } = await resolveRuntime(dependencies, options);
   const providers = runtime.providers.list
     ? runtime.providers.list()
     : [];
@@ -26,7 +27,7 @@ export async function providersInspectCommand(
   options: RuntimeCommandOptions,
   dependencies: DiagnosticDependencies = {}
 ) {
-  const { runtime } = await resolveRuntime(dependencies);
+  const { runtime } = await resolveRuntime(dependencies, options);
   const definition = runtime.providers.get(provider);
   if (!definition) {
     throw new Error(`provider ${provider} is not registered`);
@@ -39,7 +40,7 @@ export async function connectionsListCommand(
   dependencies: DiagnosticDependencies = {}
 ) {
   const userId = requireOption(options.userId, '--user-id');
-  const { runtime } = await resolveRuntime(dependencies);
+  const { runtime } = await resolveRuntime(dependencies, options);
   const connections = await runtime.connections.list({
     userId,
     provider: options.provider,
@@ -54,7 +55,7 @@ export async function syncBackfillCommand(
   const provider = requireOption(options.provider, '--provider');
   const connectionId = requireOption(options.connection, '--connection');
   const resource = requireOption(options.resource, '--resource');
-  const { runtime } = await resolveRuntime(dependencies);
+  const { runtime } = await resolveRuntime(dependencies, options);
   if (!runtime.sync?.backfill) {
     throw new Error('runtime does not expose plug.sync.backfill');
   }
@@ -72,7 +73,7 @@ export async function webhooksReplayCommand(
   dependencies: DiagnosticDependencies = {}
 ) {
   const receiptId = requireOption(options.receipt, '--receipt');
-  const { runtime } = await resolveRuntime(dependencies);
+  const { runtime } = await resolveRuntime(dependencies, options);
   const webhookRuntime = runtime.runtime?.webhooks;
   if (!webhookRuntime) {
     throw new Error('runtime does not expose webhook receipt storage');
@@ -95,7 +96,7 @@ export async function doctorCommand(
   options: RuntimeCommandOptions,
   dependencies: DiagnosticDependencies = {}
 ) {
-  const { runtime, configPath } = await resolveRuntime(dependencies);
+  const { runtime, configPath } = await resolveRuntime(dependencies, options);
   const providers = runtime.providers.list ? runtime.providers.list() : [];
   const configuredProviders = Object.keys(runtime.config.integrations ?? {});
   const checks = [

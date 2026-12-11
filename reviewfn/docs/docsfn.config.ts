@@ -6,7 +6,7 @@ const config: DocsConfig = {
     title: "ReviewFn",
     description: "Evidence-backed advisory pull request reviews, isolated execution, and report contracts.",
     basePath: "/docs",
-    editLink: { pattern: "https://github.com/21nCo/super-functions/edit/dev/reviewfn/docs/{path}" },
+    editLink: { pattern: "https://github.com/21nCo/superfunctions/edit/dev/reviewfn/docs/{path}" },
   },
   compat: { preset: "none" },
   content: {
@@ -22,13 +22,13 @@ const config: DocsConfig = {
     topNav: [
       { label: "Docs", href: "/docs" },
       { label: "Packages", href: "/docs/packages" },
-      { label: "GitHub", href: "https://github.com/21nCo/super-functions/tree/dev/reviewfn", external: true },
+      { label: "GitHub", href: "https://github.com/21nCo/superfunctions/tree/dev/reviewfn", external: true },
     ],
     sidebars: {
       docs: { title: "Documentation", root: true, include: ["docs/**"] },
     },
   },
-  search: { enabled: true, scopes: ["docs"], bodyIndexing: "summary" },
+  search: { enabled: true, scopes: ["docs"], bodyIndexing: "full" },
   auth: { enabled: false, mode: "public" },
   analytics: { enabled: false, provider: "watchfn", respectDnt: true },
 };

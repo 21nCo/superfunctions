@@ -18,7 +18,7 @@ interface QuotaProvider {
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   quota: myQuotaProvider,
 });
 ```

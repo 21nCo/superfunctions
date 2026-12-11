@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components",
-  "version": "0.0.1",
+  "version": "0.0.18",
   "description": "Framework-neutral styled component contracts, CSS, recipes, and catalog metadata for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -25,11 +25,12 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/recipes": "0.0.1",
-    "@uifn/theme": "0.0.1",
-    "@uifn/tokens": "0.0.1"
+    "@uifn/recipes": "0.0.15",
+    "@uifn/theme": "0.0.14",
+    "@uifn/tokens": "0.0.8"
   },
   "devDependencies": {
+    "@types/node": "^20.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
     "vitest": "^3.2.4"
@@ -41,7 +42,7 @@
   "engines": { "node": ">=18 <23" },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "uifn/components"
   },
   "publishConfig": { "access": "public" },

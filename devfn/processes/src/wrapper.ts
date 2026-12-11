@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { constants } from "node:os";
 
 import { createStreamingRedactor } from "./redaction.js";
 
@@ -31,12 +32,15 @@ if (!opened) process.exit(1);
 process.disconnect();
 
 const drainMs = Number(process.env.DEVFN_WRAPPER_DRAIN_MS ?? Number.NaN);
+const discard = process.env.DEVFN_DISCARD_OUTPUT === "1";
 const environment = { ...process.env };
 delete environment.DEVFN_WRAPPED_COMMAND;
 delete environment.DEVFN_REDACT_KEYS;
 delete environment.DEVFN_WRAPPER_DRAIN_MS;
+delete environment.DEVFN_DISCARD_OUTPUT;
 const secrets = [...new Set((keys as string[]).map((key) => environment[key]).filter((value): value is string => typeof value === "string" && value.length > 0))].sort((a, b) => b.length - a.length);
-const child = spawn(command[0], command.slice(1), { cwd: process.cwd(), env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+if (discard) process.stdout.write("[DevFn] Output of this command is not kept: it may carry secret values DevFn cannot redact.\n");
+const child = spawn(command[0], command.slice(1), { cwd: process.cwd(), env: environment, stdio: ["ignore", discard ? "ignore" : "pipe", discard ? "ignore" : "pipe"], windowsHide: true });
 
 /** Forward output, redacted; the returned function flushes what is held back. */
 function pipeRedacted(stream: NodeJS.ReadableStream, destination: NodeJS.WritableStream): () => void {
@@ -50,10 +54,15 @@ function pipeRedacted(stream: NodeJS.ReadableStream, destination: NodeJS.Writabl
   return end;
 }
 
-const flushes = [pipeRedacted(child.stdout!, process.stdout), pipeRedacted(child.stderr!, process.stderr)];
+const flushes = discard ? [] : [pipeRedacted(child.stdout!, process.stdout), pipeRedacted(child.stderr!, process.stderr)];
+// Node ignores SIGPIPE and SIGXFSZ and opens its inspector on SIGUSR1, so
+// the wrapper never sends itself those. Whatever becomes of a signal it does
+// send itself, its exit code reports a command a signal ended as failed.
+const unmirrored = new Set<NodeJS.Signals>(["SIGPIPE", "SIGXFSZ", "SIGUSR1"]);
 const finish = (code: number | null, signal: NodeJS.Signals | null) => {
-  if (signal) process.kill(process.pid, signal);
-  else process.exitCode = code ?? 1;
+  if (!signal) { process.exitCode = code ?? 1; return; }
+  process.exitCode = 128 + (constants.signals[signal] ?? 0);
+  if (!unmirrored.has(signal)) process.kill(process.pid, signal);
 };
 let closed = false;
 child.once("error", (error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
@@ -65,8 +74,8 @@ if (Number.isInteger(drainMs) && drainMs >= 0) {
   child.once("exit", (code, signal) => {
     setTimeout(() => {
       if (closed) return;
-      child.stdout!.destroy();
-      child.stderr!.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       for (const flush of flushes) flush();
       finish(code, signal);
     }, drainMs).unref();

@@ -41,19 +41,53 @@ function optionalString(value: unknown, name: string): string | undefined {
 
 function unwrap<T>(value: { ok: true; data: T } | { ok: false; error: { code: string; message: string; status: number; retryable: boolean; details?: unknown } }): T {
   if (value.ok) return value.data;
-  const code = value.error.status === 404
-    ? "not_found"
-    : value.error.status === 403
-      ? "forbidden"
-      : value.error.status === 409
-        ? "conflict"
-        : value.error.status >= 500
-          ? "dependency_unavailable"
-          : "invalid_argument";
-  throw new AdminError(code, value.error.message, {
+  throw new AdminError(adminCodeForStatus(value.error.status), value.error.message, {
     details: value.error.details,
     retryable: value.error.retryable,
   });
+}
+
+function adminCodeForStatus(status: number): "not_found" | "forbidden" | "conflict" | "dependency_unavailable" | "invalid_argument" {
+  return status === 404
+    ? "not_found"
+    : status === 403
+      ? "forbidden"
+      : status === 409
+        ? "conflict"
+        : status >= 500
+          ? "dependency_unavailable"
+          : "invalid_argument";
+}
+
+/** Maps an error BillFn throws to the admin error an operator sees; other errors pass through. */
+function adminErrorFromBillFn(error: unknown): unknown {
+  if (error instanceof AdminError || typeof error !== "object" || error === null) return error;
+  const { code, status, message, retryable, details } = error as { code?: unknown; status?: unknown; message?: unknown; retryable?: unknown; details?: unknown };
+  if (typeof code !== "string" || !code.startsWith("BILLFN_") || typeof status !== "number") return error;
+  return new AdminError(adminCodeForStatus(status), typeof message === "string" ? message : code, {
+    details: { code, ...importErrorDetails(details) },
+    retryable: retryable === true,
+  });
+}
+
+/**
+ * The BillFn error details an operator needs to recover, passed on by allow-list: `reason` separates conflicts
+ * (an unfinished import replay from a reference bound elsewhere), `originalTransactionIds` names the Apple
+ * reference to import instead of a renewal transaction, `planKey`/`providerProductIds` explain a product mismatch, and
+ * `grantId` names the grant a refused grant request conflicts with.
+ */
+const IMPORT_ERROR_DETAIL_KEYS = ["reason", "planKey", "providerProductIds", "originalTransactionIds", "grantId"] as const;
+
+function importErrorDetails(details: unknown): Record<string, string | string[]> {
+  if (typeof details !== "object" || details === null) return {};
+  const passed: Record<string, string | string[]> = {};
+  for (const key of IMPORT_ERROR_DETAIL_KEYS) {
+    const value = (details as Record<string, unknown>)[key];
+    if (typeof value === "string" || (Array.isArray(value) && value.every((item) => typeof item === "string"))) {
+      passed[key] = value;
+    }
+  }
+  return passed;
 }
 
 function asJson(value: object): JsonRecord {
@@ -114,6 +148,19 @@ function item(value: object): AdminOperationResult<JsonRecord> {
 
 function accepted(value: object): AdminOperationResult<JsonRecord> {
   return { ok: true, data: { accepted: true, item: asJson(value) } };
+}
+
+/**
+ * The grant a revoke targets. Super Console runs revoke-grant as an entitlements row action, so the row's
+ * snapshot id names the account's active comp; any other id is taken as a grant id. A row without an active comp
+ * keeps its id, so the revoke still runs (and records the account's unrecorded grant events) and is not found.
+ */
+function revokeTarget(
+  id: string,
+  scoped: { entitlements: { id: string } | null; grants: Array<{ id: string; kind: string; status: string }> },
+): string {
+  if (scoped.entitlements?.id !== id) return id;
+  return scoped.grants.find((grant) => grant.kind === "comp" && grant.status === "active")?.id ?? id;
 }
 
 function notFound(label: string): never {
@@ -210,15 +257,104 @@ export function createBillFnDomainAdminService(
       const value = data.usage.find((entry) => entry.resource === input.id);
       return value ? item({ ...value, id: value.resource }) : notFound("Usage meter");
     },
+    async grantEntitlement(input, context) {
+      const subject = await options.subject(context);
+      const scoped = unwrap(await options.billfn.getEntitlements(subject));
+      if (input.payload.billingAccountId !== undefined && input.payload.billingAccountId !== scoped.billingAccount.id) {
+        throw new AdminError("forbidden", "The grant billing account is outside the active BillFn subject.");
+      }
+      const kind = string(input.payload.kind, "payload.kind");
+      if (kind !== "trial" && kind !== "comp") {
+        throw new AdminError("invalid_argument", "payload.kind must be trial or comp.");
+      }
+      try {
+        const data = unwrap(await options.billfn.services.grants.create({
+          billingAccountId: scoped.billingAccount.id,
+          // The subject's billing account is created when this is its first billing record.
+          subject,
+          planKey: string(input.payload.planKey, "payload.planKey"),
+          kind,
+          expiresAt: string(input.payload.expiresAt, "payload.expiresAt"),
+          operator: { id: context.actor.id, type: context.actor.type, requestId: context.requestId },
+          reason: input.reason,
+        }));
+        return { ok: true, data: { accepted: true, item: asJson(data.grant), operationReference: data.grant.id } };
+      } catch (error) {
+        throw adminErrorFromBillFn(error);
+      }
+    },
+    async revokeGrant(input, context) {
+      const scoped = unwrap(await options.billfn.getEntitlements(await options.subject(context)));
+      if (input.payload?.billingAccountId !== undefined && input.payload.billingAccountId !== scoped.billingAccount.id) {
+        throw new AdminError("forbidden", "The grant billing account is outside the active BillFn subject.");
+      }
+      const grantId = revokeTarget(string(input.id, "id"), scoped);
+      try {
+        const data = unwrap(await options.billfn.services.grants.revoke({
+          billingAccountId: scoped.billingAccount.id,
+          grantId,
+          operator: { id: context.actor.id, type: context.actor.type, requestId: context.requestId },
+          reason: input.reason,
+        }));
+        return { ok: true, data: { accepted: true, item: asJson(data.grant), operationReference: data.grant.id } };
+      } catch (error) {
+        const mapped = adminErrorFromBillFn(error);
+        if (grantId === scoped.entitlements?.id && mapped instanceof AdminError && mapped.code === "not_found") {
+          throw new AdminError("not_found", "No active comp was found for the active BillFn subject.");
+        }
+        throw mapped;
+      }
+    },
     async changeSubscription(input, context) {
-      return accepted(unwrap(await options.billfn.changeSubscription({
-        subject: await options.subject(context),
-        subscriptionId: input.id,
-        targetPriceId: input.payload.targetPriceId,
-        effectiveAt: input.payload.effectiveAt,
-        prorationBehavior: input.payload.prorationBehavior,
-        reason: input.reason,
-      })));
+      const subject = await options.subject(context);
+      // The operator path is gated by the host eligibility hook like any plan change: a refused tagged target price
+      // surfaces as `forbidden` with `details.code` `BILLFN_PRICE_NOT_ELIGIBLE`. There is no operator override.
+      try {
+        return accepted(unwrap(await options.billfn.changeSubscription({
+          subject,
+          subscriptionId: input.id,
+          targetPriceId: input.payload.targetPriceId,
+          effectiveAt: input.payload.effectiveAt,
+          prorationBehavior: input.payload.prorationBehavior,
+          reason: input.reason,
+        })));
+      } catch (error) {
+        throw adminErrorFromBillFn(error);
+      }
+    },
+    async importSubscription(input, context) {
+      const subject = await options.subject(context);
+      const scoped = unwrap(await options.billfn.getEntitlements(subject));
+      if (input.payload.billingAccountId !== undefined && input.payload.billingAccountId !== scoped.billingAccount.id) {
+        throw new AdminError("forbidden", "The import billing account is outside the active BillFn subject.");
+      }
+      const provider = billingProvider(string(input.payload.provider, "payload.provider")) as BillingProviderName;
+      const providerSubscriptionId = optionalString(input.payload.providerSubscriptionId, "payload.providerSubscriptionId");
+      const originalTransactionId = optionalString(input.payload.originalTransactionId, "payload.originalTransactionId");
+      const reference = provider === "apple"
+        ? providerSubscriptionId !== undefined
+          ? { provider, providerSubscriptionId, originalTransactionId }
+          : originalTransactionId !== undefined ? { provider, originalTransactionId } : undefined
+        : providerSubscriptionId !== undefined && originalTransactionId === undefined
+          ? { provider, providerSubscriptionId }
+          : undefined;
+      if (!reference) {
+        throw new AdminError("invalid_argument", "payload.providerSubscriptionId is required (payload.originalTransactionId names Apple subscriptions only).");
+      }
+      try {
+        const data = unwrap(await options.billfn.services.subscriptions.import({
+          ...reference,
+          billingAccountId: scoped.billingAccount.id,
+          // The subject's billing account is created when this is its first billing record.
+          subject,
+          planKey: string(input.payload.planKey, "payload.planKey"),
+          operator: { id: context.actor.id, type: context.actor.type, requestId: context.requestId },
+          reason: input.reason,
+        }));
+        return { ok: true, data: { accepted: true, item: asJson(data.subscription), operationReference: data.billingEvent.id } };
+      } catch (error) {
+        throw adminErrorFromBillFn(error);
+      }
     },
     async cancelSubscription(input, context) {
       return accepted(unwrap(await options.billfn.cancelSubscription({
@@ -228,14 +364,20 @@ export function createBillFnDomainAdminService(
       })));
     },
     async refundPayment(input, context) {
-      return accepted(unwrap(await options.billfn.refundCharge({
-        subject: await options.subject(context),
-        providerChargeId: input.id,
-        subscriptionId: input.payload?.subscriptionId,
-        mode: input.payload?.mode,
-        amount: input.payload?.amount,
-        reason: input.reason,
-      })));
+      const subject = await options.subject(context);
+      try {
+        return accepted(unwrap(await options.billfn.refundCharge({
+          subject,
+          providerChargeId: input.id,
+          subscriptionId: input.payload?.subscriptionId,
+          mode: input.payload?.mode,
+          amount: input.payload?.amount,
+          reason: input.reason,
+        })));
+      } catch (error) {
+        // A refused refund (an invalid amount, a provider without partial refunds) is a client error, not a 500.
+        throw adminErrorFromBillFn(error);
+      }
     },
     async reconcileProvider(input, context) {
       const subject = await options.subject(context);

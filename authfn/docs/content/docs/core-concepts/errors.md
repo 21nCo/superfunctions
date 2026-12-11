@@ -37,6 +37,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_CSRF_INVALID` | 403 | no | CSRF token missing, malformed, or doesn't match. |
 | `AUTHFN_DELIVERY_FAILED` | 503 | yes | Mail delivery for an OTP failed. Safe to retry. |
 | `AUTHFN_EMAIL_NOT_VERIFIED` | 403 | no | The action requires a verified email address. |
+| `AUTHFN_INSUFFICIENT_SCOPE` | 403 | no | `requireScopes` found a needed scope the session does not grant. `details.missingScopes` lists them. |
 | `AUTHFN_INTERNAL_ERROR` | 500 | yes | Generic kernel error. Logged with full context. |
 | `AUTHFN_INVALID_CREDENTIALS` | 401 | no | Password/email pair is wrong. |
 | `AUTHFN_NOT_FOUND` | 404 | no | The targeted resource doesn't exist. |
@@ -58,6 +59,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | The region lookup yielded no record for the given identifier. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
 | `AUTHFN_ROUTING_CELL_UNAVAILABLE` | 503 | no | The selected private cell target was absent or dispatch failed. A generic retry is unsafe because execution may already have started. |
+| `AUTHFN_REAUTHENTICATION_REQUIRED` | 403 | no | Sensitive action needs a recent sign-in; sign in again, then retry. |
 | `AUTHFN_SESSION_EXPIRED` | 401 | no | Session past `expiresAt`. |
 | `AUTHFN_SESSION_REVOKED` | 401 | no | Session has `revokedAt` set. |
 | `AUTHFN_UNAUTHENTICATED` | 401 | no | No session at all. |
@@ -134,7 +136,7 @@ import {
 throw new AuthFnConflictError('email already registered', { field: 'email' });
 ```
 
-The full class list is exported under [SDKs → Core → Error classes](../sdk/core/error-classes).
+The full class list is exported under [SDKs → Core → Public types and errors](/docs/sdk/core#public-types-and-errors).
 
 ## Related
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPlugFnRouter, plugFn, MemoryAdapter, DEFAULT_PLUGFN_STORAGE_MODELS } from 'plugfn';
+import { createPlugFnRouter, plugFn, MemoryAdapter, DEFAULT_PLUGFN_STORAGE_MODELS } from '@plugfn/core';
 import { githubProvider } from '../../src/github/index.js';
 
 const BASE_URL = 'https://app.example.com';

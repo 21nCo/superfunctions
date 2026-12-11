@@ -5,10 +5,11 @@
  */
 
 import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runCli } from "../src/index.js";
+import { tempDir } from "./temp-dirs.js";
 
 async function startEchoServer(port: number, handler: (status: number, body: string) => void = () => { }): Promise<{ close: () => Promise<void> }> {
     const server = createServer((_req, res) => {
@@ -42,9 +43,19 @@ async function startFailingServer(port: number): Promise<{ close: () => Promise<
     };
 }
 
+// Suite-level collection directories, recorded as soon as they exist so that afterAll removes them
+// even when populating them or closing a server fails.
+const suiteDirs: string[] = [];
+
+async function suiteDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), prefix));
+    suiteDirs.push(dir);
+    return dir;
+}
+
 /** Create a minimal passing collection in a temp dir */
 async function createPassingCollection(baseUrl: string): Promise<string> {
-    const dir = await mkdtemp(path.join(tmpdir(), "apifn-test-pass-"));
+    const dir = await suiteDir("apifn-test-pass-");
 
     await writeFile(
         path.join(dir, "opencollection.yml"),
@@ -80,7 +91,7 @@ async function createPassingCollection(baseUrl: string): Promise<string> {
 
 /** Create a minimal failing collection in a temp dir */
 async function createFailingCollection(baseUrl: string): Promise<string> {
-    const dir = await mkdtemp(path.join(tmpdir(), "apifn-test-fail-"));
+    const dir = await suiteDir("apifn-test-fail-");
 
     await writeFile(
         path.join(dir, "opencollection.yml"),
@@ -130,8 +141,13 @@ describe("apifn test command — CLI-004, CLI-011, RUN-009", () => {
     });
 
     afterAll(async () => {
-        await passServer.close();
-        await failServer.close();
+        try {
+            const closed = await Promise.allSettled([passServer?.close(), failServer?.close()]);
+            const failed = closed.find((result) => result.status === "rejected");
+            if (failed) throw failed.reason;
+        } finally {
+            await Promise.all(suiteDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+        }
     });
 
     it("TV-CLI-004 + TV-CLI-011: passing collection exits 0 with console reporter", async () => {
@@ -182,6 +198,72 @@ describe("apifn test command — CLI-004, CLI-011, RUN-009", () => {
         expect(code).toBe(2);
     });
 
+    it("requires an explicit flag to run trusted collection scripts", async () => {
+        const dir = await createPassingCollection(`http://127.0.0.1:${PASS_PORT}`);
+        const request = path.join(dir, "health.yml");
+        await writeFile(request, (await readFile(request, "utf8")) + [
+            "runtime:",
+            "  scripts:",
+            "    - type: tests",
+            `      code: 'test("script executed", () => expect(res.status).to.equal(200));'`,
+            "",
+        ].join("\n"));
+
+        let stderr = "";
+        const args = ["test", dir, "--reporter", "json"];
+        expect(await runCli(args, { stderr: (line) => { stderr += line; } })).toBe(2);
+        expect(stderr).toContain("--allow-scripts");
+
+        let stdout = "";
+        expect(await runCli([...args, "--allow-scripts=0"], { stderr: () => {} })).toBe(2);
+        expect(await runCli([...args, "--allow-scripts", "disabled"], { stderr: () => {} })).toBe(2);
+        expect(await runCli([...args, "--allow-scripts", "---no-allow-scripts"], { stderr: () => {} })).toBe(2);
+        expect(await runCli([...args, "--allow-scripts", "-no-allow-scripts"], { stderr: () => {} })).toBe(2);
+        expect(await runCli(["test", "--allow-scripts", ...args.slice(1), "--allow-scripts"], {
+            stdout: (line) => { stdout += line; },
+        })).toBe(0);
+        expect(JSON.parse(stdout).results[0].assertions).toEqual([
+            { name: "script executed", passed: true },
+        ]);
+        expect(await runCli(["test", "--allow-scripts", "--reporter", "silent", "--", dir])).toBe(0);
+    });
+
+    it.each([
+        ["--allow-scripts.value=false"],
+        ["--allow-env=APIFN_TEST_PATH", "--allow-env.APIFN_TEST_PATH=1"],
+    ])("rejects nested collection trust options (%s)", async (...trustArgs) => {
+        let stderr = "";
+        const code = await runCli(["test", passDir, "--reporter", "silent", ...trustArgs], {
+            stderr: (line) => { stderr += line; },
+        });
+        expect(code).toBe(2);
+        expect(stderr).toContain("Invalid collection trust option");
+    });
+
+    it("forwards only process environment variables named by --allow-env", async () => {
+        const dir = await createPassingCollection(`http://127.0.0.1:${PASS_PORT}`);
+        const request = path.join(dir, "health.yml");
+        const yaml = await readFile(request, "utf8");
+        await writeFile(request, yaml.replace("/health", "/{{process.env.APIFN_TEST_PATH}}/{{process.env.01}}"));
+        vi.stubEnv("APIFN_TEST_PATH", "allowed-path");
+        vi.stubEnv("01", "literal-name");
+        vi.stubEnv("1", "different-name");
+        try {
+            const args = ["test", dir, "--reporter", "json"];
+            let stderr = "";
+            expect(await runCli(args, { stderr: (line) => { stderr += line; } })).toBe(2);
+            expect(stderr).toContain("Environment variable APIFN_TEST_PATH is not set");
+
+            let stdout = "";
+            expect(await runCli([...args, "--allow-env", "APIFN_TEST_PATH", "--allow-env=01"], {
+                stdout: (line) => { stdout += line; },
+            })).toBe(0);
+            expect(JSON.parse(stdout).results[0].url).toContain("/allowed-path/literal-name");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("--silent reporter produces no output", async () => {
         const lines: string[] = [];
         const code = await runCli(["test", passDir, "--env", "development", "--reporter", "silent"], {
@@ -193,7 +275,7 @@ describe("apifn test command — CLI-004, CLI-011, RUN-009", () => {
     });
 
     it("supports include/env-var/output and junit reporter", async () => {
-        const outputPath = path.join(await mkdtemp(path.join(tmpdir(), "apifn-junit-")), "report.xml");
+        const outputPath = path.join(await tempDir("apifn-junit-"), "report.xml");
         const lines: string[] = [];
         const code = await runCli([
             "test",
@@ -222,7 +304,7 @@ describe("apifn test command — CLI-004, CLI-011, RUN-009", () => {
     it("--bail flag stops on first failure", async () => {
         // Create a collection with 2 requests in a temp dir (both will fail,
         // but with --bail only 1 should execute before stopping)
-        const dir = await mkdtemp(path.join(tmpdir(), "apifn-bail-"));
+        const dir = await tempDir("apifn-bail-");
 
         await writeFile(
             path.join(dir, "opencollection.yml"),

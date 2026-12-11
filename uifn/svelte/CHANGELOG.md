@@ -1,5 +1,101 @@
 # Changelog
 
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.21
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.17
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.15
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.14
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.13
+
+- `Input.Root` and `Textarea.Root` rendered inside `Field.Root` become the field's control: `Field.Label` names them, and the field's state, rendered description and rendered error reach them, with no ids written by the app. An explicit `id` on the control is kept and the label follows it. When a field holds both `Field.Control` and an input, the first one rendered is the control and the second is reported with an `UIFN_FIELD_CONTROL_DUPLICATE` warning.
+- Update exact UIfn package versions.
+
+## 0.0.12
+
+- Generated `aria-labelledby`, `aria-describedby`, `aria-errormessage` and `aria-controls` references point only at rendered parts after mount. A part that mounts later is referenced again, and SSR output keeps the references until hydration. Parts portalled into a container that is not attached yet count as rendered.
+- An app's own non-blank `aria-label` removes the generated `aria-labelledby` unless the part requires it, an app's own reference the part accepts is never removed, and ids the app passes through `descriptionId` or `errorId` are kept.
+- Update exact UIfn package versions.
+
+## 0.0.11
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/core` to 0.0.9, `@uifn/dom` to 0.0.8, `@uifn/adapter-kit` to 0.0.8.
+
+## 0.0.9
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.7
+
+- Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.
+
+## 0.0.6
+
+- Update @uifn/core to 0.0.5 and @uifn/adapter-kit and @uifn/dom to 0.0.4.
+
+## 0.0.5 - 2026-11-30
+
+- Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. No other changes.
+
+## 0.0.4 - 2026-11-03
+
+- Imports `@uifn/core` types from the subpath that owns them (`controller`, `environment`, `parts`, `primitives`) instead of the root entry.
+- An app that imports one primitive no longer bundles unrelated primitives such as the QR-code generator (Tabs fixture: 70,367 to 38,754 gzip bytes).
+- Each primitive's definition lists the shared `@uifn/dom` adapter installers it uses (overlay, menu, popup, navigation menu, roving focus or range gesture) with its own parts and state keys, so a Tabs-only app bundles neither the Dialog, Select, Menu or Slider bindings nor any other primitive's roving-focus, gesture or popup parts, and only primitives that position a popup bundle floating-ui.
+- `SveltePrimitiveBridge` now wires only the `@uifn/dom` bindings a definition lists in `domBindings`. A hand-built `SveltePrimitiveDefinition` without `domBindings` no longer gets a focus trap, roving focus, menu or popup wiring, or range gestures. List the `@uifn/dom` adapter installers in `domBindings` (what generated definitions do, bundling only that primitive's bindings), or use the new `@uifn/svelte/dom-bindings` subpath: its installers and `svelteDomBindingsFor({ name, family })` look the definition's parts up by its catalog `name`, which bundles every primitive's bindings.
+- The bridge no longer special-cases a definition named `Menubar`: Menubar's focus transfer after Svelte's DOM commit now comes from the definition's `commitFocus`. A hand-built Menubar definition sets `commitFocus: svelteMenubarCommitFocus` (from `@uifn/svelte/dom-bindings`), as the generated one does.
+- Depends on `@uifn/core` 0.0.3, `@uifn/dom` 0.0.2 and `@uifn/adapter-kit` 0.0.2.
+
 ## Unreleased - 2026-07-18
 
 - Replaced the partial handwritten adapter with generated Svelte 5 compounds for all 69 stable primitives and 465 anatomy parts.

@@ -1,11 +1,15 @@
 import base64
 import json
 from datetime import datetime, timezone
+from types import MethodType
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 from pydantic import BaseModel
 
 from .. import errors
+from ..authz.grant_expiry import is_grant_expired
+from ..authz.ownership import is_anonymous_principal, is_file_owner
+from ..downloads import ProxyDownloadResponse, build_download_headers
 from ..events import FileFnEventEmitter, create_file_deleted_event
 from ..models import FileProviderContext, FileRecord, FileVersionRecord, Visibility
 from ..policies import resolve_artifact_storage_target, resolve_storage_target
@@ -24,17 +28,17 @@ class DefaultAuthorizer:
     async def can_read(self, file: FileRecord, ctx: FileProviderContext) -> bool:
         if file.visibility == Visibility.PUBLIC:
             return True
-        if file.ownerId == ctx.principalId:
+        if is_file_owner(file, ctx):
             return True
         if file.visibility == Visibility.SHARED and file.tenantId and file.tenantId == ctx.tenantId:
             return True
         return False
 
     async def can_write(self, file: FileRecord, ctx: FileProviderContext) -> bool:
-        return file.ownerId == ctx.principalId
+        return is_file_owner(file, ctx)
 
     async def can_delete(self, file: FileRecord, ctx: FileProviderContext) -> bool:
-        return file.ownerId == ctx.principalId
+        return is_file_owner(file, ctx)
 
 
 class QuotaProvider(Protocol):
@@ -64,7 +68,9 @@ class FileService:
         self.events = config.events
         self.logger = config.logger
         self.quota = config.quota
-        self.authorizer = config.authorizer or DefaultAuthorizer()
+        # Only an absent authorizer falls back to the defaults: a configured one
+        # is never replaced, even when the object itself is falsy.
+        self.authorizer = config.authorizer if config.authorizer is not None else DefaultAuthorizer()
         self.namespace = config.namespace
         self.signed_url_ttl_seconds = config.signed_url_ttl_seconds
 
@@ -136,12 +142,7 @@ class FileService:
         return file.fileId > cursor["fileId"]
 
     def _is_grant_expired(self, expires_at: Optional[str]) -> bool:
-        if not expires_at:
-            return False
-        try:
-            return self._parse_timestamp(expires_at) <= datetime.now(timezone.utc)
-        except Exception:
-            return False
+        return is_grant_expired(expires_at)
 
     async def _get_readable_grant_file_ids(self, ctx: FileProviderContext) -> Set[str]:
         if not ctx.principalId:
@@ -226,11 +227,14 @@ class FileService:
                 files_by_id[file.fileId] = file
 
         if ctx.principalId:
-            for file in await self._find_files(
-                [{"field": "ownerId", "operator": "eq", "value": ctx.principalId}],
-                limit=source_limit,
-            ):
-                files_by_id[file.fileId] = file
+            # An unauthenticated caller owns nothing (FILE-30 F-02); explicit
+            # grants still apply, as they do for direct reads.
+            if not is_anonymous_principal(ctx.principalId):
+                for file in await self._find_files(
+                    [{"field": "ownerId", "operator": "eq", "value": ctx.principalId}],
+                    limit=source_limit,
+                ):
+                    files_by_id[file.fileId] = file
 
             granted_file_ids = await self._get_readable_grant_file_ids(ctx)
             for file_id in granted_file_ids:
@@ -244,13 +248,27 @@ class FileService:
 
         return list(files_by_id.values())
 
+    def _uses_default_read_decision(self) -> bool:
+        # Judge the read decision the authorizer actually answers with (the bound
+        # method instance lookup returns), not its class attributes.
+        authorizer = self.authorizer
+        can_read = getattr(authorizer, "can_read", None)
+        return (
+            isinstance(authorizer, DefaultAuthorizer)
+            and type(can_read) is MethodType
+            and can_read.__func__ is DefaultAuthorizer.can_read
+            and can_read.__self__ is authorizer
+        )
+
     async def _can_read_file(
         self,
         file: FileRecord,
         ctx: FileProviderContext,
         readable_grant_file_ids: Optional[Set[str]] = None,
     ) -> bool:
-        if await self.authorizer.can_read(file, ctx):
+        # Only a literal True from the authorizer allows; any other answer falls
+        # through to the unexpired read grants.
+        if await self.authorizer.can_read(file, ctx) is True:
             return True
         return file.fileId in (readable_grant_file_ids or set())
 
@@ -300,7 +318,10 @@ class FileService:
             requested = 20
         limit = min(100, max(1, requested))
 
-        if isinstance(self.authorizer, DefaultAuthorizer):
+        # Only the built-in read decision may use the bounded visibility queries;
+        # any other (including a subclass that overrides can_read) lists through
+        # the canonical read decision.
+        if self._uses_default_read_decision():
             source_limit = None if options.get("cursor") else (limit + 1)
             accessible_files = await self._list_accessible_files_default(ctx, source_limit=source_limit)
         else:
@@ -385,18 +406,44 @@ class FileService:
         version_id: Optional[str],
         ctx: FileProviderContext,
     ) -> Dict[str, Any]:
+        file, version = await self._get_readable_version(file_id, version_id, ctx)
+        stream = await self.storage.open_download_stream(
+            key=version.storageKey, target=self._file_storage_target(file.policy)
+        )
+        return {"stream": stream, "contentType": version.mimeType, "size": version.size}
+
+    async def get_proxy_download_response(
+        self,
+        file_id: str,
+        version_id: Optional[str],
+        ctx: FileProviderContext,
+    ) -> ProxyDownloadResponse:
+        """The file's bytes with safe download headers, for a host's authenticated
+        ``/proxy/files/...`` route: inline only for INLINE_SAFE_CONTENT_TYPES,
+        otherwise an ``application/octet-stream`` attachment named after the file."""
+        file, version = await self._get_readable_version(file_id, version_id, ctx)
+        # Built before the stream opens, so a failure here leaves nothing open.
+        headers = build_download_headers(version.mimeType, version.size, file.name)
+        stream = await self.storage.open_download_stream(
+            key=version.storageKey, target=self._file_storage_target(file.policy)
+        )
+        return ProxyDownloadResponse(stream=stream, headers=headers)
+
+    async def _get_readable_version(
+        self,
+        file_id: str,
+        version_id: Optional[str],
+        ctx: FileProviderContext,
+    ) -> Tuple[FileRecord, FileVersionRecord]:
         file = await self.get_file(file_id, ctx)
         target_version_id = version_id or file.currentVersionId
         version = await self._get_bound_version(file_id, target_version_id)
-        storage_target = self._file_storage_target(file.policy)
-
-        stream = await self.storage.open_download_stream(key=version.storageKey, target=storage_target)
-        return {"stream": stream, "contentType": version.mimeType, "size": version.size}
+        return file, version
 
     async def delete_file(self, file_id: str, ctx: FileProviderContext) -> None:
         file = await self._get_file_record(file_id)
 
-        if not await self.authorizer.can_delete(file, ctx):
+        if await self.authorizer.can_delete(file, ctx) is not True:
             raise errors.forbidden()
 
         versions_data = await self.db.find_many(
@@ -585,6 +632,14 @@ class FileService:
         )
         return {"versions": versions_data}
 
+    async def can_read_file(self, file: FileRecord, ctx: FileProviderContext) -> bool:
+        """The canonical read decision for a loaded file record: the configured
+        authorizer plus unexpired read grants, exactly as get_file decides. It
+        decides on the record it is given, never on a fresh lookup, so a caller
+        acts on the same row that was authorized."""
+        readable_grant_file_ids = await self._get_readable_grant_file_ids(ctx)
+        return await self._can_read_file(file, ctx, readable_grant_file_ids)
+
     async def can_write_file(self, file_id: str, ctx: FileProviderContext) -> bool:
         file_data = await self.db.find_one(
             model="files",
@@ -596,7 +651,7 @@ class FileService:
             return True
 
         file = FileRecord(**file_data)
-        return await self.authorizer.can_write(file, ctx)
+        return await self.authorizer.can_write(file, ctx) is True
 
     async def get_version(self, file_id: str, version_id: str, ctx: FileProviderContext) -> FileVersionRecord:
         await self.get_file(file_id, ctx)

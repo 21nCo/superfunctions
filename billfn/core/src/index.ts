@@ -6,7 +6,22 @@ import type { BillFnConfig, BillFnInstance } from './types.js';
 export type * from './types.js';
 export { getSchema, getSchemaMap } from './schema.js';
 export { createBillFnError, billFnErrorRegistry } from './errors.js';
-export { createBillFnReconciliationWorker } from './service.js';
+export { BILLFN_REGION_METADATA_KEY, createWebhookIngress, readRoutingKeys } from './ingress.js';
+export type {
+  BillFnIngressRegion,
+  BillFnIngressResolveRegionInput,
+  BillFnIngressRoute,
+  BillFnIngressRouteDecision,
+  BillFnIngressRoutingKeys,
+  BillFnWebhookIngress,
+  BillFnWebhookIngressConfig
+} from './ingress.js';
+export {
+  BILLFN_IMPORTED_AT_METADATA_KEY,
+  BILLFN_IMPORT_PENDING_METADATA_KEY,
+  BILLFN_IMPORT_REPLAY_UNFINISHED_REASON,
+  createBillFnReconciliationWorker
+} from './service.js';
 
 export function createBillFn(config: BillFnConfig): BillFnInstance {
   const service = createBillFnService(config);
@@ -21,7 +36,7 @@ export function createBillFn(config: BillFnConfig): BillFnInstance {
     cancelSubscription: service.cancelSubscription,
     changeSubscription: service.changeSubscription,
     resumeSubscription: service.resumeSubscription,
-    refundCharge: service.refundCharge,
+    refundCharge: (input) => service.refundCharge(input),
     syncSubscription: service.syncSubscription,
     restorePurchases: service.restorePurchases,
     getEntitlements: service.getEntitlements,
@@ -30,6 +45,19 @@ export function createBillFn(config: BillFnConfig): BillFnInstance {
     enqueueReconciliationJob: service.enqueueReconciliationJob,
     getReconciliationJob: service.getReconciliationJob,
     runReconciliationJob: service.runReconciliationJob,
+    services: {
+      subscriptions: {
+        import: service.importSubscription
+      },
+      grants: {
+        create: service.createGrant,
+        revoke: service.revokeGrant
+      },
+      events: {
+        dispatch: service.dispatchEvents,
+        list: service.listEvents
+      }
+    },
     subscriptionProvider: service.subscriptionProvider,
     quotaProvider: service.quotaProvider
   };

@@ -1,6 +1,6 @@
 {
   "name": "@memoryfn/core",
-  "version": "0.0.3",
+  "version": "0.0.8",
   "description": "Self-hostable AI memory system for agents and applications",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -39,10 +39,10 @@
     "test": "vitest run --config vitest.config.ts",
     "lint": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.types.json"
   },
   "dependencies": {
-    "@mcpfn/core": "0.0.5",
+    "@mcpfn/core": "0.3.1",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@superfunctions/db": "0.2.0",
     "drizzle-orm": "^0.45.1",
@@ -52,7 +52,7 @@
     "openai": "^4.0.0"
   },
   "peerDependencies": {
-    "@superfunctions/auth": "0.2.0",
+    "@superfunctions/auth": "0.2.1",
     "@watchfn/core": "0.0.3",
     "secfn": "*"
   },
@@ -66,11 +66,11 @@
     "node": ">=18.0.0"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "memoryfn/typescript"
   },
   "publishConfig": {

@@ -1,6 +1,6 @@
 # LangFn Provider Compatibility
 
-This unpublished TypeScript adoption has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
+The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
 
 | Provider | completion | chat | streaming | tools | embeddings | evaluation | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -16,6 +16,6 @@ This unpublished TypeScript adoption has the following adapter capabilities. Pyt
 - `custom` and `mock` remain available for SPI and deterministic test flows, but they are not part of the first-party release matrix above.
 - Only OpenAI ships a first-party embeddings adapter in `0.1.0`.
 
-## SFNS-4 TypeScript adoption
+## Google adapter
 
-The dev adoption targets the TypeScript package. Its Google adapter now supports native SSE, tool calling and signed continuation through `chat` and `streamChat`. Python has not been migrated in this dev worktree. Live model verification is a separate release gate. Consumers persist the returned assistant `message` (or the stream `message` event), including providerData, before appending tool results. `stream` remains the prompt-only convenience method.
+The TypeScript package's Google adapter supports native SSE, tool calling and signed continuation through `chat` and `streamChat`. The Python SDK doesn't have these changes yet. Live model verification is a separate release gate. Consumers persist the returned assistant `message` (or the stream `message` event), including providerData, before appending tool results. `stream` remains the prompt-only convenience method.

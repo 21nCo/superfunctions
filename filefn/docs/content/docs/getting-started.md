@@ -46,7 +46,7 @@ The local adapter is filesystem-backed and supports the proxy-download path that
 import { createFileFn } from "@filefn/server";
 
 const fileFn = createFileFn({
-  db,
+  database: db,
   storage,
   policies: [
     {

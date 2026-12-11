@@ -1,11 +1,10 @@
 """Pydantic models for sendfn."""
 
 from datetime import datetime
-from typing import Any, Literal, Optional
-from urllib.parse import urlsplit
+from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, PlainSerializer, SkipValidation, field_validator
 
 # --- Database Models ---
 
@@ -151,28 +150,13 @@ class AwsSesConfig(BaseModel):
     read_timeout: float = Field(
         10.0, alias="readTimeout", gt=0, le=120, strict=True, allow_inf_nan=False
     )
-    endpoint_url: Optional[str] = Field(None, alias="endpointUrl", strict=True)
-
-    @field_validator("endpoint_url")
-    @classmethod
-    def validate_endpoint_url(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        try:
-            parsed = urlsplit(value)
-            _ = parsed.port
-        except ValueError as error:
-            raise ValueError("Invalid SES endpoint URL") from error
-        if (
-            len(value) > 4096
-            or parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.fragment
-        ):
-            raise ValueError("Invalid SES endpoint URL")
-        return value
+    # Checked when the SES provider is built (AwsSesProvider), so a rejected
+    # value, which may embed credentials, never appears in a validation error.
+    # Neither validated nor type-checked on dump here, so no pydantic error or
+    # warning can carry it; AwsSesProvider checks it.
+    endpoint_url: Annotated[
+        Optional[str], SkipValidation, PlainSerializer(lambda value: value, return_type=Any)
+    ] = Field(None, alias="endpointUrl")
 
     model_config = {"populate_by_name": True}
 

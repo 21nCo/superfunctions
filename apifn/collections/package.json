@@ -1,6 +1,6 @@
 {
   "name": "@apifn/collections",
-  "version": "0.0.2",
+  "version": "0.0.8",
   "description": "OpenCollection YAML read/write/run for ApiFn",
   "type": "module",
   "main": "dist/index.cjs",
@@ -20,7 +20,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@apifn/core": "0.0.3",
+    "@apifn/core": "0.3.0",
     "dotenv": "^16.6.1",
     "glob": "^11.0.3",
     "yaml": "^2.8.1"
@@ -34,11 +34,11 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "apifn/collections"
   },
   "publishConfig": {

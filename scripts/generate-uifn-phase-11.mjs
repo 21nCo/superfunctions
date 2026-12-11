@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { adapterDomBindingsSource } from './uifn-adapter-dom-bindings.mjs';
 
 const root = process.cwd();
 const catalogPath = path.join(root, 'uifn/catalog/generated/catalog.json');
@@ -50,7 +51,7 @@ function primitiveModule(primitive) {
     const props = `${component}Props`;
     return `export type ${props} = ReactPrimitivePartProps<${partType}, '${element}', ${many}>;
 export const ${component} = React.forwardRef<React.ElementRef<'${element}'>, ${props}>((props, ref) => (
-  <ReactPrimitivePart definition={${name}Definition as never} part="${part.id}" element="${element}" many={${many}} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} />
+  <ReactPrimitivePart definition={${name}Definition as never} part="${part.id}" element="${element}" many={${many}} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never}${element === 'select' ? ' behavior={reactNativeSelectBehavior}' : ''} />
 ));
 ${component}.displayName = '${component}';`;
   });
@@ -61,12 +62,20 @@ ${component}.displayName = '${component}';`;
     ...primitive.inputs.map((entry) => entry.name),
     ...(primitive.name === 'Accordion' ? ['type'] : []),
     ...(primitive.name === 'Carousel' ? ['dir'] : []),
+    // AngleSlider's root also takes the native form field name its hidden input submits.
+    ...(primitive.name === 'AngleSlider' ? ['name'] : []),
   ];
+  const domBindings = adapterDomBindingsSource(primitive);
+  // A part rendered as a native <select> syncs its options through a module
+  // only that part imports, so other primitives don't bundle it.
+  const nativeSelectImport = primitive.anatomy.some((part) => intrinsic(part.element) === 'select')
+    ? "import { reactNativeSelectBehavior } from '../internal/native-select';\n"
+    : '';
   return `'use client';
 
 import * as React from 'react';
 import { ${coreImports} } from '@uifn/core/primitives/${primitive.id}';
-import {
+${domBindings.importLine}import {
   ReactPrimitivePart,
   ReactPrimitiveRoot,
   useReactPrimitive,
@@ -76,7 +85,7 @@ import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
-
+${nativeSelectImport}
 const ${name}Context = React.createContext<ReactPrimitiveBridge<${input}> | null>(null);
 const ${name}Definition: ReactPrimitiveDefinition<${input}> = {
   name: '${name}',
@@ -85,7 +94,7 @@ const ${name}Definition: ReactPrimitiveDefinition<${input}> = {
   rootPart: '${rootPart.id}',
   inputNames: ${JSON.stringify(inputNames)},
   context: ${name}Context,
-  ${definitionRuntime}
+  ${definitionRuntime}${domBindings.field}
 };
 
 export type ${rootName}Props = ReactPrimitiveRootProps<${input}, '${intrinsic(rootPart.element)}'>;

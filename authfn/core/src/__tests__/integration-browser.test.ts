@@ -158,6 +158,7 @@ describe('authfn integration browser flows', () => {
     const auth = createTestServer({
       database: memoryAdapter({ debug: false }),
       namespace: 'authfn',
+      scopes: { account: ['read'] },
       environment: authFnMultiRegionEnvironment({
         regions: [
           {
@@ -322,6 +323,15 @@ describe('authfn integration browser flows', () => {
     });
     expect(resetComplete.ok).toBe(true);
 
+    // A completed reset revokes the sessions issued before it.
+    const revokedSession = await client.getSession();
+    expect(revokedSession.ok && revokedSession.data.session).toBeFalsy();
+    const signInAfterReset = await client.signInWithPassword({
+      email: 'ada@example.com',
+      password: 'An0therSecurePassphrase!'
+    });
+    expect(signInAfterReset.ok).toBe(true);
+
     const currentSession = await client.getSession();
     expect(currentSession.ok).toBe(true);
     if (!currentSession.ok) {
@@ -409,7 +419,7 @@ describe('authfn integration browser flows', () => {
       },
       body: {
         name: 'server-to-server',
-        scopes: ['read']
+        scopes: ['account:read']
       }
     });
     expect(createdApiKey.status).toBe(201);
@@ -422,7 +432,7 @@ describe('authfn integration browser flows', () => {
     expect(listedApiKeysBody.data.keys).toEqual([
       expect.objectContaining({
         id: createdApiKeyBody.data.keyId,
-        scopes: ['read']
+        scopes: ['account:read']
       })
     ]);
 
@@ -457,11 +467,11 @@ describe('authfn integration browser flows', () => {
       ok: true,
       data: {
         identifier: 'ada@example.com',
-        userId: expect.any(String),
         regionId: 'eu-west-1',
         authority: 'https://eu.account.example.com',
         domain: '.example.com',
         continueLocally: false,
+        ownedElsewhere: true,
         redirectTo: 'https://eu.account.example.com'
       },
       requestId: expect.any(String)

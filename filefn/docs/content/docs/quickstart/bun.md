@@ -21,7 +21,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     { name: "public-image", contentTypes: ["image/*"], maxSizeBytes: 10 * 1024 * 1024, visibility: "public" },
@@ -45,6 +45,8 @@ Bun.serve({
   },
 });
 ```
+
+`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](../core-concepts/security)).
 
 ## Why Bun is the fastest path
 

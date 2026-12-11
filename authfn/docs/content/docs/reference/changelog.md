@@ -5,11 +5,19 @@ description: Release history of authfn and @authfn/* packages.
 
 # Changelog
 
-The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/super-functions/releases?q=authfn).
+The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/superfunctions/releases?q=authfn).
 
 The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and client packages (`@authfn/client`, `@authfn/svelte`, `@authfn/admin`) release independently.
 
 The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
+
+## Unreleased
+
+- AuthFn's TypeScript router and canonical gateway reject bodies over 64 KiB with HTTP 413, including streams without `Content-Length`. Bodies that take more than five seconds to arrive return HTTP 408. Gateways serving OAuth client registration or device authorization can list those operations in `oauthBodyErrorOperations` to return OAuth errors for bodies rejected at ingress. The configured OAuth endpoints apply their own body limits.
+- Passwords longer than 1024 UTF-8 bytes are rejected before scrypt. Node.js runs scrypt off the event loop at the existing cost. Password hashing and verification share a limit of four active and sixteen queued operations. Requests above that limit receive a retryable HTTP 429.
+- Existing passwords above the byte limit need to be reset before the user can sign in again.
+- Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
+- An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
 
 ## Release cadence
 
@@ -29,4 +37,4 @@ When a release requires action, you'll find a numbered "Migration" section in th
 
 ## Subscribing
 
-Watch the `21nCo/super-functions` repo on GitHub with **Releases only** to be notified.
+Watch the `21nCo/superfunctions` repo on GitHub with **Releases only** to be notified.

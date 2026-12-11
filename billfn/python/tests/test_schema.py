@@ -4,7 +4,7 @@ from billfn import get_schema
 def test_schema_exposes_expected_version_and_tables() -> None:
     schema = get_schema()
 
-    assert schema["version"] == 3
+    assert schema["version"] == 7
     model_names = [table["modelName"] for table in schema["schemas"]]
     assert model_names == [
         "billingAccounts",
@@ -16,9 +16,14 @@ def test_schema_exposes_expected_version_and_tables() -> None:
         "webhookReceipts",
         "billingEvents",
         "refunds",
+        "refundLedgers",
         "subscriptionChangeRequests",
         "reconciliationJobs",
         "reconciliationCursors",
+        "unlinkedWebhookEvents",
+        "replacedProviderReferences",
+        "entitlementGrants",
+        "lifecycleEvents",
     ]
 
 
@@ -44,6 +49,23 @@ def test_schema_includes_webhook_and_usage_uniqueness_indexes() -> None:
         index.get("unique") and index["fields"] == ["provider", "providerChargeId"]
         for index in subscription_indexes
     )
+    assert any(
+        index.get("unique") and index["fields"] == ["provider", "providerEventId"]
+        for index in tables["unlinkedWebhookEvents"]["indexes"]
+    )
+    unlinked_index_fields = [index["fields"] for index in tables["unlinkedWebhookEvents"]["indexes"]]
+    assert ["provider", "providerReference", "status"] in unlinked_index_fields
+    assert ["provider", "providerSecondaryReference", "status"] in unlinked_index_fields
+    assert any(
+        index.get("unique") and index["fields"] == ["provider", "providerReference"]
+        for index in tables["replacedProviderReferences"]["indexes"]
+    )
+    assert ["provider", "replacedReferencesPending"] in [index["fields"] for index in subscription_indexes]
+    assert ["billingAccountId", "createdAt"] in [index["fields"] for index in tables["entitlementGrants"]["indexes"]]
+    assert ["expiresAt"] in [index["fields"] for index in tables["entitlementGrants"]["indexes"]]
+    assert ["eventsPending", "updatedAt"] in [index["fields"] for index in tables["entitlementGrants"]["indexes"]]
+    assert ["status", "nextAttemptAt"] in [index["fields"] for index in tables["lifecycleEvents"]["indexes"]]
+    assert tables["lifecycleEvents"]["fields"]["id"]["unique"] is True
 
 
 def test_schema_includes_lifecycle_and_reconciliation_indexes() -> None:

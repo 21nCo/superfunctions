@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import * as providers from "../src/index.js";
 import { selectedCatalog } from "./selected-catalog.js";
-import { plugFn, MemoryAdapter, type Provider, type OAuth2Config } from "plugfn";
+import { plugFn, MemoryAdapter, type Provider, type OAuth2Config } from "@plugfn/core";
 import { oauthProviderDescriptors } from "@superfunctions/oauth-providers";
 import { zodToJsonSchema } from "zod-to-json-schema";
 

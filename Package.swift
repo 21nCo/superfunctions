@@ -11,6 +11,9 @@ let package = Package(
         .library(name: "AuthFnClient", targets: ["AuthFnClient"]),
         .library(name: "AuthFnSwiftUI", targets: ["AuthFnSwiftUI"]),
         .library(name: "AuthFnWebViewBridgeHost", targets: ["AuthFnWebViewBridgeHost"]),
+        .library(name: "BillFnClient", targets: ["BillFnClient"]),
+        .library(name: "BillFnStoreKit", targets: ["BillFnStoreKit"]),
+        .library(name: "BillFnWebViewBridgeHost", targets: ["BillFnWebViewBridgeHost"]),
         .library(name: "FileFnClient", targets: ["FileFnClient"]),
         .library(name: "FileFnSwiftUI", targets: ["FileFnSwiftUI"]),
         .library(name: "FileFnWebViewBridgeHost", targets: ["FileFnWebViewBridgeHost"]),
@@ -20,6 +23,7 @@ let package = Package(
         .library(name: "SearchFnSQLiteAdapter", targets: ["SearchFnSQLiteAdapter"]),
         .library(name: "SearchFnClient", targets: ["SearchFnClient"]),
         .library(name: "SearchFnConvenience", targets: ["SearchFnConvenience"]),
+        .library(name: "UIFnSwiftUI", targets: ["UIFnSwiftUI"]),
     ],
     targets: [
         .target(name: "AuthFnClient", path: "authfn/swift/Sources/AuthFnClient"),
@@ -32,6 +36,20 @@ let package = Package(
             name: "AuthFnWebViewBridgeHost",
             dependencies: ["AuthFnClient"],
             path: "authfn/swift/Sources/AuthFnWebViewBridgeHost"
+        ),
+        // BillFn's sources, the same targets billfn/swift/Package.swift declares. Their tests
+        // need swift-testing, so they stay in that package and the root has no dependencies.
+        .target(name: "BillFnClient", path: "billfn/swift/Sources/BillFnClient"),
+        .target(
+            name: "BillFnStoreKit",
+            dependencies: ["BillFnClient"],
+            path: "billfn/swift/Sources/BillFnStoreKit",
+            resources: [.copy("PrivacyInfo.xcprivacy")]
+        ),
+        .target(
+            name: "BillFnWebViewBridgeHost",
+            dependencies: ["BillFnClient", "BillFnStoreKit"],
+            path: "billfn/swift/Sources/BillFnWebViewBridgeHost"
         ),
         .target(name: "FileFnClient", path: "filefn/swift/Sources/FileFnClient"),
         .target(
@@ -87,6 +105,7 @@ let package = Package(
             ],
             path: "searchfn/swift/Sources/SearchFnConvenience"
         ),
+        .target(name: "UIFnSwiftUI", path: "uifn/swift/Sources/UIFnSwiftUI"),
         .testTarget(
             name: "AuthFnClientTests",
             dependencies: ["AuthFnClient"],
@@ -173,6 +192,14 @@ let package = Package(
                 "SearchFnSQLiteAdapter",
             ],
             path: "searchfn/swift/Tests/SearchFnConformanceTests"
+        ),
+        .testTarget(
+            name: "UIFnSwiftUITests",
+            dependencies: ["UIFnSwiftUI"],
+            path: "uifn/swift/Tests/UIFnSwiftUITests",
+            // Snapshot references are read from the source tree, not the bundle.
+            exclude: ["__Snapshots__"],
+            resources: [.copy("Fonts")]
         ),
     ]
 )

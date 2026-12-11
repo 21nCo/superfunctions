@@ -1,0 +1,104 @@
+# Changelog
+
+## 0.0.24
+
+- Use the current overlay packages in generated presets.
+
+## 0.0.23
+
+- Regenerate the catalog for the updated styled controls.
+
+## 0.0.22
+
+- Regenerate the catalog for the new theme color roles.
+
+## 0.0.21
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Regenerate the catalog for the coarse-pointer control size tokens.
+
+## 0.0.18
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.17
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.16
+
+- Regenerate the catalog for shape-aware styled components.
+
+## 0.0.15
+
+- Regenerate the catalog for the appearance boot and apply APIs.
+
+## 0.0.14
+
+- Regenerate the catalog for the updated appearance package versions.
+
+## 0.0.13
+
+- Advance obsolete first-party dependency pins during source updates when the prior catalog records them.
+
+## 0.0.12
+
+- Version aligned with @uifn/core for the Field control change (UIF-117).
+
+## 0.0.11
+
+- Update the generated catalog and preset pins for `@uifn/svelte` with the ARIA reference fix.
+
+## 0.0.10
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.9
+
+- Update the generated catalog and preset pins to `@uifn/theme` 0.0.6, `@uifn/recipes` 0.0.6, `@uifn/components` 0.0.6 and the 0.0.8 framework component packages.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.6
+
+- Update the signed registry catalog to match its UIfn dependency pins.
+
+## 0.0.5
+
+- Align preset and source-install dependencies with the packages carrying the token group metadata fix.
+- The source catalog pins components and recipes at 0.0.2, React and Svelte adapters at 0.0.6, and the Solid adapter at 0.0.4. Update any older pins for these dependencies in `package.json` before running `uifn update`.
+
+## 0.0.4
+
+- `uifn --version` (also `-v` and `uifn version`) prints the package version.
+- When the `uifn` front-door package starts this CLI, it names the exact version it expects in `BARE_EXPECTED_CLI`. If that names `@uifn/registry` at another version, `uifn` prints the mismatch and the `npx` command to run instead, and exits 1.
+- The bin ships as ESM only (`dist/bin.mjs`, as before); the unused CommonJS bin build is dropped.
+- Regenerated the source catalog so each component records `@uifn/react` 0.0.5, `@uifn/svelte` 0.0.5 and `@uifn/solid` 0.0.3 as its runtime adapter, and `uifn init` presets pin those adapters and `@uifn/components-{react,svelte,solid}` 0.0.3. The catalog signature is produced again by the release-signing workflow for the new catalog bytes.
+- A project installed with 0.0.3 pins `@uifn/react` 0.0.4, `@uifn/svelte` 0.0.4 or `@uifn/solid` 0.0.2 (and `@uifn/components-*` 0.0.2), versions that were never published. `uifn update` on such a project reports `UIFN_REGISTRY_DEPENDENCY_CONFLICT`, as for any pin that differs from the catalog: set those pins to the versions above in `package.json`, then run `uifn update`.
+
+## 0.0.3
+
+- Regenerated the source catalog so each component records `@uifn/react` 0.0.4, `@uifn/svelte` 0.0.4 and `@uifn/solid` 0.0.2 as its runtime adapter. The catalog signature is produced again by the release-signing workflow for the new catalog bytes.
+- `uifn init` presets pin `@uifn/react` 0.0.4, `@uifn/svelte` 0.0.4, `@uifn/solid` 0.0.2 and `@uifn/components-{react,svelte,solid}` 0.0.2, matching the catalog. Source installs reject a project whose adapter pin differs from the catalog. The Svelte preset still pinned `@uifn/svelte` 0.0.1 while the catalog recorded 0.0.3.
+
+## 0.0.2
+
+- Breaking: the bundled catalog is verified only with the schema-v2 signature envelope. The verifier recomputes the catalog SHA-256 and the signed input `UTF8("uifn-registry-v2\0") || SHA-256(catalog-bytes)` itself, and rejects schema v1, another domain, key id or algorithm, a digest mismatch and malformed envelopes with `UIFN_REGISTRY_SIGNATURE_INVALID` and a `reason`. A Proxy envelope (rejected before any trap runs), an accessor or extra field, and a non-canonical Base64 signature are malformed.
+- The trust root is the AWS KMS release-signing key, key id `a72cc93c0e85e7af79cf582c`. The catalog signature is produced by the release-signing workflow; the local private-key signer is removed. Lock files written by 0.0.1 record the old key id, so `uifn diff` reports their entries as `catalog-mismatch`.
+
+## 0.0.1
+
+- Initial release, verified with the schema-v1 signature of the interim local key `af26384964522699ef39dd80`.

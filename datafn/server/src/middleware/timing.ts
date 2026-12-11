@@ -3,6 +3,9 @@
  * Provides structured phase-level timing for query, mutation, and sync operations.
  */
 
+import { describeError, logWithoutFailing } from "../logger.js";
+import { knownOperation } from "../logging.js";
+
 /**
  * Timing event emitted after each operation completes.
  * Contains phase-by-phase duration breakdown.
@@ -66,7 +69,8 @@ export type TimingEmitter = (event: ExecutionTimingEvent) => void;
 /**
  * Create a timing emitter from observability config.
  * Returns null if timing is disabled (no overhead incurred).
- * Custom onTiming errors are caught and logged via the logger.
+ * Custom onTiming errors are caught and logged via the logger. A failing
+ * logger can't change the request's response (see `logWithoutFailing`).
  */
 export function createTimingEmitter(config?: {
   timing?: boolean;
@@ -76,13 +80,26 @@ export function createTimingEmitter(config?: {
 
   const handler =
     config.onTiming ||
-    ((event: ExecutionTimingEvent) => logger?.debug("[datafn:timing]", event as unknown as Record<string, unknown>));
+    ((event: ExecutionTimingEvent) =>
+      logWithoutFailing(logger, "debug", "[datafn:timing]", event as unknown as Record<string, unknown>, {
+        message: "DataFn logger failed to record timing",
+        // A single /mutation's event carries its request body's operation.
+        context: { endpoint: event.endpoint, operation: knownOperation(event.operation) },
+      }));
 
+  const reportHandlerError = (e: unknown) =>
+    logWithoutFailing(logger, "warn", "Timing handler error", { error: describeError(e), operation: "timing" }, {
+      message: "DataFn logger failed to record a timing handler error",
+      context: { operation: "timing" },
+    });
   return (event: ExecutionTimingEvent) => {
     try {
-      handler(event);
+      const pending = handler(event) as unknown;
+      if (pending && typeof (pending as { then?: unknown }).then === "function") {
+        (pending as PromiseLike<unknown>).then(undefined, reportHandlerError);
+      }
     } catch (e) {
-      logger?.warn("Timing handler error", { error: String(e), operation: "timing" });
+      reportHandlerError(e);
     }
   };
 }

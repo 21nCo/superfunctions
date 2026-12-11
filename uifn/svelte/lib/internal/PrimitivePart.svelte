@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { getContext, untrack } from 'svelte';
+  import { getContext, onDestroy, untrack } from 'svelte';
   import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
   import {
     type AnyRecord,
     type SvelteElementName,
     type SveltePrimitiveBridge,
+    type SveltePartBehavior,
     type SveltePrimitiveDefinition,
     type SveltePrimitiveRenderPayload,
   } from './compound.js';
@@ -26,6 +27,7 @@
     children?: import('svelte').Snippet;
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
+    behavior?: SveltePartBehavior;
   }
 
   let {
@@ -40,6 +42,7 @@
     children,
     render,
     ref = $bindable(null),
+    behavior,
   }: Props = $props();
 
   const initialDefinition = untrack(() => definition);
@@ -49,6 +52,14 @@
     throw new TypeError(`${initialDefinition.name}.${initialPart} MUST be rendered inside ${initialDefinition.name}.Root.`);
   }
 
+  // Identifies this part instance's tracked ARIA reference targets across
+  // node replacements and value changes; released when the part is destroyed.
+  const referenceSource = {};
+  // A field's own control part claims the field like a control rendered inside it.
+  const claimsField = initialDefinition.fieldRole === 'field' && initialPart === 'control';
+  if (claimsField) bridge.claimFieldControl(referenceSource, `${initialDefinition.name}.Control`);
+  onDestroy(() => (claimsField ? bridge.releaseFieldControl(referenceSource) : bridge.releaseIdReferenceSource(referenceSource)));
+
   let epoch = $state(0);
   const userProps = $derived(toSvelteUserPartProps(props));
   const partProps = $derived.by(() => {
@@ -56,7 +67,7 @@
     if (many && value === undefined) {
       throw new TypeError(`${initialDefinition.name}.${initialPart} requires a value prop.`);
     }
-    const projected = bridge.getPartProps(part, many ? value : undefined, userProps);
+    const projected = bridge.getPartProps(part, many ? value : undefined, userProps, referenceSource);
     if (!forceMount || projected.hidden === undefined) return projected;
     const forced = { ...projected };
     delete forced.hidden;
@@ -77,14 +88,26 @@
   // represented by Svelte child/slot hydration markers. UIFn projects their
   // value through native attributes/properties instead.
   const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
+  const partBehavior = untrack(() => behavior);
+  let mountedNode: HTMLElement | null = null;
+  let detachBehavior: (() => void) | undefined;
   const action = createSveltePartAction((node) => {
+    detachBehavior?.();
+    detachBehavior = undefined;
+    mountedNode = node as HTMLElement | null;
     bridge.registerElement(
       part,
       many ? value : undefined,
-      node as HTMLElement | null,
+      mountedNode,
       part === 'portal' ? container : undefined,
     );
+    if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
   }, () => bridge.notifyDomCommit());
+  $effect(() => {
+    epoch;
+    fallbackContent;
+    if (partBehavior && mountedNode) untrack(() => partBehavior.update(mountedNode!, bridge));
+  });
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {
@@ -96,6 +119,12 @@
       status: bridge.getStatus(),
       bridge,
     };
+  });
+
+  // The field's own control part with an app-supplied id: the label follows it while this part is the control.
+  $effect(() => {
+    if (!claimsField) return;
+    bridge.setFieldControlId(referenceSource, typeof userProps.id === 'string' && typeof partProps.id === 'string' ? partProps.id : null);
   });
 
   $effect(() => bridge.subscribe(() => {
@@ -115,6 +144,8 @@
       {@render children?.()}
       {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
         <path d={fallbackContent.d} fill="currentColor"></path>
+      {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
+        <partBehavior.Content content={fallbackContent} />
       {:else}
         {fallbackContent ?? ''}
       {/if}

@@ -16,7 +16,7 @@ import {
   AuthFnUnauthenticatedError,
   AuthFnValidationError
 } from '../index.js';
-import { createApiKey } from '../core/api-keys.js';
+import { authenticateApiKey, createApiKey } from '../core/api-keys.js';
 import { issueSessionCookies } from '../core/cookies.js';
 import {
   createAuthFnPlacementContextIssuer,
@@ -32,6 +32,8 @@ import { eventRequestId } from '../core/observability.js';
 import { hashSecret, issueSession, revokeSessionById } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
 import type { AuthFnIdentityPlacement, AuthFnRoutingKeyring } from '../plugin-types.js';
+import type { AuthFnScopeRegistry } from '../core/scopes.js';
+import { createTestServer } from './test-server.js';
 
 const SUBJECT_SECRET = 'placement-subject-secret-with-enough-entropy';
 const keyring: AuthFnRoutingKeyring = {
@@ -442,7 +444,7 @@ describe('AuthFn placement-bound auth context', () => {
   });
 
   it('binds API-key grants to the owning user placement and rejects unbound keys', async () => {
-    const bound = await setupIssuer();
+    const bound = await setupIssuer({ scopes: { sync: ['read'] } });
     await bound.config.database.create({
       model: 'api_keys',
       namespace: 'authfn',
@@ -451,7 +453,7 @@ describe('AuthFn placement-bound auth context', () => {
         userId: bound.user.id,
         name: 'gateway',
         secretHash: hashSecret('secret_bound'),
-        scopes: ['sync'],
+        scopes: ['sync:read'],
         createdAt: new Date(),
         updatedAt: new Date()
       }
@@ -461,7 +463,7 @@ describe('AuthFn placement-bound auth context', () => {
     }));
     expect(context.actorType).toBe('api-key');
     expect(context.homeRegion).toBe('us-east-1');
-    expect(context.scopes).toEqual(['sync']);
+    expect(context.scopes).toEqual(['sync:read']);
 
     await bound.config.database.create({
       model: 'api_keys',
@@ -512,6 +514,88 @@ describe('AuthFn placement-bound auth context', () => {
     }))).rejects.toBeInstanceOf(AuthFnApiKeyRevokedError);
   });
 
+  it('carries only registry-grantable stored scopes into the session, context, and signed claim', async () => {
+    const bound = await setupIssuer({ scopes: { memotron: ['read', 'write'] } });
+    // A row written before 0.6.0, when stored scopes were never validated.
+    await bound.config.database.create({
+      model: 'api_keys',
+      namespace: 'authfn',
+      data: {
+        id: 'key_legacy',
+        userId: bound.user.id,
+        name: 'legacy',
+        secretHash: hashSecret('secret_legacy'),
+        scopes: ['legacy:*', 'billing:read', 'memotron:read'],
+        createdAt: new Date(),
+        updatedAt: new Date()
+      }
+    });
+    const keyRequest = () => new Request('https://account.example.com/auth/session', {
+      headers: { authorization: 'Bearer secret_legacy' }
+    });
+
+    const session = await createTestServer(bound.config).provider.authenticate(keyRequest());
+    const context = await bound.issuer.derive(keyRequest());
+    const issued = await bound.issuer.issueSigned(keyRequest());
+    const claim = bound.issuer.verifySigned(issued.assertion);
+
+    expect(session?.scopes).toEqual(['memotron:read']);
+    expect(context.scopes).toEqual(session?.scopes);
+    expect(issued.context.scopes).toEqual(session?.scopes);
+    expect(claim.scopes).toEqual(session?.scopes);
+  });
+
+  it('rejects a disabled-owner API key before any consumer runs or assertion is issued', async () => {
+    let nowMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const now = () => new Date(nowMs);
+    const bound = await setupIssuer({ now });
+    const owned = await createApiKey(bound.config, { userId: bound.user.id, name: 'cli', scopes: ['*'] });
+    const readKeyTimes = async () => {
+      const record = await bound.config.database.findOne<{ lastUsedAt?: Date | null; updatedAt: Date }>({
+        model: 'api_keys',
+        where: [{ field: 'id', operator: 'eq', value: owned.keyId }],
+        namespace: 'authfn'
+      });
+      return { lastUsedAt: record?.lastUsedAt?.getTime() ?? null, updatedAt: record?.updatedAt.getTime() };
+    };
+    const keyRequest = () => new Request('https://account.example.com/auth/session', {
+      headers: { authorization: `Bearer ${owned.secret}` }
+    });
+    const setOwnerMetadata = (metadata: Record<string, unknown>) => bound.config.database.update({
+      model: 'users',
+      where: [{ field: 'id', operator: 'eq', value: bound.user.id }],
+      data: { metadata },
+      namespace: 'authfn'
+    });
+
+    // Enabled-owner control: the key derives a context for its owner.
+    await expect(bound.issuer.derive(keyRequest())).resolves.toMatchObject({ actorType: 'api-key' });
+
+    await setOwnerMetadata({ disabled: true });
+    const beforeRejections = await readKeyTimes();
+    nowMs += 60_000;
+    // Every API-key path refuses a disabled owner before it touches the key.
+    await expect(authenticateApiKey(bound.config, owned.secret, { now })).resolves.toBeNull();
+    await expect(bound.issuer.derive(keyRequest())).rejects.toBeInstanceOf(AuthFnUnauthenticatedError);
+    let consumerRan = false;
+    await expect(bound.issuer.withContext(keyRequest(), () => {
+      consumerRan = true;
+      return 'ran';
+    })).rejects.toBeInstanceOf(AuthFnUnauthenticatedError);
+    expect(consumerRan).toBe(false);
+    await expect(bound.issuer.issueSigned(keyRequest())).rejects.toBeInstanceOf(AuthFnUnauthenticatedError);
+    expect(await readKeyTimes()).toEqual(beforeRejections);
+
+    // Re-enabling the owner restores the key without reissuing it, and a
+    // successful authentication does touch it, so the check above can fail.
+    await setOwnerMetadata({ disabled: false });
+    await expect(bound.issuer.derive(keyRequest())).resolves.toMatchObject({ actorType: 'api-key' });
+    await expect(authenticateApiKey(bound.config, owned.secret, { now })).resolves.toMatchObject({
+      credential: { type: 'api-key', id: owned.keyId }
+    });
+    expect(await readKeyTimes()).toEqual({ lastUsedAt: nowMs, updatedAt: nowMs });
+  });
+
   it('falls back to a valid authorization credential when the cookie is stale', async () => {
     const stale = await setupIssuer();
     const fresh = await issueSession(stale.config, {}, {
@@ -549,6 +633,20 @@ describe('AuthFn placement-bound auth context', () => {
       }
     });
     await expect(stale.issuer.derive(mixed)).rejects.toBeInstanceOf(AuthFnSessionRevokedError);
+  });
+
+  it('refuses a disabled user\'s bearer and cookie sessions', async () => {
+    const setup = await setupIssuer();
+    await setup.config.database.update({
+      model: 'users',
+      where: [{ field: 'id', operator: 'eq', value: setup.user.id }],
+      data: { metadata: { disabled: true } },
+      namespace: 'authfn'
+    });
+    await expect(setup.issuer.derive(new Request('https://account.example.com/auth/session', {
+      headers: { authorization: `Bearer ${setup.sessionToken}` }
+    }))).rejects.toBeInstanceOf(AuthFnSessionRevokedError);
+    await expect(setup.issuer.derive(setup.request)).rejects.toBeInstanceOf(AuthFnSessionRevokedError);
   });
 
   it('uses stored authentication time for cookie and bearer of the same session', async () => {
@@ -618,7 +716,7 @@ describe('AuthFn placement-bound auth context', () => {
   });
 
   it('keeps API-key sessionVersion stable across reuse', async () => {
-    const bound = await setupIssuer();
+    const bound = await setupIssuer({ scopes: { sync: ['read'] } });
     await bound.config.database.create({
       model: 'api_keys',
       namespace: 'authfn',
@@ -627,7 +725,7 @@ describe('AuthFn placement-bound auth context', () => {
         userId: bound.user.id,
         name: 'gateway',
         secretHash: hashSecret('secret_stable'),
-        scopes: ['sync'],
+        scopes: ['sync:read'],
         createdAt: new Date('2026-08-01T00:00:00.000Z'),
         updatedAt: new Date('2026-08-01T00:00:00.000Z')
       }
@@ -774,11 +872,13 @@ async function setupIssuer(options?: {
   identityKey?: string;
   keyring?: AuthFnRoutingKeyring;
   now?: () => Date;
+  scopes?: AuthFnScopeRegistry;
 }) {
   const events: AuthFnEventInput[] = [];
   const config: AuthFnRuntimeConfig = {
     database: memoryAdapter({ debug: false }),
     namespace: 'authfn',
+    scopes: options?.scopes,
     plugins: [authFnApiKeyPlugin(), authFnMultiRegionPlugin()],
     environment: authFnMultiRegionEnvironment({
       routing: {

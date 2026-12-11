@@ -1,6 +1,6 @@
+import { schemaUriResolver } from "./schema-uri.js";
 import Ajv, { type ErrorObject } from "ajv";
 import addFormats from "ajv-formats";
-import uri from "fast-uri";
 import {
   dereference,
   encodePointer,
@@ -56,18 +56,57 @@ function isCloudflareWorker(): boolean {
 
 function createAjv(): Ajv {
   const ajv = new Ajv({
-    allErrors: true,
+    uriResolver: schemaUriResolver,
+    // Stop at the first failure. With allErrors, one request holding a large
+    // array of invalid items makes Ajv build an error object per item before
+    // McpFn trims the list (Ajv's security guidance for untrusted data).
+    allErrors: false,
     strict: false,
     allowUnionTypes: true,
     // Draft-07 requires sibling keywords next to $ref to be ignored. Ajv's
     // newer default extends that dialect; keep both engines on the spec rule.
     ignoreKeywordsWithRef: true,
     logger: false,
+    // Registration compiles every tool schema eagerly. Ajv's optimisation
+    // pass over the generated code costs more than it saves for these small
+    // validators (a generated catalog registers thousands); validation
+    // results are unchanged.
+    code: { optimize: false },
+  });
+  // Ajv's fail-fast allOf nests an if per member, which can overflow while
+  // compiling a wide schema. Emit sibling guards with the same short circuit,
+  // and, like Ajv, emit nothing for a member that is always valid.
+  ajv.removeKeyword("allOf").addKeyword({
+    keyword: "allOf",
+    schemaType: "array",
+    before: "if",
+    code(cxt) {
+      const { gen, schema, it } = cxt;
+      const rules = it.self.RULES.all;
+      const valid = gen.var("validAllOf", true);
+      for (let index = 0; index < schema.length; index++) {
+        if (isAlwaysValidMember(schema[index], rules)) continue;
+        gen.if(valid, () => {
+          cxt.subschema({ keyword: "allOf", schemaProp: index }, valid);
+        });
+      }
+      cxt.ok(valid);
+    },
   });
   // npm workspaces may install ajv-formats with its own compatible Ajv copy.
   // The runtime contract is stable; erase only that duplicate-package type identity.
   addFormats(ajv as never);
   return ajv;
+}
+
+/** Ajv's `alwaysValidSchema` rule: `true`, or an object with no keyword Ajv evaluates. */
+function isAlwaysValidMember(member: unknown, rules: Record<string, unknown>): boolean {
+  if (typeof member === "boolean") return member;
+  if (member === null || typeof member !== "object") return false;
+  for (const key in member) {
+    if (Object.hasOwn(rules, key) && rules[key]) return false;
+  }
+  return true;
 }
 
 function mapAjvErrors(errors: ErrorObject[] | null | undefined): SchemaIssue[] {
@@ -147,12 +186,24 @@ const authoredResourceBase = "https://authored-schema.mcpfn.invalid/";
 // Ajv uses RFC 3986 URI resolution. Keep that identity separate from the
 // WHATWG-only URI index used by @cfworker/json-schema.
 function resolveSchemaUri(reference: string, base: string): string {
-  return uri.resolve(base, reference);
+  return schemaUriResolver.resolve(base, reference);
 }
 
 function schemaResourceUri(reference: string): string {
   const fragment = reference.indexOf("#");
   return fragment < 0 ? reference : reference.slice(0, fragment);
+}
+
+function normalizePointerFragment(reference: string): string {
+  const hash = reference.indexOf("#");
+  if (hash < 0) return reference;
+  // RFC 6901 decodes the fragment before interpreting pointer separators.
+  // cfworker indexes escaped pointer tokens with encodeURI, but does not
+  // canonicalize references. Match that representation without decoding a
+  // literal percent sequence twice or changing the resource/anchor identity.
+  const fragment = decodeURIComponent(reference.slice(hash + 1));
+  if (!fragment.startsWith("/")) return reference;
+  return `${reference.slice(0, hash + 1)}${encodeURI(fragment)}`;
 }
 
 // Encode every authored resource, including URIs that happen to parse under
@@ -283,7 +334,7 @@ function normalizeSchemaUris(
   }
 
   if (typeof schema.$ref === "string") {
-    schema.$ref = effectiveSchemaUri(schema.$ref, originalBase, effectiveBase);
+    schema.$ref = normalizePointerFragment(effectiveSchemaUri(schema.$ref, originalBase, effectiveBase));
   }
 
   forEachDraft7Subschema(schema, (subschema) => {
@@ -634,7 +685,8 @@ export function createSchemaCompiler(
       for (const uri of newUris) state.occupiedUris.add(uri);
       registeredSchemas.push(structuredClone(schema));
       const compiled = ((data: unknown): boolean => {
-        const result = validateCfWorkerSchema(data, state.resources[index] as never, "7", state.lookup, false) as {
+        // shortCircuit: stop at the first failure, like Ajv without allErrors.
+        const result = validateCfWorkerSchema(data, state.resources[index] as never, "7", state.lookup, true) as {
           valid: boolean;
           errors?: CfWorkerOutputUnit[];
         };
@@ -651,33 +703,50 @@ export function createSchemaCompiler(
 export const schemaEngine: SchemaEngine = defaultSchemaEngine();
 
 const MAX_STRUCTURAL_FIELD_LENGTH = 256;
+const MAX_SCHEMA_ISSUES = 100;
 
-function boundedStructuralField(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length === 0) return undefined;
-  return value.slice(0, MAX_STRUCTURAL_FIELD_LENGTH);
+function boundedStructuralField(value: unknown): { value?: string; truncated: boolean } {
+  if (typeof value !== "string" || value.length === 0) return { truncated: false };
+  return {
+    value: value.slice(0, MAX_STRUCTURAL_FIELD_LENGTH),
+    truncated: value.length > MAX_STRUCTURAL_FIELD_LENGTH,
+  };
 }
 
-/** Convert normalized engine failures into a bounded public diagnostic shape. */
+/**
+ * Convert normalized engine failures into a bounded public diagnostic shape:
+ * at most 100 issues; property names, keywords and messages are cut to 256
+ * characters; instance and schema paths longer than 256 characters are
+ * replaced by the root (`/`, `#`). Any such shortening sets `truncated: true`.
+ */
 export function formatMcpFnSchemaIssues(
   errors: SchemaIssue[] | null | undefined,
 ): McpFnSchemaIssue[] {
-  return (errors ?? []).slice(0, 100).map((error) => {
+  return (errors ?? []).slice(0, MAX_SCHEMA_ISSUES).map((error) => {
     const rawPath = error.instancePath || "/";
-    const instancePath = rawPath.length <= MAX_STRUCTURAL_FIELD_LENGTH ? rawPath : "/";
-    const rejectedProperty = boundedStructuralField(
+    const pathTruncated = rawPath.length > MAX_STRUCTURAL_FIELD_LENGTH;
+    const instancePath = pathTruncated ? "/" : rawPath;
+    const rawSchemaPath = typeof error.schemaPath === "string" ? error.schemaPath : "";
+    const schemaPathTruncated = rawSchemaPath.length > MAX_STRUCTURAL_FIELD_LENGTH;
+    const rejected = boundedStructuralField(
       error.rejectedProperty ?? (error.keyword === "additionalProperties" ? error.params?.additionalProperty : undefined),
     );
-    const missingProperty = boundedStructuralField(
+    const missing = boundedStructuralField(
       error.missingProperty ?? (error.keyword === "required" ? error.params?.missingProperty : undefined),
     );
+    const keyword = boundedStructuralField(error.keyword);
+    const message = boundedStructuralField(error.message);
+    const truncated = pathTruncated || schemaPathTruncated || rejected.truncated || missing.truncated
+      || keyword.truncated || message.truncated;
     return {
       path: instancePath,
       instancePath,
-      schemaPath: typeof error.schemaPath === "string" && error.schemaPath.length > 0 && error.schemaPath.length <= 256 ? error.schemaPath : "#",
-      keyword: boundedStructuralField(error.keyword) ?? "validation",
-      message: boundedStructuralField(error.message) ?? "Schema validation failed",
-      ...(rejectedProperty ? { rejectedProperty } : {}),
-      ...(missingProperty ? { missingProperty } : {}),
+      schemaPath: rawSchemaPath.length > 0 && !schemaPathTruncated ? rawSchemaPath : "#",
+      keyword: keyword.value ?? "validation",
+      message: message.value ?? "Schema validation failed",
+      ...(rejected.value ? { rejectedProperty: rejected.value } : {}),
+      ...(missing.value ? { missingProperty: missing.value } : {}),
+      ...(truncated ? { truncated: true as const } : {}),
     };
   });
 }

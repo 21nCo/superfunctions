@@ -1,8 +1,11 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
+    // The Apple tests mock jose across core and the sibling social OAuth source.
+    // Resolve both through core's install when the release job installs core in isolation.
+    dedupe: ['jose'],
     alias: [
       {
         find: 'authfn/core',
@@ -52,6 +55,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/__tests__/**/*.test.ts']
+    include: ['src/**/*.test.ts', 'src/**/__tests__/**/*.test.ts'],
+    // Runs under workerd through vitest.workerd.config.ts.
+    exclude: [...configDefaults.exclude, 'src/__tests__/workerd/**']
   }
 });

@@ -73,13 +73,15 @@ Default authorizer reads `filefn_file_permissions` and respects ownership.
 | `dedup.enabled` | `boolean` | `false` | Content-addressable storage. |
 | `processing.enabled` | `boolean` | `false` | Run processors after upload. |
 | `processing.processors` | `Processor[]` | `[]` | Processors to register. |
-| `processing.flowFn` | `FlowFnQueue` | undefined | Queue for async processing. |
+| `processing.flowFn` | `FlowFnProvider` | undefined | Queue provider for async processing; FileFn enqueues on `getQueue("filefn.processing")`. |
 
 ## Misc
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
+| `basePath` | `string` | root | Serve every route under this prefix, e.g. `"/files"`; invalid values throw `FILEFN_BASE_PATH_INVALID`. |
+| `runtime.defer` | `(work: Promise<unknown>) => void` | detached `setImmediate` | Keeps background work alive past the response, e.g. `ctx.waitUntil`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Structured logger, events, metrics, traces and request observations. |
 
 ## Example: production config

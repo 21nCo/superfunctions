@@ -60,3 +60,11 @@ export const FieldContract = defineUIFnStaticContract<FieldProps, FieldState, Fi
 });
 
 export type FieldContract = typeof FieldContract;
+
+export {
+  getFieldControlBinding,
+  resolveFieldControlInputs,
+  type FieldControlBinding,
+  type FieldControlInputs,
+  type ResolvedFieldControlInputs,
+} from './field-control';

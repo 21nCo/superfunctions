@@ -50,6 +50,7 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
             'metadata': FieldSchema(type='json', required=False),
             'createdAt': FieldSchema(type='string', required=True),
             'updatedAt': FieldSchema(type='string', required=True),
+            'generationId': FieldSchema(type='string', required=False),
         },
         indexes=[
             IndexSchema(name=f'{ns}_files_owner_idx', fields=['ownerId']),
@@ -68,6 +69,7 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
             'checksumSha256Base64': FieldSchema(type='string', required=False),
             'tenantId': FieldSchema(type='string', required=False),
             'createdAt': FieldSchema(type='string', required=True),
+            'generationId': FieldSchema(type='string', required=False),
         },
         indexes=[
             IndexSchema(name=f'{ns}_versions_file_idx', fields=['fileId']),
@@ -183,7 +185,8 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
     )
 
     return SchemaResult(
-        version=1,
+        # 2: nullable generationId on files and fileVersions (see README, Schema upgrades).
+        version=2,
         schemas=[files, file_versions, upload_sessions, upload_parts, file_permissions, file_shares, file_artifacts]
     )
 

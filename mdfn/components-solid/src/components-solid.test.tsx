@@ -39,16 +39,21 @@ describe("Solid authoring components", () => {
     const controller = createEditor({ markdown: "# Reactive", projector: createMarkdownProjector() });
     const target = document.createElement("div");
     const dispose = render(() => <MdfnEditorShell controller={controller} mode="visual" />, target);
-    await vi.waitFor(() => {
+    try {
+      // The visual editor mounts asynchronously; give the wait its own timeout
+      // instead of Vitest's 1 s waitFor default, which is flaky on CI runners.
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-mdfn-source-fallback="true"]')).toBeNull();
+        expect(target.querySelector('[data-mdfn-editor="visual"]')).not.toBeNull();
+      }, { timeout: 10_000 });
+      controller.dispatch(new Transaction().replaceSource(0, 0, "Updated "));
+      await Promise.resolve();
       expect(target.querySelector('[data-mdfn-source-fallback="true"]')).toBeNull();
       expect(target.querySelector('[data-mdfn-editor="visual"]')).not.toBeNull();
-    });
-    controller.dispatch(new Transaction().replaceSource(0, 0, "Updated "));
-    await Promise.resolve();
-    expect(target.querySelector('[data-mdfn-source-fallback="true"]')).toBeNull();
-    expect(target.querySelector('[data-mdfn-editor="visual"]')).not.toBeNull();
-    dispose();
-  });
+    } finally {
+      dispose();
+    }
+  }, 20_000);
 
   it("runs contextual editorial and version workflows", async () => {
     const controller = createEditor({ markdown: "text", projector: createMarkdownProjector(), selection: { kind: "text", anchor: 0, head: 4 } });

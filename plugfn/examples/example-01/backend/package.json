@@ -14,12 +14,12 @@
   "dependencies": {
     "@hono/node-server": "^1.14.6",
     "@plugfn/providers": "file:../../../providers",
-    "@superfunctions/db": "file:../../../../packages/db",
+    "@superfunctions/db": "0.3.4",
     "@superfunctions/http-hono": "file:../../../../packages/http-hono",
     "dotenv": "^17.2.3",
     "drizzle-orm": "^0.45.1",
     "hono": "4.11.9",
-    "plugfn": "file:../../../core",
+    "@plugfn/core": "file:../../../core",
     "postgres": "^3.4.7"
   },
   "devDependencies": {

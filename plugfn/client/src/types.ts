@@ -1,5 +1,5 @@
-import type { PlugFnConnectionOwner, PlugFnOwnerKind } from 'plugfn';
-export type { PlugFnApiEnvelope, PlugFnApiError, PlugFnConnectionOwner, PlugFnOwnerKind } from 'plugfn';
+import type { PlugFnConnectionOwner, PlugFnOwnerKind } from '@plugfn/core';
+export type { PlugFnApiEnvelope, PlugFnApiError, PlugFnConnectionOwner, PlugFnOwnerKind } from '@plugfn/core';
 
 export interface PlugFnProviderSummary {
   name: string;

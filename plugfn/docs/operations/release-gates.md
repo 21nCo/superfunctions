@@ -15,8 +15,7 @@ This command is the only supported global readiness check for PlugFn. It emits a
 `npm run gate:plugfn-release` proves all of the following from the repository root:
 
 Before these checks, the gate runs `npm --prefix plugfn/core run clean` and,
-before provider builds, `npm --prefix plugfn/providers run clean`. It also
-checks that the site reference mirrors match their source guides.
+before provider builds, `npm --prefix plugfn/providers run clean`.
 
 1. `npm --prefix plugfn/core run build`
 2. `npm --prefix plugfn/core run type-check`
@@ -66,7 +65,7 @@ npm run gate:plugfn-provider-linear
 npm run gate:plugfn-provider-clickup
 npm run gate:plugfn-provider-gmail
 npm run gate:plugfn-provider-notion
-npm test --workspace plugfn
+npm test --workspace @plugfn/core
 npm test --workspace @plugfn/cli
 python3 -m pytest -q plugfn/python/tests
 ```
@@ -103,7 +102,7 @@ Expected interpretation:
 
 ## Isolated npm packaging and registry reconciliation
 
-Provider `build`, `typecheck`, and tests resolve `plugfn` through its installed public exports. They do not build `../core`, resolve sibling declarations, or alias sibling source. Install the prerequisite core artifact before testing providers; `plugfn@0.1.0` does not export the new `ActionContract` type or `resolveActionContract` runtime API used by the current providers and their lifecycle/wire tests.
+Provider `build`, `typecheck`, and tests resolve `@plugfn/core` (published as `plugfn` up to 0.3.0) through its installed public exports. They do not build `../core`, resolve sibling declarations, or alias sibling source. Install the prerequisite core artifact before testing providers; `plugfn@0.1.0` does not export the new `ActionContract` type or `resolveActionContract` runtime API used by the current providers and their lifecycle/wire tests.
 
 Build and pack each package in its own directory after installing its declared dependencies. The CLI publishes only `dist`, its README, and its license. Provider-backed raw-body webhook and OAuth/webhook end-to-end suites live under providers tests and exercise the installed public core entry point. Core unit tests no longer import sibling providers.
 

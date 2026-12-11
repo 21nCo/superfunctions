@@ -43,6 +43,7 @@ from ..types import (
     UnauthorizedError,
     ValidationError,
 )
+from .api_keys import find_active_api_key_owner, is_authfn_user_disabled
 from .multi_region import MultiRegionPluginConfig
 
 CONTEXT_KIND = "placement-context"
@@ -438,8 +439,6 @@ async def _cookie_principal_for_clock(
         return None
     if _credential_expired(record.get("expiresAt"), clock):
         return None
-    if state.session is not None and state.user is not None:
-        return _principal_from_cookie_state(state)
     user = state.user
     if user is None:
         user = await config.database.find_one(
@@ -449,6 +448,12 @@ async def _cookie_principal_for_clock(
         )
     if user is None:
         return None
+    if is_authfn_user_disabled(user):
+        # Treat this cookie as revoked so a separate Authorization credential can still be used.
+        state.failure_reason = "revoked"
+        return None
+    if state.session is not None and state.user is not None:
+        return _principal_from_cookie_state(state)
     return {
         "user_id": user["id"],
         "actor_type": "user",
@@ -483,6 +488,8 @@ def _principal_from_cookie_state(state: Any) -> Dict[str, Any]:
         raise UnauthorizedError(AUTH_REQUIRED)
     record = state.session_record
     user = state.user
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError(SESSION_REVOKED)
     return {
         "user_id": user["id"],
         "actor_type": "user",
@@ -515,11 +522,9 @@ async def _resolve_api_key_principal(
     user_id = row.get("userId")
     if not user_id:
         raise UnauthorizedError(AUTH_REQUIRED)
-    user = await config.database.find_one(
-        model="users",
-        where=[{"field": "id", "operator": "eq", "value": user_id}],
-        namespace=config.namespace,
-    )
+    # Same owner-eligibility rule as ApiKeyService.authenticate: a deleted or
+    # disabled owner leaves the key authenticating as no one.
+    user = await find_active_api_key_owner(config, user_id)
     if user is None:
         raise UnauthorizedError(AUTH_REQUIRED)
     raw_scopes = row.get("scopes")
@@ -567,6 +572,8 @@ async def _resolve_bearer_session(
     )
     if user is None:
         raise UnauthorizedError(AUTH_REQUIRED)
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError(SESSION_REVOKED)
     methods = record.get("methods") or []
     return {
         "user_id": user["id"],

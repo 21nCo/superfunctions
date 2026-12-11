@@ -1,6 +1,6 @@
 import { applySelectedResources } from '../shared/selected-resources.js';
 import { z } from "zod";
-import { AuthType, type ActionContext, type Action, type Provider } from "plugfn";
+import { AuthType, type ActionContext, type Action, type Provider } from "@plugfn/core";
 import {
   restAction,
   jsonObject,

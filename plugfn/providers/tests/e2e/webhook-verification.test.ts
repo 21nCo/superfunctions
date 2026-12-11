@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { createPlugFnRouter, plugFn, MemoryAdapter } from 'plugfn';
+import { createPlugFnRouter, plugFn, MemoryAdapter } from '@plugfn/core';
 import { githubProvider } from '../../src/github/index.js';
 import { linearProvider } from '../../src/linear/index.js';
 import { slackProvider } from '../../src/slack/index.js';

@@ -14,7 +14,7 @@ import {
   trustProject,
 } from "@devfn/config";
 import {
-  DevFnError, DevFnOrchestrator, lifecycleOwnerMayRun, oauthRelayStatus, planPublicUrls, readRegisteredDomains, readTunnelBindings, recoverOrphanedProxyRoutes, recoverTunnel, registerDomain, registerTunnelBinding,
+  DevFnError, DevFnOrchestrator, lifecycleOwnerMayRun, listRuntimeReceipts, oauthRelayStatus, selectRuntime, planPublicUrls, readRegisteredDomains, readTunnelBindings, recoverOrphanedProxyRoutes, recoverTunnel, registerDomain, registerTunnelBinding,
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
@@ -28,6 +28,7 @@ interface ParsedArgs {
   trust: boolean;
   configPath?: string;
   profile?: string;
+  runtime?: string;
   stateDir?: string;
   output?: string;
   tail?: number;
@@ -39,6 +40,7 @@ interface ParsedArgs {
   tunnel: Partial<Record<"provider" | "domain" | "accountId" | "zoneId" | "tunnelId" | "credentialsFile" | "apiTokenEnv" | "authtokenEnv" | "apiKeyEnv", string>>;
   nonproduction: boolean;
   ephemeral: boolean;
+  rerunTasks: string[];
 }
 
 export interface CliOptions { cwd?: string; env?: NodeJS.ProcessEnv; stdout?: (text: string) => void; stderr?: (text: string) => void }
@@ -50,9 +52,10 @@ Usage: devfn <command> [options]
 Commands:
   init                 Inspect a repository and preview or write devfn.config.ts
   up                   Reserve ports and start the selected profile
-  down                 Stop only this worktree instance
-  restart              Restart this worktree instance
+  down                 Stop only the selected runtime of this worktree
+  restart              Restart the selected runtime of this worktree
   status               Show processes, services, ports, and health
+  runtimes             List the runtimes of this checkout that have receipts
   logs [name]          Show process or Compose logs
   doctor               Diagnose runtimes, Docker, ports, leases, and proxy
   ports [gc|report]    Inspect, reconcile, collect (incl. orphaned routes), or report port state
@@ -64,10 +67,13 @@ Commands:
 
 Options:
   --profile <name>     Select a named profile
+  --runtime <name>     Select a named runtime of this checkout (up, down, restart, status,
+                       logs, doctor, url, tunnel urls); omitted selects the default runtime
   --config <path>      Use an explicit manifest
   --json               Emit one machine-readable JSON value
   --trust              Trust the current manifest digest before loading it
   --allow-public       Confirm processes, ports or tunnel routes declared as public exposure
+  --rerun-task <name>  Run a task on this start although its record would skip or block it (repeatable)
   --yes                Confirm devfn init writes
   --state-dir <path>   Override machine state (primarily for testing)
   --output <path>      Write a ports report
@@ -91,10 +97,18 @@ const TUNNEL_OPTIONS = { "--provider": "provider", "--domain": "domain", "--acco
 function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
-  const takesValue = new Set(["--profile", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", ...Object.keys(TUNNEL_OPTIONS)]);
+  const rerunTasks: string[] = [];
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
+    if (token === "--rerun-task") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
+      if (!rerunTasks.includes(value)) rerunTasks.push(value);
+      index += 1;
+      continue;
+    }
     if (takesValue.has(token)) {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
@@ -113,6 +127,7 @@ function parse(argv: readonly string[]): ParsedArgs {
     trust: values["--trust"] === true,
     allowPublic: values["--allow-public"] === true,
     ...(typeof values["--profile"] === "string" ? { profile: values["--profile"] } : {}),
+    ...(typeof values["--runtime"] === "string" ? { runtime: values["--runtime"] } : {}),
     ...(typeof values["--config"] === "string" ? { configPath: values["--config"] } : {}),
     ...(typeof values["--state-dir"] === "string" ? { stateDir: values["--state-dir"] } : {}),
     ...(typeof values["--output"] === "string" ? { output: values["--output"] } : {}),
@@ -124,6 +139,7 @@ function parse(argv: readonly string[]): ParsedArgs {
     tunnel: Object.fromEntries(Object.entries(TUNNEL_OPTIONS).flatMap(([flag, key]) => typeof values[flag] === "string" ? [[key, values[flag]]] : [])),
     nonproduction: values["--nonproduction"] === true,
     ephemeral: values["--ephemeral"] === true,
+    rerunTasks,
   };
 }
 
@@ -202,7 +218,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
 }
 
 async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root }) as { urls?: Record<string, string> };
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];
@@ -274,7 +290,7 @@ async function tunnelCommand(args: ParsedArgs, cwd: string, stateDir: string, lo
   if (extra.length || (["list", "urls"].includes(action) ? name !== undefined : !name)) throw new DevFnError("DEVFN_RUNTIME_INVALID", `tunnel ${action} ${["list", "urls"].includes(action) ? "takes no binding name" : "requires exactly one binding name"}.`);
   if (action !== "register" && (Object.keys(args.tunnel).length || args.nonproduction || args.ephemeral)) throw new DevFnError("DEVFN_RUNTIME_INVALID", `tunnel ${action} takes no binding fields.`);
   if (action === "list") return { ok: true, bindings: (await readTunnelBindings(stateDir)).filter((item) => item.projectId === identity.projectId && item.repositoryIdentity === identity.repositoryIdentity) };
-  if (action === "urls") return { ok: true, ...await planPublicUrls({ config: loaded.config, root: loaded.root, profile: args.profile, stateDir }) };
+  if (action === "urls") return { ok: true, ...await planPublicUrls({ config: loaded.config, root: loaded.root, profile: args.profile, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) }) };
   if (action === "register") return { ok: true, binding: await registerTunnelBinding(stateDir, tunnelBindingInput(args, cwd, name!, identity)) };
   if (action === "unregister") { await unregisterTunnelBinding(stateDir, name!, identity.projectId, identity.repositoryIdentity); return { ok: true, binding: name, removed: true }; }
   const binding = await resolveTunnelBinding(stateDir, name!, identity.projectId, identity.repositoryIdentity);
@@ -287,18 +303,51 @@ async function tunnelCommand(args: ParsedArgs, cwd: string, stateDir: string, lo
   throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown tunnel action ${action}. Expected list, register, unregister, urls, status or recover.`);
 }
 
+/**
+ * While a task runs, the first SIGINT or SIGTERM stops it and the start,
+ * which rolls back what it started; a second one ends DevFn at once. Outside
+ * task runs both keep their default behavior.
+ */
+function taskCancellation(): { signal: AbortSignal; whileTaskRuns: <T>(run: () => Promise<T>) => Promise<T> } {
+  const controller = new AbortController();
+  const release = () => {
+    process.removeListener("SIGINT", abort);
+    process.removeListener("SIGTERM", abort);
+  };
+  // Either signal releases both, so the next one of either kind has its default behavior.
+  function abort() {
+    release();
+    controller.abort();
+  }
+  return {
+    signal: controller.signal,
+    whileTaskRuns: async (run) => {
+      process.on("SIGINT", abort);
+      process.on("SIGTERM", abort);
+      try { return await run(); }
+      finally { release(); }
+    },
+  };
+}
+
 async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig): Promise<unknown> {
   if (args.command === "domains") return await domainsCommand(args, cwd, stateDir, loaded);
   if (args.command === "tunnel") return await tunnelCommand(args, cwd, stateDir, loaded);
   const orchestrator = new DevFnOrchestrator();
-  const lifecycle = { config: loaded.config, root: loaded.root, stateDir };
+  const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
+  const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
+    ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...taskCancellation() });
   const handlers: Record<string, () => Promise<unknown>> = {
-    up: async () => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic }),
+    up: async () => await start(false),
     down: async () => await orchestrator.down(lifecycle),
-    restart: async () => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic, replace: true }),
+    restart: async () => await start(true),
     status: async () => await orchestrator.status(lifecycle),
     doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
-    logs: async () => await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail }),
+    logs: async () => await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }),
+    runtimes: async () => {
+      if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "runtimes takes no arguments.");
+      return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
+    },
     ports: async () => await portsCommand(args, cwd, stateDir, loaded),
     url: async () => await urlCommand(args, orchestrator, loaded),
   };
@@ -307,29 +356,46 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   return await handler();
 }
 
+/** Commands that act on one runtime of the checkout. */
+const RUNTIME_COMMANDS = new Set(["up", "down", "restart", "status", "logs", "doctor", "url"]);
+
 /** Tunnel binding fields that name the environment variable holding a credential, never the credential. */
 const CREDENTIAL_REFERENCES = new Set(["apiTokenEnv", "authtokenEnv", "apiKeyEnv"]);
 
 /** Result maps keyed by route names or hostnames, which carry worktree labels, not field names. */
 const URL_MAPS = new Set(["urls", "publicUrls"]);
 
+/** A receipt's resource plan (ResourcePlan): its keys name resources, services and variables. */
+function isResourcePlan(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const plan = value as Record<string, unknown>;
+  return typeof plan.profile === "string" && typeof plan.owner === "string" && typeof plan.ownerToken === "string"
+    && !!plan.resources && typeof plan.resources === "object" && !Array.isArray(plan.resources);
+}
+
 /**
- * JSON output under the shared redaction, with two exceptions. The keys of a
- * `urls` or `publicUrls` map are data: only their values go through the
- * redaction, so a route named like a secret field still shows its URL. In
- * tunnel output a credential reference holding a variable name is shown: it
- * tells the operator which variable a binding reads, and the shared key
- * pattern would hide it.
+ * JSON output under the shared redaction, with three exceptions. The keys of
+ * a `urls` or `publicUrls` map are data: only their values go through the
+ * redaction, so a route named like a secret field still shows its URL. A
+ * receipt's resource plan is shown as planned: it is credential-free by
+ * construction (target URLs reject userinfo and encoded data, secrets are
+ * variable names and presence, never values), and its provenance is what the
+ * operator reads, while the shared key pattern would hide a resource named
+ * auth-token, every secret reference and every cookie variable. In tunnel
+ * output a credential reference holding a variable name is shown: it tells the
+ * operator which variable a binding reads, and the shared key pattern would
+ * hide it.
  */
 function redactResult(value: unknown, credentialReferences: boolean): unknown {
   if (Array.isArray(value)) return value.map((item) => redactResult(item, credentialReferences));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key,
-    credentialReferences && CREDENTIAL_REFERENCES.has(key) && typeof nested === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(nested) ? nested
-      : (redactValue({ [key]: null }) as Record<string, unknown>)[key] !== null ? "[REDACTED]"
-        : URL_MAPS.has(key) && nested && typeof nested === "object" && !Array.isArray(nested)
-          ? Object.fromEntries(Object.entries(nested).map(([name, url]) => [name, redactResult(url, credentialReferences)]))
-          : redactResult(nested, credentialReferences)]));
+    key === "resources" && isResourcePlan(nested) ? nested
+      : credentialReferences && CREDENTIAL_REFERENCES.has(key) && typeof nested === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(nested) ? nested
+        : (redactValue({ [key]: null }) as Record<string, unknown>)[key] !== null ? "[REDACTED]"
+          : URL_MAPS.has(key) && nested && typeof nested === "object" && !Array.isArray(nested)
+            ? Object.fromEntries(Object.entries(nested).map(([name, url]) => [name, redactResult(url, credentialReferences)]))
+            : redactResult(nested, credentialReferences)]));
 }
 
 function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>): void {
@@ -360,6 +426,15 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   const output = createOutput({ mode: args.json ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
   const stateDir = path.resolve(args.stateDir ?? defaultStateDir(options.env));
   try {
+    // Before any command dispatches, so none silently ignores it.
+    if (args.rerunTasks.length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--rerun-task applies only to up and restart.");
+    if (args.runtime !== undefined) {
+      // Machine-wide commands act on every runtime alike; selecting one there would be ignored.
+      if (!RUNTIME_COMMANDS.has(args.command) && !(args.command === "tunnel" && args.positionals[0] === "urls")) {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", "--runtime applies only to up, down, restart, status, logs, doctor, url and tunnel urls.");
+      }
+      selectRuntime(args.runtime);
+    }
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;

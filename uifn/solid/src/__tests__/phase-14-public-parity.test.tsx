@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { writeFile } from 'node:fs/promises';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -28,7 +29,7 @@ afterEach(() => {
 describe('TV-PARITY-001-P: actual Solid public compound traces', () => {
   it('mounts, operates, traces, and cleans every catalog public tree', async () => {
     expect(manifest.primitiveCount).toBe(69);
-    expect(manifest.anatomyCount).toBe(465);
+    expect(manifest.anatomyCount).toBe(466);
     const traces: unknown[] = [];
 
     for (const vector of manifest.vectors) {

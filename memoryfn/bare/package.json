@@ -1,0 +1,38 @@
+{
+  "name": "memoryfn",
+  "version": "0.0.8",
+  "description": "MemoryFn: import \"memoryfn\" for @memoryfn/core",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node --check index.js",
+    "test": "node --test test/front-door.test.mjs"
+  },
+  "dependencies": {
+    "@memoryfn/core": "0.0.8"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "memoryfn/bare"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}

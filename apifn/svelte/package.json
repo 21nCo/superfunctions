@@ -1,6 +1,6 @@
 {
   "name": "@apifn/svelte",
-  "version": "0.0.3",
+  "version": "0.0.7",
   "description": "Svelte UI components for ApiFn",
   "type": "module",
   "main": "dist/index.js",
@@ -47,7 +47,7 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "@apifn/core": "0.0.3"
+    "@apifn/core": "0.3.0"
   },
   "peerDependencies": {
     "svelte": "^4.0.0 || ^5.0.0"
@@ -65,11 +65,11 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "apifn/svelte"
   },
   "publishConfig": {

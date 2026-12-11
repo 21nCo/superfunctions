@@ -1,6 +1,6 @@
 {
   "name": "hostfn",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Universal application deployment CLI",
   "type": "module",
@@ -24,9 +24,10 @@
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest run --coverage",
-    "prepack": "npm run build"
+    "prepack": "node scripts/prepack.mjs"
   },
   "dependencies": {
+    "@hostfn/cloudflare": "0.1.0",
     "commander": "^11.1.0",
     "chalk": "^5.3.0",
     "ora": "^7.0.1",
@@ -51,11 +52,11 @@
   "author": "21n",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "hostfn/cli"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "keywords": [
     "deployment",

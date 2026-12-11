@@ -1,6 +1,8 @@
 """Owned SES Query HTTP acceptance; no AWS/provider service calls."""
 
 import asyncio
+import concurrent.futures
+from types import SimpleNamespace
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +38,8 @@ def endpoint():
                     "<Max24HourSend>200</Max24HourSend><MaxSendRate>1</MaxSendRate><SentLast24Hours>0</SentLast24Hours>",
                 )
             else:
-                action, result = "SendEmail", "<MessageId>owned-message-id</MessageId>"
+                action = body["Action"][0]  # SendEmail or SendRawEmail
+                result = "<MessageId>owned-message-id</MessageId>"
             response = (
                 f'<{action}Response xmlns="http://ses.amazonaws.com/doc/2010-12-01/">'
                 f"<{action}Result>{result}</{action}Result>"
@@ -208,13 +211,93 @@ def test_invalid_socket_bounds_fail_before_client_creation(value):
 
 @pytest.mark.parametrize(
     "value",
-    ["file:///tmp/email", "https://user:pass@example.invalid", "https://example.invalid:bad"],
+    [
+        "file:///tmp/email",
+        "https://test-user:test-secret-value@example.invalid",
+        "https://example.invalid:bad",
+        "https://example.invalid/?token=test-secret-value",
+        "https://ses_dev.example.invalid",
+        "https://-bad.example.invalid",
+        "https://[not-ipv6]",
+        "http://[fe80::1%25en0]/private-path",
+        "https://[v1.example]/private-path",
+        "https://" + ".".join(["a" * 63] * 4) + "./private-path",
+    ],
 )
-def test_invalid_endpoint_rejected(value):
-    with pytest.raises(ValueError):
+def test_invalid_endpoint_rejected_without_echoing_it(value):
+    config = AwsSesConfig(
+        accessKeyId="key", secretAccessKey="secret", region="us-east-1", endpointUrl=value
+    )
+    with pytest.raises(EmailProviderError) as error:
+        AwsSesProvider(config)
+    assert value not in str(error.value)
+    assert "test-secret-value" not in repr(error.value)
+
+
+@pytest.mark.parametrize(
+    "value", ["http://127.0.0.1:4566", "https://email.us-east-1.amazonaws.com", "http://[::1]:9/"]
+)
+def test_valid_endpoint_accepted(value):
+    AwsSesProvider(
         AwsSesConfig(
             accessKeyId="key", secretAccessKey="secret", region="us-east-1", endpointUrl=value
         )
+    )
+
+
+def test_provider_moves_between_idle_event_loops(endpoint):
+    """One asyncio.run per request (the Flask bridge) keeps working."""
+    config, state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    for _ in range(2):
+        assert asyncio.run(provider.send_email(request())).success
+    assert asyncio.run(provider.is_healthy())
+    asyncio.run(provider.close())
+    asyncio.run(provider.close())
+    assert len(state["requests"]) == 3
+
+
+def test_metadata_is_not_copied_for_the_sdk_request(endpoint):
+    config, _state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    message = request()
+    message.metadata = {"lock": threading.Lock()}
+    attachment = SimpleNamespace(
+        filename="a.txt", content=b"body", content_type="text/plain", encoding=None, lock=threading.Lock()
+    )
+    message.attachments = [attachment]
+
+    async def send():
+        try:
+            return await provider.send_email(message)
+        finally:
+            await provider.close()
+
+    assert asyncio.run(send()).success
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_message_does_not_name_the_endpoint():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    provider = AwsSesProvider(
+        AwsSesConfig(
+            accessKeyId="key",
+            secretAccessKey="secret",
+            region="us-east-1",
+            endpointUrl=f"http://127.0.0.1:{port}/private-path",
+            connectTimeout=1.0,
+            readTimeout=1.0,
+        )
+    )
+    try:
+        result = await provider.send_email(request())
+    finally:
+        await provider.close()
+    assert not result.success
+    assert "private-path" not in result.error["message"]
+    assert result.error["message"].startswith("AWS SES transport failure")
 
 
 @pytest.mark.asyncio
@@ -285,20 +368,12 @@ async def test_close_during_failed_construction_never_retries(endpoint, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_cancelled_close_consumes_detached_error_but_later_await_observes_it(
-    endpoint, monkeypatch
-):
+async def test_cancelled_close_keeps_draining_and_later_awaits_observe_its_failure(endpoint, monkeypatch):
     config, state, entered, release = endpoint
     provider = AwsSesProvider(config)
     await provider.initialize()
     started, finish = threading.Event(), threading.Event()
     original_close = provider._client.close
-    observed = []
-    consume = provider._consume_error
-
-    def observe(task):
-        observed.append(task)
-        consume(task)
 
     def fail_close():
         started.set()
@@ -307,7 +382,6 @@ async def test_cancelled_close_consumes_detached_error_but_later_await_observes_
         raise RuntimeError("owned close failure")
 
     monkeypatch.setattr(provider._client, "close", fail_close)
-    monkeypatch.setattr(provider, "_consume_error", observe)
     closing = asyncio.create_task(provider.close())
     try:
         assert await asyncio.to_thread(started.wait, 2)
@@ -315,13 +389,161 @@ async def test_cancelled_close_consumes_detached_error_but_later_await_observes_
         with pytest.raises(asyncio.CancelledError):
             await closing
         finish.set()
-        with pytest.raises(RuntimeError, match="owned close failure"):
-            await asyncio.wait_for(asyncio.shield(provider._close_task), timeout=2)
-        await asyncio.sleep(0)
-        assert provider._close_task in observed
-        with pytest.raises(RuntimeError, match="owned close failure"):
-            await provider.close()
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="owned close failure"):
+                await asyncio.wait_for(provider.close(), timeout=2)
         assert not state["requests"]
     finally:
         finish.set()
-        await asyncio.gather(provider._close_task, return_exceptions=True)
+
+
+def test_overlapping_sends_from_threads_with_their_own_loops(endpoint):
+    """A threaded server running asyncio.run per request shares one provider."""
+    config, state, entered, release = endpoint
+    provider = AwsSesProvider(config)
+    release.clear()
+    results: list = []
+
+    def handle():
+        results.append(asyncio.run(provider.send_email(request())))
+
+    threads = [threading.Thread(target=handle) for _ in range(2)]
+    try:
+        for thread in threads:
+            thread.start()
+        for _ in range(200):
+            if len(state["requests"]) == 2:
+                break
+            threading.Event().wait(0.01)
+        assert len(state["requests"]) == 2
+        assert provider.pending_operations == 2
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    assert [result.success for result in results] == [True, True]
+    asyncio.run(provider.close())
+    assert provider.pending_operations == 0
+
+
+def test_close_from_another_loop_drains_a_send_in_flight(endpoint):
+    config, state, entered, release = endpoint
+    provider = AwsSesProvider(config)
+    release.clear()
+    results: list = []
+    sender = threading.Thread(target=lambda: results.append(asyncio.run(provider.send_email(request()))))
+    sender.start()
+    try:
+        assert entered.wait(2)
+        closer = threading.Thread(target=lambda: asyncio.run(provider.close()))
+        closer.start()
+        closer.join(0.2)
+        assert closer.is_alive()  # Waiting for the send to settle.
+    finally:
+        release.set()
+    sender.join(5)
+    closer.join(5)
+    assert results[0].success and provider.pending_operations == 0
+
+
+@pytest.mark.parametrize("value", [["https://test-user:test-secret-value@example.invalid"], 42])
+def test_wrong_typed_endpoint_never_reaches_a_validation_error(value):
+    config = AwsSesConfig(
+        accessKeyId="key", secretAccessKey="secret", region="us-east-1", endpointUrl=value
+    )
+    with pytest.raises(EmailProviderError) as error:
+        AwsSesProvider(config)
+    assert "test-secret-value" not in repr(error.value)
+
+
+@pytest.mark.asyncio
+async def test_connection_refused_before_sending_is_retryable():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    provider = AwsSesProvider(
+        AwsSesConfig(
+            accessKeyId="key",
+            secretAccessKey="secret",
+            region="us-east-1",
+            endpointUrl=f"http://127.0.0.1:{port}",
+            connectTimeout=1.0,
+            readTimeout=1.0,
+        )
+    )
+    try:
+        result = await provider.send_email(request())
+    finally:
+        await provider.close()
+    assert not result.success and result.error["retryable"] is True
+
+
+def test_job_left_queued_by_a_failed_submit_never_runs(endpoint, monkeypatch):
+    config, state, entered, release = endpoint
+    provider = AwsSesProvider(config)
+    calls = []
+
+    class QueueThenFail(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            super().submit(fn, *args, **kwargs)  # Queued, as CPython does before a worker start fails.
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", QueueThenFail)
+    with pytest.raises(RuntimeError):
+        provider._start_work(lambda: calls.append(True))
+    provider._executor.shutdown(wait=True)
+    assert not calls and provider.pending_operations == 0
+
+
+def test_close_retries_a_drain_thread_that_failed_to_start(endpoint, monkeypatch):
+    config, state, entered, release = endpoint
+    provider = AwsSesProvider(config)
+    real_thread = threading.Thread
+    failures = []
+
+    class FailOnce(real_thread):
+        def start(self):
+            if not failures:
+                failures.append(True)
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(threading, "Thread", FailOnce)
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider.close())
+    monkeypatch.setattr(threading, "Thread", real_thread)
+    asyncio.run(asyncio.wait_for(provider.close(), timeout=2))
+    with pytest.raises(EmailProviderError, match="closing"):
+        asyncio.run(provider.send_email(request()))
+
+
+def test_explicit_throttling_is_retryable(endpoint):
+    config, _state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    error = Exception("throttled")
+    error.response = {"Error": {"Code": "TooManyRequestsException"}}  # type: ignore[attr-defined]
+    assert provider._is_retryable_error(error)
+
+
+def test_any_explicit_429_is_retryable(endpoint):
+    config, _state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    error = Exception("throttled")
+    error.response = {  # type: ignore[attr-defined]
+        "Error": {"Code": "RequestThrottledException"},
+        "ResponseMetadata": {"HTTPStatusCode": 429},
+    }
+    assert provider._is_retryable_error(error)
+
+
+@pytest.mark.asyncio
+async def test_malformed_attachment_fails_only_its_send(endpoint):
+    config, state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    message = request()
+    message.attachments = [{}]
+    try:
+        result = await provider.send_email(message)
+    finally:
+        await provider.close()
+    assert not result.success and not state["requests"]

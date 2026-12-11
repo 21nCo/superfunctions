@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+- `asChild` children keep their own props, such as `role` and `tabIndex`, wherever a part leaves that prop unset. A part that asks for `type="button"` on an element without a `type` attribute (a `<span>`) gives it `role="button"` instead. A custom element (a tag with a hyphen, or a customized built-in with `is`) keeps `type="button"`, since it may forward it to a button it renders.
+
+## 0.0.21
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.17
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.15
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.14
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.12
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.11
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/core` to 0.0.9, `@uifn/dom` to 0.0.8, `@uifn/adapter-kit` to 0.0.8.
+
+## 0.0.9
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.7
+
+- Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.
+
+## 0.0.6
+
+- Update @uifn/core to 0.0.5 and @uifn/adapter-kit and @uifn/dom to 0.0.4.
+
+## 0.0.5 - 2026-11-30
+
+- Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. No other changes.
+
+## 0.0.4 - 2026-11-03
+
+- Imports `@uifn/core` types from the subpath that owns them (`controller`, `environment`, `parts`, `primitives`) instead of the root entry.
+- An app that imports one primitive no longer bundles unrelated primitives such as the QR-code generator (Tabs fixture: 72,307 to 37,327 gzip bytes).
+- Each primitive's definition lists the shared `@uifn/dom` adapter installers it uses (overlay, menu, popup, navigation menu, roving focus or range gesture) with its own parts and state keys, so a Tabs-only app bundles neither the Dialog, Select, Menu or Slider bindings nor any other primitive's roving-focus, gesture or popup parts, and only primitives that position a popup bundle floating-ui.
+- Depends on `@uifn/core` 0.0.3, `@uifn/dom` 0.0.2 and `@uifn/adapter-kit` 0.0.2.
+
 ## 0.0.1 - 2026-03-20
 
 - Marked `@uifn/react` as GA in the initial release contract.

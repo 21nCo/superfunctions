@@ -2,7 +2,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { toHono } from "@superfunctions/http-hono";
-import { createPlugFnRouter } from "plugfn";
+import { createPlugFnRouter } from "@plugfn/core";
 import {
   githubProvider,
   linearProvider,
@@ -75,7 +75,7 @@ app.get("/api/data/:provider", async (c) => {
     if (provider === "github") {
       data = await plug.action(provider, "issues.list", {
         userId,
-        params: { owner: "21nCo", repo: "super-functions" },
+        params: { owner: "21nCo", repo: "superfunctions" },
       });
     } else if (provider === "linear") {
       const teamId =

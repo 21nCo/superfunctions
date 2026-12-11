@@ -20,7 +20,7 @@ function createMockDb(): Adapter {
       const records = storage.get(key);
       if (!records) return null;
       for (const record of records.values()) {
-        const match = where.every((w: any) => (record as any)[w.field] === w.value);
+        const match = where.every((w: any) => (w.operator === 'ne' ? (record as any)[w.field] !== w.value : (record as any)[w.field] === w.value));
         if (match) return record as any;
       }
       return null;
@@ -340,6 +340,12 @@ describe('ProcessingService Integration', () => {
     });
 
     it('should get artifact download URL', async () => {
+      // The parent file row must exist: an orphaned artifact is never served.
+      await db.create({
+        model: 'files',
+        data: { fileId: 'file_0001', ownerId: 'user_123', visibility: 'private', policy: '', name: 'photo.jpg', currentVersionId: 'ver_0001' },
+        namespace: 'filefn',
+      });
       await db.create({
         model: 'fileArtifacts',
         data: {
@@ -363,7 +369,7 @@ describe('ProcessingService Integration', () => {
         enabled: false,
       });
 
-      const { url } = await service.getArtifactDownloadUrl('art_001', {});
+      const { url } = await service.getArtifactDownloadUrl('art_001', { principalId: 'user_123' });
 
       expect(url).toBe('https://storage.test/download/test/thumb.jpg');
     });

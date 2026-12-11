@@ -72,7 +72,7 @@ function deepMergeOneLevel(
 }
 
 export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
-  readonly capabilities = { atomicMergeIfMissing: true } as const;
+  readonly capabilities = { atomicMergeIfMissing: true, reportsMergeOutcome: true } as const;
   private dbPromise: Promise<IDBDatabase>;
   private validResources?: Set<string>;
   private schema?: DatafnSchema;
@@ -545,6 +545,54 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     });
   }
 
+  /**
+   * Write many records in one readwrite transaction. Either every record is
+   * stored or, if any put fails, the transaction aborts and none are.
+   */
+  async upsertRecords(
+    resource: string,
+    records: Array<Record<string, unknown>>,
+  ): Promise<void> {
+    this.validateTableName(resource);
+    if (records.length === 0) return;
+    const storageRecords = records.map((record) => cloneForStorage(record));
+    // getStore repairs a missing object store, as upsertRecord does.
+    const store = await this.getStore(resource, "readwrite");
+    const tx = store.transaction;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(error ?? new Error("Transaction aborted"));
+      };
+      tx.oncomplete = () => {
+        settled = true;
+        resolve();
+      };
+      // A failed put's error event reaches the transaction before the abort
+      // sets tx.error, so take the error from the failing request.
+      tx.onerror = (event) => fail((event.target as IDBRequest | null)?.error ?? tx.error);
+      tx.onabort = () => fail(tx.error);
+      try {
+        for (const record of storageRecords) {
+          store.put(record);
+        }
+      } catch (error) {
+        // A put that throws synchronously (e.g. a record without a key) must
+        // not let the records queued before it commit.
+        tx.onabort = null;
+        tx.onerror = null;
+        try {
+          tx.abort();
+        } catch {
+          // Already finished or aborting.
+        }
+        fail(error);
+      }
+    });
+  }
+
   async deleteRecord(resource: string, id: string): Promise<void> {
     this.validateTableName(resource);
     const store = await this.getStore(resource, "readwrite");
@@ -563,7 +611,10 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     resource: string,
     id: string,
     partial: Record<string, unknown>,
-    options?: { ifMissing?: Record<string, unknown> },
+    options?: {
+      ifMissing?: Record<string, unknown>;
+      onResolved?: (outcome: { created: boolean }) => void;
+    },
   ): Promise<Record<string, unknown>> {
     this.validateTableName(resource);
     const db = await this.dbPromise;
@@ -587,6 +638,11 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
         const putRequest = store.put(storageRecord);
         
         putRequest.onsuccess = () => {
+          try {
+            options?.onResolved?.({ created: !existing });
+          } catch {
+            // The outcome is advisory; the write itself succeeded.
+          }
           resolve(storageRecord);
         };
         putRequest.onerror = () => {
@@ -829,6 +885,19 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
       // getAll allows limit
       const request = store.getAll(null, limit);
       request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async changelogLastSeq(): Promise<number | null> {
+    const store = await this.getStore("changelog", "readonly");
+    return new Promise((resolve, reject) => {
+      // The store is keyed by seq, so the last key is the largest.
+      const request = store.openCursor(null, "prev");
+      request.onsuccess = () => {
+        const cursor = request.result;
+        resolve(cursor && typeof cursor.key === "number" ? cursor.key : null);
+      };
       request.onerror = () => reject(request.error);
     });
   }

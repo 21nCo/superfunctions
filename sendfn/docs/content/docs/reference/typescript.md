@@ -1,9 +1,11 @@
 ---
-title: TypeScript SDK source guide
-description: Current source README for the TypeScript package.
+title: TypeScript SDK reference
+description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.6.
 ---
 
-The `sendfn` SDK is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
+Reference for `sendfn` 0.0.6, the TypeScript SDK. It sends email, WhatsApp and push through
+providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
+an HTTP router. SMS has only a console adapter for development.
 
 ## Features
 
@@ -17,22 +19,7 @@ The `sendfn` SDK is a unified communications platform that provides email, SMS, 
 ## Installation
 
 ```bash
-npm install sendfn @superfunctions/db @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
-```
-
-## Verify From Repo Root
-
-```bash
-npm install
-npm run build --workspace sendfn/typescript
-npm run lint --workspace sendfn/typescript
-npm test --workspace sendfn/typescript -- --run
-```
-
-Inside the package itself you can also run:
-
-```bash
-npm run release:verify
+npm install sendfn @superfunctions/db@0.1.4 @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
 ```
 
 ## Quick Start
@@ -227,10 +214,10 @@ and preserve every SNS envelope field, including `Signature`, `SigningCertURL`,
 
 ## Examples
 
-- `examples/basic-email.ts`
-- `examples/custom-templates.ts`
-- `examples/push-notification.ts`
-- `examples/event-handling.ts`
+- [Basic email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/basic-email.ts)
+- [Custom templates](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/custom-templates.ts)
+- [Push notification](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/push-notification.ts)
+- [Event handling](https://github.com/21nCo/superfunctions/blob/dev/sendfn/typescript/examples/event-handling.ts)
 
 ## Database Schema
 
@@ -243,6 +230,17 @@ The database adapter expects the following models to be present in your database
 - `device_tokens`
 - `suppression_list`
 - `communication_events`
+
+## Packages
+
+`sendfn` is the TypeScript SDK; the other SendFn packages are optional.
+
+| Package | What it is |
+| --- | --- |
+| `sendfn` | The SDK: client, channel adapters, templates, suppression handling and the HTTP router |
+| `@sendfn/admin` | A typed description of SendFn resources and admin actions, for building an admin console |
+| `@mailfn/sendfn` | MailFn's outbound adapter, which sends through SendFn |
+| `sendfn` (PyPI) | The Python SDK |
 
 ## License
 

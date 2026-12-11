@@ -26,12 +26,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    # actions and checks: read let the release CI gate read the CI result of the tag commit.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     outputs:
       dist_tag: ${{ steps.resolve.outputs.dist_tag }}
+      pkg_name: ${{ steps.resolve.outputs.pkg_name }}
+      pkg_version: ${{ steps.resolve.outputs.pkg_version }}
+      release_commit: ${{ steps.ref.outputs.release_commit }}
 
     steps:
       - name: Checkout
@@ -41,14 +49,54 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
 
+      - name: Require the run to belong to the release tag commit
+        if: '!inputs.channel_only'
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_commit="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          if [[ "${GITHUB_REF}" != "refs/tags/${RELEASE_TAG}" || "${run_commit}" != "$(git rev-parse HEAD)" ]]; then
+            echo "This run's ref/commit (${GITHUB_REF} at ${run_commit}) is not the checked-out release tag ${RELEASE_TAG}. Dispatch on the tag (gh workflow run publish-tag.yml --ref ${RELEASE_TAG} -f release_tag=${RELEASE_TAG}) or push the tag again, so npm provenance records the commit that is published." >&2
+            exit 1
+          fi
+
       - name: Require immutable release tag
+        id: ref
         run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}"
+
+      # SFNS-124: only the repository that owns the slug publishes it, and only a commit that passed CI; both run
+      # before anything is installed, built or packed. A channel-only dispatch republishes nothing, so it skips the CI gate.
+      # Both gates run from this run's own commit, because a dispatch may name a tag made before the gates existed, and
+      # read the tag checkout's manifests; only a channel-only dispatch of a tag that has neither manifest, which republishes
+      # nothing, reads the run commit's. Every run but a channel-only dispatch has checked above that it is the tag commit.
+      - name: Require this repository to own the release
+        shell: bash
+        env:
+          CHANNEL_ONLY: ${{ inputs.channel_only }}
+        run: |
+          set -euo pipefail
+          gates="${RUNNER_TEMP}/release-gates"
+          # The dispatching branch may have moved or been deleted since dispatch; fetch its commit by SHA if needed.
+          git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git worktree add --detach "${gates}" "${GITHUB_SHA}"
+          manifests="${GITHUB_WORKSPACE}"
+          # Absent means nothing at the path at all: a directory or a dangling symlink there still makes the tag decide.
+          absent() { [[ ! -e "$1" && ! -L "$1" ]]; }
+          if [[ "${CHANNEL_ONLY}" == "true" ]] && absent "${manifests}/superfunctions.owners.json" && absent "${manifests}/superfunctions.owners.next.json"; then manifests="${gates}"; fi
+          node "${gates}/scripts/assert-release-owner.mjs" npm "${RELEASE_TAG}" --root "${manifests}"
+
+      - name: Require successful CI on the release commit
+        if: '!inputs.channel_only'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "${RUNNER_TEMP}/release-gates/scripts/assert-release-ci.mjs" "${{ steps.ref.outputs.release_commit }}" --root "${GITHUB_WORKSPACE}"
+
       - name: Resolve publish target
         id: resolve
         run: node ./scripts/resolve-release-tag.mjs "${RELEASE_TAG}"
@@ -59,8 +107,27 @@ jobs:
           echo "Channel-only dispatch requires a prerelease tag." >&2
           exit 1
 
-      - name: Install package dependencies
+      # A bare (unscoped) package is its product's front door: it releases at the version of the product's scoped core
+      # and CLI, pins both exactly, runs the CLI through the shared shim, and only once both are on npm. Every other
+      # release passes through. This workflow file and the script come from the same tag commit.
+      - name: Require a bare package to match its published core and CLI
         if: '!inputs.channel_only'
+        run: node ./scripts/assert-bare-release.mjs "${RELEASE_TAG}"
+
+      # npm 10's arborist crashes resolving some packages' peer sets in this isolated install
+      # ("Cannot read properties of null (reading 'edgesOut')", seen on @uifn/svelte with vitest 4).
+      # Use the same npm the publish job uses.
+      - name: Setup npm
+        if: '!inputs.channel_only'
+        run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
+
+      # The IconFn CLI builds from the core workspace. Its packed consumer uses both workspaces' locked tarballs offline.
+      - name: Install locked IconFn dependencies
+        if: "!inputs.channel_only && (steps.resolve.outputs.pkg_name == '@iconfn/core' || steps.resolve.outputs.pkg_name == '@iconfn/cli')"
+        run: npm ci --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
+
+      - name: Install package dependencies
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli'"
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
         run: npm install --workspaces=false --package-lock=false
 
@@ -70,26 +137,99 @@ jobs:
         run: node ./scripts/pack-release-package.mjs "${RELEASE_TAG}"
 
       - name: Recheck immutable release tag
-        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}"
+        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}" "${{ steps.ref.outputs.release_commit }}"
+
+      - name: Hand the packed artifact to the publish job
+        if: '!inputs.channel_only'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: '!inputs.channel_only'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+
+    steps:
+      - name: Checkout the commit the build job verified
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ needs.build.outputs.release_commit }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Setup npm with trusted publishing
+        run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
+
+      - name: Recheck immutable release tag
+        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}" "${{ needs.build.outputs.release_commit }}"
+
+      - name: Download the packed artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
 
       - name: Publish package
-        if: '!inputs.channel_only'
-        run: npm publish "${TARBALL}" --access public --tag "${DIST_TAG}" --ignore-scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tarballs < <(find "${RUNNER_TEMP}/npm-package" -maxdepth 1 -type f -name '*.tgz')
+          if [[ ${#tarballs[@]} -ne 1 ]]; then
+            echo "Expected exactly one packed artifact, found ${#tarballs[@]}" >&2
+            exit 1
+          fi
+          npm publish "${tarballs[0]}" --access public --tag "${DIST_TAG}" --ignore-scripts
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          TARBALL: ${{ steps.pack.outputs.tarball }}
-          DIST_TAG: ${{ steps.resolve.outputs.dist_tag }}
+          DIST_TAG: ${{ needs.build.outputs.dist_tag }}
 
+  verify-registry:
+    needs: [build, publish]
+    if: needs.build.outputs.pkg_name == '@mcpfn/testing' || needs.build.outputs.pkg_name == '@mcpfn/cli'
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+
+    steps:
+      - name: Checkout immutable release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
 
       - name: Verify published McpFn consumer from configured registry
-        if: '!inputs.channel_only && (steps.resolve.outputs.pkg_name == ''@mcpfn/testing'' || steps.resolve.outputs.pkg_name == ''@mcpfn/cli'')'
-        run: node ./scripts/test-mcpfn-registry-install.mjs "${{ steps.resolve.outputs.pkg_name }}" "${{ steps.resolve.outputs.pkg_version }}" "${NPM_CONFIG_REGISTRY}"
+        run: node ./scripts/test-mcpfn-registry-install.mjs "${{ needs.build.outputs.pkg_name }}" "${{ needs.build.outputs.pkg_version }}" "${NPM_CONFIG_REGISTRY}"
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org
 
   reconcile-channel:
-    needs: publish
-    if: needs.publish.outputs.dist_tag != 'latest'
+    needs: [build, publish]
+    if: >-
+      always() &&
+      needs.build.result == 'success' &&
+      (needs.publish.result == 'success' || (inputs.channel_only && needs.publish.result == 'skipped')) &&
+      needs.build.outputs.dist_tag != 'latest'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -105,16 +245,18 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      # Bound to the commit the build job's owner gate approved: a tag moved since then is refused before the
+      # reconciliation client is installed.
+      - name: Require immutable release tag
+        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}" "${{ needs.build.outputs.release_commit }}"
+
       - name: Setup OIDC dist-tag client
         run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
-
-      - name: Require immutable release tag
-        run: node ./scripts/assert-release-ref.mjs "${RELEASE_TAG}"
 
       - name: Resolve publish target
         id: resolve

@@ -17,25 +17,101 @@ The server exposes `AuditService`, `AccessService`, and `SecFnRateLimiter`. An a
 
 Rate limiting is disabled by default; set `rateLimit.enabled: true` to enforce quotas. When enabled, rate checks run before admin and runtime secret/set reads; `GET /runtime/health` is exempt. In-memory defaults are process-local. For shared quotas across instances, configure `rateLimit.atomicStore` with linearizable compare-and-set. Legacy persistence is accepted only with `singleProcess: true`. Multi-scope checks preflight all configured limits before charging; under shared CAS contention earlier charges may conservatively remain.
 
-The DB adapter provides audit durability: `AuditService.write()` persists the event before delivering it to the optional sink. Sink failures are swallowed after persistence; the sink and host monitoring add operational visibility. Read the [server contract](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md) for exact transaction and rate-store guarantees, and the [source audit service](https://github.com/21nCo/super-functions/blob/dev/secfn/server/src/audit.ts) for event behavior.
+The DB adapter provides audit durability: `AuditService.write()` persists the event before delivering it to the optional sink. Sink failures are swallowed after persistence; the sink and host monitoring add operational visibility. Read the [server contract](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md) for exact transaction and rate-store guarantees, and the [source audit service](https://github.com/21nCo/superfunctions/blob/dev/secfn/server/src/audit.ts) for event behavior.
 
 ---
 
 <!-- page:docs:getting-started.md path:/docs/getting-started -->
 # Getting started
 
-> Choose the core, server, and runtime packages.
+> Run a SecFn server, store a secret and read it back with the runtime client.
 
 
-Install the package for the task. `@secfn/core` provides pure encryption, scanner, schema, and shared types. `@secfn/server` hosts the vault, control plane, and runtime API using `@superfunctions/db` and `@superfunctions/http`. `@secfn/runtime` is a read-only client for trusted server, CI, build, and local workflows.
+SecFn has three packages. `@secfn/server` stores encrypted secrets and serves the admin and runtime routes. `@secfn/runtime` reads secrets from a trusted process with a service token. `@secfn/core` holds the encryption, scanner and shared types; the server installs it for you.
+
+Use the scoped names: the unscoped `secfn` package on npm is an early release from before the current design.
+
+## Install
 
 ```sh
-npm install @secfn/core @secfn/server @secfn/runtime
+npm install @secfn/server @secfn/runtime @superfunctions/db hono @hono/node-server
 ```
 
-Provision the database and apply the [schema migrations](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/migrations.md), supply a key provider or master key, mount the [server router](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/server.md), and implement host authentication and admin authorization. Create service tokens through authorized admin flows before configuring a [runtime client](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/runtime.md). The server does not provision a database or framework-specific mount for you.
+`@superfunctions/db` is the server's database peer. Hono is only for this example; any framework that can pass a web `Request` to a handler works.
 
-For pure encryption, use `buildSecretAad`, `encryptSecret`, and `decryptSecret` from `@secfn/core` with a `KeyProvider`. For secret scanning, use `createSecurityScanner` and a reporter from the core package. See [package reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/packages.md) for exports and responsibility boundaries.
+## Run a server and read a secret
+
+This runs locally with the in-memory database:
+
+```ts
+import { Hono } from "hono";
+import { serve } from "@hono/node-server";
+import { memoryAdapter } from "@superfunctions/db/adapters/memory";
+import { createSecFnServer } from "@secfn/server";
+import { createSecFnRuntime } from "@secfn/runtime";
+
+const secfn = createSecFnServer({
+  db: memoryAdapter(),
+  basePath: "/secfn",
+  encryption: { masterKey: process.env.SECFN_MASTER_KEY!, keyId: "local" },
+  // Runtime callers send their tenant and namespace as headers. The server checks
+  // them against the service token's own bindings.
+  context: async (request) => {
+    const tenantId = request.headers.get("x-secfn-tenant") ?? undefined;
+    const namespace = tenantId ? request.headers.get("x-secfn-namespace") ?? undefined : undefined;
+    return { tenantId, namespace };
+  },
+  namespaceProvider: (ctx) => ctx.namespace,
+});
+
+// 1. Store a secret. In production you do this through the admin routes.
+await secfn.vault.createSecret({
+  tenantId: "acme",
+  namespace: "app",
+  environment: "development",
+  key: "DATABASE_URL",
+  value: "postgres://localhost/app",
+  createdBy: "setup",
+});
+
+// 2. Issue a service token that may read only that secret.
+const { token } = await secfn.vault.createServiceToken({
+  tenantId: "acme",
+  namespace: "app",
+  environment: "development",
+  name: "local app",
+  scopes: ["secret:DATABASE_URL"],
+  createdBy: "setup",
+});
+
+// 3. Mount the router.
+const app = new Hono();
+app.all("/secfn/*", (c) => secfn.router.handle(c.req.raw));
+serve({ fetch: app.fetch, port: 3000 });
+
+// 4. Read the secret from another process with the token.
+const runtime = createSecFnRuntime({
+  endpoint: "http://localhost:3000/secfn",
+  apiKey: token,
+  tenantId: "acme",
+  namespace: "app",
+  environment: "development",
+});
+console.log(await runtime.get("DATABASE_URL"));
+```
+
+Set `SECFN_MASTER_KEY` to a long random string before you run it. Token scopes are `secret:<key>`, `set:<name>`, `secret:*`, `set:*` or `*`.
+
+This example has no admin access: without an `authorize` callback every admin route is denied. Before you expose admin routes, add `authorize` and a real session check, and take the admin tenant, namespace and allowed actions from the verified session in `context`. Keep the `x-secfn-*` headers for runtime calls only: callers control them, and only runtime routes check them against a service token. See [server setup](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md).
+
+## Before production
+
+- Use a database adapter with transactions (secret creation and rotation need them) and apply the [schema and migrations](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/migrations.md). The in-memory adapter loses everything on restart.
+- Keep the master key, or a `keyProvider`, out of your code and logs. See [operations and limits](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/operations-and-limits.md).
+- Bind every service token to a tenant and a namespace.
+- Configure [scope and permissions](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/scope-and-permissions.md) and, if you run more than one instance, a shared rate-limit store.
+
+For encryption without a server, `@secfn/core` exports `buildSecretAad`, `encryptSecret` and `decryptSecret`. For secret scanning, see [scanning](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/scanning.md).
 
 ---
 
@@ -45,9 +121,11 @@ For pure encryption, use `buildSecretAad`, `encryptSecret`, and `decryptSecret` 
 > Encrypted secrets, scoped retrieval, scanning, and security services.
 
 
-SecFn's implemented packages provide pure encryption and scanner contracts, an adapter-backed server with admin and runtime routes, and a read-only runtime client. The server also handles RBAC, service tokens, rate limiting, and durable audit events. Start with [getting started](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/getting-started.md), then follow the [server](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/server.md), [scope](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/scope-and-permissions.md), and [runtime](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/runtime.md) guides.
+SecFn stores application secrets encrypted in your own database and hands them to trusted processes. `@secfn/server` serves the admin and runtime routes and handles RBAC, service tokens, rate limiting and audit events. `@secfn/runtime` reads secrets with a service token. `@secfn/core` has the encryption and the secret scanner.
 
-These pages follow the `@secfn/core`, `@secfn/server`, and `@secfn/runtime` packages. Apply the steps in [schema and migrations](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/migrations.md) before using a database, and keep secret material in trusted processes.
+**Status:** early. `@secfn/server` is 0.0.4, `@secfn/core` 0.0.5 and `@secfn/runtime` 0.0.2 on npm. Expect breaking changes between releases. Use the scoped names: the unscoped `secfn` 0.0.2 on npm and `secfn` 0.0.1 on PyPI are early releases from before the current design and don't have this API. There is no current Python client. `@secfn/keys` is not published yet.
+
+Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/getting-started.md), then the [server](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md), [scope](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/scope-and-permissions.md) and [runtime](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/runtime.md) guides. Apply [schema and migrations](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/migrations.md) before you use a real database.
 
 ---
 
@@ -61,9 +139,9 @@ These pages follow the `@secfn/core`, `@secfn/server`, and `@secfn/runtime` pack
 
 The current server guide describes four schema stages. Version 2 adds nullable `tenant_id` to scan runs. Version 3 adds `migrations/0003_scan_run_tenant_index.sql`, which resolves `secfn_scan_runs` through the session `search_path`; set `search_path` to the target schema before running it. Version 4 adds optional immutable environment bindings with `migrations/0004_secret_set_environment.sql`, which requires PostgreSQL 15+ and `NULLS NOT DISTINCT` uniqueness. Apply them in order against the intended deployment schema. These SQL files are PostgreSQL-specific; other adapters apply the generated schema diff instead. For the version 4 script on a shared database, set `secfn.migration_schema`; otherwise that script refuses to guess when it cannot uniquely find the table.
 
-Version 4 preflights duplicate secret-set identities and aborts with an actionable unique-violation error. It does not merge or delete data. Resolve duplicate names by ID in a reviewed transaction, preserve set IDs and members, roll back failed migration transactions, and retry only after the duplicates are gone. The [server README reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md) includes the diagnostic SQL and detailed rollout notes.
+Version 4 preflights duplicate secret-set identities and aborts with an actionable unique-violation error. It does not merge or delete data. Resolve duplicate names by ID in a reviewed transaction, preserve set IDs and members, roll back failed migration transactions, and retry only after the duplicates are gone. The [server package reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md) includes the diagnostic SQL and detailed rollout notes.
 
-Verify generated schema diffs, existing row ownership, and adapter capabilities before deploying. A local schema build does not prove a hosted migration or data backfill.
+Check the generated schema diff, existing row ownership and adapter capabilities before deploying, and run the migration against a copy of your data first.
 
 ---
 
@@ -77,7 +155,7 @@ The host must provide a DB adapter with transactions for secret creation and rot
 
 Keep master keys, service tokens, and returned plaintext outside untrusted clients and logs. Admin reveal is a distinct confirmed and audited action. Use tenant, namespace, environment, and actor context derived from trusted authentication. Do not treat a query parameter as a new authorization scope.
 
-The `secfn/SPEC.md` file is an older proposal; its dashboard, CLI, framework adapter, and scanning examples are not evidence of implemented packages. The current package manifests expose core, server, and runtime. Validate with focused package tests and a real DB migration before production rollout.
+SecFn has no dashboard, CLI or framework-specific adapter. Before production, run the migrations against a copy of your real database and test secret creation, rotation and runtime reads with your adapter.
 
 ---
 
@@ -133,16 +211,14 @@ Production storage, admin routes, runtime routes, RBAC services, rate limiting, 
 <!-- page:docs:reference/index.md path:/docs/reference -->
 # Reference
 
-> SecFn packages, routes, and source package guides.
+> SecFn packages, routes, and package guides.
 
 
-- [Package map](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/packages.md)
-- [Admin and runtime routes](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/routes.md)
-- [Core package README](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/core.md)
-- [Runtime package README](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/runtime.md)
-- [Server package README](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md)
-
-The core, runtime, and server pages are generated from their source READMEs. When a public contract changes, edit the source README and run `npm --workspace @secfn/docs run generate:references`; do not edit these pages by hand.
+- [Package map](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/packages.md)
+- [Admin and runtime routes](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/routes.md)
+- [Core package](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/core.md)
+- [Runtime package](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/runtime.md)
+- [Server package](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md)
 
 ---
 
@@ -157,8 +233,9 @@ The core, runtime, and server pages are generated from their source READMEs. Whe
 | `@secfn/core` | Pure encryption, AAD, scanner, schema, shared types, and errors. Also exports `./id`. |
 | `@secfn/server` | Adapter-backed vault, router, access, rate limiting, audit, and scanner. Also exports `./audit`. |
 | `@secfn/runtime` | Read-only secret and set client for trusted processes. |
+| `@secfn/keys` (not published yet) | WebCrypto-only ES256 signing key ring: compact JWS sign and verify, JWKS export, and staged `active`, `verify-only` and `retired` key rotation. Runs on Node and Cloudflare Workers. |
 
-The server uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing. It does not publish a framework-specific adapter. The repository's older V0 specification describes other planned components; inspect current package manifests and exports before importing one.
+The server uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing. It does not publish a framework-specific adapter: pass requests to `router.handle(request)` from your framework.
 
 ---
 
@@ -172,7 +249,7 @@ The server router defaults to `/secfn` as its base path. Admin routes require ho
 
 Runtime routes are `GET /runtime/secrets/:key` and `POST /runtime/secret-sets/:name/resolve`, both under the base path. They require a bearer service token, trusted scope, and rate checks. `GET /runtime/health` returns `{ ok: true, data: { status: "ok" } }` without the runtime token flow.
 
-Admin lists and runtime reads have different authorization paths. The host should not expose admin routes to a token intended only for runtime retrieval. For exact methods, body fields, and response envelopes, use the [source router](https://github.com/21nCo/super-functions/blob/dev/secfn/server/src/router.ts) and [server package guide](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md).
+Admin lists and runtime reads have different authorization paths. The host should not expose admin routes to a token intended only for runtime retrieval. For exact methods, body fields, and response envelopes, use the [source router](https://github.com/21nCo/superfunctions/blob/dev/secfn/server/src/router.ts) and [server package guide](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md).
 
 ---
 
@@ -190,7 +267,7 @@ Use this package from trusted server, CI, build, and local development workflows
 import { createSecFnRuntime } from "@secfn/runtime";
 
 const secfn = createSecFnRuntime({
-  endpoint: "https://nucleus.example.com/secfn",
+  endpoint: "https://app.example.com/secfn",
   apiKey: process.env.SECFN_RUNTIME_TOKEN!,
   tenantId: "acme",
   environment: "production",
@@ -198,8 +275,8 @@ const secfn = createSecFnRuntime({
 });
 
 const value = await secfn.get("OPENAI_API_KEY");
-const env = await secfn.toEnv("nucleus-production");
-const dotenv = await secfn.toDotEnv("nucleus-production");
+const env = await secfn.toEnv("app-production");
+const dotenv = await secfn.toDotEnv("app-production");
 ```
 
 `toDotEnv` returns text only. It does not write plaintext to disk.
@@ -207,10 +284,6 @@ const dotenv = await secfn.toDotEnv("nucleus-production");
 The default cache TTL is zero. A positive `ttlMs` can keep serving a rotated secret until the entry expires; pass `bypassCache: true` per call or call `clearCache()` to force a fresh read.
 
 The client also provides `getSet`, `preload`, and `injectEnv` (which skips variables that are already set unless `override: true` is passed). `get`, `getSet`, `toEnv`, `toDotEnv`, and `injectEnv` accept `RuntimeGetOptions` (`environment`, `bypassCache`).
-
-Release gates (`npm run typecheck`, `npm run build`, and `npm test`) consume
-installed `@secfn/core` exports, not sibling source aliases. Install the declared
-registry prerequisites before running them in a standalone checkout.
 
 ---
 
@@ -222,21 +295,11 @@ registry prerequisites before running them in a standalone checkout.
 
 Adapter-backed SecFn server package.
 
-Package-local builds require the DB version declared in this package's peer
-dependencies, including its per-call transaction isolation API used by audit
-metrics. Published DB `0.2.0` and `0.2.1` do not provide that API. Publish the
-prepared DB version before releasing dependent SecFn packages; a successful
-workspace build is not registry release readiness. Metrics still reject adapters
-without repeatable-read support.
+The server works with `@superfunctions/db` `^0.3.4` and `0.4.x`. Audit metrics require an adapter
+with per-call `repeatable_read` transaction support.
 
 `@secfn/server` hosts the control plane and runtime API for secrets, service tokens, RBAC, rate limiting, scanning, and durable security audit events. It uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing.
 
-Release gates (`npm run typecheck`, `npm run build`, and `npm test`) resolve
-installed package exports, without sibling source aliases or root lockfile
-assertions. Set `SECFN_TEST_DATABASE_URL` to a disposable PostgreSQL 15+ database
-to exercise the actual migration, isolation, concurrent mutation, and rollback
-contracts; without it, those PostgreSQL tests are explicitly skipped, not evidence
-of database integration readiness.
 
 ## Example
 
@@ -384,7 +447,7 @@ const values = await secfn.getSet("service-runtime");
 
 `get` reads one secret; `getSet` resolves a set; `preload` warms either form (`set:name` selects a set); `toEnv` returns a set as an object; `toDotEnv` returns formatted text without writing it; and `injectEnv` validates variable names, then writes into the current process environment. It skips names that are already set unless `override: true` is passed. A per-call `environment` overrides the configured environment. `bypassCache` forces retrieval, and `clearCache()` drops cached entries. The default cache TTL is zero; any positive TTL can temporarily retain a rotated value, so choose it deliberately.
 
-The client calls `GET /runtime/secrets/:key` and `POST /runtime/secret-sets/:name/resolve` under the configured endpoint and expects the SecFn response envelope. See [runtime package reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/runtime.md).
+The client calls `GET /runtime/secrets/:key` and `POST /runtime/secret-sets/:name/resolve` under the configured endpoint and expects the SecFn response envelope. See [runtime package reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/runtime.md).
 
 ---
 
@@ -398,7 +461,7 @@ The client calls `GET /runtime/secrets/:key` and `POST /runtime/secret-sets/:nam
 
 To retain run history, call `vault.recordScanRun({ tenantId, startedAt, target, status, findingCount })` after scanning. Tenant-scoped scan history needs the schema version 2 column and version 3 index migration. Existing unowned rows remain hidden from tenant lists until a trusted ownership backfill is performed. The admin router exposes `GET /admin/scan-runs` through host authorization.
 
-Git history scanning is implemented by `scanGitHistory`; a pre-commit workflow remains host-owned. See [core package reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/core.md) and [server package reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md).
+Git history scanning is implemented by `scanGitHistory`; a pre-commit workflow remains host-owned. See [core package reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/core.md) and [server package reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md).
 
 ---
 
@@ -412,9 +475,9 @@ The host derives `tenantId`, namespace, actor identity, IP, and related request 
 
 `authorize(ctx, action, details)` decides each admin action. The router rejects absent or denied authorization. A callback returning `false` records a `permission_denied` event; a missing authorizer and other scope rejection paths do not all reach that audit write. Add host-level request auditing if you need complete denial coverage. A global operator context without fixed tenant or namespace is a deliberate host privilege; do not derive it from arbitrary request fields.
 
-Runtime service tokens are created through admin routes and verified against the requested secret scope. The runtime client sends the bearer token and configured tenant and namespace headers. The server does not read those headers itself; the host's `context` factory must map them into `tenantId` and `namespace` for runtime routes (see [server setup](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/server.md)), and token verification then rejects a tenant or namespace that does not match the token. Select environments through the client configuration or a per-call option. The server rejects conflicting namespace names or IDs and checks set members against the resolved runtime scope.
+Runtime service tokens are created through admin routes and verified against the requested secret scope. The runtime client sends the bearer token and configured tenant and namespace headers. The server does not read those headers itself; the host's `context` factory must map them into `tenantId` and `namespace` for runtime routes (see [server setup](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md)), and token verification then rejects a tenant or namespace that does not match the token. Select environments through the client configuration or a per-call option. The server rejects conflicting namespace names or IDs and checks set members against the resolved runtime scope.
 
-Read the [server contract](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md) for detailed namespace, environment, and secret-set behavior. Mounting the router is not an authentication policy: the host must supply its own principal resolution and admin permission decisions.
+Read the [server contract](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md) for detailed namespace, environment, and secret-set behavior. Mounting the router is not an authentication policy: the host must supply its own principal resolution and admin permission decisions.
 
 ---
 
@@ -428,7 +491,7 @@ Read the [server contract](https://github.com/21nCo/super-functions/blob/dev/sec
 
 Secret creation and rotation require transactional storage. Creation inserts the secret and first encrypted version together. Rotation inserts a new version and advances the pointer together; an adapter without transaction support fails before writing. Admin reveal requires explicit confirmation and is audited. Runtime reads require a scoped service token.
 
-Secret sets map members to output names. New sets validate members and output names before persistence. Schema version 4 can bind a set to an immutable environment ID. Runtime resolution prefers an exact environment binding, then a legacy unbound set; members must still pass scope checks. Duplicate output names in corrupt or legacy sets are rejected instead of silently overwriting values. See the [server package reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/server.md) and [migration guide](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/migrations.md).
+Secret sets map members to output names. New sets validate members and output names before persistence. Schema version 4 can bind a set to an immutable environment ID. Runtime resolution prefers an exact environment binding, then a legacy unbound set; members must still pass scope checks. Duplicate output names in corrupt or legacy sets are rejected instead of silently overwriting values. See the [server package reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/server.md) and [migration guide](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/migrations.md).
 
 ---
 
@@ -489,6 +552,6 @@ The host’s `authenticate` callback must verify session identity and derive act
 
 Supply either `keyProvider` or `encryption.masterKey`; server creation fails when both are absent. The host owns key custody and rotation. The default router base path is `/secfn`, and the default JSON body limit is one MiB. SecFn does not re-export Express, Hono, Fastify, Next.js, or SvelteKit adapters. Use the shared HTTP adapter for the chosen host.
 
-Rate limiting is disabled unless `rateLimit.enabled` is `true`. Every admin route passes a rate check and the host's `authorize` callback. If `authorize` is absent, admin access is denied. Runtime routes require a bearer service token and verify its scope before returning values. The health route returns `{ ok: true, data: { status: "ok" } }`. See [route reference](https://github.com/21nCo/super-functions/blob/dev/secfn/docs/content/docs/reference/routes.md) and [source router](https://github.com/21nCo/super-functions/blob/dev/secfn/server/src/router.ts).
+Rate limiting is disabled unless `rateLimit.enabled` is `true`. Every admin route passes a rate check and the host's `authorize` callback. If `authorize` is absent, admin access is denied. Runtime routes require a bearer service token and verify its scope before returning values. The health route returns `{ ok: true, data: { status: "ok" } }`. See [route reference](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/reference/routes.md) and [source router](https://github.com/21nCo/superfunctions/blob/dev/secfn/server/src/router.ts).
 
 ---

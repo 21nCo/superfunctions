@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/storage-local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local filesystem storage adapter for @superfunctions/storage",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,15 +21,15 @@
   "keywords": ["storage", "local", "filesystem", "superfunctions"],
   "author": "21n",
   "license": "MIT",
-  "bugs": { "url": "https://github.com/21nCo/super-functions/issues" },
+  "bugs": { "url": "https://github.com/21nCo/superfunctions/issues" },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "packages/storage-local"
   },
   "publishConfig": { "access": "public" },
   "dependencies": {
-    "@superfunctions/storage": "0.2.0"
+    "@superfunctions/storage": "0.2.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

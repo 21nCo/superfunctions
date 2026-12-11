@@ -35,7 +35,7 @@ Respond to OAuth outages or security failures affecting `plugfn` connection flow
 ## Rollback And Recovery
 
 1. Roll back to the last release where matrix gate passed:
-   - `turbo run build test --filter=@superfunctions/oauth-core --filter=@superfunctions/oauth-http --filter=@superfunctions/oauth-storage --filter=@superfunctions/oauth-providers --filter=plugfn --filter=@authfn/core`
+   - `turbo run build test --filter=@superfunctions/oauth-core --filter=@superfunctions/oauth-http --filter=@superfunctions/oauth-storage --filter=@superfunctions/oauth-providers --filter=@plugfn/core --filter=@authfn/core`
 2. Re-run OAuth integration tests for affected providers.
 3. Validate new connection creation, callback completion, refresh, and disconnect-revoke paths.
 4. Resume rollout only after all checks pass for at least one full callback TTL window.

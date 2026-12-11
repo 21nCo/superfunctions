@@ -8,6 +8,7 @@
 npm install @searchfn/client
 ```
 
+<!-- region:usage -->
 ## Quick Start
 
 ```ts
@@ -129,6 +130,8 @@ Available synchronous helpers:
 - `clear()`
 - `exportSnapshot()`
 - `importSnapshot(...)`
+
+<!-- endregion:usage -->
 
 ## Exports
 

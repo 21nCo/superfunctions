@@ -27,6 +27,15 @@ export async function assertNoMajorClipping(page, selector, options = {}) {
   if (!result.ok || !result.box || !result.viewport) return result;
   const rightOverflow = Math.max(0, result.box.x + result.box.width - result.viewport.width);
   const bottomOverflow = Math.max(0, result.box.y + result.box.height - result.viewport.height);
+  if (options.containInViewport) {
+    const overflow = {
+      left: Math.max(0, -result.box.x),
+      top: Math.max(0, -result.box.y),
+      right: rightOverflow,
+      bottom: bottomOverflow,
+    };
+    return { ...result, ok: Object.values(overflow).every((pixels) => pixels <= 8), overflow };
+  }
   const verticalOk = options.allowVerticalOverflow
     ? result.box.y < result.viewport.height && result.box.y + result.box.height > 0
     : bottomOverflow <= Math.max(24, result.viewport.height * 0.1);

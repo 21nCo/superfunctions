@@ -1,4 +1,4 @@
-import { buildRegistry, type RegistryManifest } from '../../../registry/src';
+import { buildRegistry, type RegistryManifest } from '@uifn/registry';
 import { findRepoRoot } from '../paths';
 
 export interface CompatibilityPanel {

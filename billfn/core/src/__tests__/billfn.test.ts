@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TransactionAdapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
-import { createBillFn, createBillFnReconciliationWorker, getSchema } from '../index.js';
-import type { BillFnCatalog, BillFnProviderAdapter } from '../types.js';
+import { createBillFn, createBillFnError, createBillFnReconciliationWorker, getSchema } from '../index.js';
+import type { BillFnCatalog, BillFnProviderAdapter, BillFnQueuedJob } from '../types.js';
 
 const catalog: BillFnCatalog = {
   plans: [
@@ -204,7 +204,7 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 describe('@billfn/core', () => {
   it('keeps schema model names logical for custom namespaces and enforces provider reference uniqueness', () => {
     const schema = getSchema({ namespace: 'custom_billfn' });
-    expect(schema.version).toBe(3);
+    expect(schema.version).toBe(7);
     expect(schema.schemas.map((table) => table.modelName)).toContain('subscriptions');
     expect(schema.schemas.some((table) => table.modelName.startsWith('custom_billfn_'))).toBe(false);
     const subscriptions = schema.schemas.find((table) => table.modelName === 'subscriptions');
@@ -214,8 +214,27 @@ describe('@billfn/core', () => {
     expect(subscriptions?.indexes?.find(
       (index) => index.fields.join(',') === 'provider,providerChargeId'
     )?.unique).toBe(true);
+    expect(subscriptions?.fields.replacedReferencesPending).toEqual({ type: 'boolean', required: false });
+    expect(subscriptions?.indexes?.some(
+      (index) => index.fields.join(',') === 'provider,replacedReferencesPending'
+    )).toBe(true);
     const receipts = schema.schemas.find((table) => table.modelName === 'webhookReceipts');
     expect(receipts?.fields.processingClaimedAt).toEqual({ type: 'string', required: false });
+    const unlinked = schema.schemas.find((table) => table.modelName === 'unlinkedWebhookEvents');
+    expect(unlinked?.indexes?.find(
+      (index) => index.fields.join(',') === 'provider,providerEventId'
+    )?.unique).toBe(true);
+    expect(unlinked?.indexes?.some(
+      (index) => index.fields.join(',') === 'provider,providerReference,status'
+    )).toBe(true);
+    const replaced = schema.schemas.find((table) => table.modelName === 'replacedProviderReferences');
+    expect(replaced?.indexes?.find(
+      (index) => index.fields.join(',') === 'provider,providerReference'
+    )?.unique).toBe(true);
+    const grants = schema.schemas.find((table) => table.modelName === 'entitlementGrants');
+    expect(grants?.fields.id).toEqual({ type: 'string', required: true, unique: true });
+    expect(grants?.fields.revokedAt).toEqual({ type: 'string', required: false });
+    expect(grants?.indexes?.some((index) => index.fields.join(',') === 'billingAccountId,createdAt')).toBe(true);
   });
 
   it('creates, verifies, and reads entitlements for a Dodo checkout', async () => {
@@ -614,7 +633,9 @@ describe('@billfn/core', () => {
       catalog,
       providers: {
         dodo: provider
-      }
+      },
+      // The checkout is verified before the renewal event occurs.
+      now: () => new Date('2026-05-01T00:00:00.000Z')
     });
 
     const created = await billfn.createCheckout({
@@ -1004,6 +1025,8 @@ describe('@billfn/core', () => {
             providerSubscriptionId: 'sub_bootstrap',
             providerChargeId: 'charge_bootstrap',
             billingState: {
+              // A session named only by its BillFn id links an event that pays for the session's product.
+              providerProductId: 'pdt_pro_month',
               subscriptionStatus: 'active',
               checkoutStatus: 'succeeded',
               providerSubscriptionId: 'sub_bootstrap',
@@ -1148,7 +1171,9 @@ describe('@billfn/core', () => {
     const billfn = createBillFn({
       db: racingDb,
       catalog,
-      providers: { dodo: provider }
+      providers: { dodo: provider },
+      // The checkout is verified before any of the provider events below occur.
+      now: () => new Date('2026-05-01T00:00:00.000Z')
     });
     const created = await billfn.createCheckout({
       subject: { principalId: 'out_of_order_user' },
@@ -1258,7 +1283,7 @@ describe('@billfn/core', () => {
 
     expect(deliveries.map((delivery) => delivery.ok ? delivery.data.processed : -1).sort()).toEqual([0, 1]);
     expect(jobs).toHaveLength(1);
-    expect(queue.size('billfn-reconciliation')).toBe(1);
+    expect(await queue.size('billfn-reconciliation')).toBe(1);
   });
 
   it('reclaims an unfinished webhook receipt after its processing lease expires', async () => {
@@ -1285,7 +1310,8 @@ describe('@billfn/core', () => {
     });
 
     await billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
-    await queue.dequeue('billfn-reconciliation');
+    const claimed = await queue.claim('billfn-reconciliation', { leaseMs: 60_000 });
+    await queue.ack(claimed!.id);
     const firstReceipt = await db.findOne<{ processingJobId: string; processingClaimedAt: string }>({
       model: 'webhookReceipts',
       where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_stale_claim' }],
@@ -1309,11 +1335,22 @@ describe('@billfn/core', () => {
     expect(reclaimedReceipt?.processingJobId).not.toBe(firstReceipt?.processingJobId);
     expect(reclaimedReceipt?.processingClaimedAt).toBe('2026-04-20T00:16:00.000Z');
     expect(jobs).toHaveLength(2);
-    expect(queue.size('billfn-reconciliation')).toBe(1);
+    expect(await queue.size('billfn-reconciliation')).toBe(1);
   });
 
   it('re-enqueues an unfinished webhook receipt after its prior job failed', async () => {
-    const db = memoryAdapter({ debug: false });
+    const memoryDb = memoryAdapter({ debug: false });
+    let failUnlinkedStore = true;
+    const db = {
+      ...memoryDb,
+      async create<T>(params: Parameters<typeof memoryDb.create>[0]): Promise<T> {
+        if (params.model === 'unlinkedWebhookEvents' && failUnlinkedStore) {
+          failUnlinkedStore = false;
+          throw new Error('injected unlinked store failure');
+        }
+        return memoryDb.create<T>(params);
+      }
+    };
     const queue = new MemoryQueueAdapter();
     const provider: BillFnProviderAdapter = {
       ...createMockProvider('dodo'),
@@ -1340,15 +1377,16 @@ describe('@billfn/core', () => {
       providers: { dodo: provider }
     });
     await billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
-    await queue.dequeue('billfn-reconciliation');
+    const claimed = await queue.claim('billfn-reconciliation', { leaseMs: 60_000 });
+    await queue.ack(claimed!.id);
     const firstJob = await db.findOne<{ id: string }>({
       model: 'reconciliationJobs',
       where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_failed_redelivery' }],
       namespace: 'billfn'
     });
-    await expect(billfn.runReconciliationJob({ jobId: firstJob?.id ?? '' })).rejects.toMatchObject({
-      code: 'BILLFN_NOT_FOUND'
-    });
+    await expect(billfn.runReconciliationJob({ jobId: firstJob?.id ?? '' })).rejects.toThrow(
+      'injected unlinked store failure'
+    );
 
     const retried = await billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
     const jobs = await db.findMany({
@@ -1359,7 +1397,7 @@ describe('@billfn/core', () => {
 
     expect(retried.ok && retried.data.processed).toBe(1);
     expect(jobs).toHaveLength(2);
-    expect(queue.size('billfn-reconciliation')).toBe(1);
+    expect(await queue.size('billfn-reconciliation')).toBe(1);
   });
 
   it('fails a webhook job when another worker replaces its receipt lease before finalization', async () => {
@@ -1539,6 +1577,263 @@ describe('@billfn/core', () => {
       throw new Error('expected success');
     }
     expect(jobAfter.data.job.status).toBe('succeeded');
+    expect(await queue.size('billfn-reconciliation')).toBe(0);
+    expect(await worker.runNext()).toBeNull();
+  });
+
+  it('dead-letters a queued job whose run throws instead of redelivering it', async () => {
+    const db = memoryAdapter({ debug: false });
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>();
+    const worker = createBillFnReconciliationWorker({
+      db,
+      catalog,
+      queue,
+      providers: { dodo: createMockProvider('dodo') }
+    });
+    await queue.enqueue('billfn-reconciliation', {
+      type: 'subscription-sync',
+      jobId: 'job_missing',
+      provider: 'dodo',
+      subscriptionId: 'sub_missing'
+    });
+
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_NOT_FOUND' });
+    expect(await queue.size('billfn-reconciliation')).toBe(0);
+    expect(await worker.runNext()).toBeNull();
+  });
+
+  describe('queued reconciliation leases', () => {
+    const MINUTE = 60 * 1000;
+    const start = new Date('2026-04-20T00:00:00.000Z');
+
+    // fetchSubscription calls `onFetch` with its 1-based call number.
+    async function setupQueuedReconciliation(onFetch: (call: number) => Promise<void>, subscriptionCount = 1) {
+      const db = memoryAdapter({ debug: false });
+      const baseProvider = createMockProvider('dodo');
+      const clock = { current: start };
+      const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => clock.current.getTime() });
+      let fetchCalls = 0;
+      const provider: BillFnProviderAdapter = {
+        ...baseProvider,
+        async fetchSubscription(input) {
+          fetchCalls += 1;
+          await onFetch(fetchCalls);
+          return baseProvider.fetchSubscription!(input);
+        }
+      };
+      const config = { db, catalog, queue, now: () => clock.current, providers: { dodo: provider } };
+      const billfn = createBillFn(config);
+      const created = await billfn.createCheckout({
+        subject: { principalId: 'queued_lease_user' },
+        planKey: 'pro',
+        provider: 'dodo',
+        interval: 'month'
+      });
+      if (!created.ok) {
+        throw new Error('expected success');
+      }
+      const verified = await billfn.verifyCheckout({
+        subject: { principalId: 'queued_lease_user' },
+        checkoutSessionId: created.data.checkoutSession.checkoutSessionId
+      });
+      if (!verified.ok) {
+        throw new Error('expected success');
+      }
+      const subscription = verified.data.subscription;
+      for (let n = 1; n < subscriptionCount; n += 1) {
+        // An account holds one subscription through checkout; scans also cover older ones.
+        await db.create({
+          model: 'subscriptions',
+          data: { ...subscription, id: `${subscription.id}_${n}`, providerSubscriptionId: `${subscription.providerSubscriptionId}_${n}` },
+          namespace: 'billfn'
+        });
+      }
+      const enqueued = await billfn.enqueueReconciliationJob(
+        subscriptionCount > 1
+          ? { kind: 'account-scan', billingAccountId: subscription.billingAccountId }
+          : { kind: 'subscription-sync', provider: 'dodo', subscriptionId: subscription.id }
+      );
+      if (!enqueued.ok) {
+        throw new Error('expected success');
+      }
+      expect(await queue.size('billfn-reconciliation')).toBe(1);
+      return {
+        billfn,
+        clock,
+        db,
+        queue,
+        jobId: enqueued.data.job.id,
+        createWorker: () => createBillFnReconciliationWorker(config)
+      };
+    }
+
+    it('keeps the message leased while a run renews its own lease past the queue lease', async () => {
+      let competing: unknown = 'not-run';
+      const harness = await setupQueuedReconciliation(async (call) => {
+        // Each provider call takes 10 minutes; the run renews its lease between them.
+        harness.clock.current = new Date(harness.clock.current.getTime() + 10 * MINUTE);
+        if (call === 2) {
+          competing = await harness.createWorker().runNext().catch((error: unknown) => error);
+        }
+      }, 2);
+
+      const result = await harness.createWorker().runNext();
+
+      expect(competing).toBeNull();
+      expect(result).toMatchObject({ id: harness.jobId, status: 'succeeded', attempts: 1 });
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(0);
+    });
+
+    it('recovers an interrupted run through runNext once both leases have expired', async () => {
+      let notifyHung!: () => void;
+      const hung = new Promise<void>((resolve) => {
+        notifyHung = resolve;
+      });
+      const harness = await setupQueuedReconciliation(async (call) => {
+        if (call === 1) {
+          harness.clock.current = new Date(harness.clock.current.getTime() + 10 * MINUTE);
+        }
+        if (call === 2) {
+          // The first worker dies here, after renewing its lease at minute 10.
+          notifyHung();
+          await new Promise(() => {});
+        }
+      }, 2);
+      void harness.createWorker().runNext();
+      await hung;
+
+      harness.clock.current = new Date(start.getTime() + 15 * MINUTE);
+      const recoverer = harness.createWorker();
+      expect(await recoverer.runNext()).toBeNull();
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(1);
+
+      harness.clock.current = new Date(start.getTime() + 25 * MINUTE);
+      expect(await recoverer.runNext()).toMatchObject({ id: harness.jobId, status: 'succeeded', attempts: 2 });
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(0);
+    });
+
+    it('releases a message whose job another runner holds and acks it once that run finished', async () => {
+      let notifyFetch!: () => void;
+      let releaseFetch!: () => void;
+      const fetchStarted = new Promise<void>((resolve) => {
+        notifyFetch = resolve;
+      });
+      const fetchGate = new Promise<void>((resolve) => {
+        releaseFetch = resolve;
+      });
+      const harness = await setupQueuedReconciliation(async (call) => {
+        if (call === 1) {
+          notifyFetch();
+          await fetchGate;
+        }
+      });
+      const directRun = harness.billfn.runReconciliationJob({ jobId: harness.jobId });
+      await fetchStarted;
+
+      const worker = harness.createWorker();
+      await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+      const [released] = await harness.queue.peek('billfn-reconciliation', 10);
+      expect(released).toMatchObject({
+        state: 'pending',
+        attempt: 1,
+        availableAt: new Date(start.getTime() + 15 * MINUTE),
+        lastError: 'Reconciliation job is already running'
+      });
+
+      releaseFetch();
+      await expect(directRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+      expect(await worker.runNext()).toBeNull();
+
+      harness.clock.current = new Date(start.getTime() + 15 * MINUTE);
+      expect(await worker.runNext()).toMatchObject({ id: harness.jobId, status: 'succeeded', attempts: 1 });
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(0);
+    });
+
+    it('dead-letters a message whose run raises a domain conflict on its first delivery', async () => {
+      const harness = await setupQueuedReconciliation(async () => {
+        throw createBillFnError({
+          code: 'BILLFN_CONFLICT',
+          message: 'Provider billing reference belongs to a different billing account'
+        });
+      });
+
+      await expect(harness.createWorker().runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(0);
+      harness.clock.current = new Date(start.getTime() + 60 * MINUTE);
+      expect(await harness.createWorker().runNext()).toBeNull();
+      const job = await harness.billfn.getReconciliationJob({ jobId: harness.jobId });
+      expect(job.ok && job.data.job).toMatchObject({ status: 'failed', attempts: 1 });
+    });
+
+    it('dead-letters a run whose error has no message and rethrows that error', async () => {
+      const failure = new Error('');
+      failure.name = '';
+      const harness = await setupQueuedReconciliation(async () => {
+        throw failure;
+      });
+
+      await expect(harness.createWorker().runNext()).rejects.toBe(failure);
+
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(0);
+      harness.clock.current = new Date(start.getTime() + 60 * MINUTE);
+      expect(await harness.createWorker().runNext()).toBeNull();
+    });
+
+    it('dead-letters a message refused by lease conflicts on every delivery up to the limit', async () => {
+      const harness = await setupQueuedReconciliation(async () => {});
+      const worker = harness.createWorker();
+      const holdJobLease = async () => {
+        // Another runner keeps renewing the job's processing lease.
+        await harness.db.updateMany({
+          model: 'reconciliationJobs',
+          where: [{ field: 'id', operator: 'eq', value: harness.jobId }],
+          data: { status: 'running', updatedAt: harness.clock.current.toISOString() },
+          namespace: 'billfn'
+        });
+      };
+
+      for (let delivery = 1; delivery < 5; delivery += 1) {
+        await holdJobLease();
+        await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+        expect(await harness.queue.peek('billfn-reconciliation', 10)).toMatchObject([
+          { state: 'pending', attempt: delivery }
+        ]);
+        harness.clock.current = new Date(harness.clock.current.getTime() + 15 * MINUTE);
+      }
+      await holdJobLease();
+      await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(0);
+      harness.clock.current = new Date(harness.clock.current.getTime() + 60 * MINUTE);
+      expect(await worker.runNext()).toBeNull();
+    });
+
+    it('returns a finished run whose message was reclaimed meanwhile', async () => {
+      let notifyFetch!: () => void;
+      let releaseFetch!: () => void;
+      const fetchStarted = new Promise<void>((resolve) => {
+        notifyFetch = resolve;
+      });
+      const fetchGate = new Promise<void>((resolve) => {
+        releaseFetch = resolve;
+      });
+      const harness = await setupQueuedReconciliation(async () => {
+        notifyFetch();
+        await fetchGate;
+      });
+      const run = harness.createWorker().runNext();
+      await fetchStarted;
+
+      // Another consumer takes the message over while the run is in flight.
+      const [leased] = await harness.queue.peek('billfn-reconciliation', 1);
+      await harness.queue.fail(leased.id, { retryAt: 0 });
+      expect(await harness.queue.claim('billfn-reconciliation', { leaseMs: MINUTE })).toMatchObject({ attempt: 2 });
+
+      releaseFetch();
+      await expect(run).resolves.toMatchObject({ id: harness.jobId, status: 'succeeded' });
+      expect(await harness.queue.size('billfn-reconciliation')).toBe(1);
+    });
   });
 
   it('allows only one runner to claim and process a reconciliation job', async () => {
@@ -1778,10 +2073,21 @@ describe('@billfn/core', () => {
     const firstClaimGate = new Promise<void>((resolve) => {
       releaseFirstClaim = resolve;
     });
+    let subscriptionWrites = 0;
     const gatedDb = {
       ...db,
+      async update<T>(params: Parameters<typeof db.update>[0]): Promise<T | null> {
+        const updated = await db.update<T>(params);
+        if (params.model === 'subscriptions' && updated) {
+          subscriptionWrites += 1;
+        }
+        return updated;
+      },
       async updateMany(params: Parameters<typeof db.updateMany>[0]): Promise<number> {
         const affected = await db.updateMany(params);
+        if (params.model === 'subscriptions' && affected === 1) {
+          subscriptionWrites += 1;
+        }
         if (
           params.model === 'webhookReceipts' &&
           String(params.data.processingJobId).startsWith(`${firstReplayJobId}:attempt:`) &&
@@ -1816,18 +2122,24 @@ describe('@billfn/core', () => {
 
     const firstRun = billfn.runReconciliationJob({ jobId: firstReplay.data.job.id });
     await firstClaimed;
-    await expect(
-      billfn.runReconciliationJob({ jobId: secondReplay.data.job.id })
-    ).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
-    releaseFirstClaim();
-    await expect(firstRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+    try {
+      await expect(billfn.runReconciliationJob({ jobId: secondReplay.data.job.id })).rejects.toMatchObject({
+        code: 'BILLFN_CONFLICT', message: 'Webhook receipt is held by another runner'
+      });
+    } finally {
+      releaseFirstClaim();
+      await expect(firstRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+    }
 
     const eventsAfter = await db.findMany({
       model: 'billingEvents',
       where: [{ field: 'type', operator: 'eq', value: 'billfn.subscription.active' }],
       namespace: 'billfn'
     });
-    expect(eventsAfter).toHaveLength(eventsBefore.length + 1);
+    // Only the claim holder applies the event; its lifecycle entry is keyed by the provider event, which
+    // the original delivery already recorded.
+    expect(subscriptionWrites).toBe(1);
+    expect(eventsAfter).toHaveLength(eventsBefore.length);
   });
 
   it('skips already processed notification-history receipts during replay', async () => {

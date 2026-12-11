@@ -1,7 +1,12 @@
 {
   "name": "@authfn/social-oauth",
-  "version": "0.1.2",
+  "version": "0.3.0",
   "description": "Social OAuth plugin for AuthFn",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "authfn/social-oauth"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -25,14 +30,15 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "authfn": "0.3.0",
-    "@superfunctions/db": "0.2.0",
+    "authfn": "0.11.0",
+    "@superfunctions/db": "0.3.4",
     "@superfunctions/http": "0.2.0",
     "@superfunctions/oauth-core": "0.1.1",
-    "@superfunctions/oauth-flow": "0.1.0",
+    "@superfunctions/oauth-flow": "0.1.2",
     "@superfunctions/oauth-http": "0.1.0",
-    "@superfunctions/oauth-providers": "0.1.0",
-    "@superfunctions/oauth-storage": "0.1.0",
+    "@superfunctions/oauth-providers": "0.1.1",
+    "@superfunctions/oauth-storage": "0.1.2",
+    "@superfunctions/observability": "0.0.4",
     "jose": "^5.10.0"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 import { ImapFlow } from 'imapflow';
-import { validateNormalizedMailMessage, type NormalizedMailMessage } from 'plugfn';
+import { validateNormalizedMailMessage, type NormalizedMailMessage } from '@plugfn/core';
 
 export interface ImapCapabilityMatrix {
   read: boolean;
