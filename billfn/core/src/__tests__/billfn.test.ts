@@ -1271,19 +1271,38 @@ describe('@billfn/core', () => {
       providers: { dodo: provider }
     });
 
-    const deliveries = await Promise.all([
-      billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() }),
-      billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() })
-    ]);
-    const jobs = await db.findMany({
-      model: 'reconciliationJobs',
-      where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_pending_duplicate' }],
-      namespace: 'billfn'
+    const handoffStarted = Promise.withResolvers<void>();
+    const allowHandoff = Promise.withResolvers<void>();
+    const updateMany = db.updateMany.bind(db);
+    vi.spyOn(db, 'updateMany').mockImplementation(async (args) => {
+      if (args.model === 'reconciliationJobs' && args.data.payload?.webhookDeliveryHandedOff === true) {
+        handoffStarted.resolve();
+        await allowHandoff.promise;
+      }
+      return updateMany(args);
     });
-
-    expect(deliveries.map((delivery) => delivery.ok ? delivery.data.processed : -1).sort()).toEqual([0, 1]);
-    expect(jobs).toHaveLength(1);
-    expect(await queue.size('billfn-reconciliation')).toBe(1);
+    const deliver = () => billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
+    const expectOneDelivery = async () => {
+      const jobs = await db.findMany({
+        model: 'reconciliationJobs',
+        where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_pending_duplicate' }],
+        namespace: 'billfn'
+      });
+      expect(jobs).toHaveLength(1);
+      expect(await queue.size('billfn-reconciliation')).toBe(1);
+    };
+    const first = deliver();
+    try {
+      await Promise.race([handoffStarted.promise, first]);
+      await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', retryable: true });
+      await expectOneDelivery();
+    } finally {
+      allowHandoff.resolve();
+      await first;
+    }
+    await expect(first).resolves.toMatchObject({ ok: true, data: { processed: 1 } });
+    await expect(deliver()).resolves.toMatchObject({ ok: true, data: { processed: 0 } });
+    await expectOneDelivery();
   });
 
   it('reclaims an unfinished webhook receipt after its processing lease expires', async () => {

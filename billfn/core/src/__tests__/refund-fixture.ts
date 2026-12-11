@@ -1,12 +1,14 @@
 import { expect, vi } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
-import { createBillFn } from '../index.js';
+import { MemoryQueueAdapter } from '@superfunctions/queue';
+import { createBillFn, createBillFnReconciliationWorker } from '../index.js';
 import type {
   BillFnCatalog,
   BillFnConfig,
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnProviderRefundResult,
+  BillFnQueuedJob,
   BillFnRefund,
   BillFnRefundChargeInput
 } from '../types.js';
@@ -208,4 +210,21 @@ export function refundEvent(
     refund: { occurredAt, ...refund },
     raw: { type: `refund.${refund.outcome}` }
   };
+}
+
+export async function setupPartialRefundReceipt(eventId: string, queued = true) {
+  let time = Date.parse(ADMITTED_AT);
+  const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => time });
+  const track = vi.fn();
+  let id = 0;
+  const env = await setupRefundTest([SUBJECT], {
+    queue: queued ? queue : undefined,
+    now: () => new Date(time),
+    metrics: { track },
+    generateId: (prefix) => `${prefix}-test-${++id}`
+  });
+  const worker = createBillFnReconciliationWorker(env.billfnConfig);
+  await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+  const event = refundEvent(eventId, env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 });
+  return { env, queue, worker, track, event, advance: (ms: number) => { time += ms; } };
 }

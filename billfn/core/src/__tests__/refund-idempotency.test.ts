@@ -13,7 +13,7 @@ import type {
   BillFnRefund,
   BillFnSubscription
 } from '../types.js';
-import { ADMITTED_AT, HISTORY_END, SUBJECT, failsRunRecord, refundEvent, setupRefundTest as setup, type DbArgs, type RefundImpl } from './refund-fixture.js';
+import { ADMITTED_AT, HISTORY_END, SUBJECT, failsRunRecord, refundEvent, setupPartialRefundReceipt, setupRefundTest as setup, type DbArgs, type RefundImpl } from './refund-fixture.js';
 
 // BF-06: refund idempotency keys, the repeated full refund guard and settlement by provider refund events.
 
@@ -3400,6 +3400,10 @@ async function deferredRetries(env: Awaited<ReturnType<typeof setup>>) {
   return (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((job) => job.deferredHistoryRetry);
 }
 
+function expectRetryCleanupFailure(track: ReturnType<typeof vi.fn>, jobId: string) {
+  expect(track).toHaveBeenCalledWith('billfn.reconciliation.job.cleanup_failed', { step: 'retry-record', jobId });
+}
+
 /**
  * Leaves every receipt's time unreadable, so an undated event's settleBy counts from its job's first deferral: the only
  * way a deferral can still be decided at or after its settleBy (the exhaustion backstop).
@@ -3841,16 +3845,14 @@ describe("deferred settlement retries end by their event's settleBy, which later
     let now = at(0);
     let bumpOnDeferral = 0;
     // Fires between the settlement decision (its clock reading) and the failure record (a later reading).
-    const metrics = {
-      track: (event: string) => {
-        if (event.endsWith('refund.settlement.deferred') && bumpOnDeferral) {
-          now += bumpOnDeferral;
-          bumpOnDeferral = 0;
-        }
+    const track = vi.fn((event: string) => {
+      if (event.endsWith('refund.settlement.deferred') && bumpOnDeferral) {
+        now += bumpOnDeferral;
+        bumpOnDeferral = 0;
       }
-    };
+    });
     const queue = queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now }) : undefined;
-    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never, ...(queue ? { queue } : {}) });
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: { track }, ...(queue ? { queue } : {}) });
     const worker = queue ? createBillFnReconciliationWorker(env.billfnConfig) : undefined;
     heldAnswer(env);
     void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
@@ -3874,6 +3876,7 @@ describe("deferred settlement retries end by their event's settleBy, which later
     return {
       env,
       queue,
+      track,
       run,
       dispatch,
       set: (seconds: number) => (now = at(seconds)),
@@ -4437,12 +4440,11 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  // Delta review (gpt-6.2-sol): no job-store write the cap attempts can keep its message alive.
   it.each([
     ['its run lost its claim and the return to backfills', 'unqueued'],
     ['its run recorded the failure and the spent mark', 'exhausted']
-  ])('dead-letters a retry message at its delivery cap when %s cannot be written, leaving the event to an operator', async (_case, failingWrite) => {
-    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+  ])('keeps a capped retry message recoverable when %s cannot be written', async (_case, failingWrite) => {
+    const { env, queue, run, set, track } = await lostAnswerWithEvent(true);
     set(15); await run();
     set(30);
     await spendDeliveriesBeforeCap(queue!);
@@ -4464,20 +4466,18 @@ describe("deferred settlement retries end by their event's settleBy, which later
     await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
     env.hooks.beforeUpdateMany = undefined;
     expect(failed).toBe(true);
-    set(30 + 60 * 60);
-    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
-    const [after] = await deferredRetries(env);
-    expect(after).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
+    expectRetryCleanupFailure(track, retry!.id);
+    expect(await queue!.peek('billfn-reconciliation', 1)).toMatchObject([{ state: 'pending', attempt: 40 }]);
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
 
-    // An operator's by-ID run settles A from its event once A's answer window has passed.
-    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: retry!.id })).resolves.toMatchObject({ ok: true });
+    set(30 + 60 * 60);
+    await expect(run()).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
     await expectEventApplied(env);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  // Delta review (gpt-6.2-sol): the spent-state lookup before the run is inside the cap too.
-  it('dead-letters a retry message at its delivery cap when the spent-state lookup before its run fails, leaving the job to an operator', async () => {
-    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+  it('keeps a capped retry message recoverable when the spent-state lookup fails before the run', async () => {
+    const { env, queue, run, set, track } = await lostAnswerWithEvent(true);
     set(15); await run();
     set(30);
     await spendDeliveriesBeforeCap(queue!);
@@ -4491,10 +4491,11 @@ describe("deferred settlement retries end by their event's settleBy, which later
     };
     await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toThrow('job store unavailable');
     env.hooks.afterFindOne = undefined;
-    set(30 + 60 * 60);
-    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expectRetryCleanupFailure(track, retry!.id);
+    expect(await queue!.peek('billfn-reconciliation', 1)).toMatchObject([{ state: 'pending', attempt: 40 }]);
     expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued', attempts: retry!.attempts });
-    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: retry!.id })).resolves.toMatchObject({ ok: true });
+    set(30 + 60 * 60);
+    await expect(run()).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
     await expectEventApplied(env);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
@@ -4816,18 +4817,14 @@ describe('queued refund events that meet a conflict', () => {
   const jobLease = 15 * 60_000;
 
   async function queuedSettledPartial(kind: 'webhook-event' | 'webhook-replay' | 'history' = 'webhook-event') {
-    let now = Date.parse(ADMITTED_AT);
-    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
-    const env = await setup([SUBJECT], { queue, now: () => new Date(now) });
-    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
-    const worker = createBillFnReconciliationWorker(env.billfnConfig);
-    const event = refundEvent('evt_contended', env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 });
+    const fixture = await setupPartialRefundReceipt('evt_contended');
+    const { env, queue, advance, event } = fixture;
     if (kind !== 'history') await env.deliver([event]);
     if (kind === 'webhook-replay') {
       // The earlier delivery ended before applying the event. Replay its receipt once the claim expires.
       const delivery = (await queue.claim(queueName, { leaseMs: jobLease }))!;
       await queue.ack(delivery.id, { attempt: delivery.attempt });
-      now += jobLease;
+      advance(jobLease);
       await env.billfn.enqueueReconciliationJob({ kind, provider: 'dodo', providerEventId: event.providerEventId });
     }
     /** Every read of the charge's ledger is followed by another writer's revision. */
@@ -4844,7 +4841,7 @@ describe('queued refund events that meet a conflict', () => {
         }
       };
     };
-    return { env, queue, worker, contend, event, advance: (ms: number) => (now += ms) };
+    return { ...fixture, contend };
   }
 
   it.each([
@@ -4913,28 +4910,42 @@ describe('queued refund events that meet a conflict', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['concurrent run', 'lost failed-run write'] as const)(
-    'returns a contention retry to backfill when the cap delivery meets a %s',
-    async (scenario) => {
+  it.each([
+    { scenario: 'concurrent run', activeRun: true },
+    { scenario: 'lost failed-run write' },
+    { scenario: 'concurrent run after a lost retain write', activeRun: true, loseRetain: true },
+    { scenario: 'direct run with a lost failed-run write', directRun: true },
+    { scenario: 'concurrent run with a lost handback write', activeRun: true, loseHandback: true }
+  ])(
+    'keeps a contended event recoverable at the cap ($scenario)',
+    async ({ activeRun, directRun, loseRetain, loseHandback }) => {
       const fixture = await queuedSettledPartial();
-      const { env, queue, worker, contend, advance, event } = fixture;
-      const lostFailure = scenario === 'lost failed-run write';
-      if (lostFailure) {
-        await spendDeliveriesBeforeCap(queue, 38);
+      const { env, queue, worker, contend, advance, event, track } = fixture;
+      const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+      const payload = { type: 'webhook-event' as const, jobId: retry!.id, provider: 'dodo' as const, providerEventId: event.providerEventId };
+      if (!activeRun) {
         rejectRunRecord(env);
       }
+      if (loseRetain) {
+        env.hooks.beforeUpdateMany = (args) => {
+          if (args.model === 'reconciliationJobs' && args.data?.deferredHistoryRetry === 'queued') {
+            throw new Error('test retain write unavailable');
+          }
+        };
+      }
+      await spendDeliveriesBeforeCap(queue, directRun ? 39 : 38);
       contend();
-      await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
-      advance(settlementDelay);
-      if (!lostFailure) await spendDeliveriesBeforeCap(queue);
-      const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
-      expect(retry).toMatchObject({ status: lostFailure ? 'running' : 'failed' });
+      const firstRun = directRun ? worker.run(payload) : worker.runNext();
+      await expect(firstRun).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+      if (loseRetain) expectRetryCleanupFailure(track, retry!.id);
+      if (loseRetain || directRun) expect(await deferredRetries(env)).toEqual([]);
+      if (!directRun) advance(settlementDelay);
 
       const entered = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
       const interrupted = new Error('test concurrent run interrupted');
       let concurrent: Promise<unknown> | undefined;
-      if (!lostFailure) {
+      if (activeRun) {
         env.hooks.afterFindOne = async (args) => {
           if (args.model !== 'webhookReceipts') return;
           entered.resolve();
@@ -4942,21 +4953,43 @@ describe('queued refund events that meet a conflict', () => {
           throw interrupted;
         };
         const other = createBillFnReconciliationWorker(env.billfnConfig);
-        concurrent = other.run({ type: 'webhook-event', jobId: retry!.id, provider: 'dodo', providerEventId: event.providerEventId })
-          .catch((error: unknown) => error);
+        concurrent = other.run(payload).catch((error: unknown) => error);
         await Promise.race([entered.promise, concurrent]);
+      }
+      if (loseHandback) {
+        env.hooks.beforeUpdateMany = (args) => {
+          if (args.model === 'reconciliationJobs' && args.data?.deferredHistoryRetry === 'unqueued') {
+            throw new Error('test handback write unavailable');
+          }
+        };
       }
       try {
         const [running] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
         expect(running).toMatchObject({ status: 'running' });
         await expect(worker.runNext()).rejects.toMatchObject({ message: 'Reconciliation job is already running' });
-        expect((await deferredRetries(env))[0]).toEqual({ ...running, deferredHistoryRetry: 'unqueued' });
-        expect(await queue.peek(queueName, 1)).toEqual([]);
+        expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]).toEqual(
+          loseHandback ? running : { ...running, deferredHistoryRetry: 'unqueued' }
+        );
+        const messages = await queue.peek(queueName, 1);
+        if (loseHandback) {
+          expectRetryCleanupFailure(track, retry!.id);
+          expect(messages).toMatchObject([{ state: 'pending', attempt: 40 }]);
+        } else {
+          expect(messages).toEqual([]);
+        }
       } finally {
         resume.resolve();
       }
       if (concurrent) await expect(concurrent).resolves.toBe(interrupted);
-      await recoverWithBackfill(fixture, retry!.id);
+      if (loseHandback) {
+        env.hooks.afterFindOne = undefined;
+        env.hooks.beforeUpdateMany = undefined;
+        advance(jobLease);
+        await expect(worker.runNext()).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
+        expect((await env.refunds())[0]?.metadata?.billfnSettlement).toMatchObject({ providerEventId: event.providerEventId });
+      } else {
+        await recoverWithBackfill(fixture, retry!.id);
+      }
       expect(env.refundCharge).toHaveBeenCalledTimes(1);
     }
   );

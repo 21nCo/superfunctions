@@ -1,8 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { MemoryQueueAdapter } from '@superfunctions/queue';
-import { createBillFnReconciliationWorker } from '../index.js';
-import type { BillFnQueuedJob, BillFnReconciliationJob, BillFnWebhookReceipt } from '../types.js';
-import { ADMITTED_AT, SUBJECT, failsRunRecord, refundEvent, releasesReceipt, setupRefundTest } from './refund-fixture.js';
+import type { BillFnReconciliationJob, BillFnWebhookReceipt } from '../types.js';
+import { failsRunRecord, releasesReceipt, setupPartialRefundReceipt } from './refund-fixture.js';
 
 const queueName = 'billfn-reconciliation';
 const receiptLease = 15 * 60_000;
@@ -11,24 +9,11 @@ const heldReceipt = { code: 'BILLFN_CONFLICT', retryable: true, message: 'Webhoo
 const cleanupFailed = 'billfn.reconciliation.job.cleanup_failed';
 
 async function setup(queued: boolean) {
-  let time = Date.parse(ADMITTED_AT);
-  const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => time });
-  const track = vi.fn();
-  let id = 0;
-  const env = await setupRefundTest([SUBJECT], {
-    queue: queued ? queue : undefined,
-    now: () => new Date(time),
-    metrics: { track },
-    generateId: (prefix) => `${prefix}-test-${++id}`
-  });
-  const worker = createBillFnReconciliationWorker(env.billfnConfig);
-  await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
-  const event = refundEvent(eventId, env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 });
+  const { env, event, ...fixture } = await setupPartialRefundReceipt(eventId, queued);
   const receipt = async () => (await env.rows<BillFnWebhookReceipt>('webhookReceipts'))[0]!;
   const jobs = () => env.rows<BillFnReconciliationJob>('reconciliationJobs');
   return {
-    ...env, queue, worker, track, event, receipt, jobs,
-    advance: (ms: number) => { time += ms; },
+    ...env, ...fixture, event, receipt, jobs,
     deliver: () => env.deliver([event]),
     redeliverForError: () => env.deliverRetried([event]),
     async expectSettled() {
@@ -37,6 +22,11 @@ async function setup(queued: boolean) {
       expect(env.refundCharge).toHaveBeenCalledTimes(1);
     }
   };
+}
+
+async function expectHeldUnprocessedReceipt(env: ReceiptFixture) {
+  await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
+  expect(await env.receipt()).toMatchObject({ processedAt: null, processingJobId: expect.any(String) });
 }
 
 type ReceiptFixture = Awaited<ReturnType<typeof setup>>;
@@ -78,8 +68,7 @@ it.each([true, false])(
     await expect(env.redeliverForError()).resolves.toBe(primary);
     expect(await env.jobs()).toMatchObject([{ status: rejectJobWrite ? 'pending' : 'failed', attempts: 0 }]);
     expectCleanupFailed(env, rejectJobWrite);
-    await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
-    expect(await env.receipt()).toMatchObject({ processedAt: null });
+    await expectHeldUnprocessedReceipt(env);
     expect(await env.queue.size(queueName)).toBe(0);
 
     await settlesAfterReceiptLease(env);
@@ -146,8 +135,7 @@ it('preserves the inline run error with no queue and retries until the receipt l
 
   await expect(env.redeliverForError()).resolves.toBe(primary);
   expectCleanupFailed(env);
-  await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
-  expect(await env.receipt()).toMatchObject({ processedAt: null });
+  await expectHeldUnprocessedReceipt(env);
 
   await settlesAfterReceiptLease(env, { runWorker: false });
 });
