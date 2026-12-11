@@ -586,7 +586,8 @@ describe('authfn contained audit fixes', () => {
     ['a failed upgrade write', 'authfn.password.hash_upgrade_failed'],
     ['an upgrade write that changes nothing', 'authfn.password.hash_upgrade_failed'],
     ['an upgrade write the column truncates', 'authfn.password.hash_upgrade_failed'],
-    ['a truncated upgrade whose confirmation read fails', 'authfn.password.hash_upgrade_failed']
+    ['a truncated upgrade whose confirmation read fails', 'authfn.password.hash_upgrade_failed'],
+    ['a complete upgrade whose confirmation read fails', 'authfn.password.hash_upgrade_failed']
   ] as const)('reports %s to observability', async (label, type) => {
     const events: Array<{ type: string; userId?: string; outcome?: string }> = [];
     const config: AuthFnRuntimeConfig = {
@@ -608,13 +609,15 @@ describe('authfn contained audit fixes', () => {
       vi.spyOn(config.database, 'update').mockRejectedValueOnce(new RangeError('value too long'));
       await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
         .resolves.toMatchObject({ credential: { passwordHash: credential.passwordHash } });
-    } else if (label.includes('truncate')) {
-      // A non-strict column that cuts the 149-character upgrade to 128.
+    } else if (label !== 'an upgrade write that changes nothing') {
+      // A non-strict column that cuts the 149-character upgrade to 128 (or,
+      // for a complete upgrade, a column wide enough to keep it).
       let wrote = false;
+      const width = label.includes('complete') ? Infinity : 128;
       const truncate = <T extends { data: Record<string, unknown> }>(query: T): T => {
         wrote = true;
-        return typeof query.data.passwordHash === 'string' && query.data.passwordHash.length > 128
-          ? { ...query, data: { ...query.data, passwordHash: query.data.passwordHash.slice(0, 128) } }
+        return typeof query.data.passwordHash === 'string' && query.data.passwordHash.length > width
+          ? { ...query, data: { ...query.data, passwordHash: query.data.passwordHash.slice(0, width) } }
           : query;
       };
       const updateMany = config.database.updateMany.bind(config.database);
@@ -622,7 +625,7 @@ describe('authfn contained audit fixes', () => {
       const findOne = config.database.findOne.bind(config.database);
       vi.spyOn(config.database, 'updateMany').mockImplementation(((query: never) => updateMany(truncate(query))) as never);
       vi.spyOn(config.database, 'update').mockImplementation(((query: never) => update(truncate(query))) as never);
-      const readFails = label === 'a truncated upgrade whose confirmation read fails';
+      const readFails = label.endsWith('confirmation read fails');
       vi.spyOn(config.database, 'findOne').mockImplementation(((query: never) => {
         if (readFails && wrote) {
           wrote = false;
@@ -635,7 +638,10 @@ describe('authfn contained audit fixes', () => {
         ? expect(signIn).rejects.toThrow('connection lost')
         : expect(signIn).resolves.toMatchObject({ credential: { passwordHash: credential.passwordHash } }));
       vi.mocked(config.database.findOne).mockRestore();
-      await expect(getPasswordCredentialByUserId(config, user.id)).resolves.toMatchObject({ passwordHash: credential.passwordHash });
+      const stored = await getPasswordCredentialByUserId(config, user.id);
+      // A complete upgrade stays: another sign-in may already have read it.
+      if (label.includes('complete')) expect(stored?.passwordHash).toMatch(/^scrypt\$16384\$8\$5\$/);
+      else expect(stored?.passwordHash).toBe(credential.passwordHash);
     } else {
       // A trigger or adapter that ignores the write: no error, no change.
       vi.spyOn(config.database, 'updateMany').mockResolvedValueOnce(0);

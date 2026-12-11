@@ -343,13 +343,14 @@ export async function signInWithPassword(
     current = await getPasswordCredentialByUserId(config, user.id);
   } catch (error) {
     if (upgradedHash) {
-      // The upgrade may have been stored, possibly cut short by a narrow
-      // column, and cannot be confirmed. Put the verified legacy hash back
-      // (best effort) so a truncated value cannot lock the account; the
-      // upgrade retries on the next sign-in. The guard matches only the
-      // upgraded hash or a prefix of it, so a concurrent reset is kept.
+      // The upgrade may have been cut short by a narrow column, and cannot be
+      // confirmed. Put the verified legacy hash back (best effort) so a
+      // truncated value cannot lock the account; the upgrade retries on the
+      // next sign-in. The guard matches only strict prefixes of the upgraded
+      // hash, which can never be read: a complete upgrade that another
+      // sign-in may already rely on, or a concurrent reset, is kept.
       const written: string[] = [];
-      for (let length = Math.min(credential.passwordHash.length, upgradedHash.length); length <= upgradedHash.length; length += 1) {
+      for (let length = Math.min(credential.passwordHash.length, upgradedHash.length); length < upgradedHash.length; length += 1) {
         written.push(upgradedHash.slice(0, length));
       }
       await updateRowIfMatches(config, 'password_credentials', credential.id, [
