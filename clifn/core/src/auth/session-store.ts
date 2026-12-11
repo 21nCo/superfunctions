@@ -370,7 +370,7 @@ export function createSessionStore(
     }
     let settled = false;
     let unsettled = false;
-    for (const entry of state.pending.filter(({ writing }) => writing)) {
+    for (const entry of state.pending.filter(({ writing, profile }) => writing && profile.backend === keychainBackend)) {
       if (await settleWrite(entry.profile.key)) {
         delete entry.writing;
         settled = true;
@@ -391,7 +391,13 @@ export function createSessionStore(
   async function readValue<T>(profile: CredentialProfile, parse: (value: string) => T): Promise<T | undefined> {
     if (profile.backend === fileBackend) return parse(Buffer.from(profile.key, "base64url").toString("utf8"));
     const value = await readNative(profile.key);
-    return value === undefined ? undefined : parse(value);
+    if (value === undefined) return;
+    try {
+      return parse(value);
+    } catch {
+      // As before sharding, a native value that does not parse reads as an unreadable keychain entry.
+      throw new KeychainAccessError();
+    }
   }
 
   /** A native value, or undefined when it is missing. A missing shard, a wrong count or a changed
@@ -446,7 +452,9 @@ export function createSessionStore(
     const profile = keepsFile(entry.profile) ? await keptFileProfile(encoded) : await freshProfile(state, encoded);
     // The previous value stays readable until the new one commits.
     retire(state, entry.profile);
+    // The new value is complete; a partial previous write is deleted with its retired key.
     entry.profile = profile;
+    delete entry.writing;
     await writeState(state);
   }
 

@@ -209,6 +209,56 @@ describe("OAuth sessions larger than one native credential value", () => {
     for (const text of [String(served), String((served as Error).stack), ...output]) expect(text).not.toContain(tokenText);
   });
 
+  it("reads a header-less native session or staged grant that does not parse as an unreadable keychain entry", async () => {
+    provider.state.firstAccessToken = "test-access-token-0";
+    provider.state.firstRefreshToken = "test-refresh-token-0";
+    const { entries, keychain, id } = limitedKeychain();
+    await login({ keychain });
+    const sessions = store(keychain);
+    const staged = await sessions.stage({ issuer: provider.issuer, clientId, accessToken: "test-access-token-0" });
+    const malformed = `{"accessToken":"${tokenText}`;
+    for (const { key } of [journal().active!, ...journal().pending.map(({ profile }) => profile)]) {
+      expect(nativeShardKeys(key)).toEqual([key]);
+      entries.set(id(`clifn:${clientId}`, key), malformed);
+    }
+
+    for (const read of [sessions.load(), sessions.readStaged(staged)]) {
+      const error = await read.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(KeychainAccessError);
+      expect(error).toMatchObject({ code: "keychain_error", entryMissing: false });
+      expect(String((error as Error).stack)).not.toContain(tokenText);
+    }
+    // Re-login takes the unreadable-keychain recovery instead of stopping at a store error.
+    await expect(login({ keychain })).resolves.toBeDefined();
+    await expect(store(keychain).load()).resolves.toMatchObject({ session: { accessToken: "test-login-access-token-1" } });
+  });
+
+  it("clears the write marker when a staged value is replaced by a file value", async () => {
+    const { keychain } = limitedKeychain();
+    await login({ keychain });
+    const sessions = store(keychain);
+    const grant = { issuer: provider.issuer, clientId, accessToken: largeAccessToken };
+    const staged = await sessions.stage(grant);
+    // A process stopped before it recorded the completed write.
+    const state = journal();
+    state.pending.find((entry) => entry.id === staged)!.writing = true;
+    credentials().setProfile("clifn-oauth", {
+      backend: "clifn-oauth-keychain-cleanup-v1", key: Buffer.from(JSON.stringify(state), "utf8").toString("base64url"),
+    });
+    keychain.set.mockRejectedValueOnce(new Error("test-keychain-write-failure"));
+    await sessions.saveStaged(staged, { ...grant, accessToken: rotatedAccessToken });
+    const entry = journal().pending.find((candidate) => candidate.id === staged)!;
+    expect(entry.profile.backend).toBe("clifn-oauth-file-base64-v1");
+    expect(entry.writing).toBeUndefined();
+
+    keychain.get.mockClear();
+    keychain.delete.mockClear();
+    await sessions.lock(async () => undefined, () => undefined);
+    const accounts = [...keychain.get.mock.calls, ...keychain.delete.mock.calls].map(([, account]) => account);
+    expect(accounts).not.toContain(entry.profile.key);
+    await expect(sessions.readStaged(staged)).resolves.toMatchObject({ accessToken: rotatedAccessToken });
+  });
+
   it(`stores a session over ${shardLimit} shards in the private file with one stderr warning`, async () => {
     const hugeAccessToken = largeToken("huge-access-token", shardLimit * shardLength);
     provider.state.firstAccessToken = hugeAccessToken;
