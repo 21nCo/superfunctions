@@ -3,11 +3,11 @@ title: Getting started
 description: Initialize, trust, inspect, and start a local profile.
 ---
 
-Install `@devfn/cli` in the repository you want to run. In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do. `init` previews detected configuration; review it before accepting generated files. The first load of any manifest needs `--trust`, even for JSON, because it can declare lifecycle commands. Trust is bound to the exact manifest digest, so an edit requires review and trust again.
+DevFn needs Node 22 or newer. Install `@devfn/cli` in the repository you want to run. In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do with a `devfn` shell function. `init` previews detected configuration; review it before accepting generated files. The first load of any manifest needs `--trust`, even for JSON, because it can declare lifecycle commands. Trust is bound to the exact manifest digest, so an edit requires review and trust again.
 
 ```sh
 npm install --save-dev @devfn/cli
-alias devfn="node node_modules/@devfn/cli/dist/index.js"
+devfn() { node node_modules/@devfn/cli/dist/index.js "$@"; }
 devfn init
 # Review the preview, then write the manifest:
 devfn init --yes

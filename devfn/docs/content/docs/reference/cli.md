@@ -5,11 +5,11 @@ description: "The devfn command: init, doctor, up, status, logs, restart and dow
 
 DevFn runs heterogeneous local environments through one command contract while keeping application processes native and infrastructure Compose-backed where appropriate.
 
-In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do.
+In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do with a `devfn` shell function.
 
 ```bash
 npm install --save-dev @devfn/cli
-alias devfn="node node_modules/@devfn/cli/dist/index.js"
+devfn() { node node_modules/@devfn/cli/dist/index.js "$@"; }
 devfn init
 devfn init --yes
 devfn doctor --trust
