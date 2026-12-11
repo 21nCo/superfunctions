@@ -1,0 +1,33 @@
+mdfn/docs/content/docs/reference/components-react.md
+  s_f62dcbb0225d91::t_18cc70f3fa8bd6 20-23
+  s_f62dcbb0225d91::t_52dd2208ff3719 41-42
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_f62dcbb0225d91::t_bb0eb09772c586 25-30
+  s_f62dcbb0225d91::t_340c451ca98807 35
+filefn/docs/content/docs/reference/routes.md
+  s_f62dcbb0225d91::t_4c164f819acb5d 80
+filefn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_9171850bf87c1e 8875
+mcpfn/docs/content/docs/reference/datafn.md
+  s_f62dcbb0225d91::t_814049165ddc65 69-71,74-76,92,110
+mcpfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_c80ad25edc1f42 1401-1403,1406-1408,1424,1442
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_7fca504b32af0b 320-323,341-342,426-431,436
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4fdde07ab137b6d29ff8f0460b15b6683f15154a",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

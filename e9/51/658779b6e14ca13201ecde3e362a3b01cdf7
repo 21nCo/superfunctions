@@ -1,0 +1,63 @@
+.github/workflows/uifn-phase-14-compat.yml
+  s_f62dcbb0225d91::t_dabb420f7e62fc 107-108,198-199,293-294,375-376,475-476,555-556
+probefn/macos-helper/PROTOCOL.md
+  s_f62dcbb0225d91::t_925520b4d41739 1-174
+probefn/macos-helper/Package.swift
+  s_f62dcbb0225d91::t_433ca8ba39e1e9 1-18
+probefn/macos-helper/README.md
+  s_f62dcbb0225d91::t_4d965dadb9ca1b 1-22
+probefn/macos-helper/Sources/ProbeFnMacCore/Backend.swift
+  s_f62dcbb0225d91::t_0a66ad9e4afaa2 1-70
+probefn/macos-helper/Sources/ProbeFnMacCore/JSONValue.swift
+  s_f62dcbb0225d91::t_c070b3482fc7ff 1-56
+probefn/macos-helper/Sources/ProbeFnMacCore/LineServer.swift
+  s_f62dcbb0225d91::t_4e9da6685cf0af 1-37
+probefn/macos-helper/Sources/ProbeFnMacCore/Protocol.swift
+  s_f62dcbb0225d91::t_cf32eea8407dc0 1-204
+probefn/macos-helper/Sources/ProbeFnMacCore/RequestHandler.swift
+  s_f62dcbb0225d91::t_be2225bfa7a49f 1-302
+probefn/macos-helper/Sources/probefn-macos-helper/AXBackend.swift
+  s_f62dcbb0225d91::t_c387ce9cbf6c9f 1-359
+probefn/macos-helper/Sources/probefn-macos-helper/main.swift
+  s_f62dcbb0225d91::t_c4a764fd7f40e5 1-37
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/Fakes.swift
+  s_f62dcbb0225d91::t_ca371bb8020828 1-77
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/LineServerTests.swift
+  s_f62dcbb0225d91::t_64492890aff26f 1-72
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/RequestHandlerTests.swift
+  s_f62dcbb0225d91::t_f815273d7493fe 1-441
+probefn/macos-helper/fixture/.gitignore
+  s_f62dcbb0225d91::t_a42528c7db473b 1
+probefn/macos-helper/fixture/Package.swift
+  s_f62dcbb0225d91::t_e40d38e67923e8 1-8
+probefn/macos-helper/fixture/Sources/ProbeFnFixture/main.swift
+  s_f62dcbb0225d91::t_cf5917dbed538f 1-29
+probefn/macos-helper/fixture/build-app.sh
+  s_f62dcbb0225d91::t_b5337c05843b2f 1-27
+scripts/create-uifn-phase-14-compat-evidence.test.mjs
+  s_f62dcbb0225d91::t_851ced261ceed3 41,50,55,58,74,77
+scripts/verify-uifn-phase-14-compat.mjs
+  s_f62dcbb0225d91::t_b02e8730b5501e 82-84
+scripts/verify-uifn-phase-14-compat.test.mjs
+  s_f62dcbb0225d91::t_3f36a1940c805a 24-25,82,191
+scripts/verify-uifn-phase-14-workflow.mjs
+  s_f62dcbb0225d91::t_388398af0a078c 148
+uifn/evidence/compatibility/phase-14-trust-policy.json
+  s_f62dcbb0225d91::t_776820805bcdd7 4,6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e951658779b6e14ca13201ecde3e362a3b01cdf7",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

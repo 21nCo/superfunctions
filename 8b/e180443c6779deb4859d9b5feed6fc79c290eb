@@ -1,0 +1,45 @@
+authfn/client/src/__tests__/regional-client.test.ts
+  s_ed8f6f56b99cf1::t_84ed440eaa0448 21-54,255-446
+authfn/client/src/regional-client.ts
+  s_ed8f6f56b99cf1::t_fe1a4a3dad6c7d 51-56,64-68,75-94,96,101-109,111-113,115-116,119-126,128,133-135,149,154-160,165-170,172,179,346-385
+authfn/client/src/types.ts
+  s_ed8f6f56b99cf1::t_5b7410a5c54a63 140-145,360-366
+authfn/core/src/__tests__/integration-browser.test.ts
+  s_ed8f6f56b99cf1::t_e76b0ccad1067c 474
+authfn/core/src/__tests__/multi-region.test.ts
+  s_ed8f6f56b99cf1::t_63162aab58374b 14,381,1085-1127
+authfn/core/src/core/regions.ts
+  s_ed8f6f56b99cf1::t_b7f7215bcba63a 277-291,300
+authfn/core/src/types.ts
+  s_ed8f6f56b99cf1::t_2ccda53b080025 461-466
+authfn/docs/content/docs/plugins/multi-region.md
+  s_ed8f6f56b99cf1::t_e3dc9a53a538d6 116
+authfn/docs/content/docs/sdk/client.md
+  s_ed8f6f56b99cf1::t_a0fad2ac1dc935 285
+authfn/docs/static/llms-full.txt
+  s_ed8f6f56b99cf1::t_c4ce523a63045c 6250,11252
+authfn/multi-region/src/index.ts
+  s_ed8f6f56b99cf1::t_e2588e928caf53 369-372
+authfn/python/authfn/http.py
+  s_ed8f6f56b99cf1::t_86205179f714a7 1179-1180
+authfn/python/authfn/plugins/multi_region.py
+  s_ed8f6f56b99cf1::t_adfbba128fd709 206-224,227,230,233-235
+authfn/python/tests/test_multi_region.py
+  s_ed8f6f56b99cf1::t_184ada78c6963d 243,255-266,951-977
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8be180443c6779deb4859d9b5feed6fc79c290eb",
+  "prompts": {},
+  "sessions": {
+    "s_ed8f6f56b99cf1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ded75313-0067-42c3-a21c-6f79a9c568eb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

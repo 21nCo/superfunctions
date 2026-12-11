@@ -1,0 +1,33 @@
+mcpfn/core/src/declaration.ts
+  s_5127d5cfbb0234::t_669fe7ee2ac804 4
+mcpfn/core/src/server-options.ts
+  s_5127d5cfbb0234::t_167f3b8be64c62 1-36
+mcpfn/core/src/server.ts
+  s_5127d5cfbb0234::t_478e6dfc1f01ac 57,519,521-523,538-539,558,563,570-571,573,580-581,735,1112,1118,1218,1333,1416
+mcpfn/core/tests/client-profiles.test.ts
+  s_dddc3f393b9210::t_830659ec3e24bd 475-483,486,490,502,507,511-512,521-522,544-550
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd6c901e57450bada5ec3f5090be1ac1039713b7",
+  "prompts": {},
+  "sessions": {
+    "s_5127d5cfbb0234": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25fd2-642c-7192-bd28-ca7cda083679",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_dddc3f393b9210": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "75ae3613-20e5-441b-be8e-274d79aa85bd",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

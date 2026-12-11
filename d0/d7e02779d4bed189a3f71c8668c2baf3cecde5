@@ -1,0 +1,21 @@
+datafn/docs/content/docs/documentation/client/frameworks.mdx
+  s_f62dcbb0225d91::t_defed2a4f1e408 162,165,174-175
+datafn/docs/public/llms-full.txt
+  s_f62dcbb0225d91::t_21688211d45c33 9314,9317,9326-9327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d0d7e02779d4bed189a3f71c8668c2baf3cecde5",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

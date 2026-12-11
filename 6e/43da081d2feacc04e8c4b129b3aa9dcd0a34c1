@@ -1,0 +1,25 @@
+uifn/core/package.json
+  s_e2dd5d15c94189::t_04a5b468145a01 149
+uifn/react/package.json
+  s_e2dd5d15c94189::t_f24bed45ffe753 86
+uifn/solid/package.json
+  s_e2dd5d15c94189::t_8ff4c52be65e1d 86
+uifn/svelte/package.json
+  s_e2dd5d15c94189::t_2696d216aff0b2 99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e43da081d2feacc04e8c4b129b3aa9dcd0a34c1",
+  "prompts": {},
+  "sessions": {
+    "s_e2dd5d15c94189": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c483830-400e-47d7-8a5d-6b9df44c47b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

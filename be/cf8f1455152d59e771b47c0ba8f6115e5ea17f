@@ -1,0 +1,23 @@
+mdfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_c69c45df80221c 6
+mdfn/docs/content/docs/reference/overview.md
+  s_f62dcbb0225d91::t_451fb49a667fda 6
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_900c942cc84ece 99,883
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "becf8f1455152d59e771b47c0ba8f6115e5ea17f",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
