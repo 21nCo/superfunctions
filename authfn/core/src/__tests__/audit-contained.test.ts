@@ -558,6 +558,29 @@ describe('authfn contained audit fixes', () => {
       .resolves.toMatchObject({ user: { id: user.id } });
   });
 
+  it('does not upgrade the hash of a sign-in cancelled after its password matched', async () => {
+    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const { user, credential } = await signUpLegacyUser(config);
+    // Aborts once both derivations have passed their own checks, before the upgrade write.
+    let checks = 0;
+    const signal = {
+      get aborted() { return checks >= 2; },
+      reason: new DOMException('The operation was aborted.', 'AbortError'),
+      throwIfAborted() {
+        checks += 1;
+        if (checks > 2) throw this.reason;
+      },
+      addEventListener() {},
+      removeEventListener() {}
+    } as unknown as AbortSignal;
+
+    await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }, {
+      request: { signal } as Request
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(checks).toBe(3);
+    await expect(getPasswordCredentialByUserId(config, user.id)).resolves.toEqual(credential);
+  });
+
   it('keeps a legacy-mode session when another server upgrades the hash during session issue', async () => {
     const config = passwordConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
