@@ -1,0 +1,36 @@
+probefn/README.md
+  s_4e2cc352206530::t_568ec49a7c88c7 56
+probefn/packages/contracts/src/manifests.ts
+  s_4e2cc352206530::t_361aa1347a7b96 14
+probefn/docs/macos-flows.md
+  s_4e2cc352206530::t_568ec49a7c88c7 5-6
+probefn/bare/README.md
+  s_4e2cc352206530::t_568ec49a7c88c7 115
+probefn/packages/core/src/macos-flow.ts
+  s_4e2cc352206530::t_6256bd0faeede2 78-96,105,174,176-178,288
+probefn/packages/core/test/fixtures/fake-macos-helper.mjs
+  s_4e2cc352206530::t_361aa1347a7b96 37,39-42
+probefn/packages/session-reporter/src/report-markdown.ts
+  s_4e2cc352206530::t_568ec49a7c88c7 13-15
+probefn/packages/contracts/src/flow.ts
+  s_4e2cc352206530::t_361aa1347a7b96 23-25,28-29,53
+probefn/packages/core/test/macos-flow.test.ts
+  s_4e2cc352206530::t_6a4f4b1ca88621 111
+  s_4e2cc352206530::t_1963fcf60a3a99 93-110,112-133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd67394bca29511274c1b899b8ef2c058a05753d",
+  "prompts": {},
+  "sessions": {
+    "s_4e2cc352206530": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8029ebaa-4528-46b5-ba9d-3da902ec299a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

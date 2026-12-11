@@ -1,0 +1,27 @@
+probefn/macos-helper/Sources/probefn-macos-helper/AXBackend.swift
+  s_f7085d7fa46185::t_1a6b2545ac4f4a 68-69,100-102,121-126,139-141,262-264,277-281,292
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/RequestHandlerTests.swift
+  s_f7085d7fa46185::t_1a6b2545ac4f4a 289-310,400-414
+  s_f7085d7fa46185::t_462835b252dadd 415-419
+probefn/macos-helper/Sources/ProbeFnMacCore/RequestHandler.swift
+  s_f7085d7fa46185::t_1a6b2545ac4f4a 71,107,210,216-222
+probefn/macos-helper/PROTOCOL.md
+  s_f7085d7fa46185::t_1a6b2545ac4f4a 37,80,90
+  s_f7085d7fa46185::t_e99869428e9373 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0ab973ff47b83a82f4187eece206936ddbe786e5",
+  "prompts": {},
+  "sessions": {
+    "s_f7085d7fa46185": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a321095-6ee1-4699-9466-a4e444fe75ee",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

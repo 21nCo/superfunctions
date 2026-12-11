@@ -1,0 +1,33 @@
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/RequestHandlerTests.swift
+  s_f7085d7fa46185::t_8c25c136f58171 244-294,355-376
+  s_f7085d7fa46185::t_7b9b8e2ac2dd17 377
+probefn/macos-helper/Sources/probefn-macos-helper/AXBackend.swift
+  s_f7085d7fa46185::t_42c29ecdd5ad93 53-55,67-69,242-247,255-257,277-280
+probefn/macos-helper/PROTOCOL.md
+  s_f7085d7fa46185::t_8c25c136f58171 37,120,124,136,160
+probefn/macos-helper/Sources/ProbeFnMacCore/LineServer.swift
+  s_f7085d7fa46185::t_42c29ecdd5ad93 17-18,20,28-33
+probefn/macos-helper/Sources/ProbeFnMacCore/Protocol.swift
+  s_f7085d7fa46185::t_42c29ecdd5ad93 32,46-85
+probefn/macos-helper/Sources/ProbeFnMacCore/RequestHandler.swift
+  s_f7085d7fa46185::t_42c29ecdd5ad93 48-54,157-158,161-166,168,172-178,181,188-197
+  s_f7085d7fa46185::t_ebe4cbbec9a995 198-199
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/LineServerTests.swift
+  s_f7085d7fa46185::t_8c25c136f58171 40-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5f4aa7614ac69c8c0d523cf6eccf05f737d84b2c",
+  "prompts": {},
+  "sessions": {
+    "s_f7085d7fa46185": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a321095-6ee1-4699-9466-a4e444fe75ee",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

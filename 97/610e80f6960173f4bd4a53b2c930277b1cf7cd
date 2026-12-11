@@ -1,0 +1,50 @@
+docsfn/core/src/highlight-code.test.ts
+  s_37fe05d949cb1e::t_293c0adf70af90 41-42,46,48-49,55-57,60-61
+docsfn/react/src/DocsSearch.tsx
+  s_37fe05d949cb1e::t_3d35b59d7f89cf 5-6,11
+docsfn/react/src/theme.css
+  s_37fe05d949cb1e::t_7fc04719c4d368 585
+docsfn/svelte/src/theme.css
+  s_37fe05d949cb1e::t_11779802fc9fd2 173
+docsfn/core/src/code-colors.ts
+  s_37fe05d949cb1e::t_2c734ac2d57137 1-4,6,10-12
+  s_b86144c2f225a2::t_ed7e472ac73b35 13
+docsfn/react/src/theme-base.css
+  s_37fe05d949cb1e::t_b138156edcc8e9 323
+docsfn/core/src/compile/highlighted.ts
+  s_37fe05d949cb1e::t_2c734ac2d57137 7,13,15-16,24
+docsfn/core/src/highlight-code.ts
+  s_37fe05d949cb1e::t_2c734ac2d57137 45
+docsfn/svelte/src/theme-base.css
+  s_37fe05d949cb1e::t_397118e9b0497b 550
+docsfn/core/src/sanitize.test.ts
+  s_37fe05d949cb1e::t_293c0adf70af90 5-11
+docsfn/svelte/src/highlight.test.ts
+  s_37fe05d949cb1e::t_293c0adf70af90 53-57,75-76
+docsfn/core/src/sanitize.ts
+  s_37fe05d949cb1e::t_2c734ac2d57137 5,39-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "97610e80f6960173f4bd4a53b2c930277b1cf7cd",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b86144c2f225a2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2599f-9f7f-7780-bebe-55b60345e9a7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

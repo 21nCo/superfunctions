@@ -1,0 +1,53 @@
+flowfn/typescript/docs/durable-scheduling.md
+  s_7bccdc008abed6::t_a98326ebb9fdb7 28-31,36-38,62-63,72-75,80-83
+flowfn/typescript/src/adapters/base.ts
+  s_7bccdc008abed6::t_0c5e0d216d3c49 268
+flowfn/typescript/src/adapters/memory.ts
+  s_7bccdc008abed6::t_4346a7ff21a1ac 317-318
+flowfn/typescript/src/adapters/postgres/index.ts
+  s_7bccdc008abed6::t_2c97b803af662f 1501-1509
+flowfn/typescript/src/adapters/redis.ts
+  s_7bccdc008abed6::t_ee889153ada704 891-892,899-902,918
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_79ecff1a9a0c10::t_d5ef6aa0e858ef 4,16,22-32,79-95,99,101,158-160,174,184-185,203-205,214-215,219-220,223-224,226-237,243,251-257,269,272-274,291-292
+flowfn/typescript/src/core/late-renewal.test.ts
+  s_7bccdc008abed6::t_7cfddb17d1a92c 19,21
+flowfn/typescript/src/core/scheduler-reconcile.test.ts
+  s_475fc6236d4102::t_e15c3de9ee8da1 37-39,43,50,52-54,60,65,71,77-120,273,275-276,278,291-292,303
+flowfn/typescript/src/storage/scheduler-contract.ts
+  s_79ecff1a9a0c10::t_4bb8df6f30056f 109,164-293,424,428-437
+flowfn/typescript/src/storage/workflow-control.ts
+  s_7bccdc008abed6::t_4a9e57672824a7 6-7,17-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32e0290b9d74371efe9021c7b3d0811cf2e40a7e",
+  "prompts": {},
+  "sessions": {
+    "s_475fc6236d4102": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f73-c488-7ec0-a808-2cf6f9dbbe4d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_79ecff1a9a0c10": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fda-54c6-7fb1-a5bf-cc86798741fe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_7bccdc008abed6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24fc0-c4bd-7532-9ecc-e05c5f578d9d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

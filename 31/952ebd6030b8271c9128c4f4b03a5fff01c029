@@ -1,0 +1,29 @@
+probefn/packages/contracts/src/flow.ts
+  s_3da3e6540ecad5::t_2a93e476937f7b 29
+probefn/packages/core/src/macos-flow.ts
+  s_3da3e6540ecad5::t_7fe18d4ba58845 86
+probefn/packages/core/src/macos-helper-client.ts
+  s_3da3e6540ecad5::t_215b660bf16e54 225
+probefn/packages/core/src/session-state.ts
+  s_3da3e6540ecad5::t_3fc28fcf1a3573 2
+probefn/packages/core/test/fixtures/fake-macos-helper.mjs
+  s_3da3e6540ecad5::t_6c0f7b87bf746f 39
+probefn/packages/core/test/macos-flow.test.ts
+  s_3da3e6540ecad5::t_ce090d55d3c512 102-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "31952ebd6030b8271c9128c4f4b03a5fff01c029",
+  "prompts": {},
+  "sessions": {
+    "s_3da3e6540ecad5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9137c4f4-060f-47a3-8b49-83ad4fb5c855",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

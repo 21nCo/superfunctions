@@ -1,0 +1,42 @@
+docsfn/core/src/markdown.test.ts
+  s_37fe05d949cb1e::t_bce32156f514ff 192-203
+docsfn/react/src/DocsContent.test.tsx
+  s_37fe05d949cb1e::t_bce32156f514ff 20-36
+docsfn/react/src/DocsContent.tsx
+  s_37fe05d949cb1e::t_a568a9340429df 19,91,170
+docsfn/core/src/sanitize.test.ts
+  s_37fe05d949cb1e::t_bce32156f514ff 1-36
+docsfn/svelte/src/DocsContent.test.ts
+  s_37fe05d949cb1e::t_bce32156f514ff 47-63
+docsfn/docs/content/docs/api/core/markdown.md
+  s_37fe05d949cb1e::t_274d9641cd3e7e 20-21
+docsfn/svelte/src/DocsContent.svelte
+  s_37fe05d949cb1e::t_a568a9340429df 8,132,168
+docsfn/core/src/sanitize.ts
+  s_37fe05d949cb1e::t_d3501bd2a15650 1-2,5-67
+  s_37fe05d949cb1e::t_1856c09632f4df 68
+docsfn/core/src/markdown.ts
+  s_37fe05d949cb1e::t_d3501bd2a15650 8,707,709-712
+docsfn/core/package.json
+  s_37fe05d949cb1e::t_d3501bd2a15650 47,52
+docsfn/core/src/browser.ts
+  s_37fe05d949cb1e::t_d3501bd2a15650 81
+package-lock.json
+  s_37fe05d949cb1e::t_c437c87c512b96 33901,33906
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "34e81323d8794c58f5e7cbb0ab31c9b8481bb269",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
