@@ -1,0 +1,19 @@
+clifn/docs/static/llms-full.txt
+  s_519d3ff10bc39f::t_08dd173f36137e 80,284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cffa196808a2b90c98e4ec529f2ad832eab8c690",
+  "prompts": {},
+  "sessions": {
+    "s_519d3ff10bc39f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e5666dab-2923-4215-b7e8-3fea0317b953",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
