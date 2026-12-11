@@ -208,9 +208,11 @@ class MultiRegionService:
         target = _normalize_authority(located["authority"]) if located else current
         if located is None or (located["regionId"] == current_region and target == current):
             # An unknown identifier and an account this server serves get the
-            # same answer, as in the TypeScript kernel: the route needs no
-            # sign-in. An account of this region on another authority keeps
-            # its redirect, because sign-in here compares authorities too.
+            # same answer: the route needs no sign-in. Unlike the TypeScript
+            # kernel, an account of this region stored with another authority
+            # is answered as owned elsewhere, with its redirect: this server
+            # cannot sign it in, because ensure_region_alignment compares
+            # authorities, not region ids.
             return {
                 "identifier": normalized,
                 # Internal only (for the lookup event): the route drops it.

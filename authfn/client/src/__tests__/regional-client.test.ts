@@ -322,7 +322,7 @@ describe('@authfn/client regional client', () => {
 
   it.each([
     ['answered from, even one called unknown', { identifier: 'ada@example.com', regionId: 'unknown', authority: 'https://unknown.account.example.com', continueLocally: true }, 'unknown'],
-    ['default when the retry names none', { identifier: 'ada@example.com', authority: 'https://account.example.com', continueLocally: true }, 'us-east-1']
+    ['the mismatch named, uncached, when the retry names none', { identifier: 'ada@example.com', authority: 'https://account.example.com', continueLocally: true }, 'eu-west-1']
   ])('after a mismatch retry, reports and selects the region %s', async (_label, retryData, expected) => {
     const { client, storage } = lookupClient((url) => {
       if (url.startsWith('https://ap-south-1.')) {
@@ -343,12 +343,12 @@ describe('@authfn/client regional client', () => {
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-in' });
     expect(prepared.ok ? prepared.data.regionId : undefined).toBe(expected);
     expect(client.getCurrentRegionId()).toBe(expected);
-    if (expected === 'us-east-1') {
+    if (expected === 'eu-west-1') {
       expect(await storage.get('ada@example.com')).toBeNull();
     }
   });
 
-  it('sends the sign-in code where preparation pointed, after a mismatch whose retry names no region', async () => {
+  it('sends the sign-in code where the mismatch pointed, after a retry that names no region', async () => {
     const { client, urls } = lookupClient((url) => {
       if (!url.endsWith('/regions/lookup')) {
         return undefined;
@@ -368,9 +368,62 @@ describe('@authfn/client regional client', () => {
       return lookupAnswer({ identifier: 'ada@example.com', authority: 'https://account.example.com', continueLocally: true })(url);
     });
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-in' });
-    expect(prepared.ok ? prepared.data.regionId : undefined).toBe('us-east-1');
+    expect(prepared.ok ? prepared.data.regionId : undefined).toBe('eu-west-1');
+    expect(prepared.ok ? prepared.data.authority : undefined).toBe('https://eu-west-1.account.example.com');
+    client.setCurrentRegionId('us-east-1');
     expect((await client.sendOtp({ purpose: 'sign-in', email: 'ada@example.com' })).ok).toBe(true);
-    expect(sentTo(urls)).toContain('https://us-east-1.account.example.com/');
+    expect(sentTo(urls)).toContain('https://eu-west-1.account.example.com/');
+  });
+
+  it('refuses a sign-up whose lookup was answered with a region mismatch', async () => {
+    const { client } = lookupClient((url) => {
+      if (url.startsWith('https://us-east-1.') && url.endsWith('/regions/lookup')) {
+        return Response.json({
+          ok: false,
+          error: {
+            code: 'AUTHFN_REGION_MISMATCH',
+            message: 'Request must continue on a different region authority',
+            retryable: false,
+            details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
+          },
+          requestId: 'req_mismatch'
+        }, { status: 409 });
+      }
+      // The owning region answers its own account like an unknown one.
+      return lookupAnswer({ identifier: 'ada@example.com', regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com', continueLocally: true })(url);
+    });
+    const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
+    expect(prepared.ok).toBe(false);
+  });
+
+  it('reports no authority for an unresolved answer from a region other than the one it selects', async () => {
+    const { client } = lookupClient(lookupAnswer({ identifier: 'ada@example.com', regionId: 'unknown', authority: 'https://eu-west-1.account.example.com', continueLocally: true }));
+    client.setCurrentRegionId('eu-west-1');
+    const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-in' });
+    expect(prepared.ok ? prepared.data : undefined).toMatchObject({ regionId: 'us-east-1', authority: undefined, domain: undefined });
+  });
+
+  it('looks up again instead of using a cached route to a region called unknown', async () => {
+    const resolved: string[] = [];
+    const { client, storage } = lookupClient(lookupAnswer({ identifier: 'ada@example.com', regionId: 'us-east-1', authority: 'https://us-east-1.account.example.com', continueLocally: true }), {
+      resolveBaseUrl: (regionId) => {
+        resolved.push(regionId);
+        if (regionId === 'unknown') {
+          throw new Error('no base URL for region unknown');
+        }
+        return `https://${regionId}.account.example.com/auth`;
+      }
+    });
+    // Written by an earlier client from a server with no region configured.
+    await storage.set('ada@example.com', {
+      identifier: 'ada@example.com',
+      regionId: 'unknown',
+      authority: 'https://account.example.com',
+      cachedAt: Date.now(),
+      expiresAt: Date.now() + 60_000
+    });
+    expect((await client.sendOtp({ purpose: 'sign-in', email: 'ada@example.com' })).ok).toBe(true);
+    expect(resolved).not.toContain('unknown');
   });
 
   it.each([

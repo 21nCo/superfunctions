@@ -43,7 +43,10 @@ export function createAuthFnRegionalClient(
     const identifier = normalizeIdentifier(input.identifier);
     if (!input.forceRefresh) {
       const cached = await storage.get(identifier);
-      if (cached && cached.expiresAt > Date.now()) {
+      // Earlier clients cached a region named 'unknown' (a server with no
+      // region configured); look such an entry up again.
+      const ambiguous = cached?.regionId === 'unknown' && options.unknownIsARegion !== true;
+      if (cached && cached.expiresAt > Date.now() && !ambiguous) {
         return cached;
       }
     }
@@ -81,13 +84,13 @@ export function createAuthFnRegionalClient(
           retry = await clientFor(mismatch.regionId).lookupRegion({ identifier });
         } catch {
           await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-          return { lookup, answeredBy: lookupRegionId, route: mismatch };
+          return { lookup, answeredBy: lookupRegionId, route: mismatch, viaMismatch: true };
         }
         if (retry.ok && !isLookupAnswer(retry.data)) {
           // A success envelope without a lookup answer (no data, or an empty
           // body such as a 204) counts as a failed retry.
           await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-          return { lookup, answeredBy: lookupRegionId, route: mismatch };
+          return { lookup, answeredBy: lookupRegionId, route: mismatch, viaMismatch: true };
         }
         const retryRegionId = retry.ok ? concreteRegionId(retry.data, mismatch.regionId, options) : undefined;
         if (retry.ok && retryRegionId) {
@@ -100,20 +103,21 @@ export function createAuthFnRegionalClient(
             expiresAt: Date.now() + cacheTtlMs
           };
           await saveRegion(storage, cacheTtlMs, options, route, lookupRegionId);
-          return { lookup: retry, answeredBy: mismatch.regionId, route };
+          return { lookup: retry, answeredBy: mismatch.regionId, route, viaMismatch: true };
         }
         if (retry.ok) {
-          // The retry named no region: the route cached from the mismatch
-          // is dropped, so later requests use the default region.
+          // The retry named no region (a gateway answer, say): nothing is
+          // cached and an earlier route is dropped, but this operation still
+          // goes where the mismatch pointed.
           await storage.delete(identifier);
-          return { lookup: retry, answeredBy: mismatch.regionId, route: null };
+          return { lookup: retry, answeredBy: mismatch.regionId, route: mismatch, viaMismatch: true };
         }
         // The retry failed: the mismatch destination stands.
         await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-        return { lookup: retry, answeredBy: mismatch.regionId, route: mismatch };
+        return { lookup: retry, answeredBy: mismatch.regionId, route: mismatch, viaMismatch: true };
       }
       await storage.delete(identifier);
-      return { lookup, answeredBy: lookupRegionId, route: null };
+      return { lookup, answeredBy: lookupRegionId, route: null, viaMismatch: false };
     }
 
     const regionId = concreteRegionId(lookup.data, lookupRegionId, options);
@@ -121,7 +125,7 @@ export function createAuthFnRegionalClient(
       // No region named ('unknown', or a gateway answer): nothing to cache,
       // and a route cached earlier is dropped.
       await storage.delete(identifier);
-      return { lookup, answeredBy: lookupRegionId, route: null };
+      return { lookup, answeredBy: lookupRegionId, route: null, viaMismatch: false };
     }
     const route = {
       identifier,
@@ -132,7 +136,7 @@ export function createAuthFnRegionalClient(
       expiresAt: Date.now() + cacheTtlMs
     };
     await saveRegion(storage, cacheTtlMs, options, route, lookupRegionId);
-    return { lookup, answeredBy: lookupRegionId, route };
+    return { lookup, answeredBy: lookupRegionId, route, viaMismatch: false };
   };
 
   const prepareEmailAuth = async (input: {
@@ -146,7 +150,7 @@ export function createAuthFnRegionalClient(
 
     const selectedRegionId = currentRegionId;
     const identifier = normalizeIdentifier(input.email);
-    const { lookup, answeredBy } = await lookupCurrentRegionFrom(identifier);
+    const { lookup, route, viaMismatch } = await lookupCurrentRegionFrom(identifier);
     if (!lookup.ok) {
       return lookup;
     }
@@ -155,7 +159,9 @@ export function createAuthFnRegionalClient(
     // account owned by another region (`ownedElsewhere`, even when both
     // regions share an authority); a local account is reported by sign-up
     // itself. Earlier servers name the user instead.
-    const existingAccount = lookup.data.continueLocally === false
+    // A region mismatch on the lookup also means another region owns it.
+    const existingAccount = viaMismatch
+      || lookup.data.continueLocally === false
       || lookup.data.ownedElsewhere === true
       || (typeof lookup.data.userId === 'string' && lookup.data.userId !== '');
     if (input.flow === 'sign-up' && existingAccount) {
@@ -165,8 +171,7 @@ export function createAuthFnRegionalClient(
     // An unresolved answer sends sign-in and reset to the default region,
     // as the operations themselves do, so the preparation reports and
     // selects that region; sign-up stays where it was asked.
-    const answeredRegionId = concreteRegionId(lookup.data, answeredBy, options);
-    const preparedRegionId = answeredRegionId
+    const preparedRegionId = route?.regionId
       ?? (input.flow === 'sign-up' ? selectedRegionId : options.defaultRegionId);
     if (input.flow !== 'sign-up') {
       currentRegionId = preparedRegionId;
@@ -177,8 +182,10 @@ export function createAuthFnRegionalClient(
       flow: input.flow,
       selectedRegionId,
       regionId: preparedRegionId,
-      authority: lookup.data.authority,
-      domain: lookup.data.domain,
+      // The authority and domain belong to the region the route names; an
+      // unresolved answer reports neither, so they cannot disagree with it.
+      authority: route?.authority,
+      domain: route?.domain,
       userId: lookup.data.userId,
       existingAccount,
       continueLocally: lookup.data.continueLocally,
