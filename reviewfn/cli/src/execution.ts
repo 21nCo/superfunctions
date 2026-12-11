@@ -76,12 +76,12 @@ Promise.all([pipeline(process.stdin, count, tar.stdin), exited]).then(([, code])
   tar.kill();
   process.exitCode = 125;
 });`;
-const EXTRACT_ARCHIVE = 'extractor=$1\nsize=$2\nshift 2\nnode -e "$extractor" -- "$size"';
-const GATE_SCRIPT = `${EXTRACT_ARCHIVE} >/dev/null 2>&1 || exit 125
+const EXTRACT_ARCHIVE = 'extractor=$1\nsize=$2\nshift 2\nnode -e "$extractor" -- "$size" >/dev/null 2>&1 || exit 125';
+const GATE_SCRIPT = `${EXTRACT_ARCHIVE}
 supervisor=$1
 shift
 exec node -e "$supervisor" -- "$@" </dev/null`;
-const TEST_SCRIPT = `${EXTRACT_ARCHIVE} || exit 125
+const TEST_SCRIPT = `${EXTRACT_ARCHIVE}
 printf '%s\\n' '${TEST_READY.trimEnd()}' >&2
 exec "$@" </dev/null`;
 
@@ -123,7 +123,7 @@ type GateExecutionFailure =
   | { status: "canceled"; exitCode?: number }
   | { status: "timed-out" | "output-limited" };
 
-interface GateCleanup {
+interface ExecutionCleanup {
   container?: "unconfirmed";
   archive?: "failed";
 }
@@ -132,7 +132,7 @@ type ExecutionArchive = { file: string; size: number };
 
 type GateExecutionReceipt = LiveGateReceipt & {
   terminal: { status: "completed" } | GateExecutionFailure;
-  cleanup?: Readonly<GateCleanup>;
+  cleanup?: Readonly<ExecutionCleanup>;
 };
 
 type GateCapture = GateExecutionFailure | { status: "completed"; exitCode: number; stdout: string; stderr: string };
@@ -217,7 +217,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     return { ok: !diagnostics.some(item => item.level === "error"), diagnostics };
   }
 
-  private async withArchive<T>(root: string, commit: string, signal: AbortSignal | undefined, use: (archive: ExecutionArchive, image: string) => Promise<T>, cleanup?: GateCleanup): Promise<T> {
+  private async withArchive<T>(root: string, commit: string, signal: AbortSignal | undefined, use: (archive: ExecutionArchive, image: string) => Promise<T>, cleanup?: ExecutionCleanup): Promise<T> {
     const owned = await this.host.mkdtemp(path.join(tmpdir(), "reviewfn-execution-"));
     const archive = path.join(owned, "source.tar");
     try {
@@ -254,7 +254,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     }
   }
 
-  private async runCommand(root: string, archive: ExecutionArchive, image: string, command: readonly string[], kind: "gate" | "test", timeout: number, budget: number, signal?: AbortSignal, cleanup?: GateCleanup): Promise<ProcessResult> {
+  private async runCommand(root: string, archive: ExecutionArchive, image: string, command: readonly string[], kind: "gate" | "test", timeout: number, budget: number, signal: AbortSignal | undefined, cleanup: ExecutionCleanup): Promise<ProcessResult> {
     const name = `reviewfn-${sha256(path.resolve(root)).slice(0, 16)}-${randomUUID()}`;
     const script = kind === "gate" ? GATE_SCRIPT : TEST_SCRIPT;
     const options = [
@@ -285,19 +285,18 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     } finally {
       // Container teardown kills all descendants even after their parent exits or detaches.
       const removed = await this.removeContainer(root, name, kind);
-      if (!removed && cleanup) cleanup.container = "unconfirmed";
+      if (!removed) cleanup.container = "unconfirmed";
     }
   }
 
   private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<boolean> {
-    const attempts = kind === "gate" ? 3 : 1;
     const missing = `Error response from daemon: No such container: ${name}`;
-    for (let attempt = 0; attempt < attempts; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       const removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
       if (!removed || interruption(removed)) continue;
       if (removed.exitCode === 0 || (removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return true;
     }
-    if (kind === "gate") console.warn(`ReviewFn could not remove isolated gate container ${name}.`);
+    console.warn(`ReviewFn could not remove isolated ${kind} container ${name}.`);
     return false;
   }
 
@@ -328,7 +327,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   public async runGate({ root, commit, gate, runId, attemptId, policy, signal }: GateExecutionRequest): Promise<GateExecutionReceipt> {
     const argv = Object.freeze(Array.isArray(gate.argv) ? [...gate.argv] : []);
     const binding = { kind: "live-gate-receipt" as const, gateId: gate.id, runId, attemptId, commit, argv };
-    const cleanup: GateCleanup = {};
+    const cleanup: ExecutionCleanup = {};
     const failed = (terminal: GateExecutionFailure): GateExecutionReceipt => ({
       ...binding, terminal, ...(cleanup.container || cleanup.archive ? { cleanup } : {}),
     });
@@ -387,18 +386,19 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         if (signal?.aborted) break;
         if (!command.length || command.some(part => !part || part.includes("\0"))) throw new Error(`Invalid command ${index}.`);
         const startedAt = new Date();
-        const result = await this.runCommand(root, archive, image, command, "test", Math.max(1, deadline - Date.now()), policy.limits.maxOutputBytes, signal);
+        const cleanup: ExecutionCleanup = {};
+        const result = await this.runCommand(root, archive, image, command, "test", Math.max(1, deadline - Date.now()), policy.limits.maxOutputBytes, signal, cleanup);
         const archiveReady = result.stderr.startsWith(TEST_READY);
         const interrupted = interruption(result, signal);
         const canceled = interrupted?.status === "canceled";
         if (!archiveReady && !interrupted) throw new Error("Unable to deliver archive to isolated test container.");
-        const exitCode = archiveReady && !interrupted ? result.exitCode : null;
+        const exitCode = archiveReady && !interrupted && !cleanup.container ? result.exitCode : null;
         const stdout = redactText(result.stdout, []);
         const stderr = redactText(archiveReady ? result.stderr.slice(TEST_READY.length) : result.stderr, []);
         const stdoutArtifact = await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays);
         const stderrArtifact = await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays);
-        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations: [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`, ...(result.outputLimited ? ["Command exceeded output budget."] : []), ...(result.timedOut ? ["Test batch deadline exhausted."] : [])] });
-        if (result.timedOut || canceled || result.outputLimited) break;
+        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations: [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`, ...(result.outputLimited ? ["Command exceeded output budget."] : []), ...(result.timedOut ? ["Test batch deadline exhausted."] : []), ...(cleanup.container ? ["Isolated test container cleanup could not be confirmed."] : [])] });
+        if (result.timedOut || canceled || result.outputLimited || cleanup.container) break;
       }
       return receipts;
     });

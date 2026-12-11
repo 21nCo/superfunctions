@@ -152,6 +152,17 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
     else await expect(wrapper).rejects.toMatchObject({ code, ...streams });
   });
 });
+it.skipIf(process.platform === "win32")("keeps extractor warnings out of the legacy command capture", async () => {
+  const { request, host, calls, image } = isolatedFixture();
+  const argv = ["printf", "%s", "literal $(echo arg)"];
+  await new LocalIsolatedExecutionAdapter(undefined, host).run(request.root, request.commit, [argv], request.policy);
+  const create = calls.find(({ step }) => step === "create");
+  if (!create) throw new Error("Legacy fixture did not create a container.");
+  const [, mode, script, ...args] = create.args.slice(create.args.indexOf(image) + 1);
+  const wrapper = exec("/bin/sh", [mode, `node() { printf '%s\\n' 'fixture extractor warning' >&2; }\n${script}`, ...args], { timeout: 5_000 });
+  wrapper.child.stdin!.end();
+  await expect(wrapper).resolves.toEqual({ stdout: argv[2], stderr: "reviewfn:archive:ready\n" });
+});
 describe("process capture overflow", () => {
   const launch = "reviewfn:exec:1\n";
   const writeLaunch = `writeSync(2, ${JSON.stringify(launch)})`;

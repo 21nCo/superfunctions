@@ -95,6 +95,24 @@ for (const incompleteCapture of [false, true]) {
   });
 }
 
+for (const removedOnRetry of [true, false]) {
+  test(`canceled legacy creation ${removedOnRetry ? "retries cleanup" : "reports unconfirmed cleanup"}`, async (t) => {
+    let removals = 0;
+    const { request, host, calls } = isolatedFixture({
+      abortDuring: "create",
+      setup: { rm: () => ({ exitCode: ++removals === 2 && removedOnRetry ? 0 : 1 }) },
+    });
+    const warning = t.mock.method(console, "warn", () => {});
+    const [receipt] = await new LocalIsolatedExecutionAdapter(undefined, host).run(request.root, request.commit, [request.gate.argv], request.policy, request.signal);
+    assert.equal(receipt.canceled, true);
+    assert.equal(receipt.exitCode, null);
+    assert.ok(!calls.some(call => call.step === "start"));
+    assert.equal(removals, removedOnRetry ? 2 : 3);
+    assert.equal(receipt.limitations.includes("Isolated test container cleanup could not be confirmed."), !removedOnRetry);
+    assert.equal(warning.mock.callCount(), removedOnRetry ? 0 : 1);
+  });
+}
+
 async function assertCompleted({ request, host, store }, exitCode) {
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   assert.deepEqual(receipt.terminal, { status: "completed", exitCode });
