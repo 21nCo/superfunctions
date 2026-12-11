@@ -11929,10 +11929,17 @@ let start = try await client.startNativeAppleSignIn(
 
 // Run ASAuthorizationController with start.nonce, then:
 
+guard
+    let identityTokenData = appleIDCredential.identityToken,
+    let identityToken = String(data: identityTokenData, encoding: .utf8)
+else {
+    return   // Apple returned no identity token: treat the sign-in as failed
+}
+
 let result = try await client.completeNativeAppleSignIn(
     accountBaseURL: accountBaseURL,
     stateId: start.stateId,
-    identityToken: String(decoding: appleIDCredential.identityToken!, as: UTF8.self),
+    identityToken: identityToken,
     authorizationCode: appleIDCredential.authorizationCode.map { String(decoding: $0, as: UTF8.self) },
     user: AuthFnNativeAppleUser(email: appleIDCredential.email)   // Apple sends it on first sign-in only
 )

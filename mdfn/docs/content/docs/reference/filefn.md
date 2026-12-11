@@ -7,7 +7,7 @@ description: "Upload, reference and render files in Markdown through FileFn or y
 npm install @mdfn/filefn @filefn/client
 ```
 
-Markdown stores a durable `mdfn-asset:<provider>/<id>?document=<id>` link, never a delivery URL. When the page renders, resolve the link through `createAssetGateway(provider).resolve(reference, context)`: the gateway checks that the reference belongs to `context.documentId` and runs your `authorize` callback before the provider returns a URL. Calling `provider.resolve()` directly skips both checks. The URL must pass the same URL policy as any other link.
+Markdown stores a durable `mdfn-asset:<provider>/<id>?document=<id>` link, never a delivery URL. When the page renders, resolve the link through `createAssetGateway(provider).resolve(reference, context)`: the gateway checks that the reference belongs to `context.documentId` and runs your `authorize` callback before the provider returns a URL. Calling `provider.resolve()` directly skips both checks. The gateway accepts `http`, `https` and relative URLs, plus `blob:` for a `pending-local` preview, and throws `MDFN_ASSET_URL_FORBIDDEN` for anything else. Rendering then applies its own [image policy](/docs/reference/render), whose default allows only `http`, `https` and relative URLs: to show `blob:` previews, add `"blob"` to `images.allowedSchemes`.
 
 ```ts
 import { createFileFnClient } from "@filefn/client";
