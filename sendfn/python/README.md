@@ -292,15 +292,18 @@ completion. A close failure is retained for every later close await, including w
 its original caller cancelled. A closed provider cannot be reopened.
 
 A connection that could not be opened (`EndpointConnectionError`,
-`ConnectTimeoutError`) never reached SES, so it is reported as retryable and
-SendFn's retry policy may send again. A read timeout or a dropped response is not
+`ConnectTimeoutError`) never reached SES, and explicit throttling
+(`Throttling`, `TooManyRequestsException`) is a refusal, so both are reported as
+retryable and SendFn's retry policy may send again. A read timeout or a dropped response is not
 retryable: SES may already have accepted the message.
 
 Socket bounds are **not a hard overall wall-clock deadline**: DNS resolution or a
 peer that keeps supplying bytes can extend operation/drain time. A shutdown that
 cannot finish draining has outstanding work and is not cleanly complete. Use a
-process-level supervisor if hard termination is required. `Sendfn.close()` shares one shutdown between concurrent callers, closes every
-provider and the database even if one fails, and then raises the first failure. These semantics cover the real SES provider, not arbitrary
+process-level supervisor if hard termination is required. `Sendfn.close()` shares one shutdown between concurrent callers (on any loop or
+thread), closes every provider and the database even if one fails, and then raises
+the first failure. A shutdown that failed, or was cancelled because its event loop
+ended, is not final: a later `close()` closes only what is still open. These semantics cover the real SES provider, not arbitrary
 application-supplied providers.
 
 ## License

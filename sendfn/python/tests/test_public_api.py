@@ -174,10 +174,43 @@ async def test_concurrent_close_shares_one_shutdown_and_closes_everything() -> N
     client.email_service = Service()  # type: ignore[assignment]
     results = await asyncio.gather(client.close(), client.close(), return_exceptions=True)
     assert all(isinstance(result, RuntimeError) for result in results)
-    with pytest.raises(RuntimeError):
-        await client.close()
     assert FailingProvider.calls == 1
     assert adapter.close_calls == 1
+    # A failed shutdown is not final: a later close retries only what is still open.
+    with pytest.raises(RuntimeError):
+        await client.close()
+    assert FailingProvider.calls == 2
+    assert adapter.close_calls == 1
+
+
+def test_close_cancelled_with_its_loop_resumes_on_a_later_call() -> None:
+    import asyncio
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+
+    class SlowProvider:
+        closed = False
+
+        async def close(self) -> None:
+            await asyncio.sleep(0.2)
+            SlowProvider.closed = True
+
+    class Service:
+        provider = SlowProvider()
+
+    client.email_service = Service()  # type: ignore[assignment]
+
+    async def give_up() -> None:
+        try:
+            await asyncio.wait_for(client.close(), timeout=0.01)
+        except (asyncio.TimeoutError, RuntimeError):
+            pass
+
+    asyncio.run(give_up())
+    assert adapter.close_calls == 0
+    asyncio.run(client.close())
+    assert SlowProvider.closed and adapter.close_calls == 1
 
 
 def test_close_from_another_thread_shares_the_shutdown_outcome() -> None:

@@ -5,7 +5,7 @@ import concurrent.futures
 import ipaddress
 import re
 import threading
-from copy import copy, deepcopy
+from types import SimpleNamespace
 from datetime import datetime
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
@@ -48,7 +48,7 @@ def _valid_endpoint_url(value: Optional[str]) -> bool:
         or re.search(r"[\s\x00-\x1f\x7f]", value)
     ):
         return False
-    if ":" in host:  # A bracketed IPv6 literal.
+    if "[" in parsed.netloc or ":" in host:  # A bracketed literal must be an IPv6 address.
         if "%" in host:  # Scoped literals (zone IDs) are refused: botocore rejects them.
             return False
         try:
@@ -67,6 +67,40 @@ def _is_transport_error(error: Exception) -> bool:
     except ImportError:
         return False
     return isinstance(error, (HTTPClientError, BotocoreConnectionError))
+
+
+def _snapshot(request: SendEmailRequest) -> SendEmailRequest:
+    """Copy exactly the fields the SDK request is built from.
+
+    Later changes by the caller cannot alter a send already admitted, and
+    fields SES never reads (metadata, extra attachment state) are not copied,
+    so uncopyable objects there cannot fail the send.
+    """
+    attachments = None
+    if request.attachments:
+        attachments = [
+            SimpleNamespace(
+                filename=attachment.filename,
+                content=bytes(attachment.content)
+                if isinstance(attachment.content, (bytes, bytearray, memoryview))
+                else attachment.content,
+                content_type=getattr(attachment, "content_type", None),
+                encoding=getattr(attachment, "encoding", None),
+            )
+            for attachment in request.attachments
+        ]
+    return SendEmailRequest(
+        from_email=request.from_email,
+        to=list(request.to),
+        subject=request.subject,
+        html=request.html,
+        cc=list(request.cc) if request.cc is not None else None,
+        bcc=list(request.bcc) if request.bcc is not None else None,
+        text=request.text,
+        attachments=attachments,
+        reply_to=request.reply_to,
+        tags=dict(request.tags) if request.tags else None,
+    )
 
 
 def _consume(future: "asyncio.Future[Any]") -> None:
@@ -228,11 +262,7 @@ class AwsSesProvider:
         Returns:
             Email send response
         """
-        # Snapshot what the SDK request is built from; metadata is never sent to
-        # SES and may hold objects that cannot be copied.
-        snapshot = copy(request)
-        snapshot.metadata = {}
-        request = deepcopy(snapshot)
+        request = _snapshot(request)
         await self.initialize()
 
         try:
@@ -477,6 +507,8 @@ class AwsSesProvider:
             "ServiceUnavailable",
             "InternalFailure",
             "RequestTimeout",
+            # Explicit throttling: SES refused the message.
+            "TooManyRequestsException",
             # Connection never opened, so nothing reached SES: safe to send again.
             "EndpointConnectionError",
             "ConnectTimeoutError",

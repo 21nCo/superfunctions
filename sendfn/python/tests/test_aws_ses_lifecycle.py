@@ -2,6 +2,7 @@
 
 import asyncio
 import concurrent.futures
+from types import SimpleNamespace
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,7 +38,8 @@ def endpoint():
                     "<Max24HourSend>200</Max24HourSend><MaxSendRate>1</MaxSendRate><SentLast24Hours>0</SentLast24Hours>",
                 )
             else:
-                action, result = "SendEmail", "<MessageId>owned-message-id</MessageId>"
+                action = body["Action"][0]  # SendEmail or SendRawEmail
+                result = "<MessageId>owned-message-id</MessageId>"
             response = (
                 f'<{action}Response xmlns="http://ses.amazonaws.com/doc/2010-12-01/">'
                 f"<{action}Result>{result}</{action}Result>"
@@ -218,6 +220,7 @@ def test_invalid_socket_bounds_fail_before_client_creation(value):
         "https://-bad.example.invalid",
         "https://[not-ipv6]",
         "http://[fe80::1%25en0]/private-path",
+        "https://[v1.example]/private-path",
     ],
 )
 def test_invalid_endpoint_rejected_without_echoing_it(value):
@@ -258,6 +261,10 @@ def test_metadata_is_not_copied_for_the_sdk_request(endpoint):
     provider = AwsSesProvider(config)
     message = request()
     message.metadata = {"lock": threading.Lock()}
+    attachment = SimpleNamespace(
+        filename="a.txt", content=b"body", content_type="text/plain", encoding=None, lock=threading.Lock()
+    )
+    message.attachments = [attachment]
 
     async def send():
         try:
@@ -507,3 +514,11 @@ def test_close_retries_a_drain_thread_that_failed_to_start(endpoint, monkeypatch
     asyncio.run(asyncio.wait_for(provider.close(), timeout=2))
     with pytest.raises(EmailProviderError, match="closing"):
         asyncio.run(provider.send_email(request()))
+
+
+def test_explicit_throttling_is_retryable(endpoint):
+    config, _state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    error = Exception("throttled")
+    error.response = {"Error": {"Code": "TooManyRequestsException"}}  # type: ignore[attr-defined]
+    assert provider._is_retryable_error(error)
