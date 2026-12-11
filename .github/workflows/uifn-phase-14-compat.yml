@@ -104,6 +104,7 @@ jobs:
 
       - name: Verify GitHub provenance before executing packages
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: 21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml
         run: |
           while IFS= read -r file; do
@@ -194,6 +195,7 @@ jobs:
 
       - name: Verify frozen trace and package provenance
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: 21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml
         run: |
           while IFS= read -r file; do
@@ -288,6 +290,7 @@ jobs:
 
       - name: Verify every frozen browser input before execution
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: 21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml
         run: |
           while IFS= read -r file; do
@@ -369,6 +372,7 @@ jobs:
           path: ${{ runner.temp }}/phase14-frozen
       - name: Verify every frozen Safari input before execution
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: 21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml
         run: |
           while IFS= read -r file; do
@@ -468,6 +472,7 @@ jobs:
           path: ${{ runner.temp }}/phase14-frozen
       - name: Verify every frozen rendering input before execution
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: 21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml
         run: |
           while IFS= read -r file; do
@@ -547,6 +552,7 @@ jobs:
           path: ${{ runner.temp }}/phase14-frozen
       - name: Verify every frozen physical-device input before execution
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: 21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml
         run: |
           while IFS= read -r file; do
