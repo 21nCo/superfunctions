@@ -14785,7 +14785,7 @@ The server and schema items below apply to `@datafn/server` (TypeScript). The Py
 
 The Python server SDK (`datafn` on PyPI) is not at parity with `@datafn/server` and should not face untrusted clients yet:
 
-- An ordinary resource without `permissions` can be read and written; there is no deny-by-default. Resources whose `shareable` capability (in `capabilities`) sets `default: "private"` are the exception: queries and mutations on them need explicit `permissions` (the Python SDK reads `default`, not `visibilityDefault`).
+- An ordinary resource without `permissions` can be read and written; there is no deny-by-default. Resources whose `shareable` capability (in the resource's own `capabilities`; schema-level capabilities are not read) sets `default: "private"` are the exception: queries and mutations on them need explicit `permissions` (the Python SDK reads `default`, not `visibilityDefault`).
 - Queries and clones load whole tables and filter in memory.
 - There is no rate limit, payload limit, REST or search.
 
@@ -16703,7 +16703,7 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     | `authorize` | `callable` | Async authorization callback `(ctx, action, payload) -> bool`. |
     | `limits` | `dict` | Optional limits: `maxLimit`, `maxTransactSteps`. |
 
-    The Python SDK does not enforce a request body size or a rate limit, and an ordinary resource without `permissions` can be read and written (no deny-by-default; resources whose `shareable` capability (in `capabilities`) sets `default: "private"` are the exception: queries and mutations on them need explicit `permissions` (the Python SDK reads `default`, not `visibilityDefault`)). Enforce body size and rate limits in your host framework or proxy, and see the [production checklist](/docs/documentation/security/production-checklist#python-server-sdk) before exposing it to untrusted clients.
+    The Python SDK does not enforce a request body size or a rate limit, and an ordinary resource without `permissions` can be read and written (no deny-by-default; resources whose `shareable` capability (in the resource's own `capabilities`; schema-level capabilities are not read) sets `default: "private"` are the exception: queries and mutations on them need explicit `permissions` (the Python SDK reads `default`, not `visibilityDefault`)). Enforce body size and rate limits in your host framework or proxy, and see the [production checklist](/docs/documentation/security/production-checklist#python-server-sdk) before exposing it to untrusted clients.
   </Tab>
 </Tabs>
 
