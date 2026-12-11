@@ -380,7 +380,7 @@ npm create @clifn@latest my-cli -- --yes
 
 The starter includes a runnable command, tests, global output flags and a CI workflow. For an existing CLI, install `@clifn/core` and call it from your own parser. Your CLI still defines its commands and their behavior.
 
-**Status:** pre-1.0. `@clifn/core` 0.12.2 and `@clifn/create` 0.1.1 are on npm; minor releases can change the API. Use the scoped names: the unscoped `clifn` packages on npm and PyPI belong to other projects. There is no Python version.
+**Status:** pre-1.0. `@clifn/core` 0.13.0 and `@clifn/create` 0.1.1 are on npm; minor releases can change the API. Use the scoped names: the unscoped `clifn` packages on npm and PyPI belong to other projects. There is no Python version.
 
 - [Getting started](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/getting-started.md) shows how to build the starter and add a command.
 - [JSON output](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) and [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) explain the contract for scripts and interactive users.
@@ -862,7 +862,7 @@ See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/cl
 - [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) maps every `@clifn/core/*` subpath to its main functions, types and errors.
 - [Package README](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) is the npm package guide, with its examples.
 
-These pages describe `@clifn/core` 0.12.2. The package's type declarations on npm are the exact list of exports for each release.
+These pages describe `@clifn/core` 0.13.0. The package's type declarations on npm are the exact list of exports for each release.
 
 ---
 
