@@ -1,6 +1,6 @@
 ---
 title: "Component size and stroke"
-description: "React and Svelte icons, including the sprite Icon components, accept size=\"sm\", size=\"md\", or size=\"lg\"."
+description: "Size and stroke tokens for generated React and Svelte icons."
 ---
 
 React and Svelte icons, including the sprite `Icon` components, accept `size="sm"`,

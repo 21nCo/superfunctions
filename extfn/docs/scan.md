@@ -2,6 +2,8 @@
 
 `extfn scan` analyzes built extension outputs for review-blocking and store-readiness concerns.
 
+The commands below run the `extfn` binary from `@extfn/cli`, so install it in your project first (`npm install -D @extfn/cli`). Without a local install, `npx extfn` looks for an unscoped `extfn` package, which is not published.
+
 ## Strict by default
 
 Default behavior:
@@ -13,8 +15,8 @@ Default behavior:
 Opt-out behavior:
 
 ```bash
-npm exec extfn scan -- --config extfn.config.ts --no-strict
-npm exec extfn package -- --config extfn.config.ts --no-strict
+npx extfn scan --config extfn.config.ts --no-strict
+npx extfn package --config extfn.config.ts --no-strict
 ```
 
 `--no-strict` does not suppress findings. It only changes gating behavior.
@@ -74,19 +76,19 @@ This is why the report model is suitable for local automation and CI output with
 Human-readable scan:
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
 ```
 
 SARIF:
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --format sarif
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --format sarif
 ```
 
 Custom report directory (relative paths resolve from the parent of the configured output directory, normally the extension config directory):
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts --report-dir dist/custom-scan
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts --report-dir dist/custom-scan
 ```
 
 ## Packaging interaction
@@ -105,7 +107,7 @@ Relaxed:
 ## Example matrix
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts
 ```

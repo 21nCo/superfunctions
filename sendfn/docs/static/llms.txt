@@ -4,16 +4,16 @@
 
 ## Documentation
 
-- [Administration](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/administration.md) — Integrate SendFn into a host control plane.
-- [Channels](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md) — Send email, SMS, WhatsApp, and push with the TypeScript SDK.
-- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/getting-started.md) — Initialize a TypeScript client with a database and provider.
+- [Administration](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/administration.md) — Build an admin console for SendFn with @sendfn/admin.
+- [Channels](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md) — Send email, SMS (development only), WhatsApp and push with the TypeScript SDK.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/getting-started.md) — Install the TypeScript SDK and send a first message.
 - [HTTP API](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/http-api.md) — Expose the optional router with an admin key.
-- [Idempotent email sends](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md) — Use stable keys for retried outbound requests.
+- [Idempotent email sends](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md) — Use a stable key so a retried email request doesn't send twice.
 - [SendFn](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/index.md) — Self-hosted communications with provider adapters and persistence.
 - [Persistence and events](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/persistence-and-events.md) — Understand records, suppressions, and delivery lifecycle.
-- [Providers](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md) — Inject delivery adapters and keep credentials in your deployment.
-- [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md) — Install channel extras and configure a Python client.
-- [SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/index.md) — Source package guides for TypeScript and Python.
-- [Python SDK source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) — Current source README for the python package.
-- [TypeScript SDK source guide](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) — Current source README for the TypeScript package.
+- [Providers](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md) — Set up AWS SES, Resend, Meta WhatsApp, APNS and FCM, and keep their credentials out of code.
+- [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md) — What the Python package on PyPI offers today, and how to install it.
+- [SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/index.md) — Reference pages for the TypeScript and Python SDKs.
+- [Python SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) — Install, configure and use sendfn 0.0.1 from PyPI.
+- [TypeScript SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) — Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.6.
 - [SES webhooks](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/webhooks.md) — Verify SNS messages before changing delivery state.

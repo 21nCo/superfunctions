@@ -1,6 +1,6 @@
 ---
 title: "Local SVG sets"
-description: "Install @iconify/tools 5.0.14 or later in the 5.x series to generate icons from a local folder."
+description: "Generate icons from a folder of your own SVG files."
 ---
 
 Install `@iconify/tools` 5.0.14 or later in the 5.x series, in the project that

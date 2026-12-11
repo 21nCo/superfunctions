@@ -5,19 +5,11 @@ description: Control plane, runtime API, migration, and storage contract.
 
 Adapter-backed SecFn server package.
 
-The server supports DB `^0.3.4` and `0.4.x`. Audit metrics require an adapter
-with per-call `repeatable_read` transaction support. Release the matching
-`@secfn/core` version before releasing `@secfn/server` so the server's
-package-local build can install it from npm.
+The server works with `@superfunctions/db` `^0.3.4` and `0.4.x`. Audit metrics require an adapter
+with per-call `repeatable_read` transaction support.
 
 `@secfn/server` hosts the control plane and runtime API for secrets, service tokens, RBAC, rate limiting, scanning, and durable security audit events. It uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing.
 
-Release gates (`npm run typecheck`, `npm run build`, and `npm test`) resolve
-installed package exports, without sibling source aliases or root lockfile
-assertions. Set `SECFN_TEST_DATABASE_URL` to a disposable PostgreSQL 15+ database
-to exercise the actual migration, isolation, concurrent mutation, and rollback
-contracts; without it, those PostgreSQL tests are explicitly skipped, not evidence
-of database integration readiness.
 
 ## Example
 
