@@ -116,19 +116,27 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable, isDel
     return -1;
   };
 
-  const paired = Math.min(oldSourced.length, newSourced.length);
+  // Old blocks the transaction deleted never survive; the rest are paired with the new blocks in order.
+  let survivors = oldSourced.filter((index) => !isDeleted(index));
+  // When the whole source is replaced there is nothing left to anchor on, so reuse the old spans in order.
+  if (survivors.length === 0 && newSourced.length > 0 && previousIndex() < 0 && nextIndex() < 0) survivors = oldSourced;
+  const paired = Math.min(survivors.length, newSourced.length);
+  const pairedNew = new Map<number, number>();
   for (let pair = 0; pair < paired; pair += 1) {
-    const span = table.spans[oldSourced[pair]]!;
+    const oldIndex = survivors[pair];
+    const newIndex = newSourced[pair];
+    pairedNew.set(oldIndex, newIndex);
+    const span = table.spans[oldIndex]!;
     const { raw: _raw, ...rest } = span;
-    const changed = !before.child(oldSourced[pair]).eq(after.child(newSourced[pair]));
-    const retyped = before.child(oldSourced[pair]).type !== after.child(newSourced[pair]).type
-      || before.child(oldSourced[pair]).attrs.level !== after.child(newSourced[pair]).attrs.level;
-    spans[newSourced[pair]] = changed ? { ...rest, dirty: true, ...(retyped ? { syntax: { ...(span.syntax ?? {}), retyped: true } } : {}) } : keep(span);
+    const changed = !before.child(oldIndex).eq(after.child(newIndex));
+    const retyped = before.child(oldIndex).type !== after.child(newIndex).type
+      || before.child(oldIndex).attrs.level !== after.child(newIndex).attrs.level;
+    spans[newIndex] = changed ? { ...rest, dirty: true, ...(retyped ? { syntax: { ...(span.syntax ?? {}), retyped: true } } : {}) } : keep(span);
   }
 
   if (newSourced.length > paired) {
     let point: number;
-    if (paired > 0) point = table.spans[oldSourced[paired - 1]]!.to;
+    if (paired > 0) point = table.spans[survivors[paired - 1]]!.to;
     else {
       const previous = previousIndex();
       const next = nextIndex();
@@ -139,30 +147,37 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable, isDel
     }
   }
 
+  // Every old block that is not paired is removed. Each run of removed blocks is deleted together
+  // with the gap before it, by the kept block in front of it (or, at the start, the one after it).
   let clearsSource = false;
-  if (oldSourced.length > paired) {
-    const first = table.spans[oldSourced[paired]]!;
-    const last = table.spans[oldSourced[oldSourced.length - 1]]!;
-    let holder = -1;
-    let range: { readonly from: number; readonly to: number } | undefined;
-    if (paired > 0) {
-      holder = newSourced[paired - 1];
-      range = { from: table.spans[oldSourced[paired - 1]]!.to, to: last.to };
-    } else {
-      const previous = previousIndex();
-      const next = nextIndex();
-      if (previous >= 0) {
-        holder = previous;
-        range = { from: table.spans[previous]!.to, to: last.to };
-      } else if (next >= 0) {
-        holder = newEnd + (next - oldEnd);
-        range = { from: first.from, to: table.spans[next]!.from };
-      }
+  type Kept = { readonly to: number; readonly from: number; readonly holder: number };
+  const keptAt = (oldIndex: number, holder: number): Kept => ({ from: table.spans[oldIndex]!.from, to: table.spans[oldIndex]!.to, holder });
+  const previous = previousIndex();
+  let lastKept: Kept | undefined = previous >= 0 ? keptAt(previous, previous) : undefined;
+  let run: number[] = [];
+  const attach = (holder: number, range: { readonly from: number; readonly to: number }): void => {
+    const target = spans[holder];
+    if (target) spans[holder] = { ...target, removes: [...(target.removes ?? []), range] };
+  };
+  const flush = (nextKept: Kept | undefined): void => {
+    if (run.length === 0) return;
+    const first = table.spans[run[0]]!;
+    const last = table.spans[run[run.length - 1]]!;
+    if (lastKept) attach(lastKept.holder, { from: lastKept.to, to: last.to });
+    else if (nextKept) attach(nextKept.holder, { from: first.from, to: nextKept.from });
+    else clearsSource = true;
+    run = [];
+  };
+  for (const oldIndex of oldSourced) {
+    const holder = pairedNew.get(oldIndex);
+    if (holder === undefined) run.push(oldIndex);
+    else {
+      const kept = keptAt(oldIndex, holder);
+      flush(kept);
+      lastKept = kept;
     }
-    if (holder >= 0 && range) {
-      const target = spans[holder];
-      if (target) spans[holder] = { ...target, removes: [...(target.removes ?? []), range] };
-    } else clearsSource = true;
   }
+  const next = nextIndex();
+  flush(next >= 0 ? keptAt(next, newEnd + (next - oldEnd)) : undefined);
   return { spans, clearsSource };
 }

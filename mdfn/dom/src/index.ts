@@ -82,7 +82,9 @@ interface PositionSegment {
 
 function inlineLeaves(node: MdfnNode): readonly MdfnNode[] {
   if (["text", "inlineCode", "image", "asset", "opaque", "hardBreak"].includes(node.type)) return [node];
-  return (node.content ?? []).flatMap(inlineLeaves);
+  const leaves = (node.content ?? []).flatMap(inlineLeaves);
+  // A link with no text is shown as one atom holding its raw source.
+  return leaves.length === 0 && (node.type === "link" || node.type === "linkReference") ? [node] : leaves;
 }
 
 function visualLength(node: MdfnNode): number {
@@ -208,7 +210,10 @@ function blockDeleted(before: import("prosemirror-model").Node, transaction: imp
   return (index) => {
     const from = starts[index];
     const to = from + before.child(index).nodeSize;
-    return transaction.mapping.mapResult(from, 1).deleted && transaction.mapping.mapResult(to, -1).deleted;
+    const { mapping } = transaction;
+    // The block's own tokens and its content must all be gone: a block merely re-typed keeps its content.
+    return mapping.mapResult(from, 1).deleted && mapping.mapResult(to, -1).deleted
+      && (to - from <= 2 || (mapping.mapResult(from + 1, 1).deleted && mapping.mapResult(to - 1, -1).deleted));
   };
 }
 

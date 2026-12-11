@@ -547,7 +547,7 @@ function patchSource(
       if (priorSourced) {
         // A block inserted after an unclosed code fence would land inside it, so close the fence first.
         const priorSpan = priorSourced.source!;
-        const fence = priorSourced.type === "codeBlock" && !priorSpan.dirty ? hasUnclosedFence(original.slice(priorSpan.from, priorSpan.to)) : undefined;
+        const fence = priorSourced.type === "codeBlock" && !priorSpan.dirty && nodes[index - 1] === priorSourced ? hasUnclosedFence(original.slice(priorSpan.from, priorSpan.to)) : undefined;
         edits.push(fence
           ? { from: span.from, to: span.to, text: `${isBreak(original[span.from - 1]) ? "" : eol}${fence}${eol}${eol}${body}`, gapAfter: true }
           : { from: span.from, to: span.to, text: body, gapBefore: true, gapAfter: true });
@@ -578,14 +578,16 @@ function patchSource(
   edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));
   let output = "";
   let cursor = 0;
-  for (const edit of edits) {
+  for (const [position, edit] of edits.entries()) {
     if (edit.from < cursor) return undefined;
     output += original.slice(cursor, edit.from);
     let text = edit.text;
     if (edit.gapBefore && text.length > 0 && output.trim().length > 0) text = blankLinePad(output, text, eol) + text;
     const rest = original.slice(edit.to);
-    if (edit.gapAfter && rest.trim().length > 0 && (text.length > 0 || output.trim().length > 0)) text += blankLinePad(text.length > 0 ? output + text : output, rest, eol);
-    else if (edit.gapAfter && !edit.gapBefore && text.length > 0 && output.trim().length === 0 && !isBreak(text[text.length - 1])) text += eol;
+    // Another edit that starts where this one ends supplies the content that follows.
+    const adjacent = edits[position + 1]?.from === edit.to && edits[position + 1].text.trim().length > 0 ? edits[position + 1].text : undefined;
+    if (edit.gapAfter && (adjacent !== undefined || rest.trim().length > 0) && (text.length > 0 || output.trim().length > 0)) text += blankLinePad(text.length > 0 ? output + text : output, adjacent ?? rest, eol);
+    else if (edit.gapAfter && !edit.gapBefore && text.length > 0 && !isBreak(text[text.length - 1])) text += eol;
     output += text;
     cursor = edit.to;
   }

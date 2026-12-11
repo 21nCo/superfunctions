@@ -597,6 +597,39 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
+    it("separates several blocks inserted at once", () => {
+      const para = (text: string) => mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text(text));
+      const empty = mount("");
+      empty.view.dispatch(empty.view.state.tr.replaceWith(0, empty.view.state.doc.content.size, [para("One"), para("Two")]));
+      expect(empty.markdown()).toBe("One\n\nTwo\n");
+      empty.editor.destroy();
+      const fenced = mount("```js\nconst a = 1\n");
+      fenced.view.dispatch(fenced.view.state.tr.insert(fenced.view.state.doc.content.size, [para("One"), para("Two")]));
+      expect(fenced.controller.getState().document.content.map((node) => node.type)).toEqual(["codeBlock", "paragraph", "paragraph"]);
+      fenced.editor.destroy();
+    });
+
+    it("maps a caret next to an empty-label link atom to the link's source boundary", () => {
+      const m = mount("[](https://example.test)abc\n");
+      m.select(2);
+      expect(m.editor.insertMarkdown("X")).toBe(true);
+      expect(m.markdown()).toBe("[](https://example.test)Xabc\n");
+      expect(m.view.state.doc.firstChild?.firstChild?.type.spec.leafText?.(m.view.state.doc.firstChild.firstChild)).toBe("[](https://example.test)");
+      m.editor.destroy();
+    });
+
+    it("uses the transaction to pick survivors inside a changed region", () => {
+      const m = mount("P\n\n_same_\n\n*same*\n\nQ\n");
+      const doc = m.view.state.doc;
+      const secondStart = doc.child(0).nodeSize;
+      const tr = m.view.state.tr.insertText("Q2", doc.content.size - 2);
+      tr.delete(tr.mapping.map(secondStart), tr.mapping.map(secondStart + doc.child(1).nodeSize));
+      tr.insertText("!", 2);
+      m.view.dispatch(tr);
+      expect(m.markdown()).toBe("P!\n\n*same*\n\nQ2Q\n");
+      m.editor.destroy();
+    });
+
     it("does not turn the next blocks into front matter when the first block is deleted", () => {
       const m = mount("Intro\n\n---\n\nTitle\n\n---\n");
       m.view.dispatch(m.view.state.tr.delete(0, m.view.state.doc.child(0).nodeSize));
