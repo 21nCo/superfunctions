@@ -1,0 +1,19 @@
+sendfn/python/pyproject.toml
+  s_b88d2bd285e3f7::t_de9bc998650fae 63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6823971f206adf8583a9a41d72c879160f9dcdfb",
+  "prompts": {},
+  "sessions": {
+    "s_b88d2bd285e3f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f2e9145e-d6f2-4f6e-b569-411e98c2b6d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
