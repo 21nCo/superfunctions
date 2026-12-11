@@ -1,6 +1,6 @@
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AwsSesAdapter } from '../src/email/aws-ses-adapter';
 
 const message = { from: 'from@example.test', to: ['to@example.test'], subject: 'test', text: 'body' };
@@ -126,13 +126,24 @@ describe('owned SES transport', () => {
     await closing;
     expect(f.requests()).toBe(0);
   });
-  it('close() destroys the client even when a send rejects', async () => {
+  it('a hostile thrown value becomes a failure response', async () => {
     const f = await fixture(res => res.end(xml));
     const hostile = new Proxy({}, { getPrototypeOf() { throw new Error('hostile'); } });
-    const request = { ...message, get from(): string { f.provider.close(); throw hostile; } };
+    const request = { ...message, get from(): string { throw hostile; } };
     const result = await f.provider.sendEmail(request);
     expect(result.success).toBe(false);
-    await f.provider.close();
     expect(f.requests()).toBe(0);
+  });
+  it('close() drains a send that rejects and still destroys the client', async () => {
+    const f = await fixture(res => res.end(xml));
+    const internals = f.provider as unknown as { handleError: (error: unknown) => unknown; sesClient: { destroy: () => void } };
+    vi.spyOn(internals, 'handleError').mockImplementationOnce(() => { throw new Error('normalization failed'); });
+    const destroy = vi.spyOn(internals.sesClient, 'destroy');
+    const request = { ...message, get from(): string { throw new Error('bad request'); } };
+    const pending = f.provider.sendEmail(request);
+    const rejected = expect(pending).rejects.toThrow('normalization failed');
+    await f.provider.close();
+    await rejected;
+    expect(destroy).toHaveBeenCalledTimes(1);
   });
 });
