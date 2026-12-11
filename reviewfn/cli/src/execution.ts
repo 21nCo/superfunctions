@@ -1,9 +1,10 @@
 import { isUtf8 } from "node:buffer";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdtemp, rm, mkdir, writeFile, stat, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type { Readable } from "node:stream";
 import { isolatedGitEnvironment, sha256, redactDisplayText, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
 
 // This image is resolved to a digest before executing any repository command.
@@ -402,7 +403,8 @@ export async function runProcess(command: string, args: string[], cwd: string, t
     const started = Date.now();
     const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
     // Docker reads the bounded archive directly from this descriptor, without a host-side pipe or buffer.
-    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: [input?.fd ?? "ignore", "pipe", "pipe"] });
+    // Node's spawn types do not infer the fixed stdout and stderr pipes when stdin is a descriptor.
+    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: [input?.fd ?? "ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     let bytes = 0;
     let stdoutBytes = 0;
