@@ -1125,12 +1125,25 @@ describe('region lookup answers name no user (AF-10)', () => {
     expect((await lookup('nobody@example.com')).ownedElsewhere).toBeUndefined();
   });
 
-  it('does not flag a same-authority account as owned elsewhere when no region is configured', async () => {
+  it('flags a same-authority account as owned elsewhere when no region is configured', async () => {
+    // The account exists, so the client must refuse a duplicate sign-up.
     const config = lookupConfig();
     const lookupStore = createLookupStore(new Map([['eve@example.com', record('eve@example.com', 'user_test_remote', 'eu-west-1')]]));
     const noRegion = { issuer: environment.issuer, baseUrl: environment.baseUrl };
     const answer = await buildLookupResult(config, { lookupStore } as never, { identifier: 'eve@example.com', environment: noRegion });
-    expect(answer).toMatchObject({ regionId: 'eu-west-1', continueLocally: true });
-    expect(answer.ownedElsewhere).toBeUndefined();
+    expect(answer).toMatchObject({ regionId: 'eu-west-1', continueLocally: true, ownedElsewhere: true });
+  });
+
+  it('keeps the redirect for a default-region account on another authority', async () => {
+    // Only a default region is configured, so alignment matches by authority
+    // and would refuse this account here: the lookup must not mask it.
+    const config = lookupConfig();
+    const lookupStore = createLookupStore(new Map([['eve@example.com', {
+      ...record('eve@example.com', 'user_test_remote', 'eu-west-1'),
+      authority: 'https://eu.account.example.com'
+    }]]));
+    const noRegion = { issuer: environment.issuer, baseUrl: environment.baseUrl };
+    const answer = await buildLookupResult(config, { lookupStore, defaultRegionId: 'eu-west-1' } as never, { identifier: 'eve@example.com', environment: noRegion });
+    expect(answer).toMatchObject({ regionId: 'eu-west-1', authority: 'https://eu.account.example.com', ownedElsewhere: true });
   });
 });

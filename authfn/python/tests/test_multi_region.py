@@ -1011,7 +1011,7 @@ async def test_lookup_without_a_configured_region_answers_unknown_and_local_alik
 
 
 @pytest.mark.asyncio
-async def test_lookup_without_a_configured_region_does_not_flag_a_same_authority_account() -> None:
+async def test_lookup_without_a_configured_region_flags_a_same_authority_account() -> None:
     db = MockDatabaseAdapter()
     await db.create(
         model="users",
@@ -1040,7 +1040,8 @@ async def test_lookup_without_a_configured_region_does_not_flag_a_same_authority
     lookup = await service.lookup(identifier="eve@example.com", request=Request("https://account.example.com/auth/regions/lookup"))
     assert lookup["regionId"] == "eu-west-1"
     assert lookup["continueLocally"] is True
-    assert "ownedElsewhere" not in lookup
+    # The account exists, so the client must refuse a duplicate sign-up.
+    assert lookup["ownedElsewhere"] is True
 
 
 @pytest.mark.asyncio

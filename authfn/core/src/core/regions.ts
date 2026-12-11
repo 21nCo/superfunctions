@@ -274,7 +274,11 @@ export async function buildLookupResult(
   const currentAuthority = normalizeAuthority(input.environment.baseUrl);
   const targetAuthority = resolveLookupAuthorityForRequest(pluginConfig, lookup, input.request, input.environment);
   const continueLocally = lookup.regionId === currentRegionId || currentAuthority === targetAuthority;
-  if (continueLocally && lookup.regionId === currentRegionId) {
+  // Masked only when region alignment would also let this server serve the
+  // account: by its configured region id, or by its authority.
+  const servedHere = lookup.regionId === currentRegionId
+    && (lookup.regionId === input.environment.regionId || currentAuthority === targetAuthority);
+  if (servedHere) {
     // An account in this region gets the same answer as an unknown
     // identifier, so the lookup does not tell callers it exists. (An account
     // of another region served from the same authority keeps its region.)
@@ -297,9 +301,7 @@ export async function buildLookupResult(
     authority: targetAuthority,
     domain: lookup.domain,
     continueLocally,
-    // Without a region of its own, a server on the same authority cannot
-    // tell that another region owns the account, so it does not say so.
-    ...(currentRegionId === undefined && currentAuthority === targetAuthority ? {} : { ownedElsewhere: true }),
+    ownedElsewhere: true,
     redirectTo: continueLocally ? undefined : targetAuthority
   };
 }

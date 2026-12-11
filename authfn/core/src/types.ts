@@ -463,8 +463,7 @@ export interface AuthFnRegionLookupResult extends AuthFnRegionLookup {
    * than the one answering. On a server with a configured region, an account
    * it serves gets the same answer as an unknown identifier, so this is not
    * set for one (the Python SDK also sets it for an account of its own region
-   * stored under another authority, which it cannot sign in). A server with no
-   * configured region omits it for an account on its own authority.
+   * stored under another authority, which it cannot sign in).
    */
   ownedElsewhere?: boolean;
   redirectTo?: string;
