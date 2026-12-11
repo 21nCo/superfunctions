@@ -613,6 +613,45 @@ async def _set_owner_metadata(setup: _Setup, metadata: Dict[str, Any]) -> None:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["cookie", "bearer"])
+async def test_refuses_sessions_while_user_is_disabled(credential: str) -> None:
+    setup = await _setup()
+    request = setup.request
+    if credential == "bearer":
+        request = TestRequest(
+            "GET",
+            "https://account.example.com/auth/session",
+            headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
+        )
+
+    original = await setup.issuer.derive(request)
+    await _set_owner_metadata(setup, {"disabled": True})
+    with pytest.raises(SessionRevokedError, match="^Session revoked$"):
+        await setup.issuer.derive(request)
+    with pytest.raises(SessionRevokedError, match="^Session revoked$"):
+        await setup.issuer.issue_signed(request)
+
+    await _set_owner_metadata(setup, {"disabled": False})
+    assert (await setup.issuer.derive(request)).session_binding == original.session_binding
+    signed = await setup.issuer.issue_signed(request)
+    assert setup.issuer.verify_signed(signed["assertion"]).session_binding == original.session_binding
+
+
+@pytest.mark.asyncio
+async def test_falls_back_to_authorization_when_cookie_user_is_disabled() -> None:
+    setup = await _setup(identity_key="person:test-identity")
+    other_user = {**setup.user, "id": "user_other", "primaryEmail": "other@example.com"}
+    await setup.config.database.create(model="users", data=other_user, namespace="authfn")
+    authorized = await _add_api_key(setup, "key_other", user_id=other_user["id"])
+    expected = await setup.issuer.derive(authorized)
+    authorized.headers["cookie"] = setup.request.headers["cookie"]
+
+    await _set_owner_metadata(setup, {"disabled": True})
+    context = await setup.issuer.derive(authorized)
+    assert context.session_binding == expected.session_binding
+
+
 def _api_key_row(setup: _Setup, key_id: str) -> Dict[str, Any]:
     return next(
         row for row in setup.config.database.storage["api_keys"] if row["id"] == key_id
@@ -985,6 +1024,10 @@ async def test_evaluates_cookie_and_bearer_expiry_against_issuer_clock() -> None
     )
     assert cookie_context.home_region == "us-east-1"
     assert bearer_context.session_binding == cookie_context.session_binding
+
+    await _set_owner_metadata(setup, {"disabled": True})
+    with pytest.raises(SessionRevokedError, match="^Session revoked$"):
+        await setup.issuer.derive(setup.request)
 
 
 @pytest.mark.asyncio
