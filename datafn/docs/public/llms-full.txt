@@ -399,7 +399,7 @@ URL: https://datafn.dev/docs/ai-resources/mcp
 Description: Expose the DataFn documentation and schema as Model Context Protocol tools for agentic clients.
 --------------------------------------------------------------------------------
 
-[Model Context Protocol](https://modelcontextprotocol.io) is a JSON-RPC protocol that lets LLM clients (Claude Desktop, Cursor, agentic frameworks) discover and call tools. The DataFn project ships a minimal MCP server that exposes the documentation and the live HTTP surface as tools.
+[Model Context Protocol](https://modelcontextprotocol.io) is a JSON-RPC protocol that lets LLM clients (Claude Desktop, Cursor, agentic frameworks) discover and call tools. DataFn doesn't ship an MCP server yet. This page shows a minimal one you can run yourself to expose the documentation and the live HTTP surface as tools.
 
 ## Suggested tools to expose
 

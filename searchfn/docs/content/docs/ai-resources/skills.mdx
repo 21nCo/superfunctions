@@ -1,31 +1,36 @@
 ---
 title: Skills
-description: Factory Droid skills for SearchFn setup, indexing, and adapter selection.
+description: A starter instruction file that teaches AI coding assistants how to use SearchFn in your project.
 ---
 
-If you use [Factory Droid](https://factory.ai), the following skills are available out of the box.
+SearchFn doesn't ship prebuilt skills for any assistant. A "skill" here is a short instruction file you commit next to your code, so the assistant follows SearchFn's conventions. Each assistant reads it from its own location:
 
-## Available skills
+| Assistant | Location | Format |
+| --- | --- | --- |
+| Cursor | `.cursor/rules/*.mdc` | Markdown with frontmatter |
+| Claude Code | `CLAUDE.md` at the project root, or `.claude/skills/<name>/SKILL.md` | Markdown |
+| OpenAI Codex | `AGENTS.md` at the project root | Markdown |
 
-| Skill | Use when |
-| --- | --- |
-| `searchfn-setup` | Pick an adapter and bootstrap server+client+initialize in one pass |
-| `searchfn-indexing` | Generate batch indexing code for an existing data source (DB, CSV, API) |
-| `searchfn-relevance` | Tune BM25 weights, field boosts, and stop word lists for a specific corpus |
-| `searchfn-datafn` | Wire SearchFn as a DataFn search provider end-to-end |
-| `searchfn-migrate` | Migrate between adapters (Memory → Postgres, etc.) |
+The content can be the same in every format. Start from this and adjust the adapter choice and fields to your project:
 
-## Invocation
+```markdown
+# SearchFn
 
-In a Droid session:
+When working with @searchfn/* packages:
 
+- Read https://searchfn.com/docs/llms-full.txt before generating code.
+- Pick the adapter:
+  - In-process, tests, CLI: `@searchfn/adapter-memory`
+  - Browser, offline-first: `@searchfn/adapter-indexeddb`
+  - Existing Postgres: `@searchfn/adapter-postgres`
+  - Dedicated search service: `@searchfn/adapter-meilisearch`, or `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` at large scale
+- Call `initialize()` with `resources` and `searchFields` before `index()` or `search()`.
+- `search()` returns IDs only. Fetch full records from your own store.
+- For DataFn, use `@searchfn/datafn-provider` rather than a hand-written bridge.
 ```
-/skill searchfn-setup
-```
-
-The skill drives a short questionnaire (runtime, persistence, tenancy, scale) and produces the matching scaffold.
 
 ## See also
 
+- [Cursor setup](/docs/ai-resources/cursor) for the same rules as a Cursor `.mdc` file
 - [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Adapters reference](/docs/reference/adapters)
