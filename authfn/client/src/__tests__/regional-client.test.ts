@@ -188,6 +188,19 @@ describe('@authfn/client regional client', () => {
 
   const lookupAnswer = (data: Record<string, unknown>) => () =>
     Response.json({ ok: true, data: { identifier: 'ada@example.com', ...data }, requestId: 'req_lookup' });
+  // US answers with a region mismatch pointing at EU; EU's lookup answer is `retry`.
+  const mismatchThenLookup = (retry: () => Response) => lookupClient((url) => url.startsWith('https://us-east-1.')
+    ? Response.json({
+        ok: false,
+        error: {
+          code: 'AUTHFN_REGION_MISMATCH',
+          message: 'Request must continue on a different region authority',
+          retryable: false,
+          details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
+        },
+        requestId: 'req_mismatch'
+      }, { status: 409 })
+    : retry());
 
   it.each([
     ['an account owned by another region served from the same authority', { regionId: 'eu-west-1', authority: 'https://account.example.com', continueLocally: true, ownedElsewhere: true }, false],
@@ -203,19 +216,8 @@ describe('@authfn/client regional client', () => {
   });
 
   it('refuses a sign-up whose lookup was redirected by a region mismatch', async () => {
-    const { client } = lookupClient((url) => url.startsWith('https://us-east-1.')
-      ? Response.json({
-          ok: false,
-          error: {
-            code: 'AUTHFN_REGION_MISMATCH',
-            message: 'Request must continue on a different region authority',
-            retryable: false,
-            details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
-          },
-          requestId: 'req_mismatch'
-        }, { status: 409 })
-      // The owning region answers its own account like an unknown one (here a gateway answer, with no region).
-      : lookupAnswer({ authority: 'https://account.example.com', continueLocally: true })());
+    // The owning region answers its own account like an unknown one (here a gateway answer, with no region).
+    const { client } = mismatchThenLookup(lookupAnswer({ authority: 'https://account.example.com', continueLocally: true }));
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
     expect(prepared.ok).toBe(false);
     if (!prepared.ok) {
@@ -232,36 +234,14 @@ describe('@authfn/client regional client', () => {
   });
 
   it('reports the owner a mismatch retry names in a sign-up conflict', async () => {
-    const { client } = lookupClient((url) => url.startsWith('https://us-east-1.')
-      ? Response.json({
-          ok: false,
-          error: {
-            code: 'AUTHFN_REGION_MISMATCH',
-            message: 'Request must continue on a different region authority',
-            retryable: false,
-            details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
-          },
-          requestId: 'req_mismatch'
-        }, { status: 409 })
-      : lookupAnswer({ regionId: 'ap-south-1', authority: 'https://ap-south-1.account.example.com', continueLocally: false, ownedElsewhere: true, redirectTo: 'https://ap-south-1.account.example.com' })());
+    const { client } = mismatchThenLookup(lookupAnswer({ regionId: 'ap-south-1', authority: 'https://ap-south-1.account.example.com', continueLocally: false, ownedElsewhere: true, redirectTo: 'https://ap-south-1.account.example.com' }));
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
     expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({ regionId: 'ap-south-1', redirectTo: 'https://ap-south-1.account.example.com', continueLocally: false });
   });
 
   it('reports a mismatch retry owner served by the retry authority as not local to the caller', async () => {
-    const { client } = lookupClient((url) => url.startsWith('https://us-east-1.')
-      ? Response.json({
-          ok: false,
-          error: {
-            code: 'AUTHFN_REGION_MISMATCH',
-            message: 'Request must continue on a different region authority',
-            retryable: false,
-            details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
-          },
-          requestId: 'req_mismatch'
-        }, { status: 409 })
-      // EU serves the APAC-owned account from its own authority, so it answers continueLocally: true.
-      : lookupAnswer({ regionId: 'ap-south-1', authority: 'https://eu-west-1.account.example.com', continueLocally: true, ownedElsewhere: true })());
+    // EU serves the APAC-owned account from its own authority, so it answers continueLocally: true.
+    const { client } = mismatchThenLookup(lookupAnswer({ regionId: 'ap-south-1', authority: 'https://eu-west-1.account.example.com', continueLocally: true, ownedElsewhere: true }));
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
     expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({
       regionId: 'ap-south-1',

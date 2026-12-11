@@ -1041,3 +1041,48 @@ async def test_lookup_without_a_configured_region_does_not_flag_a_same_authority
     assert lookup["regionId"] == "eu-west-1"
     assert lookup["continueLocally"] is True
     assert "ownedElsewhere" not in lookup
+
+
+@pytest.mark.asyncio
+async def test_region_lookup_route_answers_name_no_user() -> None:
+    from authfn.http import _handle_region_lookup
+
+    db = MockDatabaseAdapter()
+    await db.create(
+        model="users",
+        data={
+            "id": "user_test_local",
+            "primaryEmail": "ada@example.com",
+            "createdAt": datetime.utcnow(),
+            "updatedAt": datetime.utcnow(),
+        },
+        namespace="authfn",
+    )
+    plugin_config = create_plugin_config()
+    config = AuthFnConfig(
+        database=db,
+        namespace="authfn",
+        runtime=RuntimeResolver(),
+        plugins=[authfn_multi_region_plugin(plugin_config)],
+    )
+    await MultiRegionService(config, plugin_config).register_user(
+        user_id="user_test_local",
+        primary_email="ada@example.com",
+        request=Request("https://eu.account.example.com/auth/sign-up/password"),
+    )
+
+    async def answer(identifier: str, host: str) -> Dict[str, Any]:
+        request = GatewayRequest(
+            f"https://{host}/auth/regions/lookup",
+            body=('{"identifier":"%s"}' % identifier).encode(),
+        )
+        response = await _handle_region_lookup(config, request, None)
+        assert response.status == 200
+        return response.body["data"]
+
+    local = await answer("ada@example.com", "eu.account.example.com")
+    unknown = await answer("nobody@example.com", "eu.account.example.com")
+    elsewhere = await answer("ada@example.com", "us.account.example.com")
+    assert "userId" not in local and "userId" not in elsewhere
+    assert {**local, "identifier": None} == {**unknown, "identifier": None}
+    assert elsewhere["ownedElsewhere"] is True
