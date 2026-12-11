@@ -1,0 +1,19 @@
+probefn/packages/core/src/macos-flow.ts
+  s_3da3e6540ecad5::t_b73b1ed4a6f05e 247-248,273-274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "34bc800cf1526c9d495b2635c7aba197f62bf184",
+  "prompts": {},
+  "sessions": {
+    "s_3da3e6540ecad5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9137c4f4-060f-47a3-8b49-83ad4fb5c855",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
