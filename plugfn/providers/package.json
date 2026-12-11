@@ -1,6 +1,6 @@
 {
   "name": "@plugfn/providers",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "First-party provider implementations for PlugFn",
   "type": "module",
   "main": "./dist/index.js",
