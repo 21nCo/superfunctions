@@ -29,9 +29,10 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   const controller = new AbortController();
   const deadline = monotonicNow() + timeout;
   const transport = new AbortController();
-  const end = (reason: DOMException) => { controller.abort(reason); transport.abort(reason); };
-  const expire = () => end(new DOMException('Download descriptor deadline exceeded', 'TimeoutError'));
-  const abort = () => end(new DOMException('Download descriptor aborted', 'AbortError'));
+  // Separate reason objects: what a custom fetch does to its signal's reason never reaches the caller's error.
+  const end = (message: string, name: string) => { controller.abort(new DOMException(message, name)); transport.abort(new DOMException(message, name)); };
+  const expire = () => end('Download descriptor deadline exceeded', 'TimeoutError');
+  const abort = () => end('Download descriptor aborted', 'AbortError');
   const timer = setTimeout(expire, timeout);
   const settleLate = () => {
     // The caller's signal is read directly too: another abort listener may stop the event reaching ours.

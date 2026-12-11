@@ -218,4 +218,10 @@ describe('bounded public download descriptor',()=>{
   const trickle=createFileFnClient({baseUrl,fetch:async()=>new Response(new ReadableStream<Uint8Array>({start(controller){for(const byte of encoded)controller.enqueue(Uint8Array.of(byte));controller.close();}}))});
   expect((await trickle.downloadDescriptor('file_1',{maxResponseBytes:encoded.length})).url).toBe('/proxy/'+'x'.repeat(5000));
  });
+
+ it('a fetch annotating its abort reason does not change the caller error',async()=>{
+  const annotating=createFileFnClient({baseUrl,fetch:(_url,init)=>{init?.signal?.addEventListener('abort',()=>{(init.signal!.reason as {context?:string}).context='secret-request-context';});return new Promise<Response>(()=>{});}});
+  const error=await annotating.downloadDescriptor('file_1',{timeoutMs:20}).catch(error=>error);
+  expect(error.name).toBe('TimeoutError');expect(error.context).toBeUndefined();
+ });
 });
