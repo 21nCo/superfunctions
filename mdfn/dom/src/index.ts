@@ -203,31 +203,6 @@ export function sanitizePastedHtml(html: string): string {
   return document.body.innerHTML;
 }
 
-/**
- * Block types that end where their source ends, so a block after a blank line stays a separate block.
- * A thematic break is left out: a `---` at the start of the document can pair with a `---` in the snippet as front matter.
- */
-const closedBlockTypes: ReadonlySet<string> = new Set(["paragraph", "heading", "blockquote", "list", "table", "definition", "codeBlock"]);
-
-/** Line breaks (CRLF counts once) that end `source` just before `offset`, at most two. */
-function trailingBreaks(source: string, offset: number): number {
-  const tail = source.slice(Math.max(0, offset - 8), offset).replace(/\r\n/g, "\n");
-  return Math.min(2, /[\r\n]*$/.exec(tail)![0].length);
-}
-
-/** The opening fence of a fenced code block's source when it is never closed. */
-function unclosedFence(raw: string): string | undefined {
-  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
-  if (!opening) return undefined;
-  const lines = raw.split(/\r\n|\r|\n/);
-  if (lines[lines.length - 1] === "") lines.pop();
-  // The closing fence is a later line made only of the fence character, at least as long as the opening one.
-  const last = lines[lines.length - 1].trim();
-  const closed = lines.length > 1 && last.length >= opening[1].length && [...last].every((char) => char === opening[1][0]);
-  return closed ? undefined : opening[1];
-}
-
-
 export function createDomEditor(options: DomEditorOptions): DomEditor {
   if (typeof document === "undefined") throw new Error("MDFN_DOM_BROWSER_REQUIRED");
   let readOnly = options.readOnly ?? false;
@@ -438,54 +413,31 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     syncing = false;
   });
 
-  const insertMarkdownAt = (markdown: string, normalized: boolean): boolean => {
+  const insertMarkdownAt = (markdown: string): boolean => {
     if (readOnly) return false;
+    const caret = view.state.selection.$from;
+    const blockIndex = caret.depth > 0 ? caret.index(0) : -1;
+    if (spanTable && blockIndex >= 0 && spanTable.spans[blockIndex] === null) {
+      // The caret is in an empty paragraph that has no source yet. Commit the pending view edits
+      // through the whole-document serialization, as the editor always did on Enter, and insert
+      // into the resulting source at the caret.
+      const current = options.controller.getState();
+      const plan = fallbackPlan(view.state.doc, current.markdown.length > 0);
+      commitPlan(current, plan, view.state.doc);
+      let sourced = 0;
+      const planned = plan.spans.map((span) => (span ? sourced++ : -1));
+      const committed = options.controller.getState();
+      options.controller.dispatch(new MdfnTransaction()
+        .setSelection(selectionFromPm(view.state, committed.document, committed.markdown.length, planned))
+        .withSource("visual:selection"));
+      view.updateState(controllerStateToPmState(options.controller.getState()));
+    }
     const state = options.controller.getState();
     if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
     const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
-    let from = Math.min(selection.anchor, selection.head);
-    let to = Math.max(selection.anchor, selection.head);
-    let text = markdown;
-    const caret = view.state.selection.$from;
-    const blockIndex = caret.depth > 0 ? caret.index(0) : -1;
-    if (spanTable && blockIndex >= 0 && spanTable.spans[blockIndex] === null && view.state.selection.empty) {
-      // The caret is in an empty paragraph that has no source yet: add the block separators.
-      let previous: SourceSpan | undefined;
-      let following: SourceSpan | undefined;
-      for (let index = blockIndex - 1; index >= 0 && !previous; index -= 1) previous = spanTable.spans[index] ?? undefined;
-      for (let index = blockIndex + 1; index < spanTable.spans.length && !following; index += 1) following = spanTable.spans[index] ?? undefined;
-      const eol = /\r\n/.test(state.markdown) ? "\r\n" : /\r/.test(state.markdown) && !/\n/.test(state.markdown) ? "\r" : "\n";
-      const breaksAt = (offset: number): { readonly count: number; readonly more: boolean } => {
-        const run = /^[\r\n]*/.exec(state.markdown.slice(offset))![0];
-        return { count: run.replace(/\r\n/g, "\n").length, more: state.markdown.slice(offset + run.length).trim().length > 0 };
-      };
-      const previousNode = previous ? state.document.content.find((node) => node.source === previous) : undefined;
-      if (previous && !normalized && !(previousNode && closedBlockTypes.has(previousNode.type))) {
-        // A block that may swallow what follows (an unclosed directive, say): serialize the document
-        // as the editor always did on Enter, which closes it, then insert after it.
-        const current = options.controller.getState();
-        const plan = fallbackPlan(view.state.doc, current.markdown.length > 0);
-        commitPlan(current, plan, view.state.doc);
-        const rebuilt = buildSpanTable(plan.spans, options.controller.getState().document);
-        if (rebuilt) spanTable = rebuilt;
-        else view.updateState(controllerStateToPmState(options.controller.getState()));
-        return insertMarkdownAt(markdown, true);
-      } else if (previous) {
-        const gap = breaksAt(previous.to);
-        from = to = previous.to;
-        // Text after an unclosed code fence would land inside the code block, so close the fence first.
-        const unclosed = previousNode?.type === "codeBlock" && previous.raw ? unclosedFence(previous.raw) : undefined;
-        text = unclosed
-          ? `${/[\r\n]$/.test(previous.raw ?? "") ? "" : eol}${unclosed}${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`
-          : `${eol.repeat(Math.max(0, 2 - trailingBreaks(state.markdown, previous.to)))}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : gap.count === 0 ? eol : ""}`;
-      } else if (following) {
-        const lineStart = Math.max(state.markdown.lastIndexOf("\n", following.from - 1), state.markdown.lastIndexOf("\r", following.from - 1)) + 1;
-        from = to = lineStart;
-        text = `${markdown}${eol}${eol}`;
-      }
-    }
-    const caretAt = from + text.indexOf(markdown) + markdown.length;
-    options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));
+    const from = Math.min(selection.anchor, selection.head);
+    const to = Math.max(selection.anchor, selection.head);
+    options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, markdown).setSelection({ kind: "text", anchor: from + markdown.length, head: from + markdown.length }).withSource("command:insert-markdown"));
     return true;
   };
 
@@ -530,7 +482,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       view.dispatch(view.state.tr.replaceSelectionWith(table).scrollIntoView());
       return true;
     },
-    insertMarkdown(markdown) { return insertMarkdownAt(markdown, false); },
+    insertMarkdown(markdown) { return insertMarkdownAt(markdown); },
     focus() { view.focus(); },
     setReadOnly(value) { readOnly = value; view.setProps({ editable: () => !readOnly }); },
     destroy() { unsubscribe(); view.destroy(); },

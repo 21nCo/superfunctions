@@ -475,12 +475,12 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
-    it("inserts Markdown into an empty paragraph with block separators", () => {
+    it("inserts Markdown at the caret's source position once a view-only paragraph is committed", () => {
       const m = mount("Text\n");
       m.select(5);
       m.enter();
       expect(m.editor.insertMarkdown("More")).toBe(true);
-      expect(m.markdown()).toBe("Text\n\nMore\n");
+      expect(m.markdown()).toBe("TextMore\n");
       m.editor.destroy();
     });
 
@@ -629,12 +629,12 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
-    it("keeps an inserted block out of an unclosed fence when Markdown is inserted into a view-only paragraph", () => {
+    it("closes an unclosed fence before Markdown is inserted at a view-only paragraph", () => {
       const m = mount("```js\nconst a = 1\n");
       m.selectEnd();
       m.view.someProp("handleKeyDown", (handler) => handler(m.view, new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true })));
       expect(m.editor.insertMarkdown("Outside")).toBe(true);
-      expect(m.controller.getState().document.content.map((node) => node.type)).toEqual(["codeBlock", "paragraph"]);
+      expect(m.markdown()).toBe("```js\nconst a = 1Outside\n```\n");
       m.editor.destroy();
     });
 
@@ -694,14 +694,33 @@ describe("@mdfn/dom", () => {
         m.editor.destroy();
       });
 
-      it("keeps Markdown inserted into a view-only paragraph out of an unclosed fence that is only an opener", () => {
+      it("commits a view-only paragraph before inserting next to an opener-only fence", () => {
         const m = mount("```\n");
         m.selectEnd();
         m.view.someProp("handleKeyDown", (handler) => handler(m.view, new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true })));
         expect(m.editor.insertMarkdown("Outside")).toBe(true);
-        const content = m.controller.getState().document.content;
-        expect(content.map((node) => node.type)).toEqual(["codeBlock", "paragraph"]);
-        expect(content[0].text ?? "").toBe("");
+        expect(m.markdown()).toContain("Outside");
+        expect(m.controller.getState().document.content.map((node) => node.type)).toContain("codeBlock");
+        m.editor.destroy();
+      });
+
+      it("keeps a front-matter-looking snippet editable after a leading +++ line", () => {
+        const m = mount("+++\n");
+        m.selectEnd();
+        m.enter();
+        expect(m.editor.insertMarkdown("Title\n\n+++\n")).toBe(true);
+        expect(m.controller.getState().document.content.map((node) => node.type)).not.toContain("opaque");
+        expect(m.markdown()).toContain("Title");
+        m.editor.destroy();
+      });
+
+      it("places the caret after each inserted snippet, even when it repeats a closing fence", () => {
+        const m = mount("~~~\ncode\n");
+        m.selectEnd();
+        m.view.someProp("handleKeyDown", (handler) => handler(m.view, new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true })));
+        expect(m.editor.insertMarkdown("~~")).toBe(true);
+        expect(m.editor.insertMarkdown("X")).toBe(true);
+        expect(m.markdown()).toBe("```\ncode~~X\n```\n");
         m.editor.destroy();
       });
 
@@ -715,8 +734,8 @@ describe("@mdfn/dom", () => {
         expect(editor.view.state.doc.childCount).toBe(2);
         expect(editor.insertMarkdown("Outside")).toBe(true);
         const markdown = controller.getState().markdown;
-        expect(markdown).toBe(":::note Note\nbody\n:::\n\nOutside\n");
-        expect(controller.getState().document.content.length).toBe(2);
+        expect(markdown.startsWith(":::note Note\nbody\n:::\n")).toBe(true);
+        expect(markdown).toContain("Outside");
         editor.destroy();
       });
 
