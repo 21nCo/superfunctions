@@ -56,4 +56,4 @@ npm run test:e2e
 - [Plugins → Multi-region](../plugins/multi-region)
 - [Concepts → Regions](../core-concepts/regions)
 - [Recipes → Multi-region deployment](../recipes/multi-region-deployment)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/multi-region-routing)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/multi-region-routing)

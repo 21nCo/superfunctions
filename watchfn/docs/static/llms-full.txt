@@ -116,13 +116,13 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 **Status: not published yet.** The API on these pages is not on npm yet. `@watchfn/core` 0.0.4 on npm is an older monitoring API with alerts and anomaly detectors, and it has no `createWatch` and no `./sqlite` or `./http` entry points, so the examples here won't run against it. Once the new version is released, install it with `npm install @watchfn/core`. The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/watchfn/typescript).
 
-Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0`) and a SQLite adapter; the [quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md) uses `drizzle-orm` and `better-sqlite3`.
+Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0`) and a SQLite adapter; the [quick start](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/quick-start.md) uses `drizzle-orm` and `better-sqlite3`.
 
 ## Pages
 
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md): ingest and query events in memory, then switch to SQLite.
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md): what each import contains.
-- [Behaviour](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/behaviour.md): validation, storage, queries, lifecycle and HTTP routes.
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/quick-start.md): ingest and query events in memory, then switch to SQLite.
+- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/entry-points.md): what each import contains.
+- [Behaviour](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/behaviour.md): validation, storage, queries, lifecycle and HTTP routes.
 
 ---
 
@@ -155,7 +155,7 @@ await watch.stop();
 
 ## Durable SQLite storage
 
-`@watchfn/core/sqlite` is part of the [unreleased version](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md).
+`@watchfn/core/sqlite` is part of the [unreleased version](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/index.md).
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
 

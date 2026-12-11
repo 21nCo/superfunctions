@@ -24,7 +24,7 @@ export function dynamoAdapter(client: DynamoDB): Adapter {
 }
 ```
 
-The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/super-functions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
+The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/superfunctions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
 
 ## Operations
 
@@ -109,5 +109,5 @@ If your adapter is generally useful, consider sending it upstream. The bundled a
 
 ## Related
 
-- [`@superfunctions/db` source](https://github.com/21nCo/super-functions/tree/dev/packages/db) — the contract.
-- [Existing adapters](https://github.com/21nCo/super-functions/tree/dev/packages/db/src/adapters) — reference implementations.
+- [`@superfunctions/db` source](https://github.com/21nCo/superfunctions/tree/dev/packages/db) — the contract.
+- [Existing adapters](https://github.com/21nCo/superfunctions/tree/dev/packages/db/src/adapters) — reference implementations.

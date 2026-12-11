@@ -12,4 +12,4 @@ description: Choose the ReviewFn package for each integration layer.
 | `@superfunctions/reviewfn-github` | Exact Git source snapshots and idempotent advisory GitHub publication. |
 | `@superfunctions/reviewfn-testing` | Fakes, fixtures, replay metrics, and evaluation comparison checks. |
 
-Each package is independently installable and has a separate `README.md`. The CLI depends on the other five packages. Import the lower-level packages when embedding ReviewFn in a trusted host, and preserve their identity, policy, and artifact boundaries. The [source package list](https://github.com/21nCo/super-functions/tree/dev/reviewfn) is the current implementation map.
+Each package is independently installable and has a separate `README.md`. The CLI depends on the other five packages. Import the lower-level packages when embedding ReviewFn in a trusted host, and preserve their identity, policy, and artifact boundaries. The [source package list](https://github.com/21nCo/superfunctions/tree/dev/reviewfn) is the current implementation map.
