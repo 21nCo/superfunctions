@@ -1,0 +1,31 @@
+README.md
+  s_3e39240d168de3::t_7e706df32e2e71 364-366
+plugfn/docs/providers/github.md
+  s_3e39240d168de3::t_d7e36d80895bdb 279,305
+plugfn/python/CONTRIBUTING.md
+  s_3e39240d168de3::t_665f09b298dede 18
+uifn/core/package.json
+  s_3e39240d168de3::t_7d98fc43d049dd 149
+uifn/react/package.json
+  s_3e39240d168de3::t_558ee66d7f5f06 86
+uifn/solid/package.json
+  s_3e39240d168de3::t_bec540efc53f45 86
+uifn/svelte/package.json
+  s_3e39240d168de3::t_e6c355a48791cf 99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "433646c494e6dbac21a066d263dfa6eaea472d67",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

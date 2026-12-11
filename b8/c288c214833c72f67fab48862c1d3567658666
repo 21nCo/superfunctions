@@ -1,0 +1,19 @@
+billfn/core/src/__tests__/billfn.test.ts
+  s_ddd85ff4ab0285::t_8e5f4a85ff5828 2125-2132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b8c288c214833c72f67fab48862c1d3567658666",
+  "prompts": {},
+  "sessions": {
+    "s_ddd85ff4ab0285": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a4041f9-15ac-4a81-95da-9dbe10d39809",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

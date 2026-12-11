@@ -1,0 +1,21 @@
+catchfn/docs/content/docs/patching-and-stop.md
+  s_3e39240d168de3::t_f6b1e00538f980 26-28
+catchfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_bf95f8beff33c8 136-138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a088216b36a5960146e8439db0460f746e50bad",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

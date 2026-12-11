@@ -1,0 +1,52 @@
+probefn/macos-helper/Sources/ProbeFnMacCore/Protocol.swift
+  s_f7085d7fa46185::t_5cb4b81b836010 1-165
+probefn/macos-helper/fixture/Sources/ProbeFnFixture/main.swift
+  s_f7085d7fa46185::t_9c6bcfafebebe4 1-29
+probefn/macos-helper/Sources/ProbeFnMacCore/Backend.swift
+  s_f7085d7fa46185::t_5cb4b81b836010 1-70
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/Fakes.swift
+  s_f7085d7fa46185::t_0b10bcff625a4d 1-77
+probefn/macos-helper/README.md
+  s_f7085d7fa46185::t_f0408f24464ca0 1-22
+probefn/macos-helper/Sources/ProbeFnMacCore/RequestHandler.swift
+  s_f7085d7fa46185::t_dd0d5c32730753 1-256
+probefn/macos-helper/Sources/ProbeFnMacCore/LineServer.swift
+  s_f7085d7fa46185::t_dd0d5c32730753 1-30
+probefn/macos-helper/PROTOCOL.md
+  s_f7085d7fa46185::t_f0408f24464ca0 1-171
+probefn/macos-helper/Sources/probefn-macos-helper/main.swift
+  s_f7085d7fa46185::t_dd0d5c32730753 1-10
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/LineServerTests.swift
+  s_f7085d7fa46185::t_0b10bcff625a4d 1-54
+probefn/macos-helper/Sources/ProbeFnMacCore/JSONValue.swift
+  s_f7085d7fa46185::t_5cb4b81b836010 1-56
+probefn/macos-helper/Package.swift
+  s_f7085d7fa46185::t_5cb4b81b836010 1-18
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/RequestHandlerTests.swift
+  s_f7085d7fa46185::t_0b10bcff625a4d 1-303
+probefn/macos-helper/Sources/probefn-macos-helper/AXBackend.swift
+  s_f7085d7fa46185::t_987da21f97fbe1 293
+  s_f7085d7fa46185::t_7663d4fdcfa196 1-292,294-301
+probefn/macos-helper/fixture/build-app.sh
+  s_f7085d7fa46185::t_9c6bcfafebebe4 1-27
+probefn/macos-helper/fixture/Package.swift
+  s_f7085d7fa46185::t_9c6bcfafebebe4 1-8
+probefn/macos-helper/fixture/.gitignore
+  s_f7085d7fa46185::t_6d8787d755f7a3 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c950f0627d2ee240e77f2042eddbbe5e49109ab",
+  "prompts": {},
+  "sessions": {
+    "s_f7085d7fa46185": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a321095-6ee1-4699-9466-a4e444fe75ee",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

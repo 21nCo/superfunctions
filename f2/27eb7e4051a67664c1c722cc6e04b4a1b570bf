@@ -1,0 +1,23 @@
+packages/cli/src/__tests__/generate-command.test.ts
+  s_2219c5afd6c004::t_053f06cbd63cec 1523-1527,1530-1531,1533-1555,1558,1561-1563,1572-1575,1578-1580,1582-1583,1737-1743,1748,1772
+packages/cli/src/commands/generate.ts
+  s_2219c5afd6c004::t_ee040b59cd1c87 607-608,677-680
+packages/cli/src/utils/introspection.ts
+  s_2219c5afd6c004::t_ebb97c008777d1 323,391,527-534,557-569,653-663,680-684
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f227eb7e4051a67664c1c722cc6e04b4a1b570bf",
+  "prompts": {},
+  "sessions": {
+    "s_2219c5afd6c004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25e98-cd31-72d2-bb54-2fca628c9e14",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

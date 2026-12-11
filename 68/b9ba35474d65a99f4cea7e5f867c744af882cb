@@ -1,0 +1,20 @@
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_3e39240d168de3::t_1a5e9eb62e9361 86,98-99,135
+  s_3e39240d168de3::t_1b33a5b2a035ee 61-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "68b9ba35474d65a99f4cea7e5f867c744af882cb",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

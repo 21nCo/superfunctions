@@ -1,0 +1,29 @@
+flowfn/typescript/src/core/durable-scheduler.ts
+  s_4d907289e3c17a::t_8e2be526913f90 19,165,188,190-197,287-292,323-328
+flowfn/typescript/src/core/scheduler-miss-retry.test.ts
+  s_28b4e448993800::t_d0f1d4a780d39f 1-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "877f2de849de852eae15c445d70d3b0c03520c4e",
+  "prompts": {},
+  "sessions": {
+    "s_28b4e448993800": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a254bf-9d5a-7492-be83-51160c1b4e98",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_4d907289e3c17a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2519b-4207-7bf0-b705-a9becab725bd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

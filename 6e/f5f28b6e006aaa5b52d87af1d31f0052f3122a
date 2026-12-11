@@ -1,0 +1,24 @@
+probefn/apps/cli/src/index.ts
+  s_6c5785144373f6::t_75408eb6e672e0 76
+probefn/apps/cli/test/cli.test.ts
+  s_6c5785144373f6::t_75408eb6e672e0 53-60
+probefn/scripts/test-vectors.ts
+  s_6c5785144373f6::t_df86662483ac14 4
+  s_6c5785144373f6::t_75408eb6e672e0 68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ef5f28b6e006aaa5b52d87af1d31f0052f3122a",
+  "prompts": {},
+  "sessions": {
+    "s_6c5785144373f6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "871a4cff-c991-4b77-adf7-df0e10facaae",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

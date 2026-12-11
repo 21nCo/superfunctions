@@ -1,0 +1,23 @@
+probefn/macos-helper/Sources/ProbeFnMacCore/RequestHandler.swift
+  s_f7085d7fa46185::t_78b819c63ab1e3 26-29,32-42
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/RequestHandlerTests.swift
+  s_f7085d7fa46185::t_78b819c63ab1e3 320-332
+probefn/macos-helper/PROTOCOL.md
+  s_f7085d7fa46185::t_78b819c63ab1e3 11,34-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bcd141faf3d8f03cb52fb0a1029710e79e114a64",
+  "prompts": {},
+  "sessions": {
+    "s_f7085d7fa46185": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a321095-6ee1-4699-9466-a4e444fe75ee",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

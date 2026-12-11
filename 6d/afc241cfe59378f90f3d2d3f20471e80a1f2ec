@@ -1,0 +1,18 @@
+packages/db/src/adapter/__tests__/namespace-codecs.test.ts
+  h_2d4740d904158b 9,35,75
+packages/db/src/adapter/schema-codecs.ts
+  h_2d4740d904158b 158-159,163-167,270-280,284-287,291-295,297-299,304,343,353-354
+packages/db/src/testing/postgres-delete-returning.acceptance.test.mjs
+  h_2d4740d904158b 82-98,100-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6dafc241cfe59378f90f3d2d3f20471e80a1f2ec",
+  "prompts": {},
+  "humans": {
+    "h_2d4740d904158b": {
+      "author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

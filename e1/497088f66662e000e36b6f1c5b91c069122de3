@@ -1,0 +1,31 @@
+clifn/core/src/auth/index.ts
+  s_3f786cfb314f20::t_396dd5f2ed6545 83-85,501-507
+clifn/core/tests/auth.test.ts
+  s_3e39240d168de3::t_0a4a81006ef43a 185,188,190,226-228,243,852,861-863,867,963,972-974,1165,1329-1362,1496-1497,1499,1501
+clifn/core/tests/fixtures/auth-provider.ts
+  s_3e39240d168de3::t_05101cad428dee 40-41,139-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1497088f66662e000e36b6f1c5b91c069122de3",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_3f786cfb314f20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7443c57d-b472-4790-986d-1a283f814318",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

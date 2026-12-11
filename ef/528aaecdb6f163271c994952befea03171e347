@@ -1,0 +1,79 @@
+devfn/test-support/leak-guard.mjs
+  s_2fdb049916f46c::t_706f21431602c3 510
+  s_5c73dc0e604bf9::t_8aa7017db2b9f1 566,609,620-623,638-641,692,1617,1645
+  s_2fdb049916f46c::t_4fc60cc73c5a9a 511
+  s_dd5f9902106663::t_4c7e562ef3a061 527,627,629-637,642-646,648,663,672,674,778,966,975,1423,1427,1436,1438
+  s_2fdb049916f46c::t_774cc50d676724 512
+  s_5c73dc0e604bf9::t_103277822c4003 606-608
+  s_5c73dc0e604bf9::t_ea2ea6cfaaf80d 610-612,617-619
+  s_5c73dc0e604bf9::t_296f551edd914b 624
+  s_dd5f9902106663::t_5e2826fd4370df 626
+  s_dd5f9902106663::t_523d9522fee263 662
+  s_dd5f9902106663::t_fc0a0ae1479531 664
+  s_dd5f9902106663::t_ce3a63c922e1ae 669-671
+  s_dd5f9902106663::t_cee4e33c744129 673
+  s_dd5f9902106663::t_d301ad1780d233 675-677
+  s_5c73dc0e604bf9::t_3966e02e8f0d49 689-691
+  s_dd5f9902106663::t_858b04915ae1d5 777
+  s_dd5f9902106663::t_7fa4db877b8384 967-969
+  s_dd5f9902106663::t_936445ac312f75 1425-1426
+  s_dd5f9902106663::t_449d6e4efbf849 1428
+  s_dd5f9902106663::t_722f16b5def387 1437
+  s_dd5f9902106663::t_c925304b03bfd1 1439-1440
+  s_5c73dc0e604bf9::t_9ceb41431d133b 1614-1616
+  s_5c73dc0e604bf9::t_675ec22b4b0fd8 1618-1620
+  s_832e1df6735709::t_29790de25b5e33 156,158,192,222,224-225,227,247,314,318,535-549,555,562,574,586,589-590,601-605,613-616,651-658,660,666-668,680-682,684-688,694-701,705,721,723,730,732-734,970-971,979,1064,1072,1074-1077,1194,1230,1235,1250,1254,1257-1258,1434,1612,1659,1668,1678,1740-1741,1765,2134,2147
+devfn/testing/test/leak-guard.test.ts
+  s_dd5f9902106663::t_07b7686c0d5e54 124,132,1684
+  s_1630e1ae9352d4::t_0cada666b05755 1701-1702,1713-1716,1729-1733,1818-1910,1924
+devfn/test-support/leak-guard-ownership.test.mjs
+  s_832e1df6735709::t_95bc86e1b8a1fa 217,230-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef528aaecdb6f163271c994952befea03171e347",
+  "prompts": {},
+  "sessions": {
+    "s_1630e1ae9352d4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b79-0680-7802-b4c1-42f792cc6a13",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_2fdb049916f46c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23f72-6394-7f53-96c1-2117e45a6323",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_5c73dc0e604bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "add293ff-bb29-4ee2-b0a8-7e9a01e29bd2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_832e1df6735709": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b8b-7a56-7241-91c1-9761b9a8e3d2",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_dd5f9902106663": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25aed-bcbe-76f0-b922-70672d375b6f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+uifn/components/package.json
+  s_0f48d892a34454::t_88c74f5ebf16d5 33
+uifn/theme-tailwind/package.json
+  s_0f48d892a34454::t_88c74f5ebf16d5 33
+package-lock.json
+  s_0f48d892a34454::t_8081812e84b887 75964,82666
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4fe01f96a5f9b6fb806a29ab7ee011793050b8a4",
+  "prompts": {},
+  "sessions": {
+    "s_0f48d892a34454": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "af11e203-7eb4-4532-bf81-01bbd16bb8ff",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

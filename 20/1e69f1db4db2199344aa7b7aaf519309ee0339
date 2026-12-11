@@ -1,0 +1,35 @@
+probefn/packages/analyzers/src/design/element-pairs.ts
+  s_dda303cf502317::t_599b8a7e7400d8 5-6,53-56,60-71
+probefn/packages/core/src/checkpoint-html.ts
+  s_dda303cf502317::t_ea55bb360bbe1b 207-209,215,217,219,410
+probefn/packages/browser-runner/test/checkpoint-source.test.ts
+  s_360a88fba86f08::t_562eb25ac863c1 62-64,189,192,194,220
+probefn/packages/core/test/checkpoints.test.ts
+  s_360a88fba86f08::t_4fa6c6cb8edd4a 36,41
+probefn/packages/visual-baselines/test/compare.test.ts
+  s_360a88fba86f08::t_03ccefc8f2ccf7 176-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "201e69f1db4db2199344aa7b7aaf519309ee0339",
+  "prompts": {},
+  "sessions": {
+    "s_360a88fba86f08": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a252f3-3b7a-7fe1-bf17-093dbbc83576",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_dda303cf502317": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25198-d699-7fc1-ab58-5efffa974389",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

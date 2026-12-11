@@ -1,0 +1,21 @@
+plugfn/docs/content/docs/workflows-and-sync.md
+  s_3e39240d168de3::t_909c7e4df21607 8
+plugfn/docs/static/llms-full.txt
+  s_3e39240d168de3::t_bab20afd5daabb 385
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ebf8b3a391773a107ad02f3baadb0121f004e17",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}

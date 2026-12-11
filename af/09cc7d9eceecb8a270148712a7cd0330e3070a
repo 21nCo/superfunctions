@@ -1,0 +1,43 @@
+probefn/packages/visual-baselines/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/packages/dev-server/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-26
+probefn/README.md
+  s_6c5785144373f6::t_ca04afbd6faf4d 94,181,193,239
+probefn/apps/cli/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/packages/analyzers/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/packages/core/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/packages/mcp-server/package.json
+  s_6c5785144373f6::t_1cb6914c22f4ee 23
+probefn/packages/mcp-server/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/packages/browser-runner/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-32
+probefn/packages/session-reporter/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-36
+probefn/packages/storage/turbo.json
+  s_6c5785144373f6::t_00f96da04cb6e0 1-44
+package-lock.json
+  s_6c5785144373f6::t_57c6f409edaf75 68662
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af09cc7d9eceecb8a270148712a7cd0330e3070a",
+  "prompts": {},
+  "sessions": {
+    "s_6c5785144373f6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "871a4cff-c991-4b77-adf7-df0e10facaae",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

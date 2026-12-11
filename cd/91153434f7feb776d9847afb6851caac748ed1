@@ -1,0 +1,33 @@
+scripts/docs-site/rails/code-focus.ts
+  s_ab2756fe94ffb6::t_8b18bcbd42be98 1-2,4-6,8-24,28-32,35
+scripts/docs-site/code-focus.test.ts
+  s_ab2756fe94ffb6::t_e5f96953a9b3a6 25-38
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_c24c0a901ab212::t_e85106a621c231 51
+scripts/docs-site/rails/scroll-tables.ts
+  s_ab2756fe94ffb6::t_f8a54973932831 2-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd91153434f7feb776d9847afb6851caac748ed1",
+  "prompts": {},
+  "sessions": {
+    "s_ab2756fe94ffb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c16108b8-41c7-4628-b429-2a475a049f1d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c24c0a901ab212": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6105ec3b-5359-44af-a252-e2163a4b9d14",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

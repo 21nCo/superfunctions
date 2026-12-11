@@ -1,0 +1,21 @@
+datafn/docs/content/docs/index.mdx
+  s_3e39240d168de3::t_60bb2e397eb265 37-42,45-50,53-58
+datafn/docs/public/llms-full.txt
+  s_3e39240d168de3::t_d15ce2a2871af4 1562-1567,1570-1575,1578-1583
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "365412ec32477c83d13ffa4d81141828fa17a06a",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

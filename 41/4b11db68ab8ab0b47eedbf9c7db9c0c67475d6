@@ -1,0 +1,21 @@
+probefn/packages/core/src/macos-flow.ts
+  s_9ea3aa7832ec0c::t_628d7d821331c4 101,127-129,174-175,254,257
+probefn/packages/core/src/macos-helper-client.ts
+  s_9ea3aa7832ec0c::t_628d7d821331c4 102-103,179,199
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "414b11db68ab8ab0b47eedbf9c7db9c0c67475d6",
+  "prompts": {},
+  "sessions": {
+    "s_9ea3aa7832ec0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c571fbbc-5ee3-4183-b0fd-a81b3195b310",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

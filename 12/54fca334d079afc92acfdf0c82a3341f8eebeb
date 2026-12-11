@@ -1,0 +1,29 @@
+devfn/test-support/leak-guard.mjs
+  s_838602df4a176a::t_47bc0ab00a5b8d 612,614,1328-1334,1533
+devfn/testing/test/leak-guard.test.ts
+  s_e7b1b95c50c162::t_01abdc88a2ef62 1833-1876
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1254fca334d079afc92acfdf0c82a3341f8eebeb",
+  "prompts": {},
+  "sessions": {
+    "s_838602df4a176a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd2ab7fd-29c7-40d9-ab37-3c73f777a130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e7b1b95c50c162": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25620-c066-7ea1-97e1-f2732ca1ab45",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

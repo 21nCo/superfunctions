@@ -1,0 +1,21 @@
+scripts/docs-site/inline-code.test.ts
+  s_3e39240d168de3::t_1c91c97a247f98 87-88
+scripts/docs-site/rails/inline-code.ts
+  s_3e39240d168de3::t_1c91c97a247f98 116,119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3818655e0fa80438e7f8c643ce49a1c1e10a3b88",
+  "prompts": {},
+  "sessions": {
+    "s_3e39240d168de3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ecf4b3b-7679-4fbf-b938-40d2aedeaddb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

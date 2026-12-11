@@ -1,0 +1,28 @@
+.github/workflows/ci.yml
+  s_37fe05d949cb1e::t_c00f8132c31787 93-95
+docsfn/test-fixtures/README.md
+  s_37fe05d949cb1e::t_c00f8132c31787 57
+  s_37fe05d949cb1e::t_121d2a92e3e03e 58
+docsfn/svelte/src/layout-pagination.test.ts
+  s_37fe05d949cb1e::t_c00f8132c31787 10,32-33,36,38,52,59,65,68,81,88
+docsfn/svelte/package.json
+  s_37fe05d949cb1e::t_c00f8132c31787 161
+package-lock.json
+  s_37fe05d949cb1e::t_54af9d5a46d5e3 35150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cfa893b17a61fb43d77028a8196d6e2778151c74",
+  "prompts": {},
+  "sessions": {
+    "s_37fe05d949cb1e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a6e-9d09-75b1-a675-73656ee69269",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
