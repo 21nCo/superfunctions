@@ -1,0 +1,21 @@
+probefn/macos-helper/Sources/probefn-macos-helper/AXBackend.swift
+  s_f7085d7fa46185::t_b1b4c80b13e68c 106-107,111-112,116-119,131-134
+probefn/macos-helper/Sources/probefn-macos-helper/main.swift
+  s_f7085d7fa46185::t_b1b4c80b13e68c 4-30,35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6ea8a1f90fcf4bc44eebc7f39f01222c5d7b7cc0",
+  "prompts": {},
+  "sessions": {
+    "s_f7085d7fa46185": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a321095-6ee1-4699-9466-a4e444fe75ee",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

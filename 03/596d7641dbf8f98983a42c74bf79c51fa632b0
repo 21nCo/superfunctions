@@ -1,0 +1,29 @@
+probefn/packages/core/test/fixtures/fake-macos-helper.mjs
+  s_9ea3aa7832ec0c::t_8543efb268a8fa 36
+probefn/packages/core/src/macos-helper-client.ts
+  s_9ea3aa7832ec0c::t_64d5bc57113b64 14-15,50-52,59-79,87,109-110,115,118,120,140-151,166,173-174,176,178-182,185-186
+probefn/packages/core/test/macos-flow.test.ts
+  s_9ea3aa7832ec0c::t_8543efb268a8fa 134-142
+  s_9ea3aa7832ec0c::t_8a96c144cb2bb6 80,82-92,185-186
+  s_9ea3aa7832ec0c::t_1d8e102398bdbb 81
+probefn/packages/core/src/macos-flow.ts
+  s_9ea3aa7832ec0c::t_8a96c144cb2bb6 1,80-87,90,97,110,134,158-162,164-169,171-173,252-254
+probefn/packages/contracts/src/flow.ts
+  s_9ea3aa7832ec0c::t_64d5bc57113b64 21-22,33,58-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "03596d7641dbf8f98983a42c74bf79c51fa632b0",
+  "prompts": {},
+  "sessions": {
+    "s_9ea3aa7832ec0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c571fbbc-5ee3-4183-b0fd-a81b3195b310",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

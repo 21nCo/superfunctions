@@ -1,0 +1,21 @@
+catchfn/docs/content/docs/time-window-queries.md
+  s_8e65c237164e8e::t_062251047a2d91 11-28
+catchfn/docs/static/llms-full.txt
+  s_8e65c237164e8e::t_8171b760fb7742 430-447
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "455f3d7b1b549584d2e129cc4fd7ed1fcf7cb599",
+  "prompts": {},
+  "sessions": {
+    "s_8e65c237164e8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce4619f3-2d4b-4fc9-9f4b-f88b7ae4b4af",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

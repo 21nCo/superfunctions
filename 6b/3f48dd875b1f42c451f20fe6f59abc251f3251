@@ -1,0 +1,47 @@
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_f62dcbb0225d91::t_64385d042bcd18 137,143-144
+authfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_0b4486765e0c20 3289,3295-3296
+extfn/docs/content/docs/getting-started.md
+  s_f62dcbb0225d91::t_0e87a6031a0cac 6,9,12
+extfn/docs/content/docs/index.md
+  s_f62dcbb0225d91::t_5ee588175bf9bd 13,16
+extfn/docs/src/lib/rails-site.ts
+  s_f62dcbb0225d91::t_8d503c922f4dfc 6
+extfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_b2f4366eaf1b0b 84,87,90,132,135
+mdfn/docs/content/docs/integrations.md
+  s_56526a9568016f::t_1a8b6c3c4ee9da 15
+mdfn/docs/content/docs/reference/core.md
+  s_f62dcbb0225d91::t_4386eeaf080dc9 62,67
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_64f33e634fdb6f 130,589,594
+sendfn/docs/content/docs/administration.md
+  s_f62dcbb0225d91::t_36060f3d19202e 12
+sendfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_22987506e2a3b4 22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b3f48dd875b1f42c451f20fe6f59abc251f3251",
+  "prompts": {},
+  "sessions": {
+    "s_56526a9568016f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26164-b74b-73b1-8478-02dd9a01b51e",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

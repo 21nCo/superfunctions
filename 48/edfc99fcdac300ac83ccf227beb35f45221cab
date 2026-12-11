@@ -1,0 +1,42 @@
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_f62dcbb0225d91::t_e4da253e8b02bc 18,21-26,34,37
+  s_ed8f6f56b99cf1::t_677e41674c5bfe 38
+mdfn/docs/content/docs/reference/components-react.md
+  s_f62dcbb0225d91::t_e0438f92bbf5a1 18,21-26,28
+  s_f62dcbb0225d91::t_8cdd6b1366614b 44,50
+  s_4df851abd048fe::t_510db2c9017b75 51
+mdfn/docs/static/llms-full.txt
+  s_f62dcbb0225d91::t_f8b0cda5c074fe 318,321-326,328,344,350-351,423,426-431,439,442-443
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "48edfc99fcdac300ac83ccf227beb35f45221cab",
+  "prompts": {},
+  "sessions": {
+    "s_4df851abd048fe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "732f27c9-8a8a-4584-9679-8e84eb216d8c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_ed8f6f56b99cf1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ded75313-0067-42c3-a21c-6f79a9c568eb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

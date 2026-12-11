@@ -1,0 +1,29 @@
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_f9c2bbe3ab4611::t_353f5592310bfc 374-375,381,383
+billfn/core/src/__tests__/unlinked-webhooks.test.ts
+  s_f9c2bbe3ab4611::t_51985e41aab60e 2546,2579,2581-2582,2588,2615-2617,2620-2623,2632-2637,2640-2642
+billfn/core/src/service.ts
+  s_f9c2bbe3ab4611::t_c9ee6b767e77f3 2762-2780,2810-2813
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  s_f9c2bbe3ab4611::t_12650255c2c530 233-244
+billfn/provider-dodo/src/__tests__/contract.test.ts
+  s_f9c2bbe3ab4611::t_d3239110295dc0 1358-1367
+billfn/provider-dodo/src/index.ts
+  s_f9c2bbe3ab4611::t_1cf5a22ba0ac4a 1313
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d95533924bbed08fa952e59c14e678219103d34a",
+  "prompts": {},
+  "sessions": {
+    "s_f9c2bbe3ab4611": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a256e2-ef68-7ea0-a63b-ffc04ea43be9",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+catchfn/typescript/README.md
+  s_8e65c237164e8e::t_94ea88e9f96d9c 86
+catchfn/typescript/front-door.template.md
+  s_8e65c237164e8e::t_9355f9894024c0 84
+catchfn/typescript/package.json
+  s_8e65c237164e8e::t_41effb72115360 3
+package-lock.json
+  s_8e65c237164e8e::t_b9f6a361ccea9b 9155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96c63beb39b9545b715de1e85164134cfead6f2b",
+  "prompts": {},
+  "sessions": {
+    "s_8e65c237164e8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce4619f3-2d4b-4fc9-9f4b-f88b7ae4b4af",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

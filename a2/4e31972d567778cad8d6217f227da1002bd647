@@ -1,0 +1,21 @@
+billfn/core/src/__tests__/lifecycle-events.test.ts
+  s_8da06800f87924::t_3f9fd4a15a9b1a 63,106,108,111,114-123,176,180,364-387
+billfn/core/src/service.ts
+  s_8da06800f87924::t_2f264ff1309d5a 232,281-285,1785,3915,3919,3923-3931,3943-3950,3971,4023-4026,4028-4030,4036,4051-4054,4056,4117,4193-4194,4220,6453,6467,6497,6599-6610,6612,6614,6616,6624,6629,6647-6653,8101,8103,8112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a24e31972d567778cad8d6217f227da1002bd647",
+  "prompts": {},
+  "sessions": {
+    "s_8da06800f87924": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255f4-bbc7-7c32-b339-bbbe44cbea44",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
