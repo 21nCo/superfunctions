@@ -1,0 +1,19 @@
+authfn/python/tests/test_placement_context.py
+  s_e0c5e8892a263f::t_5d536b7c2f8085 404,602-609,625,1017
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "78608d10a5abe2cb376b639ccfb0281e45d5c900",
+  "prompts": {},
+  "sessions": {
+    "s_e0c5e8892a263f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a18e68ed-b1b4-4d95-b5fd-1abf2f786009",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}
