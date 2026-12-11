@@ -170,8 +170,9 @@ export class AwsSesAdapter implements EmailProvider {
       await null;
       let unsubscribe = () => {};
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let caller: AbortSignal | undefined;
       try {
-        const caller = options.signal;
+        caller = options.signal;
         const abort = () => controller.abort();
         unsubscribe = subscribeAbort(caller, abort);
         timer = setTimeout(abort, this.timeoutMs);
@@ -192,6 +193,8 @@ export class AwsSesAdapter implements EmailProvider {
           timestamp: new Date(),
         };
       } catch (error) {
+        // A send cancelled while the SDK was still parsing an error answer reports the abort, never a retryable code.
+        if (controller.signal.aborted || caller?.aborted === true) return this.handleError(new Error('SES operation aborted'));
         return this.handleError(error);
       } finally {
         clearTimeout(timer);
@@ -347,9 +350,9 @@ export class AwsSesAdapter implements EmailProvider {
     } else if (failure.name === 'ThrottlingException') {
       code = 'THROTTLING';
       retryable = true;
-    } else if (TRANSIENT_SES_ERRORS.has(failure.name) || sesStatus(failure) === 429) {
-      // The SDK makes one attempt, so a transient SES answer is retried by EmailService instead.
-      code = 'SES_UNAVAILABLE';
+    } else if (SES_THROTTLING_ERRORS.has(failure.name)) {
+      // The SDK makes one attempt, so a throttling answer is retried by EmailService instead.
+      code = 'THROTTLING';
       retryable = true;
     }
 
@@ -365,17 +368,9 @@ export class AwsSesAdapter implements EmailProvider {
   }
 }
 
-// SES error codes AWS documents as transient: SES answered and did not accept the request.
-const TRANSIENT_SES_ERRORS = new Set(['Throttling', 'ServiceUnavailable', 'InternalFailure', 'RequestTimeout', 'TooManyRequestsException']);
-
-function sesStatus(failure: Error): number | undefined {
-  try {
-    const status = (failure as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode;
-    return typeof status === 'number' ? status : undefined;
-  } catch {
-    return undefined;
-  }
-}
+// Throttling answers mean SES refused the request. Server errors and timeouts are not
+// retried: SES can return them after accepting the message, so delivery is unknown.
+const SES_THROTTLING_ERRORS = new Set(['Throttling', 'TooManyRequestsException']);
 
 function sanitizeMimeParameter(value: string): string {
   return value.normalize('NFKC').replace(/[\u0000-\u001f\u007f"\\/;]/g, '_').slice(0, 255) || 'attachment';

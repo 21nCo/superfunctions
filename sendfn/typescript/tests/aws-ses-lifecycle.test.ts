@@ -28,11 +28,17 @@ describe('owned SES transport', () => {
     expect(results.map(result => result.providerMessageId)).toEqual(['local-id', 'local-id']);
     expect(f.requests() + raw.requests()).toBe(2);
   });
-  it('never internally retries a retryable provider response', async () => {
+  it('neither retries nor marks retryable an SES server error', async () => {
     const f = await fixture(res => { res.statusCode = 503; res.end('<ErrorResponse><Error><Code>ServiceUnavailable</Code><Message>local</Message></Error></ErrorResponse>'); });
     const result = await f.provider.sendEmail(message);
     expect(result.success).toBe(false);
-    expect(result.error).toMatchObject({ code: 'SES_UNAVAILABLE', retryable: true });
+    expect(result.error?.retryable).toBe(false);
+    expect(f.requests()).toBe(1);
+  });
+  it('lets EmailService retry an SES throttling answer', async () => {
+    const f = await fixture(res => { res.statusCode = 400; res.end('<ErrorResponse><Error><Type>Sender</Type><Code>Throttling</Code><Message>local</Message></Error></ErrorResponse>'); });
+    const result = await f.provider.sendEmail(message);
+    expect(result.error).toMatchObject({ code: 'THROTTLING', retryable: true });
     expect(f.requests()).toBe(1);
   });
   it('does not replay an accepted request whose response is lost', async () => {
