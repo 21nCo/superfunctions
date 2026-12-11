@@ -203,16 +203,19 @@ export function sanitizePastedHtml(html: string): string {
   return document.body.innerHTML;
 }
 
-/** The inline atoms and link targets of a document, in order: what source offsets inside a paragraph depend on. */
+/** Where each inline atom and link sits in its paragraph, in order: what source offsets inside a paragraph depend on. */
 function inlineSignature(doc: import("prosemirror-model").Node): string {
   const parts: string[] = [];
   doc.descendants((node) => {
-    if (node.type === mdfnSchema.nodes.opaque_inline) parts.push(`atom:${String(node.attrs.raw)}`);
-    else if (node.isText) {
-      const link = node.marks.find((mark) => mark.type === mdfnSchema.marks.link);
-      const entry = link ? `link:${String(link.attrs.href)}` : "";
-      if (entry && parts[parts.length - 1] !== entry) parts.push(entry);
-    }
+    if (!node.isTextblock) return true;
+    node.forEach((child, offset) => {
+      if (child.type === mdfnSchema.nodes.opaque_inline) parts.push(`atom@${offset}:${String(child.attrs.raw)}`);
+      else if (child.isText) {
+        const link = child.marks.find((mark) => mark.type === mdfnSchema.marks.link);
+        if (link) parts.push(`link@${offset}+${child.nodeSize}:${String(link.attrs.href)}`);
+      }
+    });
+    return false;
   });
   return parts.join("\u0000");
 }
@@ -389,15 +392,18 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
           view.updateState(controllerStateToPmState(controllerState));
           return;
         }
+        // Install the edited view first: a subscriber of the selection change may edit the source or
+        // move the selection, and its update must land on this view.
+        view.updateState(next);
         const externalAfterEdit = externalChanges;
         options.controller.dispatch(new MdfnTransaction()
           .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
-        if (externalChanges !== externalAfterEdit) return; // a subscriber of the selection change edited the source and the view was re-synced
+        if (externalChanges !== externalAfterEdit) return; // a subscriber edited the source and the view was re-synced
         // A link or atom the source no longer has (its reference definition was deleted, say) would
         // make positions in its paragraph wrong, so show what the source says instead.
         const latest = options.controller.getState();
-        view.updateState(inlineSignature(next.doc) === inlineSignature(documentToProseMirror(latest.document, { source: false })) ? next : controllerStateToPmState(latest));
+        if (inlineSignature(view.state.doc) !== inlineSignature(documentToProseMirror(latest.document, { source: false }))) view.updateState(controllerStateToPmState(latest));
         return;
       }
       view.updateState(next);

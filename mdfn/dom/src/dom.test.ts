@@ -740,6 +740,34 @@ describe("@mdfn/dom", () => {
         m.editor.destroy();
       });
 
+      it("follows a selection another subscriber sets while the selection is published", () => {
+        const m = mount("ab\n\ncd\n");
+        let armed = false;
+        let moved = false;
+        m.controller.subscribe((change) => {
+          if (!armed || moved || change.source !== "visual:selection") return;
+          moved = true;
+          m.controller.dispatch(new Transaction().setSelection({ kind: "text", anchor: 7, head: 7 }).withSource("command:other"));
+        });
+        m.select(3);
+        armed = true;
+        m.type("x");
+        m.type("y");
+        expect(m.markdown()).toBe("abx\n\ncdy\n");
+        m.editor.destroy();
+      });
+
+      it("drops a reference link whose definition was deleted even when another link shares its target", () => {
+        const m = mount("[go][gone]abc [stay][keep]\n\n[gone]: https://same.test\n[keep]: https://same.test\n");
+        const doc = m.view.state.doc;
+        m.view.dispatch(m.view.state.tr.delete(doc.child(0).nodeSize, doc.child(0).nodeSize + doc.child(1).nodeSize));
+        expect(m.view.state.doc.firstChild?.textContent.startsWith("[go][gone]abc")).toBe(true);
+        m.select(1 + "[go][gone]".length);
+        expect(m.editor.insertMarkdown("X")).toBe(true);
+        expect(m.markdown().startsWith("[go][gone]Xabc")).toBe(true);
+        m.editor.destroy();
+      });
+
       it("keeps a source edit another subscriber makes while the selection is published", () => {
         const m = mount("a\n");
         let replaced = false;
