@@ -2,7 +2,7 @@
 
 ## 0.0.27
 
-- Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom.
+- Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom, and carry the root size and nearest density onto the Select, Menu and ContextMenu popups React portals itself.
 
 ## 0.0.26
 

@@ -19,9 +19,16 @@ async function expectScrolls(list: Locator): Promise<void> {
   expect(await list.evaluate((node) => node.scrollHeight > node.clientHeight + 40)).toBe(true);
 }
 
+/** The listbox a trigger or input controls; frameworks name it from the label or from aria-label. */
+async function controlledList(page: Page, control: Locator): Promise<Locator> {
+  const id = await control.getAttribute('aria-controls');
+  expect(id).toBeTruthy();
+  return page.locator(`[id="${id}"]`);
+}
+
 async function highlighted(page: Page, control: Locator): Promise<string | null> {
   const id = await control.getAttribute('aria-activedescendant');
-  return id ? page.locator(`[id="${id}"]`).textContent() : null;
+  return id ? (await page.locator(`[id="${id}"]`).textContent())?.trim() ?? null : null;
 }
 
 for (const framework of ADAPTER_FRAMEWORKS) {
@@ -30,7 +37,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     const trigger = page.getByRole('combobox', { name: 'Long select' });
     await trigger.focus();
     await page.keyboard.press('ArrowDown');
-    const list = page.getByRole('listbox', { name: 'Long select options' });
+    const list = await controlledList(page, trigger);
     await expect(list).toBeVisible();
     await expectScrolls(list);
 
@@ -53,7 +60,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     const input = page.getByRole('combobox', { name: 'Long combobox' });
     await input.focus();
     await page.keyboard.type('Option');
-    const list = page.getByRole('listbox', { name: 'Long combobox options' });
+    const list = await controlledList(page, input);
     await expect(list).toBeVisible();
     await expectScrolls(list);
 

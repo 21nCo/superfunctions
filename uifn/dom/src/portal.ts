@@ -35,13 +35,26 @@ function escapeAttribute(value: string): string {
 const CONTEXT_ATTRIBUTES = ['data-uifn-size', 'data-uifn-density'] as const;
 type ContextAttribute = typeof CONTEXT_ATTRIBUTES[number];
 
-function contextValue(origin: Element | null, element: Element, name: ContextAttribute): string | null {
+function contextValue(origin: Element | null, component: string | null, name: ContextAttribute): string | null {
   if (!origin) return null;
   if (name === 'data-uifn-density') return origin.closest('[data-uifn-density]')?.getAttribute(name) ?? null;
   // Size belongs to the root of the node's own component, never to an unrelated sized ancestor.
-  const component = element.getAttribute('data-uifn-component');
   if (!component) return null;
   return origin.closest(`[data-uifn-component="${escapeAttribute(component)}"][data-uifn-part="root"]`)?.getAttribute(name) ?? null;
+}
+
+/**
+ * The size and density attributes a node of `component` rendered at `origin` would inherit there,
+ * for a framework that portals the node itself: its own component root's `data-uifn-size` and the
+ * nearest `data-uifn-density`.
+ */
+export function readUIFnPortalContext(origin: Element | null, component: string | null): Partial<Record<ContextAttribute, string>> {
+  const context: Partial<Record<ContextAttribute, string>> = {};
+  for (const name of CONTEXT_ATTRIBUTES) {
+    const value = contextValue(origin, component, name);
+    if (value !== null) context[name] = value;
+  }
+  return context;
 }
 
 function isDomScope(value: UIFnDomScope | UIFnDomRoot): value is UIFnDomScope {
@@ -89,7 +102,7 @@ export function createUIFnPortal(
     if (!element || !mountedTarget) return;
     const origin = placeholder.parentElement ?? (isElement(originalParent) ? originalParent : null);
     for (const name of carried) {
-      const value = contextValue(origin, element, name);
+      const value = contextValue(origin, element.getAttribute('data-uifn-component'), name);
       if (value === null) element.removeAttribute(name);
       else if (element.getAttribute(name) !== value) element.setAttribute(name, value);
     }

@@ -13,6 +13,7 @@ import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
+  readUIFnPortalContext,
   type UIFnAdapterDomBinding,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
@@ -583,6 +584,16 @@ export function ReactPrimitivePart({
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
+  const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
+    (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
+  if (automaticPortal) {
+    // The popup leaves its root's subtree, so it carries the root's size and the nearest density,
+    // as @uifn/dom portals do. Attributes the caller sets win.
+    const context = readUIFnPortalContext(bridge.getElement(definition.rootPart), (reactProps['data-uifn-component'] as string | undefined) ?? null);
+    for (const [name, contextValue] of Object.entries(context)) {
+      if (reactProps[name] === undefined) reactProps[name] = contextValue;
+    }
+  }
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;
@@ -600,8 +611,6 @@ export function ReactPrimitivePart({
   if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {
     throw new Error('Pass container to Positioner when Content is nested inside Positioner.');
   }
-  const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
-    (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
   const subtree = part === 'positioner' ? <PositionerOwner.Provider value={bridge}>{rendered}</PositionerOwner.Provider> : rendered;
   if (part === 'portal' || automaticPortal) {
     const ownerDocument = bridge.getElement(definition.rootPart)?.ownerDocument;
