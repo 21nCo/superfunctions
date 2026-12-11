@@ -134,3 +134,26 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
   }
   return { spans, clearsSource: false };
 }
+
+/**
+ * Where each inline atom, image and link sits in its paragraph, in order: what source offsets
+ * inside a paragraph depend on. Paragraphs are numbered among those with content, so view-only
+ * empty paragraphs do not shift the numbering.
+ */
+export function inlineSignature(doc: PmNode): string {
+  const parts: string[] = [];
+  let block = -1;
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    if (node.content.size === 0) return false;
+    block += 1;
+    node.forEach((child, offset) => {
+      if (child.isText) {
+        const link = child.marks.find((mark) => mark.type === mdfnSchema.marks.link);
+        if (link) parts.push(`${block}:link@${offset}+${child.nodeSize}:${String(link.attrs.href)}`);
+      } else parts.push(`${block}:${child.type.name}@${offset}:${String(child.attrs.raw ?? child.attrs.src ?? "")}`);
+    });
+    return false;
+  });
+  return parts.join("\u0000");
+}

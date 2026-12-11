@@ -5,6 +5,7 @@ import { createMarkdownProjector, parseMarkdown, serializeMarkdown } from "@mdfn
 import { commonmarkExtension, createDirectiveExtension } from "@mdfn/extensions";
 import { EditorState, Selection, TextSelection } from "prosemirror-state";
 import { createDomEditor, documentToProseMirror, mdfnSchema, proseMirrorToDocument } from "./index";
+import { inlineSignature } from "./spans";
 
 describe("@mdfn/dom", () => {
   it("projects documents without losing top-level source metadata", () => {
@@ -766,6 +767,25 @@ describe("@mdfn/dom", () => {
         expect(m.editor.insertMarkdown("X")).toBe(true);
         expect(m.markdown().startsWith("[go][gone]Xabc")).toBe(true);
         m.editor.destroy();
+      });
+
+      it("drops an image reference whose definition was deleted", () => {
+        const m = mount("![go][ref]abc\n\n[ref]: https://example.test/a.png\n");
+        m.view.dispatch(m.view.state.tr.delete(m.view.state.doc.child(0).nodeSize, m.view.state.doc.content.size));
+        expect(m.view.state.doc.firstChild?.textContent).toBe("![go][ref]abc");
+        m.select(1 + "![go][ref]".length);
+        expect(m.editor.insertMarkdown("X")).toBe(true);
+        expect(m.markdown()).toBe("![go][ref]Xabc\n");
+        m.editor.destroy();
+      });
+
+      it("tells apart a link that moved to another paragraph at the same offset", () => {
+        const link = mdfnSchema.marks.link.create({ href: "https://example.test" });
+        const paragraph = (marked: boolean) => mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("go", marked ? [link] : []));
+        const first = mdfnSchema.nodes.doc.create(null, [paragraph(true), paragraph(false)]);
+        const second = mdfnSchema.nodes.doc.create(null, [paragraph(false), paragraph(true)]);
+        expect(inlineSignature(first)).not.toBe(inlineSignature(second));
+        expect(inlineSignature(first)).toBe(inlineSignature(mdfnSchema.nodes.doc.create(null, [paragraph(true), paragraph(false), mdfnSchema.nodes.paragraph.create()])));
       });
 
       it("keeps a source edit another subscriber makes while the selection is published", () => {

@@ -8,7 +8,7 @@ import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTe
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
-import { buildSpanTable, fallbackPlan, planSpans, projectionSpanTable, type SpanPlan, type SpanTable } from "./spans";
+import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
   | "undo" | "redo" | "bold" | "italic" | "strike" | "inline-code"
@@ -201,23 +201,6 @@ export function sanitizePastedHtml(html: string): string {
     }
   });
   return document.body.innerHTML;
-}
-
-/** Where each inline atom and link sits in its paragraph, in order: what source offsets inside a paragraph depend on. */
-function inlineSignature(doc: import("prosemirror-model").Node): string {
-  const parts: string[] = [];
-  doc.descendants((node) => {
-    if (!node.isTextblock) return true;
-    node.forEach((child, offset) => {
-      if (child.type === mdfnSchema.nodes.opaque_inline) parts.push(`atom@${offset}:${String(child.attrs.raw)}`);
-      else if (child.isText) {
-        const link = child.marks.find((mark) => mark.type === mdfnSchema.marks.link);
-        if (link) parts.push(`link@${offset}+${child.nodeSize}:${String(link.attrs.href)}`);
-      }
-    });
-    return false;
-  });
-  return parts.join("\u0000");
 }
 
 /** Block types that end where their source ends, so a block after a blank line stays a separate block. */
