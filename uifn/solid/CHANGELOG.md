@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom.
+
 ## 0.0.24
 
 - Use the current UIfn core, DOM and adapter-kit packages.

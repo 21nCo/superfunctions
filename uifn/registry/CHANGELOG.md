@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Pin generated presets to the styled selection follow-up versions.
+
 ## 0.0.25
 
 - Use the current styled component packages in generated presets.
