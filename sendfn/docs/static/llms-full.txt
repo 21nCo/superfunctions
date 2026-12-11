@@ -19,7 +19,7 @@ typed manifest, so an admin console can list and act on them:
 | Resource | Actions |
 | --- | --- |
 | Templates | list, get, register |
-| Messages | send email, SMS, WhatsApp and push, one at a time or in bulk |
+| Messages | send email, SMS, WhatsApp and push; email and push can also go in bulk |
 | Delivery events | list |
 | Suppressions | list, check, add, remove |
 | Device tokens | list, register, deactivate, refresh, clean up |

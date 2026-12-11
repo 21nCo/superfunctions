@@ -59,12 +59,12 @@ The controller:
 | `withSource(name)` | Tag the change's origin (default `"command"`), for example `"collab"`. |
 | `withMetadata(record)` | Attach JSON metadata, passed through to listeners. |
 
-`replaceAll(current, next, source?)` builds the smallest `replaceSource` transaction between two strings.
+`replaceAll(current, next, source?)` builds a transaction that replaces the whole document (`0` to `current.length`) with `next`, tagged with `source` (default `"source"`). To find the smallest change between two strings instead, `smallestSourceChange(previous, next)` returns `{ from, to, insert }`, or `undefined` when they are equal; pass it to `replaceSource`.
 
 ## Snapshots and sidecars
 
 - `createSnapshot(state, includeDocument = true)` and `restoreSnapshot(snapshot, projector, expectedSchemaHash)` save and restore state. Restoring checks the schema hash, so a snapshot can't load under a different extension set.
-- `validateMdfnSidecar(value, options?)` checks an untrusted sidecar (field names, entry count, text length) and returns it; it throws `MDFN_SIDECAR_INVALID` on bad input and returns `undefined` for `undefined`.
+- `validateMdfnSidecar(value, options?)` checks an untrusted sidecar (field names, entry count, text length) and returns it; it throws an `Error` whose message is a code starting with `MDFN_SIDECAR_` that names what failed, such as `MDFN_SIDECAR_INVALID`, `MDFN_SIDECAR_ANCHOR_INVALID`, `MDFN_SIDECAR_COMMENT_INVALID`, `MDFN_SIDECAR_ENTRY_LIMIT_EXCEEDED` or `MDFN_SIDECAR_DUPLICATE_ID:<id>`, so match on the prefix. It returns `undefined` for `undefined`.
 - `mapAnchor`, `mapSidecar` and `mapSelection` move ranges through a change's `changedRanges`.
 
 ## Review helpers

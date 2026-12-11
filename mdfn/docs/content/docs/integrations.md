@@ -12,4 +12,4 @@ The editor doesn't depend on any of these. Install a bridge only when you need i
 | [`@mdfn/contentfn`](/docs/reference/contentfn) | Store Markdown in a CMS field or JSON column with its parsing profile, and migrate older rich-text content. |
 | [`@mdfn/ai`](/docs/reference/ai) | Check an edit proposed by a model and apply it as a normal undoable change or a review suggestion. |
 
-Each of these works on the same document and controller as the editor, so changes they make go through undo history and the review sidecar like any other edit.
+They work on the same Markdown the editor holds. `@mdfn/ai` applies its changes through the controller, so they go through undo history and the review sidecar like any other edit. `@mdfn/filefn` returns Markdown for your editor to insert, `@mdfn/searchfn` only reads the document, and `@mdfn/contentfn` packs it for storage.
