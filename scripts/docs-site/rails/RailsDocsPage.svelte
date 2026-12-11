@@ -84,7 +84,7 @@
         <div class="rails-hero-inner">
           <h1>{rails.title}</h1>
           {#if rails.description}<p class="rails-lede">{@render inline(rails.description)}</p>{/if}
-          <div class="rails-hero-install"><InstallBar command={site.install} /></div>
+          {#if site.install}<div class="rails-hero-install"><InstallBar command={site.install} /></div>{/if}
         </div>
       </div>
       <div class="sf-rail" aria-hidden="true"></div>
