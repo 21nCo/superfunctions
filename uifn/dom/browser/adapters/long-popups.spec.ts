@@ -55,6 +55,19 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
+  test(`${framework} Select opened with End shows the last option`, async ({ page }) => {
+    await mountAdapterScenario(page, framework, 'long-popups');
+    const trigger = page.getByRole('combobox', { name: 'Long select' });
+    await trigger.focus();
+    await page.keyboard.press('End');
+    const list = await controlledList(page, trigger);
+    await expect(list).toBeVisible();
+    await expect.poll(() => highlighted(page, trigger)).toBe('Option 40');
+    await expectScrolls(list);
+    await expectOptionInView(list, 'Option 40');
+    await unmountAdapterScenario(page);
+  });
+
   test(`${framework} Combobox keeps the keyboard-highlighted option in view`, async ({ page }) => {
     await mountAdapterScenario(page, framework, 'long-popups');
     const input = page.getByRole('combobox', { name: 'Long combobox' });

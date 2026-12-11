@@ -80,6 +80,14 @@ export function createUIFnPopupDomBinding(
   let cancelDeferredStart: () => void = () => undefined;
   let cancelReveal: () => void = () => undefined;
   let keyDown: Event | null = null;
+  // A reveal owed once positioning settles (the popup's height is capped only then). A refresh can
+  // replace the opening timer, so it carries the reveal too.
+  let revealPending = false;
+  const revealAfterPositioning = () => {
+    if (!revealPending) return;
+    revealPending = false;
+    revealHighlighted();
+  };
 
   const trigger = () => resolve(options.trigger);
   const reference = () => resolve(options.reference) ?? trigger();
@@ -167,6 +175,7 @@ export function createUIFnPopupDomBinding(
   const openResources = () => {
     layer.bringToFront();
     portal?.refreshContext();
+    revealPending = true;
     cancelDeferredStart();
     const floatingNode = floating();
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
@@ -178,7 +187,7 @@ export function createUIFnPopupDomBinding(
         positioner?.start();
         const positioned = positioner?.update() ?? Promise.resolve();
         // The popup's height is capped once it is positioned: show the highlighted option then.
-        void positioned.then(revealHighlighted, (error) => scope.environment.error(error));
+        void positioned.then(revealAfterPositioning, (error) => scope.environment.error(error));
       }
     }, 0);
   };
@@ -195,7 +204,8 @@ export function createUIFnPopupDomBinding(
         if (destroyed || !options.getOpen(controller.getState())) return;
         positioner?.stop();
         positioner?.start();
-        void positioner?.update().catch((error) => scope.environment.error(error));
+        const positioned = positioner?.update() ?? Promise.resolve();
+        void positioned.then(revealAfterPositioning, (error) => scope.environment.error(error));
       });
     }, 0);
   };
@@ -206,6 +216,7 @@ export function createUIFnPopupDomBinding(
     cancelReveal();
     cancelReveal = () => undefined;
     keyDown = null;
+    revealPending = false;
     positioner?.stop();
     const floatingNode = floating();
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
@@ -237,7 +248,10 @@ export function createUIFnPopupDomBinding(
       refreshOpenResources();
       // `eventPhase` is 0 once dispatch ends, so only a change made while the keydown is
       // being handled counts as a keyboard move.
-      if (keyDown?.eventPhase) revealHighlighted();
+      if (keyDown?.eventPhase) {
+        revealPending = true;
+        revealHighlighted();
+      }
     }
     else if (!nextOpen && open) closeResources();
     open = nextOpen;

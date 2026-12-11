@@ -69,4 +69,47 @@ describe('React Select portal context', () => {
     expect(positioner.getAttribute('data-uifn-size')).toBe('lg');
     expect(positioner.getAttribute('data-uifn-density')).toBe('compact');
   });
+
+  it('follows a root size change when React reuses the popup element', async () => {
+    const stableContent = (
+      <Select.Content {...styled('content')}>
+        <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
+      </Select.Content>
+    );
+    const tree = (size: string) => (
+      <Select defaultOpen defaultValue="alpha" items={items} {...styled('root')} data-uifn-size={size}>
+        <Select.Trigger {...styled('trigger')}>Role</Select.Trigger>
+        {stableContent}
+      </Select>
+    );
+    const host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(tree('sm')));
+    const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(content.getAttribute('data-uifn-size')).toBe('sm');
+    await act(async () => root!.render(tree('lg')));
+    expect(content.getAttribute('data-uifn-size')).toBe('lg');
+  });
+
+  it('keeps a density declared by a host composed through asChild', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <div data-uifn-density="compact">
+          <Select defaultOpen defaultValue="alpha" items={items} {...styled('root')}>
+            <Select.Trigger {...styled('trigger')}>Role</Select.Trigger>
+            <Select.Content {...styled('content')} asChild>
+              <div data-uifn-density="spacious">
+                <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
+              </div>
+            </Select.Content>
+          </Select>
+        </div>,
+      );
+    });
+    expect(document.querySelector('[role="listbox"]')!.getAttribute('data-uifn-density')).toBe('spacious');
+  });
 });
