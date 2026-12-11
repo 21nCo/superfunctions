@@ -12,7 +12,7 @@ import { authFn } from "$lib/server/auth";
 import { db, storage } from "$lib/server/infrastructure";
 
 export const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   policies: createNucleusPolicies(),
   auth: {
     resolveSession: async (request) => {

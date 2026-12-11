@@ -7,19 +7,13 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/docs-site/**",
-        "$TURBO_ROOT$/secfn/core/README.md",
-        "$TURBO_ROOT$/secfn/server/README.md",
-        "$TURBO_ROOT$/secfn/runtime/README.md"
+        "$TURBO_ROOT$/scripts/docs-site/**"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/docs-site/**",
-        "$TURBO_ROOT$/secfn/core/README.md",
-        "$TURBO_ROOT$/secfn/server/README.md",
-        "$TURBO_ROOT$/secfn/runtime/README.md"
+        "$TURBO_ROOT$/scripts/docs-site/**"
       ]
     }
   }

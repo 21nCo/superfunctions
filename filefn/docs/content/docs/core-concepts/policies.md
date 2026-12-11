@@ -29,7 +29,7 @@ You can register policies at boot time:
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   policies: [
     {
       name: "public-image",

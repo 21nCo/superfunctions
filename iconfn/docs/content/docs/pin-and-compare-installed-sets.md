@@ -1,6 +1,6 @@
 ---
 title: "Pin and compare installed sets"
-description: "Commit iconfn.lock.json alongside your config."
+description: "Pin the installed icon set versions in a lockfile and see what changed after an upgrade."
 ---
 
 Commit `iconfn.lock.json` alongside your config. The first `iconfn generate`

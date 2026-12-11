@@ -32,7 +32,7 @@ Both:
 import { createFileFn, createNucleusPolicies } from "@filefn/server";
 
 createFileFn({
-  db, storage,
+  database: db, storage,
   policies: createNucleusPolicies(),
 });
 ```

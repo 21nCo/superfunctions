@@ -1,9 +1,11 @@
 ---
-title: Python SDK source guide
-description: Current source README for the python package.
+title: Python SDK reference
+description: Install, configure and use sendfn 0.0.1 from PyPI.
 ---
 
-Self-hosted communications platform SDK for email, push notifications, and SMS.
+These examples are for `sendfn` 0.0.1 on PyPI. It supports email (AWS SES), push (APNS and
+FCM) and a console SMS provider for development. See [Python SDK](/docs/python) for what 0.0.1
+doesn't have yet, including SNS signature checks on the SES webhook.
 
 ## Installation
 
@@ -23,7 +25,7 @@ For push notification support:
 pip install 'sendfn[push]'
 ```
 
-For email, push, and database support (`all` excludes web-framework extras):
+For both email and push (`all` excludes web-framework extras):
 
 ```bash
 pip install 'sendfn[all]'
@@ -33,16 +35,6 @@ For FastAPI integration:
 
 ```bash
 pip install 'sendfn[fastapi]'
-```
-
-## Verify From Repo Root
-
-Use a Python 3.10+ interpreter when running the repo-local package commands.
-
-```bash
-python -m pip install -e ./packages/python-core
-python -m pip install -e './sendfn/python[dev,email,push,fastapi]'
-python -m pytest sendfn/python/tests
 ```
 
 ## Quick Start
@@ -162,13 +154,12 @@ async def show_events(sendfn):
 
 ## Features
 
-- ✅ **Email Sending** - AWS SES support with attachments
-- ✅ **Template Engine** - Variable interpolation, conditionals, loops
-- ✅ **Suppression Lists** - Automatic bounce and complaint handling
-- ✅ **Event Tracking** - Track delivery, bounces, opens, clicks
-- ✅ **Database Agnostic** - Works with any database via adapters
-- ✅ **Push Notifications** - FCM and APNS support with the `push` extra
-- ✅ **SMS** - Basic SMS provider abstraction and console provider support
+- Email through AWS SES, with attachments
+- Templates with variables, conditionals and loops
+- A suppression list
+- Delivery event records
+- Push through FCM and APNS (the `push` extra)
+- A console SMS provider for development
 
 ## Configuration
 
@@ -209,60 +200,6 @@ from sendfn.database import MemoryAdapter
 
 adapter = MemoryAdapter()
 ```
-
-### With Superfunctions DB
-
-Install the SQLAlchemy integration and a driver for your database:
-
-```bash
-python -m pip install 'sendfn[database]' psycopg
-```
-
-```python
-import os
-from sqlalchemy import create_engine
-from sendfn.database import create_sqlalchemy_schema
-from superfunctions_sqlalchemy import create_adapter
-
-engine = create_engine(os.environ["DATABASE_URL"])
-create_sqlalchemy_schema(engine)  # New installations; use this metadata in migrations for existing databases.
-adapter = create_adapter(engine)
-```
-
-For Alembic or another migration runner, import `build_sqlalchemy_metadata()` from
-`sendfn.database` and use the returned metadata as the migration target. When the
-adapter uses a `namespace_prefix`, pass the same prefix to the schema helper.
-
-## Development
-
-```bash
-python -m pip install -e ./packages/python-core
-python -m pip install -e './sendfn/python[dev,email,push,fastapi]'
-python -m pytest sendfn/python/tests
-```
-
-## Webhook Setup
-
-Authorize every SNS topic that may deliver SES lifecycle events. SendFn does not expose the handler with an empty allowlist.
-
-```python
-config = SendfnConfig(
-    database=adapter,
-    aws_sns_topic_arns=[
-        "arn:aws:sns:us-east-1:123456789012:sendfn-production",
-    ],
-)
-sendfn = create_sendfn(config)
-handler = sendfn.get_webhook_handlers()["awsSes"]
-```
-
-AWS SES webhook endpoints must receive the full SNS envelope unchanged. The handler contract expects the original SNS signature fields (`Signature`, `SigningCertURL`, `Timestamp`, and `Message`) so signature verification can run before lifecycle events are trusted. Do not strip the SNS wrapper or forward only the inner SES JSON.
-
-## Examples
-
-- `examples/basic_email.py`
-- `examples/templates.py`
-- `examples/suppression.py`
 
 ## License
 
