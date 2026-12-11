@@ -799,8 +799,8 @@ const onSelectFiles = createAuthoringAssetHandler({ provider, context: { documen
 | --- | --- |
 | `createFileFnAssetProvider({ client, uploadPolicy, resolveDocumentId, select?, authorize? })` | Provider backed by a [FileFn](https://filefn.com) client. `resolveDocumentId` must read the document id from FileFn's stored upload metadata, so a caller can't claim a file belongs to a different document. |
 | `createAssetGateway(provider)` | Wraps any provider so every `select`, `upload`, `resolve` and `delete` checks that the reference belongs to `context.documentId` and calls `authorize` first. |
-| `createAuthoringAssetHandler({ provider, context, separator? })` | An `onSelectFiles` handler for the editor shells. It uploads the files and returns their Markdown. If inserting fails, it deletes the uploads; if that fails too, it throws `MdfnAssetRollbackError` listing what's left. |
-| `assetReferenceMarkdown(reference, alt?)` | The `![alt](mdfn-asset:…)` Markdown for a reference. |
+| `createAuthoringAssetHandler({ provider, context, separator? })` | An `onSelectFiles` handler for the editor shells. It uploads the files and returns their Markdown. If inserting fails, it deletes the uploads; if that fails too, it throws `MdfnAssetRollbackError` listing what's left. In 0.1.1 file names containing `[` (such as `diagram[1].png`) insert as text and a link instead of an asset: rename them before uploading. |
+| `assetReferenceMarkdown(reference, alt?)` | The `![alt](mdfn-asset:…)` Markdown for a reference. Has the same 0.1.1 limit: an `alt` containing `[` doesn't parse as an asset. |
 | `resolvedAssetRenderNode(asset)` | A render node for a resolved asset: image, audio, video, download link or placeholder. |
 | `createMemoryAssetProvider(options)` | In-memory provider for tests and examples. Not durable. |
 
