@@ -247,3 +247,21 @@ def test_close_from_another_thread_shares_the_shutdown_outcome() -> None:
     first.join(5)
     other.join(5)
     assert not errors and adapter.close_calls == 1
+
+
+def test_close_retries_when_the_shutdown_task_cannot_be_created() -> None:
+    import asyncio
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+
+    async def attempt() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_task_factory(lambda _loop, coro, **_: (coro.close(), (_ for _ in ()).throw(RuntimeError("no tasks")))[1])
+        with pytest.raises(RuntimeError, match="no tasks"):
+            await client.close()
+        loop.set_task_factory(None)
+        await asyncio.wait_for(client.close(), timeout=2)
+
+    asyncio.run(attempt())
+    assert adapter.close_calls == 1

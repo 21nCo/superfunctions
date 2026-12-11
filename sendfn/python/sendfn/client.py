@@ -607,8 +607,15 @@ class Sendfn:
             if outcome is None:
                 # The shutdown runs on the first caller's loop; its outcome is a
                 # thread-safe future, so callers on other loops or threads share it.
-                outcome = self._close_outcome = concurrent.futures.Future()
-                task = asyncio.ensure_future(self._close_resources())
+                outcome = concurrent.futures.Future()
+                shutdown = self._close_resources()
+                try:
+                    task = asyncio.ensure_future(shutdown)
+                except BaseException:
+                    shutdown.close()  # Never scheduled; a later close() tries again.
+                    raise
+                # Published only once scheduled, so a failure above leaves nothing to wait on.
+                self._close_outcome = outcome
                 task.add_done_callback(lambda done: self._settle(done, outcome))
         wrapped = asyncio.wrap_future(outcome)
         wrapped.add_done_callback(lambda done: done.cancelled() or done.exception())
