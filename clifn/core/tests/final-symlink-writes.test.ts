@@ -8,33 +8,39 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createProjectConfig, InvalidConfigError } from "../src/config.js";
+import { createProjectConfig, InvalidConfigError, type ProjectConfigStore } from "../src/config.js";
 import { createScaffold, type FileExistsBehavior } from "../src/scaffold.js";
 
-// Runs once, right after the writer's own lstat of `path`, to replace the entry before the write.
-const lstatHook = vi.hoisted(() => ({ path: "", run: undefined as undefined | (() => void) }));
+const hooks = vi.hoisted(() => {
+  // Runs once, right after the writer's own lstat of `path`, to replace the entry before the write.
+  const lstat = { path: "", run: undefined as undefined | (() => void) };
+  function wrapLstat<T extends (...args: never[]) => unknown>(original: T): T {
+    return ((...args: Parameters<T>) => {
+      const result = original(...args);
+      const run = lstat.run;
+      if (run !== undefined && String(args[0]) === lstat.path) {
+        lstat.run = undefined;
+        run();
+      }
+      return result;
+    }) as T;
+  }
+  return { lstat, wrapLstat };
+});
+const lstatHook = hooks.lstat;
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const lstatSync = ((...args: Parameters<typeof actual.lstatSync>) => {
-    const result = actual.lstatSync(...args);
-    const run = lstatHook.run;
-    if (run !== undefined && String(args[0]) === lstatHook.path) {
-      lstatHook.run = undefined;
-      run();
-    }
-    return result;
-  }) as typeof actual.lstatSync;
-  return { ...actual, lstatSync };
+  return { ...actual, lstatSync: hooks.wrapLstat(actual.lstatSync) };
 });
 
 const OUTSIDE = '{"outside":true}\n';
@@ -72,9 +78,23 @@ function expectLinkKept(fx: Fixture, linkPath: string): void {
 function configFixture(seed?: { content: string; mode: number }) {
   const fx = fixture();
   const configPath = join(fx.project, "conduct.config.json");
-  if (seed !== undefined) writeFileSync(configPath, seed.content, { mode: seed.mode });
+  if (seed !== undefined) seedFile(configPath, seed.content, seed.mode);
   return { fx, configPath, store: createProjectConfig(configPath) };
 }
+
+/** Sets the mode explicitly, so it does not depend on the umask. */
+function seedFile(filePath: string, content: string, mode: number): void {
+  writeFileSync(filePath, content, "utf8");
+  chmodSync(filePath, mode);
+}
+
+function writeVia(store: ProjectConfigStore, method: "write" | "set"): void {
+  if (method === "write") store.write({ profile: "x" });
+  else store.set("profile", "x");
+}
+
+// Exact permission bits and unwritable files or directories are POSIX behaviour, and root bypasses them.
+const posixPermissions = process.platform !== "win32" && process.getuid?.() !== 0;
 
 afterEach(() => {
   lstatHook.run = undefined;
@@ -124,15 +144,28 @@ describe("scaffold write-file with a final symbolic link", () => {
   it("overwrites a regular file in place, keeping its inode and mode", async () => {
     const fx = fixture();
     const target = join(fx.project, "run.sh");
-    writeFileSync(target, "old\n", { mode: 0o755 });
-    const { ino } = statSync(target);
+    seedFile(target, "old\n", 0o755);
+    const before = statSync(target);
 
     await expect(
       createScaffold().apply([{ kind: "write-file", path: "run.sh", content: "new\n", ifExists: "overwrite" }], { cwd: fx.project }),
     ).resolves.toEqual({ written: ["run.sh"], skipped: [] });
     expect(readFileSync(target, "utf8")).toBe("new\n");
-    expect(statSync(target)).toMatchObject({ ino });
-    expect(statSync(target).mode & 0o777).toBe(0o755);
+    expect(statSync(target)).toMatchObject({ ino: before.ino, mode: before.mode });
+  });
+
+  it.each([undefined, 42])("rejects content %s before it opens an existing file, keeping its bytes", async (content) => {
+    const fx = fixture();
+    const target = join(fx.project, "keep.txt");
+    writeFileSync(target, "keep\n", "utf8");
+
+    await expect(
+      createScaffold().apply(
+        [{ kind: "write-file", path: "keep.txt", content: content as unknown as string, ifExists: "overwrite" }],
+        { cwd: fx.project },
+      ),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(readFileSync(target, "utf8")).toBe("keep\n");
   });
 });
 
@@ -146,31 +179,36 @@ describe("project config writes with a final symbolic link", () => {
     const { fx, configPath, store } = configFixture();
     plantLink(fx, configPath, kind);
 
-    expect(() => (method === "write" ? store.write({ profile: "x" }) : store.set("profile", "x"))).toThrow(InvalidConfigError);
+    expect(() => writeVia(store, method)).toThrow(InvalidConfigError);
     expectLinkKept(fx, configPath);
     expectOutsideUntouched(fx, kind);
   });
 
-  it("still refuses to update a read-only config file", () => {
-    if (process.getuid?.() === 0) return; // root may write to any file
+  it.skipIf(!posixPermissions)("still refuses to update a read-only config file", () => {
     const { configPath, store } = configFixture({ content: '{"keep":1}\n', mode: 0o444 });
 
     expect(() => store.set("profile", "x")).toThrow(expect.objectContaining({ code: "EACCES" }));
     expect(readFileSync(configPath, "utf8")).toBe('{"keep":1}\n');
   });
 
-  it.each<["a directory" | "a link to a directory", "write" | "set"]>([
+  it.each<["a directory" | "a link to a directory" | "a link to a directory swapped in after the check", "write" | "set"]>([
     ["a directory", "write"],
     ["a link to a directory", "set"],
+    ["a link to a directory swapped in after the check", "set"],
   ])("rejects %s at the config path on %s", (entry, method) => {
-    const { fx, configPath, store } = configFixture();
-    if (entry === "a directory") mkdirSync(configPath);
-    else {
+    const { fx, configPath, store } = configFixture(
+      entry === "a link to a directory swapped in after the check" ? { content: "{}\n", mode: 0o644 } : undefined,
+    );
+    const linkToDirectory = () => {
+      if (existsSync(configPath)) rmSync(configPath);
       mkdirSync(fx.outsideFile);
       symlinkSync(fx.outsideFile, configPath);
-    }
+    };
+    if (entry === "a directory") mkdirSync(configPath);
+    else if (entry === "a link to a directory") linkToDirectory();
+    else Object.assign(lstatHook, { path: configPath, run: linkToDirectory });
 
-    expect(() => (method === "write" ? store.write({ profile: "x" }) : store.set("profile", "x"))).toThrow(InvalidConfigError);
+    expect(() => writeVia(store, method)).toThrow(InvalidConfigError);
   });
 
   it("updates a regular config file in place, keeping its inode and mode", () => {
@@ -182,12 +220,10 @@ describe("project config writes with a final symbolic link", () => {
     expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ keep: 1, profile: "x" });
     const after = lstatSync(configPath);
     expect(after.isFile()).toBe(true);
-    expect(after.ino).toBe(before.ino);
-    expect(after.mode & 0o777).toBe(0o600);
+    expect(after).toMatchObject({ ino: before.ino, mode: before.mode });
   });
 
-  it("updates a writable config file in a directory it cannot write to", () => {
-    if (process.getuid?.() === 0) return; // root may write to any directory
+  it.skipIf(!posixPermissions)("updates a writable config file in a directory it cannot write to", () => {
     const { fx, configPath, store } = configFixture({ content: '{"keep":1}\n', mode: 0o600 });
     chmodSync(fx.project, 0o555);
     try {
@@ -200,36 +236,62 @@ describe("project config writes with a final symbolic link", () => {
   });
 });
 
-describe("final-entry substitution during the write", () => {
-  type Write = (fx: Fixture, target: string) => Promise<unknown>;
+type Modules = { createScaffold: typeof createScaffold; createProjectConfig: typeof createProjectConfig };
+
+let modulesWithoutNoFollow: Promise<Modules> | undefined;
+/** Fresh writer modules on a `node:fs` without O_NOFOLLOW, as on Windows, where an open follows a final link. */
+function loadWithoutNoFollow(): Promise<Modules> {
+  modulesWithoutNoFollow ??= (async () => {
+    vi.resetModules();
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      const constants = { ...actual.constants, O_NOFOLLOW: undefined };
+      return { ...actual, constants, lstatSync: hooks.wrapLstat(actual.lstatSync) };
+    });
+    const [config, scaffold] = await Promise.all([import("../src/config.js"), import("../src/scaffold.js")]);
+    return { createScaffold: scaffold.createScaffold, createProjectConfig: config.createProjectConfig };
+  })();
+  return modulesWithoutNoFollow;
+}
+
+describe.each<[string, () => Promise<Modules>]>([
+  ["with O_NOFOLLOW", async () => ({ createScaffold, createProjectConfig })],
+  ["without O_NOFOLLOW (as on Windows)", loadWithoutNoFollow],
+])("final-entry substitution during the write, %s", (_platform, load) => {
+  type Write = (modules: Modules, fx: Fixture, target: string) => Promise<unknown>;
   const scaffoldWrite =
     (ifExists: FileExistsBehavior): Write =>
-    (fx) =>
-      createScaffold().apply([{ kind: "write-file", path: "out.json", content: '{"written":true}\n', ifExists }], { cwd: fx.project });
-  const configWrite: Write = async (_fx, target) => createProjectConfig(target).write({ written: true });
+    (modules, fx) =>
+      modules
+        .createScaffold()
+        .apply([{ kind: "write-file", path: "out.json", content: '{"written":true}\n', ifExists }], { cwd: fx.project });
+  const configWrite: Write = async (modules, _fx, target) => modules.createProjectConfig(target).write({ written: true });
+  const configSet: Write = async (modules, _fx, target) => modules.createProjectConfig(target).set("written", true);
 
-  // The writer's open refuses the link (EEXIST or ELOOP), inspects the entry again and rejects the link it now sees.
-  it.each<[string, "missing" | "file", Write, "CLIFN_SCAFFOLD_EXISTS" | "CLIFN_SCAFFOLD_INVALID_PATH" | typeof InvalidConfigError]>([
+  // A missing target gets a dangling link; a regular file is moved outside and replaced by a link to it, which an open
+  // without O_NOFOLLOW follows to the same file. The writer notices (EEXIST, ELOOP, or the path no longer being that
+  // file), inspects the entry again and rejects the link it now sees.
+  it.each<[string, "missing" | "file", Write, string]>([
     ["scaffold error mode", "missing", scaffoldWrite("error"), "CLIFN_SCAFFOLD_EXISTS"],
     ["scaffold overwrite mode", "missing", scaffoldWrite("overwrite"), "CLIFN_SCAFFOLD_INVALID_PATH"],
     ["scaffold overwrite mode", "file", scaffoldWrite("overwrite"), "CLIFN_SCAFFOLD_INVALID_PATH"],
-    ["config write", "missing", configWrite, InvalidConfigError],
-    ["config write", "file", configWrite, InvalidConfigError],
-  ])("%s does not follow a link swapped in after a %s target was checked", async (_label, initial, write, expected) => {
+    ["config write", "missing", configWrite, "CLIFN_INVALID_CONFIG"],
+    ["config write", "file", configWrite, "CLIFN_INVALID_CONFIG"],
+    ["config set", "missing", configSet, "CLIFN_INVALID_CONFIG"],
+    ["config set", "file", configSet, "CLIFN_INVALID_CONFIG"],
+  ])("%s does not follow a link swapped in after a %s target was checked", async (_label, initial, write, code) => {
+    const modules = await load();
     const fx = fixture();
     const target = join(fx.project, "out.json");
-    if (initial === "file") writeFileSync(target, "{}\n", "utf8");
+    if (initial === "file") writeFileSync(target, OUTSIDE, "utf8");
     const kind = initial === "file" ? "existing" : "dangling";
     lstatHook.path = target;
     lstatHook.run = () => {
-      if (existsSync(target)) unlinkSync(target);
-      plantLink(fx, target, kind);
+      if (initial === "file") renameSync(target, fx.outsideFile);
+      symlinkSync(fx.outsideFile, target);
     };
 
-    const result = write(fx, target);
-
-    if (typeof expected === "string") await expect(result).rejects.toMatchObject({ code: expected });
-    else await expect(result).rejects.toBeInstanceOf(expected);
+    await expect(write(modules, fx, target)).rejects.toMatchObject({ code });
     expectLinkKept(fx, target);
     expect(lstatHook.run).toBeUndefined();
     expectOutsideUntouched(fx, kind);

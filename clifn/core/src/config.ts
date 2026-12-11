@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { type FinalEntry, inspectFinalEntry, writeFileNoFollow } from "./no-follow-write.js";
+import { type FinalEntry, readFileNoFollow, writeFileNoFollow } from "./no-follow-write.js";
 import {
   APP_FORM_KEYS,
   appConfigFile,
@@ -51,8 +51,11 @@ function parseConfig<TConfig extends Record<string, unknown>>(path: string): TCo
   if (!existsSync(path)) {
     return {} as TConfig;
   }
+  return parseConfigText<TConfig>(path, readFileSync(path, "utf8"));
+}
 
-  const raw = readFileSync(path, "utf8").trim();
+function parseConfigText<TConfig extends Record<string, unknown>>(path: string, text: string | undefined): TConfig {
+  const raw = (text ?? "").trim();
   if (raw.length === 0) {
     return {} as TConfig;
   }
@@ -160,9 +163,12 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
       return parsed[key];
     },
     set<TKey extends string, TValue>(key: TKey, value: TValue): void {
-      // Checked before the read too, which would otherwise follow the link (a FIFO could block it).
-      assertWritableEntry(path, inspectFinalEntry(path));
-      const parsed = parseConfig<Record<string, unknown>>(path);
+      // Read through a descriptor that does not follow a final link either, so a link (even one swapped in after the
+      // check) is never read or blocked on; a missing file reads as an empty config.
+      const parsed = parseConfigText<Record<string, unknown>>(
+        path,
+        readFileNoFollow(path, (entry) => assertWritableEntry(path, entry)),
+      );
       parsed[key] = value;
       writeConfigFile(path, parsed, mkdirOptions);
     },
