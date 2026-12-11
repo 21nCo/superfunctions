@@ -413,6 +413,8 @@ export interface BillFnReconciliationJob {
    * to run again, by any caller.
    */
   deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted';
+  /** Queue handoff or stale-redispatch reservation time, independent of the run lease. */
+  historyRetryDispatchAt?: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;

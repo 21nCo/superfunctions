@@ -338,6 +338,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       error: { type: 'string', required: false },
       payload: { type: 'json', required: false },
       deferredHistoryRetry: { type: 'string', required: false },
+      historyRetryDispatchAt: { type: 'string', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true },
       completedAt: { type: 'string', required: false }
@@ -389,7 +390,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
   ];
 
   return {
-    version: 7,
+    version: 8,
     schemas
   };
 }

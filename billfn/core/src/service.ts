@@ -908,7 +908,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * held receipt, waits for the next. Settlement deferred while waiting for a refund answer retries until its
    * `settleBy` (`webhookRetryExhausted`), which no run count or later refund moves, so backfills close together spend
    * none of it. A recorded missing receipt or missing event identity exhausts the job. With a queue, a backfill dispatches
-   * unqueued jobs and recovers queued jobs that have had no run activity for two leases, keeping their budget.
+   * unqueued jobs and recovers queued jobs after two leases without a run or a dispatch, keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
     const query = {
@@ -936,6 +936,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const stale = await deps.db.findMany<BillFnReconciliationJob>({
         ...query,
         where: [
+          // The adapter combines clauses left to right. Group the legacy null with the cooldown comparison first.
+          { field: 'historyRetryDispatchAt', operator: 'eq', value: null },
+          { field: 'historyRetryDispatchAt', operator: 'lte', value: staleBefore, connector: 'OR' },
           { field: 'deferredHistoryRetry', operator: 'eq', value: 'queued' },
           ...active,
           { field: 'updatedAt', operator: 'lte', value: staleBefore }
@@ -950,9 +953,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     for (const retry of retries) {
       await assertLease();
       if (deps.queue) {
-        // Queue first so an interrupted handoff stays visible to the next backfill.
+        const redispatch = retry.deferredHistoryRetry === 'queued';
+        // Reserve stale redispatch before enqueue. Concurrent backfills skip this job, and an interruption
+        // leaves it eligible again when the reservation expires. Keep the run's lease timestamp independent.
+        if (redispatch && await moveWebhookRetry(retry, 'queued') !== 1) continue;
         await deps.queue.enqueue(RECONCILIATION_QUEUE, jobToQueuePayload(retry));
-        await moveWebhookRetry(retry, 'queued');
+        // An interrupted first enqueue leaves an unqueued retry visible to the next backfill.
+        if (!redispatch) await moveWebhookRetry(retry, 'queued');
         continue;
       }
       let failure: RecordedReconciliationFailure | undefined;
@@ -1057,10 +1064,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // mark must match the run state its dispatcher saw before enqueue.
         ...(to === 'queued' ? [
           { field: 'attempts', operator: 'eq' as const, value: job.attempts },
-          { field: 'updatedAt', operator: 'eq' as const, value: job.updatedAt }
+          { field: 'updatedAt', operator: 'eq' as const, value: job.updatedAt },
+          { field: 'historyRetryDispatchAt', operator: 'eq' as const, value: job.historyRetryDispatchAt ?? null }
         ] : [])
       ],
-      data: { deferredHistoryRetry: to },
+      data: to === 'queued'
+        ? { deferredHistoryRetry: to, historyRetryDispatchAt: toIsoString(deps.now()) }
+        : { deferredHistoryRetry: to },
       namespace: deps.namespace
     });
   }

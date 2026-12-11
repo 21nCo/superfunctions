@@ -59,6 +59,31 @@ export function failsRunRecord(args: DbArgs) {
   return args.model === 'reconciliationJobs' && args.data?.status === 'failed';
 }
 
+/** Pause the first matching store call while the test exercises another operation. */
+export function pauseStoreCall(
+  matches: (args: DbArgs) => boolean,
+  next?: (args: DbArgs, found?: unknown) => Promise<void> | void
+) {
+  const reached = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  let paused = false;
+  return {
+    async hook(args: DbArgs, found?: unknown) {
+      if (!paused && matches(args)) {
+        paused = true;
+        reached.resolve();
+        await released.promise;
+      }
+      await next?.(args, found);
+    },
+    async waitForPause(run: Promise<unknown>) {
+      await Promise.race([reached.promise, run]);
+      expect(paused).toBe(true);
+    },
+    resume: () => released.resolve()
+  };
+}
+
 /** Pauses or interrupts the store's refund writes and reads, to place concurrent calls between them. */
 interface StoreHooks {
   beforeCreate?: (args: DbArgs) => Promise<void> | void;

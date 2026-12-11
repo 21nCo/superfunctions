@@ -4,6 +4,7 @@ import { memoryAdapter } from '@superfunctions/db/testing';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
 import { createBillFn, createBillFnError, createBillFnReconciliationWorker, getSchema } from '../index.js';
 import type { BillFnCatalog, BillFnProviderAdapter, BillFnQueuedJob } from '../types.js';
+import { pauseStoreCall } from './refund-fixture.js';
 
 const catalog: BillFnCatalog = {
   plans: [
@@ -204,7 +205,7 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 describe('@billfn/core', () => {
   it('keeps schema model names logical for custom namespaces and enforces provider reference uniqueness', () => {
     const schema = getSchema({ namespace: 'custom_billfn' });
-    expect(schema.version).toBe(7);
+    expect(schema.version).toBe(8);
     expect(schema.schemas.map((table) => table.modelName)).toContain('subscriptions');
     expect(schema.schemas.some((table) => table.modelName.startsWith('custom_billfn_'))).toBe(false);
     const subscriptions = schema.schemas.find((table) => table.modelName === 'subscriptions');
@@ -1271,14 +1272,12 @@ describe('@billfn/core', () => {
       providers: { dodo: provider }
     });
 
-    const handoffStarted = Promise.withResolvers<void>();
-    const allowHandoff = Promise.withResolvers<void>();
+    const handoff = pauseStoreCall(({ model, data }) =>
+      model === 'reconciliationJobs' && data?.payload?.webhookDeliveryHandedOff === true
+    );
     const updateMany = db.updateMany.bind(db);
     vi.spyOn(db, 'updateMany').mockImplementation(async (args) => {
-      if (args.model === 'reconciliationJobs' && args.data.payload?.webhookDeliveryHandedOff === true) {
-        handoffStarted.resolve();
-        await allowHandoff.promise;
-      }
+      await handoff.hook(args);
       return updateMany(args);
     });
     const deliver = () => billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
@@ -1293,11 +1292,11 @@ describe('@billfn/core', () => {
     };
     const first = deliver();
     try {
-      await Promise.race([handoffStarted.promise, first]);
+      await handoff.waitForPause(first);
       await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', retryable: true });
       await expectOneDelivery();
     } finally {
-      allowHandoff.resolve();
+      handoff.resume();
       await first;
     }
     await expect(first).resolves.toMatchObject({ ok: true, data: { processed: 1 } });
