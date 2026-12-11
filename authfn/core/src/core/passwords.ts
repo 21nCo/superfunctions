@@ -338,7 +338,35 @@ export async function signInWithPassword(
     });
   }
 
-  let current = await getPasswordCredentialByUserId(config, user.id);
+  let current: AuthFnPasswordCredentialRecord | null;
+  try {
+    current = await getPasswordCredentialByUserId(config, user.id);
+  } catch (error) {
+    if (upgradedHash) {
+      // The upgrade may have been stored, possibly cut short by a narrow
+      // column, and cannot be confirmed. Put the verified legacy hash back
+      // (best effort) so a truncated value cannot lock the account; the
+      // upgrade retries on the next sign-in. The guard matches only the
+      // upgraded hash or a prefix of it, so a concurrent reset is kept.
+      const written: string[] = [];
+      for (let length = Math.min(credential.passwordHash.length, upgradedHash.length); length <= upgradedHash.length; length += 1) {
+        written.push(upgradedHash.slice(0, length));
+      }
+      await updateRowIfMatches(config, 'password_credentials', credential.id, [
+        { field: 'passwordHash', operator: 'in', value: written }
+      ], { passwordHash: credential.passwordHash, updatedAt: new Date() }).catch(() => false);
+      if (!upgradeFailureReported) {
+        void emitAuthEvent(config, {
+          type: 'authfn.password.hash_upgrade_failed',
+          requestId: eventRequestId(options.request),
+          userId: user.id,
+          outcome: 'error',
+          metadata: { reason: 'Unconfirmed' }
+        });
+      }
+    }
+    throw error;
+  }
   if (upgradedHash && current?.id === credential.id && typeof current.passwordHash === 'string'
     && current.passwordHash.length < upgradedHash.length && upgradedHash.startsWith(current.passwordHash)) {
     // The column cut the upgraded hash short (for example a non-strict MySQL
