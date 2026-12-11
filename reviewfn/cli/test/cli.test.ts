@@ -52,17 +52,24 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
   }
 });
 it.each([
-  { name: "short archive", execution: { exitCode: 125, stdout: "", stderr: "" }, reproduced: false },
-  { name: "command exit", execution: { exitCode: 125 }, reproduced: true },
-])("distinguishes legacy reproduction evidence for $name with exit 125", async ({ execution, reproduced }) => {
-  const { request, host } = isolatedFixture({ execution });
+  { name: "short archive", failAt: 0, outcomes: [false] },
+  { name: "command exit", failAt: -1, outcomes: [true] },
+  { name: "short archive after a completed command", failAt: 1, outcomes: [true, false] },
+])("distinguishes legacy reproduction evidence for $name with exit 125", async ({ failAt, outcomes }) => {
+  let attached = 0;
+  const { request, host } = isolatedFixture({
+    execution: { exitCode: 125 },
+    setup: { start: () => attached++ === failAt ? { stdout: "", stderr: "" } : {} },
+  });
   const { root, head, store } = await fixture();
   const argv = ["node", "-e", "process.exit(125)"];
-  const run = new LocalIsolatedExecutionAdapter(store, host).run(root, head, [argv], request.policy);
-  if (!reproduced) await expect(run).rejects.toThrow(/Unable to deliver archive/);
-  const receipts = await run.catch(() => []);
-  const evidence: Evidence = { id: "fixture-test", kind: "test", description: "Fixture command", receiptId: `test-0-${sha256(JSON.stringify(argv)).slice(0, 12)}` };
-  expect(await reproductionVerified([evidence.id], new Map([[evidence.id, evidence]]), receipts, head, store)).toBe(reproduced);
+  const commands = failAt === -1 ? [argv] : [...outcomes.map(() => argv), argv];
+  const receipts = await new LocalIsolatedExecutionAdapter(store, host).run(root, head, commands, request.policy);
+  expect(receipts.map(receipt => receipt.exitCode)).toEqual(outcomes.map(reproduced => reproduced ? 125 : null));
+  for (const [index, receipt] of receipts.entries()) {
+    const evidence: Evidence = { id: "fixture-test", kind: "test", description: "Fixture command", receiptId: receipt.id };
+    expect(await reproductionVerified([evidence.id], new Map([[evidence.id, evidence]]), receipts, head, store)).toBe(outcomes[index]);
+  }
 });
 it("archives non-UTF-8 paths and tolerates undecodable setup diagnostics in both paths", async () => {
   const { root, head, store } = await fixture();
@@ -237,7 +244,10 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
       expect(receipt.terminal).toEqual({ status: "not-run", reason: "setup" });
       expect(receipt).not.toHaveProperty("stdout");
     } else {
-      await expect(adapter.run(root, head, [argv], policy)).rejects.toThrow(/Unable to deliver archive/);
+      const [receipt] = await adapter.run(root, head, [argv], policy);
+      expect(receipt.exitCode).toBeNull();
+      expect(receipt.stdoutArtifact).toBeUndefined();
+      expect(receipt.limitations).toContain("Isolated test setup failed before archive delivery was confirmed.");
     }
   }, 30_000);
   it("kills detached descendants and removes containers after timeout", async () => {

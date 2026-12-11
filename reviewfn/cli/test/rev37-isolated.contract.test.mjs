@@ -78,12 +78,17 @@ for (const setupFailed of [false, true]) {
   });
 }
 
-test("legacy archive delivery failure surfaces as setup without producing test artifacts", async () => {
-  const { request, host, store, retained } = isolatedFixture({ execution: { exitCode: 125, stdout: "", stderr: "" } });
-  const adapter = new LocalIsolatedExecutionAdapter(store, host);
-  await assert.rejects(adapter.run(request.root, request.commit, [request.gate.argv], request.policy), /Unable to deliver archive/);
-  assert.equal(retained.size, 0);
-});
+for (const failure of ["create", "start"]) {
+  test(`legacy ${failure} failure surfaces as setup without producing test artifacts`, async () => {
+    const diagnostics = failure === "create" ? "reviewfn:archive:ready\n" : "fixture delivery failed\n";
+    const { request, host, store, retained } = isolatedFixture({ setup: { [failure]: { exitCode: 125, stdout: "", stderr: diagnostics } } });
+    const adapter = new LocalIsolatedExecutionAdapter(store, host);
+    const [receipt] = await adapter.run(request.root, request.commit, [request.gate.argv], request.policy);
+    assert.equal(receipt.exitCode, null);
+    assert.ok(receipt.limitations.includes("Isolated test setup failed before archive delivery was confirmed."));
+    assert.equal(retained.size, 0);
+  });
+}
 
 for (const incompleteCapture of [false, true]) {
   test(`legacy exit 125 ${incompleteCapture ? "is withheld after incomplete capture" : "is retained after archive delivery"}`, async () => {

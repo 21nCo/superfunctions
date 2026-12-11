@@ -270,7 +270,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const createOptions = kind === "gate" ? ["--log-driver=local", "--log-opt=mode=blocking"] : ["--rm"];
       const createTimeout = kind === "gate" ? 30_000 : Math.min(30_000, timeout);
       const created = await this.host.runProcess("docker", ["create", ...createOptions, ...options], root, createTimeout, 64_000, signal);
-      if (kind === "test" && (created.timedOut || created.canceled || signal?.aborted)) return created;
+      if (kind === "test" && (created.exitCode !== 0 || interruption(created, signal))) return { ...created, stdout: "", stderr: "" };
       requireSetup(created, `Unable to create isolated ${kind} container.`, signal);
       const prefixBytes = kind === "gate" ? STARTED.length : TEST_READY.length;
       const captureBudget = budget + prefixBytes + (kind === "gate" ? MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length : 0);
@@ -391,14 +391,19 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         const archiveReady = result.stderr.startsWith(TEST_READY);
         const interrupted = interruption(result, signal);
         const canceled = interrupted?.status === "canceled";
-        if (!archiveReady && !interrupted) throw new Error("Unable to deliver archive to isolated test container.");
+        const setupFailed = !archiveReady && (!interrupted || interrupted.status === "crashed");
         const exitCode = archiveReady && !interrupted && !cleanup.container ? result.exitCode : null;
-        const stdout = redactText(result.stdout, []);
-        const stderr = redactText(archiveReady ? result.stderr.slice(TEST_READY.length) : result.stderr, []);
-        const stdoutArtifact = await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays);
-        const stderrArtifact = await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays);
-        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations: [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`, ...(result.outputLimited ? ["Command exceeded output budget."] : []), ...(result.timedOut ? ["Test batch deadline exhausted."] : []), ...(cleanup.container ? ["Isolated test container cleanup could not be confirmed."] : [])] });
-        if (result.timedOut || canceled || result.outputLimited || cleanup.container) break;
+        const stdout = archiveReady ? redactText(result.stdout, []) : "";
+        const stderr = archiveReady ? redactText(result.stderr.slice(TEST_READY.length), []) : "";
+        const stdoutArtifact = archiveReady ? await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays) : undefined;
+        const stderrArtifact = archiveReady ? await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays) : undefined;
+        const limitations = [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`];
+        if (setupFailed) limitations.push("Isolated test setup failed before archive delivery was confirmed.");
+        if (result.outputLimited) limitations.push("Command exceeded output budget.");
+        if (result.timedOut) limitations.push("Test batch deadline exhausted.");
+        if (cleanup.container) limitations.push("Isolated test container cleanup could not be confirmed.");
+        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations });
+        if (setupFailed || result.timedOut || canceled || result.outputLimited || cleanup.container) break;
       }
       return receipts;
     });
