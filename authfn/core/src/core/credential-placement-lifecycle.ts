@@ -16,6 +16,7 @@ import { getMultiRegionPluginConfig } from './regions.js';
 export const AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY = '9999-12-31T23:59:59.999Z';
 
 const DEFAULT_BACKFILL_PAGE_SIZE = 200;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /** An opted-in cell's credential placement settings, with `identityKeyForUserId` resolved. */
 export interface AuthFnResolvedCredentialPlacement {
@@ -148,8 +149,16 @@ export function resolveAuthFnCredentialPlacement(
     );
   }
   const indexId = placement.indexId;
-  if (indexId !== undefined && (typeof indexId !== 'string' || indexId.length === 0 || indexId.length > 255)) {
-    throw new AuthFnConfigError('AuthFn credential placement indexId must be a string of 1 to 255 characters');
+  // The marker column stores the ID as text: PostgreSQL rejects U+0000 and
+  // lone surrogates have no UTF-8 form, so a write recording a retirement would fail.
+  if (
+    indexId !== undefined
+    && (typeof indexId !== 'string' || indexId.length === 0 || indexId.length > 255
+      || indexId.includes('\0') || LONE_SURROGATE.test(indexId))
+  ) {
+    throw new AuthFnConfigError(
+      'AuthFn credential placement indexId must be a well-formed string of 1 to 255 characters without U+0000'
+    );
   }
   // Grant revocations converge only by recording the rotations they retired, which needs the index's identity.
   if (indexId === undefined && hasPlugin(config, 'oauthProvider')) {
