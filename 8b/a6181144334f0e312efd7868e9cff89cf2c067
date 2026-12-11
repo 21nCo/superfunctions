@@ -1,0 +1,45 @@
+clifn/docs/content/docs/app-directories.md
+  s_359c3ff55da2d5::t_a3810768c1554c 20
+clifn/docs/content/docs/cli-builder.md
+  s_359c3ff55da2d5::t_7c06ee4518fa4d 32,36
+clifn/docs/content/docs/configuration.md
+  s_359c3ff55da2d5::t_92bc52010bd657 51,55
+clifn/docs/content/docs/getting-started.md
+  s_359c3ff55da2d5::t_e38940d2cfe8ba 34-36,44
+clifn/docs/content/docs/index.md
+  s_359c3ff55da2d5::t_3a7b8349a55b0c 16-21
+clifn/docs/content/docs/interaction-and-stdio.md
+  s_359c3ff55da2d5::t_e4dd3fb1cb1d84 29,31
+clifn/docs/content/docs/json-output.md
+  s_359c3ff55da2d5::t_afbd1bd0f02b65 41
+clifn/docs/content/docs/openapi.md
+  s_359c3ff55da2d5::t_69e489e46e15ec 69,87
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_359c3ff55da2d5::t_67b8a37ff717ec 16,37
+clifn/docs/content/docs/reference/exports.md
+  s_359c3ff55da2d5::t_6fa87ceafb4110 25
+clifn/docs/content/docs/reference/index.md
+  s_359c3ff55da2d5::t_79f203ab35ad9b 6-7
+clifn/docs/content/docs/terminal.md
+  s_359c3ff55da2d5::t_4d17ab7180d484 32
+clifn/docs/content/docs/update-checks.md
+  s_359c3ff55da2d5::t_8450bd28f315fe 39
+clifn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_2d20bfac9cf06b 30,147,151,271,275,355-357,365,385-390,423,425,472,558,576,604,625,819,862-863,901,944
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8ba6181144334f0e312efd7868e9cff89cf2c067",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

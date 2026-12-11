@@ -1,0 +1,25 @@
+datafn/docs/content/docs/quickstart/fastapi.mdx
+  s_359c3ff55da2d5::t_e4e657605baefd 55-59,63
+datafn/docs/content/docs/quickstart/flask.mdx
+  s_359c3ff55da2d5::t_464c4edc7d4dd4 55-59,63
+datafn/docs/content/docs/quickstart/starlette.mdx
+  s_359c3ff55da2d5::t_8eaf767b0810f1 58-62,66
+datafn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_3c3f8aabd6c891 20671-20675,20679,20783-20787,20791,21195-21199,21203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1f80acd6f341f3e678deb5f625890d457d41e2e9",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
