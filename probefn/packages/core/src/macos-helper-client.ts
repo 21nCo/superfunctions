@@ -209,6 +209,7 @@ export class MacosHelperClient {
       this.settle(undefined, result as JsonObject);
       return;
     }
+    if ('result' in response) return this.protocolFailure('a failure response also carried a result');
     const error = typeof response.error === 'object' && response.error !== null ? response.error as { code?: unknown; message?: unknown } : {};
     if (typeof error.code !== 'string' || typeof error.message !== 'string') return this.protocolFailure('a failure response had no code and message');
     const helperCode = error.code;

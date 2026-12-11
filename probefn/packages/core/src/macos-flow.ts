@@ -242,6 +242,7 @@ async function executeStep(
       return {};
     case 'app.read': {
       const result = await helper.request({ type: 'read', identifier: step.identifier });
+      if (!('value' in result)) throw malformedResult('read', 'value');
       const value = result.value;
       return { value: typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null };
     }
@@ -268,7 +269,7 @@ async function executeStep(
         ...(step.identifier ? { identifier: step.identifier } : {}),
         ...(step.maxDepth !== undefined ? { maxDepth: step.maxDepth } : {}),
       });
-      if (typeof result.tree !== 'object' || result.tree === null) throw malformedResult('tree', 'tree');
+      if (typeof result.tree !== 'object' || result.tree === null || Array.isArray(result.tree)) throw malformedResult('tree', 'tree');
       const artifactPath = path.posix.join(runRoot, 'trees', `${step.name}.json`);
       await store.writeArtifact(artifactPath, `${JSON.stringify(result.tree, null, 2)}\n`, { runId });
       return { artifactPath };
