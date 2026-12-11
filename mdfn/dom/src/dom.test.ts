@@ -547,6 +547,19 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
+    it("treats an empty-projecting paragraph as view-only once its text is typed and deleted again", () => {
+      const m = mount("A\n\n[](https://x.example)\n\nB\n");
+      m.select(m.view.state.doc.child(0).nodeSize + 1);
+      m.type("X");
+      expect(m.markdown()).toBe("A\n\nX\n\nB\n");
+      m.view.dispatch(m.view.state.tr.delete(m.view.state.doc.child(0).nodeSize + 1, m.view.state.doc.child(0).nodeSize + 2));
+      expect(m.markdown()).toBe("A\n\nB\n");
+      expect(m.view.state.doc.childCount).toBe(3);
+      m.type("new");
+      expect(m.markdown()).toBe("A\n\nnew\n\nB\n");
+      m.editor.destroy();
+    });
+
     it("keeps a pending paragraph next to an empty-projecting link paragraph, and leaves a read-only view alone", () => {
       const m = mount("A\n\n[](https://x.example)\n\nB\n");
       m.selectEnd();
