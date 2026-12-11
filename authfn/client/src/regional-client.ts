@@ -150,16 +150,26 @@ export function createAuthFnRegionalClient(
       const retryNamesOwner = lookup.data.continueLocally === false
         || lookup.data.ownedElsewhere === true
         || Boolean(lookup.data.userId);
-      return accountExistsError(identifier, mismatch && !retryNamesOwner
-        ? {
-            ...lookup.data,
-            regionId: mismatch.regionId,
-            authority: mismatch.authority,
-            domain: mismatch.domain ?? lookup.data.domain,
-            continueLocally: false,
-            redirectTo: mismatch.authority
-          }
-        : lookup.data, lookup.requestId);
+      // Locality is always relative to the region first asked: it refused
+      // with a mismatch, so it does not serve the owner, even when the retry
+      // says its own authority does.
+      const details = mismatch === null
+        ? lookup.data
+        : retryNamesOwner
+          ? {
+              ...lookup.data,
+              continueLocally: false,
+              redirectTo: lookup.data.redirectTo ?? lookup.data.authority
+            }
+          : {
+              ...lookup.data,
+              regionId: mismatch.regionId,
+              authority: mismatch.authority,
+              domain: mismatch.domain ?? lookup.data.domain,
+              continueLocally: false,
+              redirectTo: mismatch.authority
+            };
+      return accountExistsError(identifier, details, lookup.requestId);
     }
 
     if (input.flow !== 'sign-up') {

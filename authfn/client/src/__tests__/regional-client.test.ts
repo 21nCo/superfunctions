@@ -245,7 +245,30 @@ describe('@authfn/client regional client', () => {
         }, { status: 409 })
       : lookupAnswer({ regionId: 'ap-south-1', authority: 'https://ap-south-1.account.example.com', continueLocally: false, ownedElsewhere: true, redirectTo: 'https://ap-south-1.account.example.com' })());
     const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
-    expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({ regionId: 'ap-south-1', redirectTo: 'https://ap-south-1.account.example.com' });
+    expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({ regionId: 'ap-south-1', redirectTo: 'https://ap-south-1.account.example.com', continueLocally: false });
+  });
+
+  it('reports a mismatch retry owner served by the retry authority as not local to the caller', async () => {
+    const { client } = lookupClient((url) => url.startsWith('https://us-east-1.')
+      ? Response.json({
+          ok: false,
+          error: {
+            code: 'AUTHFN_REGION_MISMATCH',
+            message: 'Request must continue on a different region authority',
+            retryable: false,
+            details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
+          },
+          requestId: 'req_mismatch'
+        }, { status: 409 })
+      // EU serves the APAC-owned account from its own authority, so it answers continueLocally: true.
+      : lookupAnswer({ regionId: 'ap-south-1', authority: 'https://eu-west-1.account.example.com', continueLocally: true, ownedElsewhere: true })());
+    const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
+    expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({
+      regionId: 'ap-south-1',
+      authority: 'https://eu-west-1.account.example.com',
+      redirectTo: 'https://eu-west-1.account.example.com',
+      continueLocally: false
+    });
   });
 
   it('keeps new sign-up OTP in the selected region after lookup preflight', async () => {
