@@ -8292,7 +8292,7 @@ targets: [
 
 ## Bundle the schema
 
-The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle:
+The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle. This command expects `shared/schema.ts` to export it as `schema`, as in [Getting started](/docs/getting-started):
 
 ```bash
 npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify({ ...schema, relations: schema.relations ?? [] }, null, 2)))" > ios/schema.json
@@ -21426,7 +21426,7 @@ targets: [
 
 ## 2. Bundle your schema
 
-Export the schema from your TypeScript codebase to a JSON file, then add it to your iOS bundle as `schema.json`:
+Export the schema from your TypeScript codebase to a JSON file, then add it to your iOS bundle as `schema.json`. This command expects `shared/schema.ts` to export it as `schema`, as in [Getting started](/docs/getting-started):
 
 ```bash
 npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify({ ...schema, relations: schema.relations ?? [] }, null, 2)))" > ios/schema.json
