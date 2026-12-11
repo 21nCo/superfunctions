@@ -2,9 +2,10 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { AdapterScenarioModule } from '../scenario';
+import { LongPopupsScenario } from './LongPopupsScenario';
 import { TabsScenario } from './TabsScenario';
 
-const scenarios: Record<string, React.ComponentType> = { tabs: TabsScenario };
+const scenarios: Record<string, React.ComponentType> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario };
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const Scenario = scenarios[scenario];

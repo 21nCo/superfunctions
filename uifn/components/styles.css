@@ -2915,7 +2915,8 @@
   /*
    * An explicit size prop on a selection root wins over any density, including one on the same root. It sets
    * selection-only variables, so other components nested inside keep the density, and each selection root starts
-   * from no override so a nested selection control follows its own size.
+   * from no override so a nested selection control follows its own size. A popup portalled out of its root
+   * carries the root's size (and the nearest density) as attributes, so its rows keep them.
    */
   :where(
     :is(
@@ -2937,7 +2938,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"][data-uifn-size="sm"]
+    ):is([data-uifn-part="root"], [data-uifn-portal-id])[data-uifn-size="sm"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-sm, .375rem);
@@ -2951,7 +2952,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"][data-uifn-size="md"]
+    ):is([data-uifn-part="root"], [data-uifn-portal-id])[data-uifn-size="md"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-md, 2.5rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-md, .5rem);
@@ -2965,7 +2966,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    )[data-uifn-part="root"][data-uifn-size="lg"]
+    ):is([data-uifn-part="root"], [data-uifn-portal-id])[data-uifn-size="lg"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-lg, 3rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-lg, .75rem);
@@ -3030,8 +3031,8 @@
   :where(
     [data-uifn-component="select"][data-uifn-part="control"]:hover,
     [data-uifn-component="combobox"][data-uifn-part="control"]:hover,
-    [data-uifn-component="select"][data-uifn-part="control"]:has(> [data-uifn-component="select"][data-uifn-part="trigger"][aria-expanded="true"]),
-    [data-uifn-component="combobox"][data-uifn-part="control"]:has(> [data-uifn-component="combobox"][data-uifn-part="input"][aria-expanded="true"]),
+    [data-uifn-component="select"][data-uifn-part="control"]:has([data-uifn-component="select"][data-uifn-part="trigger"][aria-expanded="true"]),
+    [data-uifn-component="combobox"][data-uifn-part="control"]:has([data-uifn-component="combobox"][data-uifn-part="input"][aria-expanded="true"]),
     [data-uifn-component="select"][data-uifn-part="trigger"]:is(:hover, [aria-expanded="true"]),
     [data-uifn-component="combobox"][data-uifn-part="input"]:is(:hover, [aria-expanded="true"])
   ) {
@@ -3039,8 +3040,8 @@
   }
 
   :where(
-    [data-uifn-component="select"][data-uifn-part="control"]:has(> [data-uifn-component="select"][data-uifn-part="trigger"]:focus-visible),
-    [data-uifn-component="combobox"][data-uifn-part="control"]:has(> [data-uifn-component="combobox"][data-uifn-part="input"]:focus-visible)
+    [data-uifn-component="select"][data-uifn-part="control"]:has([data-uifn-component="select"][data-uifn-part="trigger"]:focus-visible),
+    [data-uifn-component="combobox"][data-uifn-part="control"]:has([data-uifn-component="combobox"][data-uifn-part="input"]:focus-visible)
   ) {
     outline: max(2px, var(--uifn-border-width-strong, 2px)) solid var(--uifn-color-focus-ring, var(--uifn-component-accent));
     outline-offset: max(2px, var(--uifn-border-width-strong, 2px));
@@ -3050,8 +3051,8 @@
     [data-uifn-component="select"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-component="select"][data-uifn-part="control"],
     [data-uifn-component="select"][data-uifn-part="root"]:has([data-uifn-component="select"][data-uifn-part="native"][aria-invalid="true"]) [data-uifn-component="select"][data-uifn-part="control"],
     [data-uifn-component="combobox"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-component="combobox"][data-uifn-part="control"],
-    [data-uifn-component="select"][data-uifn-part="control"]:has(> [data-uifn-component="select"][data-uifn-part="trigger"][aria-invalid="true"]),
-    [data-uifn-component="combobox"][data-uifn-part="control"]:has(> [data-uifn-component="combobox"][data-uifn-part="input"][aria-invalid="true"]),
+    [data-uifn-component="select"][data-uifn-part="control"]:has([data-uifn-component="select"][data-uifn-part="trigger"][aria-invalid="true"]),
+    [data-uifn-component="combobox"][data-uifn-part="control"]:has([data-uifn-component="combobox"][data-uifn-part="input"][aria-invalid="true"]),
     [data-uifn-component="select"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-component="select"][data-uifn-part="trigger"],
     [data-uifn-component="combobox"][data-uifn-part="root"]:is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"]) [data-uifn-component="combobox"][data-uifn-part="input"],
     [data-uifn-component="select"][data-uifn-part="trigger"][aria-invalid="true"],
@@ -3061,8 +3062,8 @@
   }
 
   :where(
-    [data-uifn-component="select"][data-uifn-part="control"]:has(> [data-uifn-component="select"][data-uifn-part="trigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
-    [data-uifn-component="combobox"][data-uifn-part="control"]:has(> [data-uifn-component="combobox"][data-uifn-part="input"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
+    [data-uifn-component="select"][data-uifn-part="control"]:has([data-uifn-component="select"][data-uifn-part="trigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
+    [data-uifn-component="combobox"][data-uifn-part="control"]:has([data-uifn-component="combobox"][data-uifn-part="input"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))),
     [data-uifn-component="select"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-component="select"][data-uifn-part="control"],
     [data-uifn-component="combobox"][data-uifn-part="root"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-component="combobox"][data-uifn-part="control"],
     [data-uifn-component="select"][data-uifn-part="trigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])),
@@ -3075,10 +3076,13 @@
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
   }
 
-  /* Inside a styled control, the control is the field: its trigger or input is borderless and draws no ring. */
+  /*
+   * Inside a styled control, the control is the field: its trigger or input, also behind a wrapper element, is
+   * borderless and draws no ring, so only one border and one focus ring show.
+   */
   :where(
-    [data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-component="select"][data-uifn-part="trigger"],
-    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-component="combobox"][data-uifn-part="input"]
+    [data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) [data-uifn-component="select"][data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) [data-uifn-component="combobox"][data-uifn-part="input"]
   ) {
     min-block-size: calc(var(--uifn-selection-size) - var(--uifn-component-border-width) * 2);
     border: 0;
@@ -3088,8 +3092,8 @@
   }
 
   :where(
-    [data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-component="select"][data-uifn-part="trigger"],
-    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > [data-uifn-component="combobox"][data-uifn-part="input"]
+    [data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) [data-uifn-component="select"][data-uifn-part="trigger"],
+    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) [data-uifn-component="combobox"][data-uifn-part="input"]
   ):where(:hover, :focus-visible) {
     border-color: transparent;
     background: transparent;
@@ -3226,6 +3230,11 @@
     background: var(--uifn-selection-selected-bg);
     color: var(--uifn-selection-selected-fg);
     font-weight: var(--uifn-typography-weight-medium, 500);
+  }
+
+  /* Item text follows its row, so a selected or disabled row's colour reaches the label. */
+  :where([data-uifn-component="select"][data-uifn-part="itemText"]) {
+    color: inherit;
   }
 
   /*
@@ -3675,7 +3684,11 @@
   }
 
   :where(
-    :is([data-uifn-component="checkbox"][data-uifn-part="root"]:hover [data-uifn-component="checkbox"][data-uifn-part="control"], [data-uifn-component="checkbox-group"][data-uifn-part="item"]:hover [data-uifn-component="checkbox-group"][data-uifn-part="itemControl"], [data-uifn-component="radio-group"][data-uifn-part="item"]:hover [data-uifn-component="radio-group"][data-uifn-part="itemControl"]):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))
+    :is(
+      [data-uifn-component="checkbox"][data-uifn-part="root"]:hover:not([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-component="checkbox"][data-uifn-part="control"],
+      [data-uifn-component="checkbox-group"][data-uifn-part="item"]:hover:not([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-component="checkbox-group"][data-uifn-part="itemControl"],
+      [data-uifn-component="radio-group"][data-uifn-part="item"]:hover:not([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) [data-uifn-component="radio-group"][data-uifn-part="itemControl"]
+    ):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))
   ) {
     border-color: var(--uifn-component-accent);
   }
@@ -3786,6 +3799,8 @@
   ) {
     border-color: var(--uifn-color-accent-border, var(--uifn-component-accent));
     background: var(--uifn-selection-selected-bg);
+    /* The label sits on the subtle accent fill, so it takes the foreground paired with that fill. */
+    color: var(--uifn-selection-selected-fg);
   }
 
   :where(

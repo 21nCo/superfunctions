@@ -35,13 +35,15 @@ const RANGE_GESTURE = Object.freeze({
   Splitter: { entries: ['resizeHandle'], numericEntryValues: true },
 });
 const CONTROL_REFERENCE = Object.freeze(['control', 'input', 'trigger']);
+// The option the keyboard highlights while focus stays on the trigger or input, kept in view.
+const HIGHLIGHTED_ITEM = Object.freeze({ stateKey: 'highlightedItem', part: 'item' });
 // Popups: the part that toggles them and the parts they are positioned against, first registered wins.
 const POPUP = Object.freeze({
-  Autocomplete: { trigger: 'input', reference: CONTROL_REFERENCE, matchReferenceWidth: true },
+  Autocomplete: { trigger: 'input', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   ColorPicker: { trigger: 'trigger', reference: CONTROL_REFERENCE },
-  Combobox: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true },
+  Combobox: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   DatePicker: { trigger: 'trigger', reference: ['input', 'trigger'] },
-  Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true },
+  Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
 });
 const MENU_PRIMITIVES = new Set(['ContextMenu', 'Menu']);
 

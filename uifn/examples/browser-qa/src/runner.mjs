@@ -30,6 +30,8 @@ const styledSelection = new Set([
   "checkbox", "checkbox-group", "combobox", "command", "listbox", "radio-group",
   "segment-group", "select", "switch", "tabs", "toggle-group",
 ]);
+// Selection controls whose options live in a popup: the selection matrix also captures them open.
+const styledSelectionPopups = new Set(["combobox", "select"]);
 
 function visualMatrixOptions(shared, filters) {
   const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly;
@@ -40,6 +42,7 @@ function visualMatrixOptions(shared, filters) {
     shapes: styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
     captureSelector: filters.controlsOnly || filters.selectionOnly ? ".fixture-grid" : undefined,
     openOverlay: filters.overlaysOnly,
+    popupSlugs: filters.selectionOnly ? styledSelectionPopups : undefined,
   };
 }
 
@@ -1320,7 +1323,23 @@ async function openOverlayForVisual(page, route, selector) {
   return `${surfaceSelector}[data-uifn-visual-surface]`;
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay) {
+// Open a selection popup from the keyboard: ArrowDown on the trigger opens it and moves the
+// highlight past the selected option, so the capture shows the selected and highlighted rows apart.
+async function openSelectionPopupForVisual(page, selector) {
+  const surfaceSelector = `${selector}[data-uifn-part="content"]:not([hidden])`;
+  const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  await surface.waitFor();
+  // The popup binding marks its floating node once Floating UI has placed it.
+  await page.locator(`${surfaceSelector}[data-uifn-positioned], [data-uifn-positioned]:has(> ${surfaceSelector})`).first().waitFor();
+  await surface.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await surface.evaluate((node) => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
+}
+
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay, variant) {
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
   if (shape) params.set("shape", shape);
@@ -1338,7 +1357,9 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     await document.fonts?.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  const surface = openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
+  const surface = variant === "popup-open"
+    ? await openSelectionPopupForVisual(page, selector)
+    : openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
   const geometry = await assertNoMajorClipping(page, surface ?? selector, {
     containInViewport: Boolean(surface),
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
@@ -1365,6 +1386,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     theme,
     viewport: page.viewportSize(),
     shape,
+    variant,
     captureSelector,
     chromeMask,
     // Text behind a modal scrim intentionally shares screen coordinates with the modal.
@@ -1375,38 +1397,46 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   return { geometry, a11y, surfaceA11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay }, entries) {
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay, popupSlugs }, entries) {
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
+  // A popup is portalled out of the fixture grid, so its open capture is the full viewport.
+  const variants = [
+    { captureSelector, openOverlay },
+    ...(popupSlugs?.has(route.slug) ? [{ captureSelector: undefined, openOverlay: false, variant: "popup-open" }] : []),
+  ];
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
       for (const shape of shapes) {
-        const evidence = await withRouteTimeout(
-          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay),
-          { route, framework, timeoutMs, theme, viewport: viewportId }
-        );
-        entries.push({
-          theme,
-          viewport: viewportId,
-          shape,
-          screenshotBytes: evidence.visual.screenshotBytes,
-          screenshotHash: evidence.visual.screenshotHash,
-          nonblank: evidence.visual.nonblank,
-          clippingOk: evidence.visual.clipping?.ok,
-          textOverlapOk: evidence.visual.textOverlap?.ok,
-          themeTokensOk: evidence.visual.themeTokens?.ok,
-          baselineOk: evidence.visual.baseline?.ok,
-          baselineStatus: evidence.visual.baseline?.status,
-          baseline: evidence.visual.baseline,
-          geometryOk: evidence.geometry.ok,
-          a11yOk: evidence.a11y.ok && evidence.surfaceA11y?.ok !== false,
-          a11yViolations: evidence.a11y.violationCount + (evidence.surfaceA11y?.violationCount ?? 0),
-          ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
-          ...(evidence.surfaceA11y?.ok === false ? { surfaceA11yDetails: evidence.surfaceA11y } : {}),
-          ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
-          ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
-          ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
-        });
+        for (const cell of variants) {
+          const evidence = await withRouteTimeout(
+            assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, cell.captureSelector, cell.openOverlay, cell.variant),
+            { route, framework, timeoutMs, theme, viewport: viewportId }
+          );
+          entries.push({
+            theme,
+            viewport: viewportId,
+            shape,
+            ...(cell.variant ? { variant: cell.variant } : {}),
+            screenshotBytes: evidence.visual.screenshotBytes,
+            screenshotHash: evidence.visual.screenshotHash,
+            nonblank: evidence.visual.nonblank,
+            clippingOk: evidence.visual.clipping?.ok,
+            textOverlapOk: evidence.visual.textOverlap?.ok,
+            themeTokensOk: evidence.visual.themeTokens?.ok,
+            baselineOk: evidence.visual.baseline?.ok,
+            baselineStatus: evidence.visual.baseline?.status,
+            baseline: evidence.visual.baseline,
+            geometryOk: evidence.geometry.ok,
+            a11yOk: evidence.a11y.ok && evidence.surfaceA11y?.ok !== false,
+            a11yViolations: evidence.a11y.violationCount + (evidence.surfaceA11y?.violationCount ?? 0),
+            ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
+            ...(evidence.surfaceA11y?.ok === false ? { surfaceA11yDetails: evidence.surfaceA11y } : {}),
+            ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
+            ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
+            ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
+          });
+        }
       }
     }
   }

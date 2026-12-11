@@ -115,6 +115,8 @@ The controller is deterministic and DOM access is adapter-owned. Render the same
 
 Use the compound root `Listbox` or named parts shown above. Import `@uifn/components/styles.css` once, then override tokens or low-specificity part selectors in a later CSS layer.
 
+The styled `ListboxItemIndicator` is a 1rem icon slot that draws its own check. Text children, including the default glyph, are hidden; `svg` or `img` children replace the drawn check, and an `unstyled` indicator keeps whatever you render.
+
 Stable data attributes:
 
 - `data-uifn-component="listbox"` on all styled parts; stable.

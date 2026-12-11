@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Accordion, ContextMenu, Dialog, RatingGroup, Slider } from '@uifn/react';
+import { Accordion, ContextMenu, Dialog, RatingGroup, Select, Slider } from '@uifn/react';
 
 interface Phase11State {
   readonly accordionChanges: number;
@@ -126,6 +126,28 @@ function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
   );
 }
 
+// Styled wrappers set these attributes; the popup portal moves the content to body, out of the
+// sized root and the compact ancestor.
+function setupSizedSelect(): void {
+  warnings.length = 0;
+  const fixture = document.createElement('div');
+  fixture.id = 'phase11-react-root';
+  document.body.append(fixture);
+  root = createRoot(fixture);
+  const styled = (part: string) => ({ 'data-uifn-component': 'select', 'data-uifn-part': part });
+  const items = [{ value: 'alpha', label: 'Alpha' }, { value: 'beta', label: 'Beta' }];
+  root.render(
+    <div data-uifn-density="compact">
+      <Select defaultOpen defaultValue="alpha" items={items} {...styled('root')} data-uifn-size="lg">
+        <Select.Trigger {...styled('trigger')} aria-label="Sized select"><Select.ValueText /></Select.Trigger>
+        <Select.Content {...styled('content')} aria-label="Sized options">
+          {items.map((item) => <Select.Item key={item.value} value={item.value} {...styled('item')}>{item.label}</Select.Item>)}
+        </Select.Content>
+      </Select>
+    </div>,
+  );
+}
+
 function finish() {
   const behavior = state();
   root?.unmount();
@@ -140,10 +162,11 @@ declare global {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
       setupCustomContextMenu(composition: 'render' | 'asChild'): void;
+      setupSizedSelect(): void;
       state(): Phase11State;
       finish(): Phase11State;
     };
   }
 }
 
-window.__UIFN_PHASE11_REACT__ = { setup, setupCustomContextMenu, state, finish };
+window.__UIFN_PHASE11_REACT__ = { setup, setupCustomContextMenu, setupSizedSelect, state, finish };
