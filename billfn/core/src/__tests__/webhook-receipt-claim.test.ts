@@ -1,26 +1,28 @@
 import { expect, it, vi } from 'vitest';
 import type { BillFnReconciliationJob, BillFnWebhookReceipt } from '../types.js';
-import { failsRunRecord, releasesReceipt, setupPartialRefundReceipt } from './refund-fixture.js';
+import {
+  expectRefundReceiptSettled,
+  failsRunRecord,
+  REFUND_RECEIPT_LEASE as receiptLease,
+  releasesReceipt,
+  settleRefundReceiptAfterLease,
+  setupPartialRefundReceipt
+} from './refund-fixture.js';
 
 const queueName = 'billfn-reconciliation';
-const receiptLease = 15 * 60_000;
 const eventId = 'evt-refund-receipt';
 const heldReceipt = { code: 'BILLFN_CONFLICT', retryable: true, message: 'Webhook receipt is held by another runner' };
 const cleanupFailed = 'billfn.reconciliation.job.cleanup_failed';
 
 async function setup(queued: boolean) {
-  const { env, event, ...fixture } = await setupPartialRefundReceipt(eventId, queued);
+  const fixture = await setupPartialRefundReceipt(eventId, queued);
+  const { env, event } = fixture;
   const receipt = async () => (await env.rows<BillFnWebhookReceipt>('webhookReceipts'))[0]!;
   const jobs = () => env.rows<BillFnReconciliationJob>('reconciliationJobs');
   return {
-    ...env, ...fixture, event, receipt, jobs,
+    ...env, ...fixture, receipt, jobs,
     deliver: () => env.deliver([event]),
-    redeliverForError: () => env.deliverRetried([event]),
-    async expectSettled() {
-      expect(await receipt()).toMatchObject({ processedAt: expect.any(String), processingJobId: null });
-      expect((await env.refunds())[0]?.metadata?.billfnSettlement).toMatchObject({ providerEventId: eventId });
-      expect(env.refundCharge).toHaveBeenCalledTimes(1);
-    }
+    redeliverForError: () => env.deliverRetried([event])
   };
 }
 
@@ -48,15 +50,6 @@ function expectCleanupFailed(env: ReceiptFixture, runRecord = false) {
   }
 }
 
-async function settlesAfterReceiptLease(env: ReceiptFixture, { redeliver = true, runWorker = true } = {}) {
-  env.hooks.afterFindOne = undefined;
-  env.hooks.beforeUpdateMany = undefined;
-  env.advance(receiptLease);
-  if (redeliver) await env.deliver();
-  if (runWorker) await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
-  await env.expectSettled();
-}
-
 it.each([true, false])(
   'preserves an enqueue failure through claim cleanup (pending job write also rejects: %s)',
   async (rejectJobWrite) => {
@@ -71,7 +64,7 @@ it.each([true, false])(
     await expectHeldUnprocessedReceipt(env);
     expect(await env.queue.size(queueName)).toBe(0);
 
-    await settlesAfterReceiptLease(env);
+    await settleRefundReceiptAfterLease(env, { redeliver: true });
   }
 );
 
@@ -101,7 +94,7 @@ it('refuses to acknowledge an ended run claim even if a legacy pending job with 
 
   await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
   expect(await env.receipt()).toMatchObject({ processingJobId: claimId, processedAt: null });
-  await settlesAfterReceiptLease(env);
+  await settleRefundReceiptAfterLease(env, { redeliver: true });
 });
 
 it.each([false, true])('uses the original history receipt conflict when release fails (run record also rejects: %s)', async (rejectRunWrite) => {
@@ -122,7 +115,7 @@ it.each([false, true])('uses the original history receipt conflict when release 
   expect(await env.queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
   expect(await env.receipt()).toMatchObject({ processedAt: null });
 
-  await settlesAfterReceiptLease(env, { redeliver: false });
+  await settleRefundReceiptAfterLease(env);
 });
 
 it('preserves the inline run error with no queue and retries until the receipt lease can be taken again', async () => {
@@ -137,7 +130,7 @@ it('preserves the inline run error with no queue and retries until the receipt l
   expectCleanupFailed(env);
   await expectHeldUnprocessedReceipt(env);
 
-  await settlesAfterReceiptLease(env, { runWorker: false });
+  await settleRefundReceiptAfterLease(env, { redeliver: true, runWorker: false });
 });
 
 it('returns a retryable conflict if the pending owner releases its claim during lookup', async () => {
@@ -158,7 +151,7 @@ it('returns a retryable conflict if the pending owner releases its claim during 
   expect(await env.queue.size(queueName)).toBe(0);
   await env.deliver();
   await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
-  await env.expectSettled();
+  await expectRefundReceiptSettled(env);
 });
 
 it('acknowledges a handed-off queue claim and a processed receipt without scheduling or settling them again', async () => {
@@ -176,5 +169,5 @@ it('acknowledges a handed-off queue claim and a processed receipt without schedu
   await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
   await expect(env.deliver()).resolves.toMatchObject(duplicate);
   expect(await env.queue.size(queueName)).toBe(0);
-  await env.expectSettled();
+  await expectRefundReceiptSettled(env);
 });

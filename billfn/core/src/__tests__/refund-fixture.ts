@@ -10,7 +10,8 @@ import type {
   BillFnProviderRefundResult,
   BillFnQueuedJob,
   BillFnRefund,
-  BillFnRefundChargeInput
+  BillFnRefundChargeInput,
+  BillFnWebhookReceipt
 } from '../types.js';
 
 const catalog: BillFnCatalog = {
@@ -38,6 +39,7 @@ const catalog: BillFnCatalog = {
 
 export const SUBJECT = { principalId: 'refund_user' };
 export const ADMITTED_AT = '2026-11-30T09:00:00.000Z';
+export const REFUND_RECEIPT_LEASE = 15 * 60_000;
 
 export type RefundImpl = (input: BillFnRefundChargeInput) => Promise<BillFnProviderRefundResult>;
 
@@ -227,4 +229,43 @@ export async function setupPartialRefundReceipt(eventId: string, queued = true) 
   await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
   const event = refundEvent(eventId, env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 });
   return { env, queue, worker, track, event, advance: (ms: number) => { time += ms; } };
+}
+
+type PartialRefundReceipt = Awaited<ReturnType<typeof setupPartialRefundReceipt>>;
+
+export function rejectJobWrite(env: PartialRefundReceipt['env'], matches: (args: DbArgs) => boolean) {
+  env.hooks.beforeUpdateMany = (args) => {
+    if (args.model === 'reconciliationJobs' && matches(args)) throw new Error('test job write unavailable');
+  };
+}
+
+export async function expectRefundReceiptSettled({ env, event }: PartialRefundReceipt) {
+  const receipts = await env.rows<BillFnWebhookReceipt>('webhookReceipts');
+  expect(receipts.find(({ providerEventId }) => providerEventId === event.providerEventId)).toMatchObject({
+    processedAt: expect.any(String), processingJobId: null
+  });
+  expect((await env.refunds())[0]?.metadata?.billfnSettlement).toMatchObject({ providerEventId: event.providerEventId });
+  expect(env.refundCharge).toHaveBeenCalledTimes(1);
+}
+
+export async function settleRefundReceiptAfterLease(
+  fixture: PartialRefundReceipt,
+  { redeliver = false, backfill = false, runWorker = true, jobId }: {
+    redeliver?: boolean; backfill?: boolean; runWorker?: boolean; jobId?: string;
+  } = {}
+) {
+  const { env, event, worker, advance } = fixture;
+  env.hooks.afterFindOne = undefined;
+  env.hooks.beforeUpdateMany = undefined;
+  advance(REFUND_RECEIPT_LEASE);
+  if (redeliver) await env.deliver([event]);
+  if (backfill) {
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+  }
+  if (runWorker) {
+    const expected = jobId ? { id: jobId, status: 'succeeded' } : { status: 'succeeded' };
+    await expect(worker.runNext()).resolves.toMatchObject(expected);
+  }
+  await expectRefundReceiptSettled(fixture);
 }

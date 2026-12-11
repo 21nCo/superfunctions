@@ -452,8 +452,9 @@ With a queue, a webhook event or replay that fails at the 40-delivery cap
 can mark the job `exhausted` only using the failure that delivery recorded.
 If another run holds the job or the delivery recorded no failure, BillFn
 marks the remaining job `unqueued` so the next backfill can queue it again,
-preserving the other run's lease and status. The capped message is discarded
-after the job succeeds, is marked exhausted, or is returned to backfill. If
+preserving the other run's lease and status. Once a delivery starts a run, a
+backfill's earlier handoff can no longer mark its retry as queued. BillFn
+discards the capped message after success, exhaustion, or return to backfill. If
 BillFn cannot confirm one of those states, it emits
 `billfn.reconciliation.job.cleanup_failed` and retries the message.
 A job's retry budget and that mark are kept by BillFn: the payload of a job

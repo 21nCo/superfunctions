@@ -927,9 +927,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     for (const retry of retries) {
       await assertLease();
       if (deps.queue) {
-        // Queued before it is marked: a backfill that stops in between queues it again, and the job runs once.
+        // Queue first so an interrupted handoff stays visible to the next backfill.
         await deps.queue.enqueue(RECONCILIATION_QUEUE, jobToQueuePayload(retry));
-        await setDeferredHistoryRetry(retry, 'queued');
+        await moveWebhookRetry(retry, 'queued');
         continue;
       }
       let failure: RecordedReconciliationFailure | undefined;
@@ -1012,8 +1012,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     if (webhookRetryCanLeaveQueue(job)) {
       return true;
     }
-    const from = job?.deferredHistoryRetry ?? null;
-    if (job && (from === null || from === 'queued') && await moveWebhookRetry(jobId, from, 'unqueued') === 1) {
+    if (job && await moveWebhookRetry(job, 'unqueued') === 1) {
       return true;
     }
     // A concurrent change can defeat the update. Confirm its durable result before discarding the message.
@@ -1024,38 +1023,33 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return job?.status === 'succeeded' || job?.deferredHistoryRetry === 'exhausted' || job?.deferredHistoryRetry === 'unqueued';
   }
 
-  async function moveWebhookRetry(jobId: string, from: 'queued' | null, to: 'queued' | 'unqueued') {
+  async function moveWebhookRetry(job: BillFnReconciliationJob, to: 'queued' | 'unqueued') {
     return deps.db.updateMany({
       model: TABLES.reconciliationJobs,
       where: [
-        { field: 'id', operator: 'eq', value: jobId },
+        { field: 'id', operator: 'eq', value: job.id },
         { field: 'status', operator: 'in', value: ['pending', 'running', 'failed'] },
-        { field: 'deferredHistoryRetry', operator: 'eq', value: from }
+        { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry ?? null },
+        // A delivery may run to its cap before the backfill that enqueued it resumes. Every run claim
+        // advances attempts, so that backfill cannot hide a job the delivery has since handed back.
+        ...(to === 'queued' ? [{ field: 'attempts', operator: 'eq' as const, value: job.attempts }] : [])
       ],
       data: { deferredHistoryRetry: to },
       namespace: deps.namespace
     });
   }
 
+  async function retainContendedWebhookRetry(jobId: string) {
+    const job = await getReconciliationJobRecord(deps, jobId);
+    if (job && (job.deferredHistoryRetry == null || job.deferredHistoryRetry === 'unqueued')) {
+      await moveWebhookRetry(job, 'queued');
+    }
+  }
+
   /** The job record of a webhook event or replay job already marked spent (`exhaustWebhookRetry`); otherwise null. */
   async function exhaustedWebhookRetry(jobId: string) {
     const job = await getReconciliationJobRecord(deps, jobId);
     return job?.deferredHistoryRetry === 'exhausted' ? job : null;
-  }
-
-  async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued') {
-    await deps.db.updateMany({
-      model: TABLES.reconciliationJobs,
-      where: [
-        { field: 'id', operator: 'eq', value: job.id },
-        // A job without the marker (a live webhook event or a replay) is fenced by its record instead.
-        job.deferredHistoryRetry
-          ? { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry }
-          : { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
-      ],
-      data: { deferredHistoryRetry: value },
-      namespace: deps.namespace
-    });
   }
 
   /** Report a lease renewal or a failed attempt only after its store write completes. */
@@ -1144,7 +1138,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             { delayMs: REFUND_SETTLEMENT_RETRY_MS }
           );
           if (deps.queue) {
-            await setDeferredHistoryRetry(retry, 'queued');
+            await moveWebhookRetry(retry, 'queued');
           }
         },
         (provider) => runDeferredHistoryRetries(provider, assertLease)
@@ -2183,7 +2177,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     exhaustWebhookRetry,
     exhaustedWebhookRetry,
     finishWebhookDeliveryCap,
-    retainContendedWebhookRetry: (jobId: string) => moveWebhookRetry(jobId, null, 'queued')
+    retainContendedWebhookRetry
   };
 }
 
