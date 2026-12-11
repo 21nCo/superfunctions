@@ -54,6 +54,8 @@ const DEFAULT_ENGINE = 'chromium' as const;
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+const PNG_IEND = Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+
 const DETERMINISTIC_PLACEHOLDER: DeterministicSettings = {
   enabled: false,
   viewport: { width: 1, height: 1 },
@@ -226,7 +228,7 @@ async function executeStep(
       if (typeof result.png !== 'string') throw malformedResult('screenshot', 'png');
       const artifactPath = path.posix.join(runRoot, 'screenshots', `${step.name}.png`);
       const bytes = Buffer.from(result.png, 'base64');
-      if (!bytes.subarray(0, 8).equals(PNG_SIGNATURE)) throw malformedResult('screenshot', 'png data');
+      if (bytes.length < 20 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE) || !bytes.subarray(-12).equals(PNG_IEND)) throw malformedResult('screenshot', 'png data');
       await store.writeArtifact(artifactPath, bytes, { runId });
       return { artifactPath };
     }
