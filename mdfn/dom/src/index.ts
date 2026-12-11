@@ -211,19 +211,6 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
   const editableBaseKeymap = Object.fromEntries(Object.entries(baseKeymap).map(([key, command]) => [key, whenEditable(command)]));
   const plugins = [
     new PmPlugin({ filterTransaction: (transaction) => !readOnly || !transaction.docChanged }),
-    new PmPlugin({
-      // A source-backed paragraph that showed nothing stops being special once it shows text.
-      appendTransaction: (transactions, _old, state) => {
-        if (!transactions.some((entry) => entry.docChanged)) return null;
-        let tr: ReturnType<typeof state.tr.setNodeMarkup> | undefined;
-        state.doc.forEach((child, offset) => {
-          if (child.type === mdfnSchema.nodes.paragraph && child.attrs.sourced === true && child.content.size > 0) {
-            tr = (tr ?? state.tr).setNodeMarkup(offset, undefined, { ...child.attrs, sourced: false });
-          }
-        });
-        return tr ?? null;
-      },
-    }),
     keymap(extensionKeymap),
     keymap({
       "Mod-z": whenEditable(commands.undo),
