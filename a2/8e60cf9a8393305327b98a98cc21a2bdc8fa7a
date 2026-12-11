@@ -1,0 +1,43 @@
+devfn/docs/content/docs/getting-started.md
+  s_359c3ff55da2d5::t_a654cd91904739 6,9-11,13-18
+devfn/docs/content/docs/index.md
+  s_359c3ff55da2d5::t_3f662ceb853dac 14-15
+devfn/docs/content/docs/reference/cli.md
+  s_359c3ff55da2d5::t_f553804e467175 8-9,11-24
+devfn/docs/content/docs/reference/index.md
+  s_359c3ff55da2d5::t_062ae49b36303c 9
+devfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_576b38ad7e70b2 36,39-41,43-48,71-72,168-169,171-184,387
+filefn/docs/content/docs/reference/routes.md
+  s_359c3ff55da2d5::t_87ba049f3f7d2e 80
+filefn/docs/static/llms-full.txt
+  s_41374f6fb360ce::t_450e8ebe9270c8 8875
+mcpfn/docs/content/docs/reference/datafn.md
+  s_359c3ff55da2d5::t_2c6662e30f8ef8 112
+mcpfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_915e475efc041c 1448
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a28e60cf9a8393305327b98a98cc21a2bdc8fa7a",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_41374f6fb360ce": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2650d-ebd0-7020-a1d0-98558d56a668",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
