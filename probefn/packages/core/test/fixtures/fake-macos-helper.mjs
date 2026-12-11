@@ -1,0 +1,46 @@
+// Fake probefn-macos-helper for adapter tests: speaks macos-helper/PROTOCOL.md over stdio.
+// Behaviour switches: --crash-on <type>, --hang-on <type>, --garbage-on <type>, --protocol <n>.
+import readline from 'node:readline';
+
+const args = process.argv.slice(2);
+const option = name => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
+const crashOn = option('--crash-on');
+const hangOn = option('--hang-on');
+const garbageOn = option('--garbage-on');
+const protocol = Number(option('--protocol') ?? 1);
+const png = Buffer.from('fake-png-bytes').toString('base64');
+const known = new Set(['greet-button', 'name-field', 'greeting-label']);
+let session;
+let value = '';
+
+const reply = (id, result) => process.stdout.write(`${JSON.stringify({ id, ok: true, result })}\n`);
+const fail = (id, code, message) => process.stdout.write(`${JSON.stringify({ id, ok: false, error: { code, message } })}\n`);
+
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  const { id, type } = request;
+  if (type === crashOn) { process.stderr.write('fake helper crashing\n'); process.exit(3); }
+  if (type === hangOn) return;
+  if (type === garbageOn) { process.stdout.write('not json\n'); return; }
+  const element = () => {
+    if (!session) { fail(id, 'no_session', 'no launch or attach yet'); return false; }
+    if (!known.has(request.identifier)) { fail(id, 'element_not_found', `no element with AXIdentifier '${request.identifier}'`); return false; }
+    return true;
+  };
+  switch (type) {
+    case 'ping': return reply(id, { protocol });
+    case 'launch': case 'attach':
+      if (request.bundleId === 'dev.probefn.missing') return fail(id, 'app_not_found', 'no such application');
+      session = request.bundleId; return reply(id, { pid: 4242, bundleId: session });
+    case 'click': if (element()) { value = `Hello, ${value || 'World'}!`; reply(id, {}); } return;
+    case 'type': if (request.identifier && !element()) return; value = request.text; return reply(id, {});
+    case 'press': return reply(id, {});
+    case 'read': if (element()) reply(id, { value }); return;
+    case 'wait': if (!element()) return; if (request.condition === 'valueEquals' && request.expected !== value) return fail(id, 'timeout', 'condition not met'); return reply(id, {});
+    case 'screenshot': return reply(id, { width: 2, height: 2, png });
+    case 'tree': return reply(id, { tree: { role: 'AXApplication', enabled: true, children: [] } });
+    case 'quit': session = undefined; return reply(id, {});
+    case 'shutdown': reply(id, {}); return process.exit(0);
+    default: return fail(id, 'unknown_type', type);
+  }
+});

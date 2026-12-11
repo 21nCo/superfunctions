@@ -1,0 +1,250 @@
+import path from 'node:path';
+
+import type { DeterministicSettings } from '@probefn/contracts/config';
+import { createProbefnError, isProbefnError, type ProbefnError } from '@probefn/contracts/errors';
+import { parseMacosFlow, type MacosFlow, type MacosFlowStep } from '@probefn/contracts/flow';
+import { createRunManifest } from '@probefn/contracts/manifests';
+import type { JsonObject } from '@probefn/contracts/envelopes';
+import { ArtifactStore, assertArtifactIdentifier } from '@probefn/storage';
+
+import { MacosHelperClient } from './macos-helper-client.js';
+import { SessionManager } from './session-manager.js';
+
+export interface RunMacosFlowOptions {
+  repoRoot: string;
+  artifactStore: ArtifactStore;
+  /** A parsed flow, or the raw document of a flow file. */
+  flow: unknown;
+  sessionId: string;
+  runId: string;
+  /** Path of the `probefn-macos-helper` executable (packaging is a separate concern). */
+  helperPath: string;
+  helperArgs?: string[];
+  requestTimeoutMs?: number;
+  now?: () => string;
+}
+
+export interface MacosFlowStepResult {
+  command: MacosFlowStep['command'];
+  status: 'ok';
+  durationMs: number;
+  value?: string | number | boolean | null;
+  artifactPath?: string;
+}
+
+export interface MacosFlowResult {
+  sessionId: string;
+  runId: string;
+  steps: MacosFlowStepResult[];
+  reportPath: string | null;
+  actionSinkPath: string;
+}
+
+/** A failed flow: the run is finalized and its report written before this is thrown. */
+export interface MacosFlowFailureDetails {
+  runId: string;
+  sessionId: string;
+  failedStep: number;
+  reportPath: string | null;
+}
+
+/** Manifests carry a browser engine; a macOS run records the default one and names its application in `target`. */
+const DEFAULT_ENGINE = 'chromium' as const;
+
+const DETERMINISTIC_PLACEHOLDER: DeterministicSettings = {
+  enabled: false,
+  viewport: { width: 1, height: 1 },
+  locale: 'en-US',
+  timezone: 'UTC',
+  colorScheme: 'light',
+  reducedMotion: 'no-preference',
+  animationPolicy: 'allow',
+  networkIdleMs: 500,
+};
+
+/**
+ * Runs a `target: { kind: macos-app }` flow through the helper and writes the same session
+ * state, run manifest, action event log and report as a browser run.
+ */
+export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosFlowResult> {
+  const flow = parseMacosFlow(options.flow);
+  assertArtifactIdentifier(options.runId, 'Run id');
+  assertArtifactIdentifier(options.sessionId, 'Session id');
+  const now = options.now ?? (() => new Date().toISOString());
+  const { artifactStore, runId, sessionId } = options;
+  const runPaths = artifactStore.getRunPaths(runId);
+  const sessions = new SessionManager({ repoRoot: options.repoRoot, artifactStore, now });
+  const startedAt = now();
+
+  await artifactStore.initializeRunPolicy(runId);
+  const manifest = createRunManifest({
+    sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target: flow.target,
+    artifactRoot: runPaths.runRoot, startedAt, status: 'running', deterministic: DETERMINISTIC_PLACEHOLDER,
+  });
+  await artifactStore.writeRunManifest(runId, manifest);
+  const actionSink = artifactStore.createEventSink(runId, 'actions', 'events');
+  const actionSinkPath = actionSink.getCurrentRelativePath();
+  await sessions.initialize({
+    sessionId, runId, mode: 'debug', browser: DEFAULT_ENGINE, target: flow.target,
+    deterministic: DETERMINISTIC_PLACEHOLDER, artifactRoot: runPaths.runRoot, startedAt,
+    manifestPath: runPaths.sessionManifestPath,
+    artifacts: { tracePath: null },
+  });
+  await sessions.markRunning(sessionId);
+
+  const helper = new MacosHelperClient({
+    helperPath: options.helperPath,
+    ...(options.helperArgs ? { helperArgs: options.helperArgs } : {}),
+    ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
+  });
+  const results: MacosFlowStepResult[] = [];
+  const exportFormats: Array<'json' | 'markdown'> = [];
+  let failure: { error: unknown; step: number } | undefined;
+
+  const record = (event: Record<string, unknown>) => actionSink.append({
+    ts: now(), source: 'framework', type: 'action', target: flow.target.bundleId, ...event,
+  });
+
+  try {
+    await helper.start();
+    const startedAtMs = Date.now();
+    const launchRequest = flow.target.attach
+      ? { type: 'attach', bundleId: flow.target.bundleId }
+      : { type: 'launch', bundleId: flow.target.bundleId, ...(flow.target.arguments ? { arguments: flow.target.arguments } : {}) };
+    try {
+      await helper.request(launchRequest);
+      await record({ action: launchRequest.type, durationMs: Date.now() - startedAtMs, status: 'ok' });
+    } catch (error) {
+      await record(failedAction(launchRequest.type, error, Date.now() - startedAtMs)).catch(() => undefined);
+      throw error;
+    }
+
+    for (const [index, step] of flow.steps.entries()) {
+      if (step.command === 'report.export') {
+        // Reports describe the finished run, so they are written after the helper is released.
+        exportFormats.push(step.format ?? 'json');
+        results.push({ command: step.command, status: 'ok', durationMs: 0 });
+        continue;
+      }
+      const stepStart = Date.now();
+      try {
+        const outcome = await executeStep(helper, artifactStore, runId, runPaths.runRoot, step);
+        const durationMs = Date.now() - stepStart;
+        results.push({ command: step.command, status: 'ok', durationMs, ...outcome });
+        await record({ action: step.command.slice('app.'.length), ...stepFields(step), durationMs, status: 'ok' });
+      } catch (error) {
+        await record({ ...stepFields(step), ...failedAction(step.command.slice('app.'.length), error, Date.now() - stepStart) }).catch(() => undefined);
+        failure = { error, step: index };
+        break;
+      }
+    }
+  } catch (error) {
+    failure = { error, step: -1 };
+  }
+
+  // The helper ends; the application keeps running unless the flow quit it.
+  await helper.close();
+  let reportPath: string | null = null;
+  const endedAt = now();
+  try {
+    await (failure ? sessions.markFailed(sessionId, { endedAt }) : sessions.markCompleted(sessionId, { endedAt }));
+    await artifactStore.writeRunManifest(runId, { ...manifest, status: failure ? 'failed' : 'completed', endedAt });
+    const formats = failure && exportFormats.length === 0 ? ['json' as const] : exportFormats;
+    for (const format of formats) reportPath = (await sessions.exportReportArtifact({ sessionId, format })).reportPath;
+  } catch (error) {
+    failure ??= { error, step: flow.steps.length };
+  }
+
+  if (failure) throw withFailureDetails(failure.error, { runId, sessionId, failedStep: failure.step, reportPath });
+  return { sessionId, runId, steps: results, reportPath, actionSinkPath };
+}
+
+async function executeStep(
+  helper: MacosHelperClient,
+  store: ArtifactStore,
+  runId: string,
+  runRoot: string,
+  step: Exclude<MacosFlowStep, { command: 'report.export' }>,
+): Promise<{ value?: string | number | boolean | null; artifactPath?: string }> {
+  switch (step.command) {
+    case 'app.click':
+      await helper.request({ type: 'click', identifier: step.identifier });
+      return {};
+    case 'app.type':
+      await helper.request({ type: 'type', text: step.text, ...(step.identifier ? { identifier: step.identifier } : {}) });
+      return {};
+    case 'app.press':
+      await helper.request({ type: 'press', key: step.key, ...(step.modifiers ? { modifiers: step.modifiers } : {}) });
+      return {};
+    case 'app.read': {
+      const result = await helper.request({ type: 'read', identifier: step.identifier });
+      const value = result.value;
+      return { value: typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null };
+    }
+    case 'app.wait':
+      await helper.request({
+        type: 'wait', identifier: step.identifier,
+        ...(step.condition ? { condition: step.condition } : {}),
+        ...(step.expected !== undefined ? { expected: step.expected } : {}),
+        ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
+      });
+      return {};
+    case 'app.screenshot': {
+      const result = await helper.request({ type: 'screenshot' });
+      if (typeof result.png !== 'string') throw malformedResult('screenshot', 'png');
+      const artifactPath = path.posix.join(runRoot, 'screenshots', `${step.name}.png`);
+      await store.writeArtifact(artifactPath, Buffer.from(result.png, 'base64'), { runId });
+      return { artifactPath };
+    }
+    case 'app.tree': {
+      const result = await helper.request({
+        type: 'tree',
+        ...(step.identifier ? { identifier: step.identifier } : {}),
+        ...(step.maxDepth !== undefined ? { maxDepth: step.maxDepth } : {}),
+      });
+      if (typeof result.tree !== 'object' || result.tree === null) throw malformedResult('tree', 'tree');
+      const artifactPath = path.posix.join(runRoot, 'trees', `${step.name}.json`);
+      await store.writeArtifact(artifactPath, `${JSON.stringify(result.tree, null, 2)}\n`, { runId });
+      return { artifactPath };
+    }
+    case 'app.quit':
+      await helper.request({ type: 'quit' });
+      return {};
+  }
+}
+
+function stepFields(step: MacosFlowStep): Record<string, unknown> {
+  switch (step.command) {
+    case 'app.click': case 'app.read': case 'app.wait':
+      return { targetElementId: step.identifier };
+    case 'app.type':
+      // The typed text may be a secret; the log keeps only its length.
+      return { ...(step.identifier ? { targetElementId: step.identifier } : {}), textLength: step.text.length };
+    case 'app.press':
+      return { key: step.key, ...(step.modifiers ? { modifiers: step.modifiers } : {}) };
+    case 'app.screenshot': case 'app.tree':
+      return { name: step.name };
+    default:
+      return {};
+  }
+}
+
+function failedAction(action: string, error: unknown, durationMs: number): Record<string, unknown> {
+  const code = isProbefnError(error) ? error.code : 'E_INTERNAL';
+  return { action, durationMs, status: 'failed', errorCode: code, message: error instanceof Error ? error.message : String(error) };
+}
+
+function malformedResult(request: string, field: string): ProbefnError {
+  return createProbefnError({
+    code: 'E_MACOS_HELPER_CRASHED',
+    message: `The macOS helper answered ${request} without ${field}.`,
+    retryable: false,
+    details: { request, field },
+  });
+}
+
+function withFailureDetails(error: unknown, details: MacosFlowFailureDetails): unknown {
+  if (!isProbefnError(error)) return error;
+  const merged: JsonObject = { ...(error.details ?? {}), runId: details.runId, sessionId: details.sessionId, failedStep: details.failedStep, reportPath: details.reportPath };
+  return createProbefnError({ code: error.code, message: error.message, retryable: error.retryable, details: merged, cause: error });
+}

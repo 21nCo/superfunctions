@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import type { BrowserEngine, DeterministicSettings, SessionMode } from '@probefn/contracts/config';
 import { createProbefnError } from '@probefn/contracts/errors';
+import type { MacosAppTarget } from '@probefn/contracts/flow';
 import type { ReportJsonDocument } from '@probefn/session-reporter';
 import { ArtifactStore, assertArtifactIdentifier } from '@probefn/storage';
 
@@ -20,6 +21,7 @@ export interface InitializeSessionStateInput {
   runId: string;
   mode: SessionMode;
   browser: BrowserEngine;
+  target?: MacosAppTarget;
   deterministic: DeterministicSettings;
   artifactRoot: string;
   startedAt: string;
@@ -56,6 +58,7 @@ export class SessionManager {
       runId: input.runId,
       mode: input.mode,
       browser: input.browser,
+      ...(input.target ? { target: input.target } : {}),
       deterministic: input.deterministic,
       artifactRoot: input.artifactRoot,
       startedAt: input.startedAt,
@@ -212,6 +215,7 @@ export class SessionManager {
       runId: currentState.runId,
       mode: currentState.mode,
       browser: currentState.browser,
+      ...(currentState.target ? { target: currentState.target } : {}),
       deterministic: currentState.deterministic,
       artifactRoot: currentState.artifactRoot,
       startedAt: currentState.startedAt,

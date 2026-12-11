@@ -1,0 +1,235 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+
+import type { ErrorCode } from '@probefn/contracts/errors';
+import { createProbefnError } from '@probefn/contracts/errors';
+import type { JsonObject } from '@probefn/contracts/envelopes';
+
+/** Helper protocol version this client speaks (macos-helper/PROTOCOL.md). */
+export const MACOS_HELPER_PROTOCOL_VERSION = 1;
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 35_000;
+/** A launch or screenshot may take 30 s inside the helper; leave room for its own answer. */
+const MAX_RESPONSE_LINE_BYTES = 64 * 1024 * 1024;
+const WAIT_GRACE_MS = 10_000;
+const SHUTDOWN_GRACE_MS = 2_000;
+
+export interface MacosHelperClientOptions {
+  helperPath: string;
+  /** Arguments placed before the protocol (for example a script path when the helper is `node`). */
+  helperArgs?: string[];
+  /** Per-request limit in milliseconds; `wait` requests extend it by their own timeout. */
+  requestTimeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface MacosHelperRequest {
+  type: string;
+  [field: string]: unknown;
+}
+
+interface Pending {
+  id: string;
+  type: string;
+  resolve: (result: JsonObject) => void;
+  reject: (error: unknown) => void;
+  timer: NodeJS.Timeout;
+}
+
+/**
+ * Drives `probefn-macos-helper` over its JSON line protocol, one request at a time.
+ * Every failure is a ProbefnError: a helper that cannot start, crashes, stops answering
+ * or breaks the protocol, and every error code the helper itself reports.
+ */
+export class MacosHelperClient {
+  private child: ChildProcessWithoutNullStreams | undefined;
+  private pending: Pending | undefined;
+  private queue: Promise<unknown> = Promise.resolve();
+  private nextId = 1;
+  private buffer = Buffer.alloc(0);
+  private exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  private startFailure: unknown;
+  private stderrTail = '';
+
+  public constructor(private readonly options: MacosHelperClientOptions) {}
+
+  public async start(): Promise<void> {
+    if (this.child) return;
+    const child = spawn(this.options.helperPath, this.options.helperArgs ?? [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: this.options.env ?? process.env,
+    });
+    this.child = child;
+    child.stdout.on('data', chunk => this.onStdout(chunk));
+    child.stderr.on('data', chunk => { this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-2000); });
+    child.stdin.on('error', () => { /* a dead helper is reported through exit */ });
+    child.on('error', error => { this.startFailure = error; this.onGone(); });
+    child.on('exit', (code, signal) => { this.exited = { code, signal }; this.onGone(); });
+    const ready = await this.send({ type: 'ping' });
+    const protocol = ready.protocol;
+    if (protocol !== MACOS_HELPER_PROTOCOL_VERSION) {
+      await this.close();
+      throw createProbefnError({
+        code: 'E_MACOS_HELPER_UNAVAILABLE',
+        message: `macOS helper speaks protocol ${String(protocol)}; this client needs ${MACOS_HELPER_PROTOCOL_VERSION}.`,
+        retryable: false,
+        details: { helperPath: this.options.helperPath },
+      });
+    }
+  }
+
+  /** Sends one request and returns its `result`. Requests are answered in order, one at a time. */
+  public request(request: MacosHelperRequest): Promise<JsonObject> {
+    const run = this.queue.then(() => this.send(request));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Asks the helper to end, then stops it if it does not. Never throws. */
+  public async close(): Promise<void> {
+    const child = this.child;
+    if (!child) return;
+    // A helper that never started has nothing to stop and will never emit `exit`.
+    if (!this.startFailure && !this.exited) {
+      await Promise.race([
+        this.request({ type: 'shutdown' }).catch(() => undefined),
+        new Promise(resolve => setTimeout(resolve, SHUTDOWN_GRACE_MS)),
+      ]);
+      if (!this.exited) {
+        child.stdin.end();
+        await new Promise<void>(resolve => {
+          const term = setTimeout(() => { child.kill('SIGTERM'); }, SHUTDOWN_GRACE_MS);
+          const hard = setTimeout(() => { child.kill('SIGKILL'); }, SHUTDOWN_GRACE_MS * 3);
+          const done = () => { clearTimeout(term); clearTimeout(hard); resolve(); };
+          child.once('exit', done);
+          if (this.exited) done();
+        });
+      }
+    }
+    this.child = undefined;
+  }
+
+  private send(request: MacosHelperRequest): Promise<JsonObject> {
+    const child = this.child;
+    if (!child) return Promise.reject(this.unavailable('The macOS helper is not running.'));
+    if (this.exited || this.startFailure) return Promise.reject(this.goneError(request.type));
+    const id = String(this.nextId++);
+    const waitMs = request.type === 'wait' && typeof request.timeoutMs === 'number' ? request.timeoutMs + WAIT_GRACE_MS : 0;
+    const limit = Math.max(this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, waitMs);
+    return new Promise<JsonObject>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending = undefined;
+        reject(createProbefnError({
+          code: 'E_MACOS_HELPER_TIMEOUT',
+          message: `The macOS helper did not answer ${request.type} within ${limit} ms.`,
+          retryable: true,
+          details: { request: request.type, timeoutMs: limit },
+        }));
+        // An unanswered helper cannot be trusted with the next request.
+        child.kill('SIGKILL');
+      }, limit);
+      this.pending = { id, type: request.type, resolve, reject, timer };
+      child.stdin.write(`${JSON.stringify({ ...request, id })}\n`, error => {
+        if (error && this.pending?.id === id) this.settle(this.goneError(request.type));
+      });
+    });
+  }
+
+  private onStdout(chunk: Buffer): void {
+    this.buffer = Buffer.concat([this.buffer, chunk]);
+    for (;;) {
+      const newline = this.buffer.indexOf(0x0a);
+      if (newline < 0) break;
+      const line = this.buffer.subarray(0, newline).toString('utf8').trim();
+      this.buffer = this.buffer.subarray(newline + 1);
+      if (line) this.onLine(line);
+    }
+    if (this.buffer.length > MAX_RESPONSE_LINE_BYTES) this.protocolFailure('a response line exceeded the size limit');
+  }
+
+  private onLine(line: string): void {
+    const pending = this.pending;
+    if (!pending) return this.protocolFailure('the helper sent a line nobody asked for');
+    let message: unknown;
+    try { message = JSON.parse(line); } catch { return this.protocolFailure('the helper sent a line that is not JSON'); }
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) return this.protocolFailure('the helper sent a line that is not an object');
+    const response = message as { id?: unknown; ok?: unknown; result?: unknown; error?: unknown };
+    if (response.id !== pending.id) return this.protocolFailure('the helper answered a different request');
+    if (response.ok === true) {
+      const result = response.result;
+      if (typeof result !== 'object' || result === null || Array.isArray(result)) return this.protocolFailure('a success response had no result object');
+      this.settle(undefined, result as JsonObject);
+      return;
+    }
+    const error = typeof response.error === 'object' && response.error !== null ? response.error as { code?: unknown; message?: unknown } : {};
+    const helperCode = typeof error.code === 'string' ? error.code : 'unknown';
+    const helperMessage = typeof error.message === 'string' ? error.message : 'The macOS helper reported a failure.';
+    this.settle(this.helperError(pending.type, helperCode, helperMessage));
+  }
+
+  private helperError(requestType: string, helperCode: string, helperMessage: string) {
+    const mapping: Record<string, ErrorCode> = {
+      element_not_found: 'E_ACTION_TARGET_NOT_FOUND',
+      timeout: 'E_ACTION_SETTLE_TIMEOUT',
+      permission_denied: 'E_MACOS_PERMISSION_DENIED',
+    };
+    return createProbefnError({
+      code: mapping[helperCode] ?? 'E_MACOS_ACTION_FAILED',
+      message: `macOS helper ${requestType} failed (${helperCode}): ${helperMessage}`,
+      retryable: helperCode === 'timeout' || helperCode === 'action_failed',
+      details: { request: requestType, helperCode },
+    });
+  }
+
+  private protocolFailure(reason: string): void {
+    const pending = this.pending;
+    const request = pending?.type ?? 'unknown';
+    this.settle(createProbefnError({
+      code: 'E_MACOS_HELPER_CRASHED',
+      message: `The macOS helper broke the line protocol: ${reason}.`,
+      retryable: false,
+      details: { request, reason },
+    }));
+    this.child?.kill('SIGKILL');
+  }
+
+  private onGone(): void {
+    if (this.pending) this.settle(this.goneError(this.pending.type));
+  }
+
+  private goneError(request: string) {
+    const failure = this.startFailure;
+    if (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure);
+      return this.unavailable(`The macOS helper could not start: ${message}`);
+    }
+    const exit = this.exited;
+    return createProbefnError({
+      code: 'E_MACOS_HELPER_CRASHED',
+      message: `The macOS helper exited${exit?.signal ? ` on ${exit.signal}` : exit?.code !== undefined && exit?.code !== null ? ` with code ${exit.code}` : ''} during ${request}.`,
+      retryable: false,
+      details: {
+        request,
+        exitCode: exit?.code ?? null,
+        signal: exit?.signal ?? null,
+        ...(this.stderrTail ? { stderr: this.stderrTail } : {}),
+      },
+    });
+  }
+
+  private unavailable(message: string) {
+    return createProbefnError({
+      code: 'E_MACOS_HELPER_UNAVAILABLE',
+      message,
+      retryable: false,
+      details: { helperPath: this.options.helperPath },
+    });
+  }
+
+  private settle(error?: unknown, result?: JsonObject): void {
+    const pending = this.pending;
+    if (!pending) return;
+    this.pending = undefined;
+    clearTimeout(pending.timer);
+    if (error) pending.reject(error); else pending.resolve(result ?? {});
+  }
+}

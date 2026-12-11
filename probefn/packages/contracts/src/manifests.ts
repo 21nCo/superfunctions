@@ -1,5 +1,6 @@
 import type { BrowserEngine, DeterministicSettings, SessionMode } from './config.js';
 import { SCHEMA_VERSION, type SchemaVersion } from './envelopes.js';
+import type { MacosAppTarget } from './flow.js';
 
 export { SCHEMA_VERSION };
 
@@ -9,6 +10,8 @@ export interface RunManifest {
   runId: string;
   mode: SessionMode;
   browser: BrowserEngine;
+  /** Present when the run drives a native application; `browser` then holds the default engine and is unused. */
+  target?: MacosAppTarget;
   artifactRoot: string;
   startedAt: string;
   endedAt?: string;
