@@ -510,6 +510,7 @@ function patchSource(
   original: string,
   render: (node: MdfnNode, region: string) => string,
   diagnostics: MdfnDiagnostic[],
+  blockCount: (markdown: string) => number,
 ): string | undefined {
   const spanValid = (span: SourceSpan | undefined): span is SourceSpan => Boolean(span)
     && span!.from >= 0 && span!.to >= span!.from && span!.to <= original.length
@@ -591,7 +592,11 @@ function patchSource(
     output += text;
     cursor = edit.to;
   }
-  return output + original.slice(cursor);
+  const patched = output + original.slice(cursor);
+  // A block added or removed next to a construct that spans blank lines (an unclosed fence or
+  // directive, say) can be swallowed by it, so check the patch still parses to the same blocks.
+  const structural = nodes.some((node) => (node.source?.removes?.length ?? 0) > 0 || (node.source?.from === node.source?.to && node.source?.dirty) || node.source?.syntax?.retyped === true);
+  return structural && blockCount(patched) !== nodes.length ? undefined : patched;
 }
 
 export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResult {
@@ -613,6 +618,7 @@ export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResul
     input.originalSource,
     (node, region) => stringifyMdast({ type: "root", children: [convertNodeToMdast(node, registry)] }, dialect, listMarker(region)),
     diagnostics,
+    (markdown) => parseMarkdown(markdown, options).document.content.length,
   );
   if (patched !== undefined) {
     return {

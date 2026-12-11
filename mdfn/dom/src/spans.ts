@@ -78,15 +78,28 @@ const sameBlock = (a: PmNode, b: PmNode): boolean => a === b || a.eq(b);
  * extra new blocks become zero-width insertions, and extra old blocks are
  * removed by a range that a neighbouring block absorbs.
  */
-export function planSpans(before: PmNode, after: PmNode, table: SpanTable, isDeleted: (oldIndex: number) => boolean = () => false): SpanPlan {
+/** What a transaction says about the top-level blocks, so equal-looking blocks are told apart. */
+export interface BlockMapping {
+  /** The block at this old index was deleted. */
+  readonly deleted: (oldIndex: number) => boolean;
+  /** The old block's start maps to the new block's start (nothing was inserted between). */
+  readonly startsMatch: (oldIndex: number, newIndex: number) => boolean;
+  /** The old block's end maps to the new block's end. */
+  readonly endsMatch: (oldIndex: number, newIndex: number) => boolean;
+}
+
+const unknownMapping: BlockMapping = { deleted: () => false, startsMatch: () => true, endsMatch: () => true };
+
+export function planSpans(before: PmNode, after: PmNode, table: SpanTable, mapping: BlockMapping = unknownMapping): SpanPlan {
+  const isDeleted = mapping.deleted;
   const oldCount = before.childCount;
   const newCount = after.childCount;
   let prefix = 0;
-  while (prefix < oldCount && prefix < newCount && !isDeleted(prefix) && sameBlock(before.child(prefix), after.child(prefix))) prefix += 1;
+  while (prefix < oldCount && prefix < newCount && !isDeleted(prefix) && mapping.startsMatch(prefix, prefix) && sameBlock(before.child(prefix), after.child(prefix))) prefix += 1;
   let suffix = 0;
   while (
     suffix < oldCount - prefix && suffix < newCount - prefix
-    && !isDeleted(oldCount - 1 - suffix) && sameBlock(before.child(oldCount - 1 - suffix), after.child(newCount - 1 - suffix))
+    && !isDeleted(oldCount - 1 - suffix) && mapping.endsMatch(oldCount - 1 - suffix, newCount - 1 - suffix) && sameBlock(before.child(oldCount - 1 - suffix), after.child(newCount - 1 - suffix))
   ) suffix += 1;
   const oldEnd = oldCount - suffix;
   const newEnd = newCount - suffix;

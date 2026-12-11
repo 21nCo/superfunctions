@@ -630,6 +630,34 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
+    it("keeps an inserted block out of an unclosed fence when Markdown is inserted into a view-only paragraph", () => {
+      const m = mount("```js\nconst a = 1\n");
+      m.selectEnd();
+      m.view.someProp("handleKeyDown", (handler) => handler(m.view, new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true })));
+      expect(m.editor.insertMarkdown("Outside")).toBe(true);
+      expect(m.controller.getState().document.content.map((node) => node.type)).toEqual(["codeBlock", "paragraph"]);
+      m.editor.destroy();
+    });
+
+    it("keeps the survivor's source when an identical block is pasted before it", () => {
+      const m = mount("_same_\n");
+      const pasted = mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("same", [mdfnSchema.marks.em.create()]));
+      m.view.dispatch(m.view.state.tr.insert(0, pasted));
+      expect(m.markdown()).toBe("*same*\n\n_same_\n");
+      m.editor.destroy();
+    });
+
+    it("keeps an inserted block out of an unclosed directive when an extension owns the syntax", () => {
+      const note = createDirectiveExtension({ name: "note", label: "Note" });
+      const extensions = [commonmarkExtension, note];
+      const controller = createEditor({ markdown: ":::note\nbody\n", projector: createMarkdownProjector({ extensions }), extensions });
+      const editor = createDomEditor({ target: document.createElement("div"), controller });
+      const v = editor.view;
+      v.dispatch(v.state.tr.insert(v.state.doc.content.size, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("Outside"))));
+      expect(controller.getState().document.content.length).toBe(2);
+      editor.destroy();
+    });
+
     it("does not turn the next blocks into front matter when the first block is deleted", () => {
       const m = mount("Intro\n\n---\n\nTitle\n\n---\n");
       m.view.dispatch(m.view.state.tr.delete(0, m.view.state.doc.child(0).nodeSize));
