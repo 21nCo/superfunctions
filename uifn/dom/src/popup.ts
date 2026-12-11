@@ -104,9 +104,12 @@ export function createUIFnPopupDomBinding(
       cancelReveal = () => undefined;
       if (destroyed || !options.getOpen(controller.getState())) return;
       const item = options.getHighlightedElement?.();
-      if (!item || !content()?.contains(item)) return;
-      // The scroll cap may sit on the content or on a positioner around it.
-      const scrollport = findUIFnItemScrollport(scope, item, floating() ?? content()!);
+      const contentElement = content();
+      if (!item || !contentElement?.contains(item)) return;
+      // The scroll cap may sit on the content or on a positioner that wraps it; never search past them.
+      const positionerElement = floating();
+      const boundary = positionerElement?.contains(contentElement) ? positionerElement : contentElement;
+      const scrollport = findUIFnItemScrollport(scope, item, boundary);
       if (scrollport) revealUIFnItemInScrollport(scope, scrollport, item);
     });
   };
