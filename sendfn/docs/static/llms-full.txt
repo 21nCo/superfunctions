@@ -223,9 +223,10 @@ first transaction:
 
 - If the first send finished (sent, delivered or failed), you get that transaction back and
   nothing is sent again.
-- If the first send is still `pending` and less than 5 minutes old, you get the pending
-  transaction back.
-- If it has been `pending` for 5 minutes or more, the outcome is unknown: the provider may or
+- If the first send is still `pending` and was last updated less than 5 minutes ago, you get
+  the pending transaction back. Claiming a retry (below) updates it, so the 5 minutes start
+  again from each retry.
+- If it has been `pending` with no update for 5 minutes or more, the outcome is unknown: the provider may or
   may not have sent it. With a provider that supports idempotency keys (Resend), SendFn retries
   with the same key and the provider drops the duplicate. Resend keeps a key for 24 hours, so
   this only protects a retry inside that window: before retrying a send that has been pending

@@ -12,6 +12,12 @@ description: "Full API reference for @mcpfn/datafn: expose approved DataFn opera
 - principal and namespace context comes from the server, never tool arguments;
 - all calls execute through `DatafnExecutor`, preserving DataFn validation, permissions, hooks, authorization, namespace isolation, rate limits, and idempotency.
 
+`@mcpfn/datafn` 0.2.0 depends on exactly `@mcpfn/core` 0.3.0. Install that core version with it so the adapter and your server share one `McpFnRegistry` type; with core 0.3.1 next to it, passing `adapter.registry` to `createMcpFnServer` fails to typecheck:
+
+```sh
+npm install @mcpfn/datafn@0.2.0 @mcpfn/core@0.3.0
+```
+
 ```ts
 import { createMcpFnServer } from "@mcpfn/core";
 import { createDatafnMcpRegistry } from "@mcpfn/datafn";
