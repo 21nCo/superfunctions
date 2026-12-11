@@ -143,7 +143,8 @@ export class MacosHelperClient {
     if (this.exited || this.startFailure) return Promise.reject(this.goneError(request.type));
     const id = String(this.nextId++);
     const line = `${JSON.stringify({ ...request, id })}\n`;
-    if (Buffer.byteLength(line, 'utf8') > MAX_REQUEST_LINE_BYTES) {
+    // The helper's limit excludes the terminating newline.
+    if (Buffer.byteLength(line, 'utf8') - 1 > MAX_REQUEST_LINE_BYTES) {
       return Promise.reject(createProbefnError({
         code: 'E_CONFIG_INVALID',
         message: `The ${request.type} request is larger than the helper's ${MAX_REQUEST_LINE_BYTES}-byte line limit.`,
@@ -201,6 +202,7 @@ export class MacosHelperClient {
     const response = message as { id?: unknown; ok?: unknown; result?: unknown; error?: unknown };
     if (response.id !== pending.id) return this.protocolFailure('the helper answered a different request');
     if (response.ok !== true && response.ok !== false) return this.protocolFailure('a response had no boolean ok');
+    if (response.ok === true && 'error' in response) return this.protocolFailure('a success response also carried an error');
     if (response.ok === true) {
       const result = response.result;
       if (typeof result !== 'object' || result === null || Array.isArray(result)) return this.protocolFailure('a success response had no result object');
