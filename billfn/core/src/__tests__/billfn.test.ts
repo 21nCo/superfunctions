@@ -1290,15 +1290,10 @@ describe('@billfn/core', () => {
       expect(jobs).toHaveLength(1);
       expect(await queue.size('billfn-reconciliation')).toBe(1);
     };
-    const first = deliver();
-    try {
-      await handoff.waitForPause(first);
+    const first = handoff.around(deliver, async () => {
       await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', retryable: true });
       await expectOneDelivery();
-    } finally {
-      handoff.resume();
-      await first;
-    }
+    });
     await expect(first).resolves.toMatchObject({ ok: true, data: { processed: 1 } });
     await expect(deliver()).resolves.toMatchObject({ ok: true, data: { processed: 0 } });
     await expectOneDelivery();

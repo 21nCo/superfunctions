@@ -77,11 +77,20 @@ export function pauseStoreCall(
       }
       await next?.(args, found);
     },
-    async waitForPause(run: Promise<unknown>) {
-      await Promise.race([reached.promise, run]);
-      expect(paused).toBe(true);
-    },
-    resume: () => released.resolve()
+    async around<T>(start: () => Promise<T>, check: () => Promise<void>): Promise<T> {
+      const run = start();
+      // An early rejection still has to fail the pause assertion.
+      const settled = run.catch(() => undefined);
+      try {
+        await Promise.race([reached.promise, settled]);
+        expect(paused).toBe(true);
+        await check();
+      } finally {
+        released.resolve();
+        await settled;
+      }
+      return run;
+    }
   };
 }
 
