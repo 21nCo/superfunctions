@@ -199,7 +199,9 @@ export function describeDrizzleSqliteConformance(
         ["a", { __ns: namespace, tenant_key: namespace }],
       ], rowLevelNamespace);
       const classify = (adapter: Adapter, sweepNamespace: string, verifyRecipients = proveGrantRecipient()) =>
-        classifyLegacyGrantIdentities(adapter, { namespace: sweepNamespace, rowLevelNamespace, verifyRecipients, ...regionPolicy });
+        classifyLegacyGrantIdentities(adapter, {
+          namespace: sweepNamespace, rowLevelNamespace, storagePartitionColumn: "tenant_key", verifyRecipients, ...regionPolicy,
+        });
       const read = (row: Record<string, unknown>, readNamespace: string, wrappedRow = false) =>
         readLegacyGrantClassification(row, readNamespace, { rowLevelNamespace, wrappedRow, ...regionPolicy });
       const move = (partition: string) => moveGrantPartition(db, "tenant_key", "a", partition);

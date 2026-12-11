@@ -845,7 +845,8 @@ grants with it. V1-only installations first need canonical SPV2 rows.
 Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, regionField, verifyRecipients, dryRun })`
 from server-side migration code. Pass the effective row-level namespace policy.
 The default scans the `__ns` partition. Supply the adapter's discriminator field
-as `{ enabled: true, columnName }` for a custom column. Use `false` for a store
+as `{ enabled: true, columnName }` for a custom column. Set `storagePartitionColumn`
+when the adapter maps that field to a differently named SQL column. Use `false` for a store
 without row-level partitioning, which scans by `resourceNs` instead.
 With partitioning enabled, use the raw adapter to also quarantine active grants
 with a NULL or malformed discriminator in the requested resource namespace.

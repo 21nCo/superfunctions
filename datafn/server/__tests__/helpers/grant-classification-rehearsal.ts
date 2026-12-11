@@ -104,4 +104,9 @@ export async function rehearseInterruptedGrantClassification({
     { id: "b", storagePartition, status: "qualified", outcome: "written" },
   ]);
   expect(await read(db, "b")).toEqual(qualified("note-2"));
+  const classified = await loadGrant(db, "b");
+  expect(classified.grantIncarnation).toEqual(expect.any(String));
+  expect(readLegacyGrantClassification({ ...classified, grantIncarnation: null }, namespace, {
+    rowLevelNamespace, regionField,
+  })).toEqual({ status: "unclassified" });
 }

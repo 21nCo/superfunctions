@@ -72,7 +72,9 @@ function grantSnapshot(
   storagePartition: unknown,
   region: Exclude<ReturnType<typeof storedRegion>, null>,
 ): GrantRow | null {
-  if (!SNAPSHOT_FIELDS.every((field) => row[field] !== undefined || field === "grantIncarnation")) return null;
+  if (!SNAPSHOT_FIELDS.every((field) =>
+    field === "grantIncarnation" || (hasOwnProperty.call(row, field) && row[field] !== undefined)
+  )) return null;
   return {
     ...Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, row[field] ?? null])),
     ...(region && { resourceRegion: region.value }),
@@ -136,7 +138,7 @@ export function readLegacyGrantClassification(
     return { status: "unclassified" };
   }
   const column = partitionColumn(options.rowLevelNamespace);
-  if (options.wrappedRow || !isGrantIdentityPart(row.grantIncarnation) ||
+  if (options.wrappedRow || !hasOwnProperty.call(row, "grantIncarnation") || !isGrantIdentityPart(row.grantIncarnation) ||
       (column && !hasOwnProperty.call(row, column)) ||
       [row.grantedAt, row.revokedAt].some((value) =>
         typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value))) {
@@ -178,6 +180,8 @@ export function readLegacyGrantClassification(
 export interface ClassifyLegacyGrantIdentitiesOptions extends GrantStorageOptions {
   /** Server-selected namespace partition, or resource namespace when disabled. */
   namespace: string;
+  /** Physical SQL column if the adapter maps the discriminator to another name. */
+  storagePartitionColumn?: string;
   /** Supply authoritative evidence for the exact historical grant snapshot.
    * Directory matches by name, grantor identity, and the resource namespace
    * alone cannot establish the intended recipient namespace.
@@ -235,17 +239,19 @@ async function selectSqlGrants(
   namespace: string,
   column: string | null,
   regionField: GrantStorageOptions["regionField"],
+  storagePartitionColumn?: string,
 ): Promise<GrantCandidate[]> {
   const sqlite = sql.dialect === "sqlite";
   if (!sqlite && sql.dialect !== "postgres") {
     throw new TypeError("Grant classification requires SQLite or PostgreSQL raw storage");
   }
-  const customPartition = column && column !== "__ns" && sqlite && db.inspectSqliteModel
+  const customPartition = !storagePartitionColumn && column && column !== "__ns" && sqlite && db.inspectSqliteModel
     ? await db.inspectSqliteModel({ model: GLOBAL_PERMISSIONS_TABLE, fields: [column] })
     : null;
-  const physicalPartition = column && (customPartition?.columns[column] ?? column);
+  const physicalPartition = column && (storagePartitionColumn ?? customPartition?.columns[column] ?? column);
   if (
     physicalPartition && (
+      /[?\0]/.test(physicalPartition) ||
       Object.values(SQL_FIELDS).includes(physicalPartition.toLowerCase()) ||
       ["resource_region", "_rowid_"].includes(physicalPartition.toLowerCase())
     )
@@ -317,8 +323,9 @@ async function selectGrantCandidates(
   namespace: string,
   column: string | null,
   regionField: GrantStorageOptions["regionField"],
+  storagePartitionColumn?: string,
 ): Promise<GrantCandidate[]> {
-  if (db.rawSql) return selectSqlGrants(db, db.rawSql, namespace, column, regionField);
+  if (db.rawSql) return selectSqlGrants(db, db.rawSql, namespace, column, regionField, storagePartitionColumn);
   if (db.id !== "memory") throw new TypeError("Grant classification requires access to raw storage");
   // The memory adapter stores one physical row per id and uses exact equality.
   const target = { model: GLOBAL_PERMISSIONS_TABLE, namespace };
@@ -357,7 +364,11 @@ export async function classifyLegacyGrantIdentities(
   if (!isGrantIdentityPart(namespace)) throw new TypeError("Invalid grant migration namespace");
   if (!isRegionField(regionField)) throw new TypeError("Invalid grant migration regionField");
   const column = partitionColumn(options.rowLevelNamespace);
-  const candidates = await selectGrantCandidates(db, namespace, column, regionField);
+  const { storagePartitionColumn } = options;
+  if (storagePartitionColumn !== undefined && (!column || !isGrantIdentityPart(storagePartitionColumn))) {
+    throw new TypeError("Invalid grant migration partition storage");
+  }
+  const candidates = await selectGrantCandidates(db, namespace, column, regionField, storagePartitionColumn);
   const byId = new Map<unknown, GrantCandidate[]>();
   for (const candidate of candidates) {
     const group = byId.get(candidate.row.id);
