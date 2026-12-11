@@ -144,8 +144,13 @@ export function createAuthFnRegionalClient(
       || lookup.data.ownedElsewhere === true;
     if (input.flow === 'sign-up' && existingAccount) {
       // A redirected lookup reports where the mismatch pointed, as seen from
-      // the region that was asked.
-      return accountExistsError(identifier, mismatch
+      // the region that was asked, unless the retry names the owner itself.
+      // A retry that names its own owner elsewhere (or, from an earlier
+      // server, a user) is the better guide; otherwise use the mismatch.
+      const retryNamesOwner = lookup.data.continueLocally === false
+        || lookup.data.ownedElsewhere === true
+        || Boolean(lookup.data.userId);
+      return accountExistsError(identifier, mismatch && !retryNamesOwner
         ? {
             ...lookup.data,
             regionId: mismatch.regionId,
