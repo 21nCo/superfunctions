@@ -583,7 +583,8 @@ describe('authfn contained audit fixes', () => {
 
   it.each([
     ['an unreadable stored hash', 'authfn.password.hash_invalid'],
-    ['a failed upgrade write', 'authfn.password.hash_upgrade_failed']
+    ['a failed upgrade write', 'authfn.password.hash_upgrade_failed'],
+    ['an upgrade write that changes nothing', 'authfn.password.hash_upgrade_failed']
   ] as const)('reports %s to observability', async (label, type) => {
     const events: Array<{ type: string; userId?: string; outcome?: string }> = [];
     const config: AuthFnRuntimeConfig = {
@@ -600,9 +601,15 @@ describe('authfn contained audit fixes', () => {
       });
       await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
         .rejects.toMatchObject({ code: 'AUTHFN_INVALID_CREDENTIALS' });
-    } else {
+    } else if (label === 'a failed upgrade write') {
       vi.spyOn(config.database, 'updateMany').mockRejectedValueOnce(new RangeError('value too long'));
       vi.spyOn(config.database, 'update').mockRejectedValueOnce(new RangeError('value too long'));
+      await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
+        .resolves.toMatchObject({ credential: { passwordHash: credential.passwordHash } });
+    } else {
+      // A trigger or adapter that ignores the write: no error, no change.
+      vi.spyOn(config.database, 'updateMany').mockResolvedValueOnce(0);
+      vi.spyOn(config.database, 'update').mockResolvedValueOnce(null as never);
       await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
         .resolves.toMatchObject({ credential: { passwordHash: credential.passwordHash } });
     }

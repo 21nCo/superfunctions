@@ -313,7 +313,9 @@ export async function signInWithPassword(
   }
 
   const needsEmailVerification = options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt;
-  if (stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification) {
+  const upgradeAttempted = stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification;
+  let upgradeFailureReported = false;
+  if (upgradeAttempted) {
     // A cancelled sign-in never writes an upgrade.
     signal?.throwIfAborted();
     const upgradedHash = encodePasswordHash('current', freshSalt, currentKey, stored.salt);
@@ -322,6 +324,7 @@ export async function signInWithPassword(
     await updateRowIfMatches(config, 'password_credentials', credential.id, [
       { field: 'passwordHash', operator: 'eq', value: credential.passwordHash }
     ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch((error: unknown) => {
+      upgradeFailureReported = true;
       // Not awaited, so a slow event sink cannot hold up the sign-in.
       void emitAuthEvent(config, {
         type: 'authfn.password.hash_upgrade_failed',
@@ -338,6 +341,17 @@ export async function signInWithPassword(
   signal?.throwIfAborted();
   if (!isSamePasswordCredential(credential, current)) {
     throw new AuthFnInvalidCredentialsError('Invalid email or password');
+  }
+  if (upgradeAttempted && !upgradeFailureReported && current.passwordHash === credential.passwordHash) {
+    // The write reported no error but left the legacy hash in place (a
+    // trigger or adapter ignored it). A concurrent rehash would have changed it.
+    void emitAuthEvent(config, {
+      type: 'authfn.password.hash_upgrade_failed',
+      requestId: eventRequestId(options.request),
+      userId: user.id,
+      outcome: 'error',
+      metadata: { reason: 'NotApplied' }
+    });
   }
 
   if (needsEmailVerification) {
