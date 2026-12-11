@@ -33,15 +33,14 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
     mkdir: async () => {},
     writeFile: async (...args) => { fileWrites.push(args); },
     stat: async () => ({ size: 1024 }),
-    chmod: async (...args) => { fileWrites.push(args); },
     rm: async location => {
       cleaned.push(location);
       beforeArchiveCleanup?.();
       if (archiveCleanupError) throw archiveCleanupError;
     },
-    runProcess: async (tool, args, cwd, timeout, budget, signal) => {
+    runProcess: async (tool, args, cwd, timeout, budget, signal, { stdinFile } = {}) => {
       const step = tool === "git" && args[0] === "-c" ? args[2] : args[0];
-      calls.push({ tool, args, step, cwd, timeout, budget, signal });
+      calls.push({ tool, args, step, cwd, timeout, budget, signal, stdinFile });
       if (step === abortDuring) controller?.abort();
       let result = { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false, outputLimited: false, runtimeMs: 1 };
       if (tool === "git" && args[0] === "rev-parse") result.stdout = `${args.at(-1).replace(/\^\{commit\}$/, "")}\n`;

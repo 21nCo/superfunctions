@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, mkdir, writeFile, stat, chmod } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, stat, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -53,11 +53,13 @@ try {
 } catch (error) {
   launchFailed(error);
 }`;
-const GATE_SCRIPT = `tar --no-same-owner -xf /input/source.tar -C /workspace >/dev/null 2>&1 || exit 125
+// Drain tar padding to EOF before launching the command with its own empty stdin.
+const EXTRACT_ARCHIVE = "tar --no-same-owner -xf - -C /workspace && cat >/dev/null";
+const GATE_SCRIPT = `{ ${EXTRACT_ARCHIVE}; } >/dev/null 2>&1 || exit 125
 supervisor=$1
 shift
-exec node -e "$supervisor" -- "$@"`;
-const TEST_SCRIPT = 'tar --no-same-owner -xf /input/source.tar -C /workspace && exec "$@"';
+exec node -e "$supervisor" -- "$@" </dev/null`;
+const TEST_SCRIPT = `${EXTRACT_ARCHIVE} && exec "$@" </dev/null`;
 
 type GateDaemonEvidence = "exit" | "no-launch" | "canceled";
 
@@ -73,10 +75,12 @@ interface ProcessResult {
   runtimeMs: number;
   outputLimited: boolean;
   incompleteCapture?: boolean;
+  invalidStdout?: boolean;
+  invalidStderr?: boolean;
   daemonEvidence?: GateDaemonEvidence;
 }
 
-const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, chmod, rm };
+const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, rm };
 
 interface GateExecutionRequest {
   root: string;
@@ -107,11 +111,11 @@ type GateExecutionReceipt = LiveGateReceipt & {
 
 type GateCapture = GateExecutionFailure | { status: "completed"; exitCode: number; stdout: string; stderr: string };
 
-function interruption(result: ProcessResult, signal?: AbortSignal): GateExecutionFailure | undefined {
+function interruption(result: ProcessResult, signal?: AbortSignal, strictUtf8 = false): GateExecutionFailure | undefined {
   if (result.canceled || signal?.aborted) return { status: "canceled" };
   if (result.timedOut) return { status: "timed-out" };
   if (result.outputLimited) return { status: "output-limited" };
-  if (result.exitCode === null || result.signal || result.incompleteCapture) return { status: "crashed", reason: "interrupted-capture" };
+  if (result.exitCode === null || result.signal || result.incompleteCapture || (strictUtf8 && (result.invalidStdout || result.invalidStderr))) return { status: "crashed", reason: "interrupted-capture" };
   return undefined;
 }
 
@@ -134,7 +138,7 @@ function hasLaunchTrace(stderr: string): boolean {
 }
 
 function classifyGateCapture(result: ProcessResult, budget: number): GateCapture {
-  const interrupted = interruption(result);
+  const interrupted = interruption(result, undefined, true);
   if (result.daemonEvidence === "canceled") return { status: "canceled" };
   if (interrupted?.status === "canceled") return interrupted;
   const { launched, stderr, record, stdoutEnded, commandBytes } = gateCaptureOutput(result);
@@ -196,6 +200,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       if (resolved.exitCode !== 0 || resolved.stdout !== `${commit.toLowerCase()}\n`) throw new InvalidCommit("Execution requires the reviewed commit object ID.");
       const inventory = await this.host.runProcess("git", ["-c", "core.quotePath=true", "ls-tree", "-r", "-l", commit], root, 30_000, 5_000_000, signal);
       requireSetup(inventory, "Unable to inventory reviewed commit within the archive budget.", signal);
+      if (inventory.invalidStdout) throw new Error("Unable to decode reviewed commit inventory.");
       const totalSize = inventory.stdout.split("\n").reduce((sum, line) => sum + Number(line.match(/^\d+ blob [a-f0-9]+\s+(\d+)\t/)?.[1] ?? 0), 0);
       if (totalSize > MAX_ARCHIVE_BYTES) throw new Error("Repository archive exceeds the 256 MiB input budget.");
       const archiveRepo = path.join(owned, "archive.git");
@@ -203,10 +208,10 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       requireSetup(cloned, "Unable to prepare archive repository.", signal);
       await this.host.mkdir(path.join(archiveRepo, "info"), { recursive: true });
       await this.host.writeFile(path.join(archiveRepo, "info", "attributes"), "* -export-ignore -export-subst\n");
+      await this.host.writeFile(archive, "", { mode: 0o600, flag: "wx" });
       const archived = await this.host.runProcess("git", ["--git-dir", archiveRepo, "archive", "--format=tar", `--output=${archive}`, commit], root, 60_000, 64_000, signal);
       requireSetup(archived, "Unable to archive reviewed commit.", signal);
       if ((await this.host.stat(archive)).size > MAX_ARCHIVE_BYTES) throw new Error("Generated archive exceeds the 256 MiB input budget.");
-      await this.host.chmod(archive, 0o444);
       const image = await this.host.runProcess("docker", ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"], root, 10_000, 64_000, signal);
       requireSetup(image, "Required isolated test image is unavailable.", signal);
       const imageId = image.stdout.trim();
@@ -215,9 +220,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     } finally {
       try {
         await this.host.rm(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-      } catch (error) {
-        if (!cleanup) throw error;
-        cleanup.archive = "failed";
+      } catch {
+        if (cleanup) cleanup.archive = "failed";
+        else console.warn("ReviewFn could not remove the isolated execution archive.");
       }
     }
   }
@@ -226,23 +231,23 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     const name = `reviewfn-${sha256(path.resolve(root)).slice(0, 16)}-${randomUUID()}`;
     const script = kind === "gate" ? GATE_SCRIPT : TEST_SCRIPT;
     const options = [
-      "--name", name, "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+      "--name", name, "--interactive", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
       "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--memory-swap=512m", "--cpus=1",
       "--user=65534:65534", "--tmpfs=/workspace:rw,nosuid,nodev,size=268435456,mode=1777",
-      "--tmpfs=/tmp:rw,nosuid,nodev,size=67108864,mode=1777", "--mount", `type=bind,source=${archive},target=/input/source.tar,readonly`,
+      "--tmpfs=/tmp:rw,nosuid,nodev,size=67108864,mode=1777",
       "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test",
       ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
     try {
-      if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal);
+      if (kind === "test") return await this.host.runProcess("docker", ["run", "--rm", ...options], root, timeout, budget, signal, { stdinFile: archive });
 
       // Creation warnings are host diagnostics and must stay off the gate's captured streams.
       const created = await this.host.runProcess("docker", ["create", "--log-driver=local", "--log-opt=mode=blocking", ...options], root, 30_000, 64_000, signal);
       requireSetup(created, "Unable to create isolated gate container.", signal);
       const captureBudget = budget + STARTED.length + MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length;
-      const result = await this.host.runProcess("docker", ["start", "--attach", name], root, timeout, captureBudget, signal, STARTED.length);
+      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, timeout, captureBudget, signal, { stderrPrefixBytes: STARTED.length, stdinFile: archive });
       const exitCode = result.exitCode;
-      if (!interruption(result, signal) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
+      if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
         result.daemonEvidence = await this.confirmGateEvidence(root, name, result, captureBudget, signal);
       }
       return result;
@@ -272,13 +277,14 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     try {
       const inspected = await this.host.runProcess("docker", ["inspect", "--type=container", "--format", "{{json .State}}", name], root, 10_000, 64_000, signal);
       requireSetup(inspected, "Unable to inspect isolated gate container.", signal);
+      if (inspected.invalidStdout) return;
       const state = JSON.parse(inspected.stdout);
       const attachShowsNoLaunch = attached.stdoutBytes === 0 && !hasLaunchTrace(attached.stderr);
       if (state?.Status === "created" && attachShowsNoLaunch) return "no-launch";
       if (state?.Status !== "exited" || state.ExitCode !== attached.exitCode || state.OOMKilled !== false || state.Error !== "") return;
       const logs = await this.host.runProcess("docker", ["logs", name], root, 10_000, budget, signal);
       requireSetup(logs, "Unable to read isolated gate logs.", signal);
-      if (logs.outputBytes > budget) return;
+      if (logs.invalidStdout || logs.invalidStderr || logs.outputBytes > budget) return;
       // Attach can truncate output even when its exit code matches the daemon.
       if (launched && logs.stdout === attached.stdout && logs.stderr === attached.stderr) return "exit";
       if (attachShowsNoLaunch && logs.stdout === "" && !hasLaunchTrace(logs.stderr)) return "no-launch";
@@ -363,12 +369,17 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   }
 }
 
-export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, stderrPrefixBytes = 0): Promise<ProcessResult> {
-  if (signal?.aborted) return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false };
-  return new Promise((resolve, reject) => {
+export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, { stderrPrefixBytes = 0, stdinFile }: { stderrPrefixBytes?: number; stdinFile?: string } = {}): Promise<ProcessResult> {
+  const input = stdinFile && !signal?.aborted ? await open(stdinFile, "r") : undefined;
+  return new Promise<ProcessResult>((resolve, reject) => {
+    if (signal?.aborted) {
+      resolve({ exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false });
+      return;
+    }
     const started = Date.now();
     const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    // Docker reads the bounded archive directly from this descriptor, without a host-side pipe or buffer.
+    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: [input?.fd ?? "ignore", "pipe", "pipe"] });
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     let bytes = 0;
     let stdoutBytes = 0;
@@ -404,7 +415,7 @@ export async function runProcess(command: string, args: string[], cwd: string, t
       cleanup();
       const stdout = Buffer.concat(output.stdout);
       const stderr = Buffer.concat(output.stderr);
-      resolve({ exitCode: outputLimited ? null : exitCode, signal: exitSignal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, stdoutBytes, incompleteCapture: streamFailed || !child.stdout.readableEnded || !child.stderr.readableEnded || !isUtf8(stdout) || !isUtf8(stderr), timedOut, canceled, outputLimited, runtimeMs: Date.now() - started });
+      resolve({ exitCode: outputLimited ? null : exitCode, signal: exitSignal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, stdoutBytes, incompleteCapture: streamFailed || !child.stdout.readableEnded || !child.stderr.readableEnded, invalidStdout: !isUtf8(stdout), invalidStderr: !isUtf8(stderr), timedOut, canceled, outputLimited, runtimeMs: Date.now() - started });
     });
-  });
+  }).finally(() => input?.close());
 }

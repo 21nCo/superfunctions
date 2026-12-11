@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -50,7 +50,7 @@ it("retains gate evidence through the CLI execution adapter and file artifact st
     expect(reference).toEqual({ id: `${kind}-${digest}`, digest });
   }
 });
-it("archives non-UTF-8 paths when the repository disables Git path quoting", async () => {
+it("archives non-UTF-8 paths and tolerates undecodable setup diagnostics in both paths", async () => {
   const { root, head, store } = await fixture();
   const git = { cwd: root, timeout: 5_000 };
   const blob = (await exec("git", ["rev-parse", `${head}:README.md`], git)).stdout.trim();
@@ -60,12 +60,17 @@ it("archives non-UTF-8 paths when the repository disables Git path quoting", asy
   const commit = (await exec("git", ["-c", "user.name=ReviewFn", "-c", "user.email=reviewfn@example.invalid", "commit-tree", tree, "-p", head, "-m", "fixture path"], git)).stdout.trim();
   await exec("git", ["config", "--local", "core.quotePath", "false"], git);
 
-  const { request, host } = isolatedFixture();
+  const { request, host, image } = isolatedFixture();
   const adapter = new LocalIsolatedExecutionAdapter(store, {
-    mkdtemp, mkdir, writeFile, stat, chmod, rm,
-    runProcess: (tool, args, cwd, timeout, budget, signal) => tool === "git"
-      ? runProcess(tool, args, cwd, timeout, budget, signal)
-      : host.runProcess(tool, args, cwd, timeout, budget, signal),
+    mkdtemp, mkdir, writeFile, stat, rm,
+    runProcess: (tool, args, cwd, timeout, budget, signal) => {
+      if (tool === "git") return runProcess(tool, args, cwd, timeout, budget, signal);
+      if (args[0] === "image") {
+        const inspect = "console.log(process.argv[1]); process.stderr.write(Buffer.from([255]));";
+        return runProcess(process.execPath, ["-e", inspect, image], cwd, timeout, budget, signal);
+      }
+      return host.runProcess(tool, args, cwd, timeout, budget, signal);
+    },
   });
   const receipt = await adapter.runGate({ ...request, root, commit });
   expect(receipt.terminal).toEqual({ status: "completed", exitCode: 0 });
@@ -127,6 +132,7 @@ describe.skipIf(process.platform === "win32")("isolated gate supervisor", () => 
       command = [candidate === "absolute" ? executable : filename];
     }
     const wrapper = exec(shell, [mode, `tar() { return ${tarStatus}; }\n${script}`, wrapperName, supervisor, ...command], { timeout: 5_000, env: { PATH: searchPath } });
+    wrapper.child.stdin!.end();
     const streams = { stdout: tarStatus ? "" : stdout + stdoutEnd, stderr: tarStatus ? "" : started + diagnostic + record };
     if (code === 0) await expect(wrapper).resolves.toEqual(streams);
     else await expect(wrapper).rejects.toMatchObject({ code, ...streams });
@@ -142,14 +148,14 @@ describe("process capture overflow", () => {
     { order: "launch record in an oversized stderr chunk", writes: `writeSync(2, ${JSON.stringify(launch)} + 'x'.repeat(64));`, stderr: launch, stdoutBytes: 0 },
   ])("keeps the launch prefix and counts discarded stdout with $order", async ({ writes, stderr, stdoutBytes }) => {
     const script = `const {writeSync} = require('node:fs'); ${writes}`;
-    const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 5_000, 32, undefined, Buffer.byteLength(launch));
+    const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 5_000, 32, undefined, { stderrPrefixBytes: Buffer.byteLength(launch) });
     expect(result).toMatchObject({ stderr, stdout: "", stdoutBytes, timedOut: false, outputLimited: true });
   });
 });
-it("classifies non-UTF-8 output as interrupted capture", async () => {
-  const script = "require('node:fs').writeSync(1, Buffer.from([255]));";
+it.each([[1, "invalidStdout"], [2, "invalidStderr"]])("distinguishes undecodable bytes from stream loss on fd %i", async (fd, flag) => {
+  const script = `require('node:fs').writeSync(${fd}, Buffer.from([255]));`;
   const result = await runProcess(process.execPath, ["-e", script], process.cwd(), 2_000, 32);
-  expect(result).toMatchObject({ exitCode: 0, incompleteCapture: true, outputLimited: false });
+  expect(result).toMatchObject({ exitCode: 0, [flag]: true, incompleteCapture: false, outputLimited: false });
 });
 describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boundary", () => {
   it("binds receipt digests to the exact retained redacted log bytes", async () => {
@@ -164,18 +170,50 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
     }
   }, 30_000);
 
-  it("runs exact committed bytes without host secrets, network, or writable host files", async () => {
-    const { root, head } = await fixture();
+  it.each(["test", "gate"] as const)("streams committed bytes to %s with EOF, no network and a read-only root", async (kind) => {
+    const { root, head, store } = await fixture();
     await writeFile(path.join(root, "README.md"), "dirty\n");
     process.env.REVIEWFN_TEST_SECRET = "do-not-copy";
-    const script = `const fs=require('fs'); if(process.env.REVIEWFN_TEST_SECRET)process.exit(8); if(fs.readFileSync('README.md','utf8')!=='fixture\\n')process.exit(9); try {fs.writeFileSync('/etc/escape','bad');process.exit(10)}catch{}; if(fs.existsSync('/var/run/docker.sock'))process.exit(11); const net=require('net');const socket=net.connect({host:'1.1.1.1',port:443});socket.on('connect',()=>process.exit(12));socket.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),300);`;
+    const script = `const fs=require('fs'); if(process.env.REVIEWFN_TEST_SECRET)process.exit(8); if(fs.readFileSync('README.md','utf8')!=='fixture\\n')process.exit(9); try {fs.writeFileSync('/etc/escape','bad');process.exit(10)}catch{}; if(fs.existsSync('/var/run/docker.sock') || fs.existsSync('/input/source.tar'))process.exit(11); if(fs.readFileSync(0).length || process.getuid()!==65534 || process.getgid()!==65534 || process.argv[1]!=='literal $(echo arg)')process.exit(13); const net=require('net');const socket=net.connect({host:'1.1.1.1',port:443});socket.on('connect',()=>process.exit(12));socket.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),300);`;
+    const argv = ["node", "-e", script, "literal $(echo arg)"];
+    const { request } = isolatedFixture();
+    const adapter = new LocalIsolatedExecutionAdapter(store);
+    const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, testTimeoutMs: 8_000 } };
     const previousUmask = process.umask(0o077);
-    let receipts;
-    try { receipts = await new LocalIsolatedExecutionAdapter().run(root, head, [["node", "-e", script]], DEFAULT_POLICY); }
-    finally { process.umask(previousUmask); }
-    expect(receipts[0].exitCode).toBe(0);
-    expect(receipts[0].commit).toBe(head);
+    try {
+      if (kind === "gate") {
+        const receipt = await adapter.runGate({ ...request, root, commit: head, gate: { ...request.gate, argv }, policy });
+        expect(receipt).toMatchObject({ commit: head, terminal: { status: "completed", exitCode: 0 }, stdout: { digest: sha256("") } });
+      } else {
+        const [receipt] = await adapter.run(root, head, [argv], policy);
+        expect(receipt).toMatchObject({ commit: head, exitCode: 0 });
+      }
+    } finally { process.umask(previousUmask); }
     expect(await readFile(path.join(root, "README.md"), "utf8")).toBe("dirty\n");
+  }, 30_000);
+
+  it.each(["test", "gate"] as const)("stops %s before command launch if archive extraction fails", async (kind) => {
+    const { root, head, store } = await fixture();
+    const adapter = new LocalIsolatedExecutionAdapter(store, {
+      mkdtemp, mkdir, writeFile, rm, runProcess,
+      stat: async (archive: string) => {
+        expect((await stat(archive)).mode & 0o777).toBe(0o600);
+        await writeFile(archive, "invalid fixture archive");
+        return stat(archive);
+      },
+    });
+    const { request } = isolatedFixture();
+    const argv = ["node", "-e", "console.log('fixture command reached')"];
+    const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, testTimeoutMs: 8_000 } };
+    if (kind === "gate") {
+      const receipt = await adapter.runGate({ ...request, root, commit: head, gate: { ...request.gate, argv }, policy });
+      expect(receipt.terminal).toEqual({ status: "not-run", reason: "setup" });
+      expect(receipt).not.toHaveProperty("stdout");
+    } else {
+      const [receipt] = await adapter.run(root, head, [argv], policy);
+      expect(receipt).toMatchObject({ timedOut: false, stdoutDigest: sha256("") });
+      expect(receipt.exitCode).toBeGreaterThan(0);
+    }
   }, 30_000);
   it("kills detached descendants and removes containers after timeout", async () => {
     const { root, head } = await fixture();

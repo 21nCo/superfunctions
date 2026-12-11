@@ -10,7 +10,7 @@ register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
 const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../src/execution.ts");
 
 test("binds the committed archive and literal argv despite Docker creation warnings", async () => {
-  const { host, store, retained, request, calls, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48 });
+  const { host, store, retained, request, calls, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48, setup: { image: { stderr: "\uFFFD", invalidStderr: true } } });
   const { policy } = request;
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   assert.deepEqual(await verifyLiveGateReceipt({ ...request, attemptId: "fixture-retry" }, receipt, store), { status: "failed", reason: "binding-mismatch" });
@@ -21,17 +21,19 @@ test("binds the committed archive and literal argv despite Docker creation warni
   assert.deepEqual(inventory.args, ["-c", "core.quotePath=true", "ls-tree", "-r", "-l", request.commit]);
   assert.deepEqual(archiveCall.args, ["--git-dir", path.join(owned, "archive.git"), "archive", "--format=tar", `--output=${archive}`, request.commit]);
   assert.deepEqual(inspectImage.args, ["image", "inspect", TEST_IMAGE, "--format", "{{.Id}}"]);
-  assert.deepEqual(fileWrites, [[path.join(owned, "archive.git", "info", "attributes"), "* -export-ignore -export-subst\n"], [archive, 0o444]]);
+  assert.deepEqual(fileWrites, [[path.join(owned, "archive.git", "info", "attributes"), "* -export-ignore -export-subst\n"], [archive, "", { mode: 0o600, flag: "wx" }]]);
   assert.ok(!create.args.includes("--rm"));
-  for (const option of ["--log-driver=local", "--log-opt=mode=blocking", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--user=65534:65534", "--workdir=/workspace"]) assert.ok(create.args.includes(option), option);
-  assert.equal(create.args[create.args.indexOf("--mount") + 1], `type=bind,source=${archive},target=/input/source.tar,readonly`);
+  for (const option of ["--interactive", "--log-driver=local", "--log-opt=mode=blocking", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--user=65534:65534", "--workdir=/workspace"]) assert.ok(create.args.includes(option), option);
+  assert.ok(!create.args.includes("--mount"));
   const [shell, mode, script, argZero, , ...argv] = create.args.slice(create.args.indexOf(image) + 1);
   assert.deepEqual([shell, mode, argZero], ["sh", "-c", "reviewfn-test"]);
-  assert.match(script, /exec node -e "\$supervisor" -- "\$@"$/);
+  assert.match(script, /exec node -e "\$supervisor" -- "\$@" <\/dev\/null$/);
   assert.deepEqual(argv, request.gate.argv);
   const name = create.args[create.args.indexOf("--name") + 1];
   assert.ok(create.budget > Buffer.byteLength(createWarning));
-  assert.deepEqual(attach.args, ["start", "--attach", name]);
+  assert.deepEqual(attach.args, ["start", "--attach", "--interactive", name]);
+  assert.deepEqual(calls.filter(call => call.stdinFile), [attach]);
+  assert.equal(attach.stdinFile, archive);
   assert.equal(attach.timeout, policy.limits.testTimeoutMs);
   assert.ok(attach.budget >= policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\nreviewfn:exit:255\n" + stdoutEnd));
   assert.ok(attach.budget <= policy.limits.maxOutputBytes + 128);
@@ -43,6 +45,34 @@ test("binds the committed archive and literal argv despite Docker creation warni
   retained.set(receipt.stderr.id, Buffer.from("different bytes"));
   assert.deepEqual(await verifyLiveGateReceipt(request, receipt, store), { status: "failed", reason: "unverified-logs" });
 });
+
+for (const setupFailed of [false, true]) {
+  test(`legacy archive cleanup preserves the ${setupFailed ? "setup error" : "test receipt"}`, async (t) => {
+    const primaryError = new Error("fixture archive creation failed");
+    const { request, host, calls, archive, cleaned, owned, image } = isolatedFixture({
+      setup: { image: { stderr: "\uFFFD", invalidStderr: true }, ...(setupFailed && { "--git-dir": primaryError }) },
+      archiveCleanupError: new Error("fixture archive cleanup failed"),
+    });
+    const warning = t.mock.method(console, "warn", () => {});
+    const argv = [...request.gate.argv];
+    const run = new LocalIsolatedExecutionAdapter(undefined, host).run(request.root, request.commit, [argv], request.policy);
+    if (setupFailed) {
+      await assert.rejects(run, error => error === primaryError);
+      assert.ok(!calls.some(call => call.stdinFile));
+    } else {
+      const [receipt] = await run;
+      assert.equal(receipt.exitCode, 0);
+      assert.deepEqual(receipt.command, argv);
+      const dockerRun = calls.find(call => call.step === "run");
+      assert.deepEqual(calls.filter(call => call.stdinFile), [dockerRun]);
+      assert.equal(dockerRun.stdinFile, archive);
+      assert.ok(dockerRun.args.includes("--interactive") && !dockerRun.args.includes("--mount"));
+      assert.deepEqual(dockerRun.args.slice(dockerRun.args.indexOf(image) + 5), argv);
+    }
+    assert.deepEqual(cleaned, [owned]);
+    assert.equal(warning.mock.callCount(), 1);
+  });
+}
 
 async function assertCompleted({ request, host, store }, exitCode) {
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
@@ -88,6 +118,9 @@ const overBudgetCapture = { stdout: "x".repeat(60), stderr: "reviewfn:exec:1\n" 
 const exactBudgetCapture = { stdout: "x".repeat(59), stderr: "reviewfn:exec:1\nreviewfn:exit:0\n" };
 const noLaunch = { stdoutEnded: false, execution: { exitCode: 7, stdout: "", stderr: "" } };
 const failureCases = [
+  ["undecodable git inventory", { setup: { "ls-tree": { invalidStdout: true } } }, { status: "not-run", reason: "setup" }, "ls-tree"],
+  ["undecodable gate stdout", { execution: { invalidStdout: true } }, { status: "crashed", reason: "interrupted-capture" }],
+  ["undecodable daemon stderr with otherwise matching logs", { setup: { logs: { invalidStderr: true } } }, { status: "crashed", reason: "interrupted-capture" }],
   ["tree ID", { setup: { "rev-parse": { exitCode: 128 } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["tag ID peeling to a commit", { setup: { "rev-parse": { stdout: `${"c".repeat(40)}\n` } } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
   ["unexpected commit response", { setup: { "rev-parse": args => ({ stdout: `${args.at(-1).slice(0, 40)} extra\n` }) } }, { status: "not-run", reason: "invalid-input" }, "rev-parse"],
