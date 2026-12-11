@@ -1,0 +1,29 @@
+package-lock.json
+  s_f62dcbb0225d91::t_125a2b17ff2431 69274,75964,82666
+plugfn/CHANGELOG.md
+  s_f62dcbb0225d91::t_aae7e39eccf28e 3-7,10-11
+plugfn/core/README.md
+  s_f62dcbb0225d91::t_49f7d9a887b8b0 199,211
+plugfn/providers/package.json
+  s_f62dcbb0225d91::t_cda587ef0dae4a 3
+uifn/components/package.json
+  s_f62dcbb0225d91::t_6a72056a19509f 33
+uifn/theme-tailwind/package.json
+  s_f62dcbb0225d91::t_658ce37e74d853 33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2bd8c402e148b9c205466940b4a63634ef5aec67",
+  "prompts": {},
+  "sessions": {
+    "s_f62dcbb0225d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8048afa0-304f-4ee2-abac-dabb72666034",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
