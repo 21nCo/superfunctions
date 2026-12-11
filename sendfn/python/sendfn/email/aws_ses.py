@@ -1,13 +1,15 @@
 """AWS SES email provider implementation."""
 
 import asyncio
+import ipaddress
 import re
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import datetime
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 from ..errors import EmailProviderError
 from ..models import AwsSesConfig
@@ -17,6 +19,50 @@ from .provider import (
     SendEmailResponse,
     decode_attachment_content,
 )
+
+
+_HOST_LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
+
+
+def _valid_endpoint_url(value: Optional[str]) -> bool:
+    """An HTTP(S) URL with a host botocore accepts, no credentials, query or fragment."""
+    if value is None:
+        return True
+    if not isinstance(value, str) or len(value) > 4096:
+        return False
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except ValueError:
+        return False
+    host = parsed.hostname
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or re.search(r"[\s\x00-\x1f\x7f]", value)
+    ):
+        return False
+    if ":" in host:  # A bracketed IPv6 literal.
+        try:
+            ipaddress.IPv6Address(host.split("%", 1)[0])
+        except ValueError:
+            return False
+        return True
+    host = host[:-1] if host.endswith(".") else host
+    return 0 < len(host) <= 255 and all(_HOST_LABEL.fullmatch(label) for label in host.split("."))
+
+
+def _is_transport_error(error: Exception) -> bool:
+    try:
+        from botocore.exceptions import ConnectionError as BotocoreConnectionError
+        from botocore.exceptions import HTTPClientError
+    except ImportError:
+        return False
+    return isinstance(error, (HTTPClientError, BotocoreConnectionError))
 
 
 class AwsSesProvider:
@@ -29,6 +75,9 @@ class AwsSesProvider:
             config: AWS SES configuration
         """
         self.config = AwsSesConfig.model_validate(config.model_dump()).model_copy(deep=True)
+        if not _valid_endpoint_url(self.config.endpoint_url):
+            # The value is never echoed: it may embed credentials.
+            raise EmailProviderError("Invalid SES endpoint URL", retryable=False)
         self._client: Optional[Any] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._pending: set[asyncio.Task[Any]] = set()
@@ -55,13 +104,22 @@ class AwsSesProvider:
         return self._capabilities
 
     def _assert_loop(self) -> None:
+        """Bind loop-owned work to one loop at a time.
+
+        A provider may move to another event loop (for example one
+        ``asyncio.run`` per request) whenever it owns no work there: no SDK
+        operation in flight and no close still draining.
+        """
         loop = asyncio.get_running_loop()
-        if self._loop is None:
-            self._loop = loop
-        elif self._loop is not loop:
+        if self._loop is loop:
+            return
+        if self._loop is not None and (
+            self._pending or (self._close_task is not None and not self._close_task.done())
+        ):
             raise EmailProviderError(
-                "AWS SES provider must remain on its owning event loop", retryable=False
+                "AWS SES provider still has work on another event loop", retryable=False
             )
+        self._loop = loop
 
     @property
     def pending_operations(self) -> int:
@@ -95,7 +153,9 @@ class AwsSesProvider:
             raise EmailProviderError(
                 "boto3 is required for AWS SES. Install with: pip install boto3"
             ) from error
-        return boto3.client(
+        # A private session per client: the shared default session is not safe
+        # to build clients from concurrently in several threads.
+        return boto3.session.Session().client(
             "ses",
             aws_access_key_id=self.config.access_key_id,
             aws_secret_access_key=self.config.secret_access_key,
@@ -115,15 +175,14 @@ class AwsSesProvider:
             raise EmailProviderError("AWS SES provider is closing", retryable=False)
         if self._client is not None:
             return
-        if (
-            self._initializing is not None
-            and self._initializing.done()
-            and not self._initializing.cancelled()
-            and self._initializing.exception() is not None
-        ):
-            # Only a fully settled construction failure can be retried. Caller
-            # cancellation leaves the shielded construction owned and reusable.
-            self._initializing = None
+        if self._initializing is not None and self._initializing.done():
+            if self._initializing.cancelled() or self._initializing.exception() is not None:
+                # Only a fully settled construction failure can be retried.
+                self._initializing = None
+            else:
+                # A construction whose awaiting caller cancelled, possibly on an earlier loop.
+                self._client = self._initializing.result()
+                return
         if self._initializing is None:
             self._initializing = self._start_work(self._create_client)
         client = await asyncio.shield(self._initializing)
@@ -144,7 +203,11 @@ class AwsSesProvider:
         Returns:
             Email send response
         """
-        request = deepcopy(request)
+        # Snapshot what the SDK request is built from; metadata is never sent to
+        # SES and may hold objects that cannot be copied.
+        snapshot = copy(request)
+        snapshot.metadata = {}
+        request = deepcopy(snapshot)
         await self.initialize()
 
         try:
@@ -159,7 +222,7 @@ class AwsSesProvider:
                 timestamp=datetime.utcnow(),
                 error={
                     "code": self._error_code(e),
-                    "message": str(e),
+                    "message": self._error_message(e),
                     "retryable": self._is_retryable_error(e),
                 },
             )
@@ -222,6 +285,10 @@ class AwsSesProvider:
         owning loop to observe completion. Socket timeouts are not a hard overall
         deadline: DNS or a trickling peer can extend this wait.
         """
+        if self._close_task is not None and self._close_task.done():
+            # Settled, possibly on an earlier loop: report its outcome again.
+            self._close_task.result()
+            return
         self._assert_loop()
         if self._close_task is None:
             self._closing = True
@@ -379,6 +446,12 @@ class AwsSesProvider:
                     return code
 
         return type(error).__name__
+
+    def _error_message(self, error: Exception) -> str:
+        """The error text, except for transport failures, whose text names the request URL."""
+        if _is_transport_error(error):
+            return f"AWS SES transport failure ({type(error).__name__})"
+        return str(error)
 
     def _error_code(self, error: Exception) -> str:
         """Map provider exceptions to stable provider-facing codes."""

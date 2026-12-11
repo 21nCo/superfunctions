@@ -265,8 +265,11 @@ AWS SES webhook endpoints must receive the full SNS envelope unchanged. The hand
 
 `AwsSesConfig` accepts `connectTimeout`/`readTimeout` (seconds, greater than zero,
 at most 120; defaults 5/10) and an optional trusted `endpointUrl`. The default uses
-the AWS regional endpoint. Overrides must use HTTP(S) without embedded credentials
-or fragments; use HTTPS for production. Credentials remain explicit. The SDK makes
+the AWS regional endpoint. An override must be an HTTP(S) URL with a valid host name
+or IP address and no embedded credentials, query or fragment; use HTTPS for
+production. It is checked when the provider is built, and the error never repeats
+the rejected value. Transport failures are reported as `AWS SES transport failure
+(<error type>)` rather than botocore's text, which names the request URL. Credentials remain explicit. The SDK makes
 **one HTTP attempt per provider call**; SendFn's higher-level retry/backoff policy
 remains responsible for any retry. This removes hidden multiplication of retries
 inside Botocore.
@@ -289,9 +292,13 @@ detached failures are consumed without logging raw errors, not converted to succ
 Socket bounds are **not a hard overall wall-clock deadline**: DNS resolution or a
 peer that keeps supplying bytes can extend operation/drain time. A shutdown that
 cannot finish draining has outstanding work and is not cleanly complete. Use a
-process-level supervisor if hard termination is required. Provider instances are
-bound to their first async event loop and cannot be reused on another loop or
-reopened after close. These semantics cover the real SES provider, not arbitrary
+process-level supervisor if hard termination is required. A provider's
+operations and close run on one event loop at a time. It can move to another loop
+(for example the Flask bridge's `asyncio.run` per request) once it has no operation
+in flight and no close draining; using it from a second loop while work is still
+owned on the first raises `EmailProviderError`. A closed provider cannot be reopened.
+`Sendfn.close()` shares one shutdown between concurrent callers, closes every
+provider and the database even if one fails, and then raises the first failure. These semantics cover the real SES provider, not arbitrary
 application-supplied providers.
 
 ## License

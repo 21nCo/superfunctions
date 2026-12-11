@@ -150,3 +150,31 @@ def test_template_registry_exists_before_email_service_init(monkeypatch: pytest.
     )
 
     assert observed["has_template_registry"] is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_close_shares_one_shutdown_and_closes_everything() -> None:
+    """A failing provider close does not stop the adapter from closing."""
+    import asyncio
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+
+    class FailingProvider:
+        calls = 0
+
+        async def close(self) -> None:
+            FailingProvider.calls += 1
+            await asyncio.sleep(0)
+            raise RuntimeError("provider close failed")
+
+    class Service:
+        provider = FailingProvider()
+
+    client.email_service = Service()  # type: ignore[assignment]
+    results = await asyncio.gather(client.close(), client.close(), return_exceptions=True)
+    assert all(isinstance(result, RuntimeError) for result in results)
+    with pytest.raises(RuntimeError):
+        await client.close()
+    assert FailingProvider.calls == 1
+    assert adapter.close_calls == 1

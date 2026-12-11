@@ -208,13 +208,86 @@ def test_invalid_socket_bounds_fail_before_client_creation(value):
 
 @pytest.mark.parametrize(
     "value",
-    ["file:///tmp/email", "https://user:pass@example.invalid", "https://example.invalid:bad"],
+    [
+        "file:///tmp/email",
+        "https://test-user:test-secret-value@example.invalid",
+        "https://example.invalid:bad",
+        "https://example.invalid/?token=test-secret-value",
+        "https://ses_dev.example.invalid",
+        "https://-bad.example.invalid",
+        "https://[not-ipv6]",
+    ],
 )
-def test_invalid_endpoint_rejected(value):
-    with pytest.raises(ValueError):
+def test_invalid_endpoint_rejected_without_echoing_it(value):
+    config = AwsSesConfig(
+        accessKeyId="key", secretAccessKey="secret", region="us-east-1", endpointUrl=value
+    )
+    with pytest.raises(EmailProviderError) as error:
+        AwsSesProvider(config)
+    assert value not in str(error.value)
+    assert "test-secret-value" not in repr(error.value)
+
+
+@pytest.mark.parametrize(
+    "value", ["http://127.0.0.1:4566", "https://email.us-east-1.amazonaws.com", "http://[::1]:9/"]
+)
+def test_valid_endpoint_accepted(value):
+    AwsSesProvider(
         AwsSesConfig(
             accessKeyId="key", secretAccessKey="secret", region="us-east-1", endpointUrl=value
         )
+    )
+
+
+def test_provider_moves_between_idle_event_loops(endpoint):
+    """One asyncio.run per request (the Flask bridge) keeps working."""
+    config, state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    for _ in range(2):
+        assert asyncio.run(provider.send_email(request())).success
+    assert asyncio.run(provider.is_healthy())
+    asyncio.run(provider.close())
+    asyncio.run(provider.close())
+    assert len(state["requests"]) == 3
+
+
+def test_metadata_is_not_copied_for_the_sdk_request(endpoint):
+    config, _state, _entered, _release = endpoint
+    provider = AwsSesProvider(config)
+    message = request()
+    message.metadata = {"lock": threading.Lock()}
+
+    async def send():
+        try:
+            return await provider.send_email(message)
+        finally:
+            await provider.close()
+
+    assert asyncio.run(send()).success
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_message_does_not_name_the_endpoint():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    provider = AwsSesProvider(
+        AwsSesConfig(
+            accessKeyId="key",
+            secretAccessKey="secret",
+            region="us-east-1",
+            endpointUrl=f"http://127.0.0.1:{port}/private-path",
+            connectTimeout=1.0,
+            readTimeout=1.0,
+        )
+    )
+    try:
+        result = await provider.send_email(request())
+    finally:
+        await provider.close()
+    assert not result.success
+    assert "private-path" not in result.error["message"]
+    assert result.error["message"].startswith("AWS SES transport failure")
 
 
 @pytest.mark.asyncio

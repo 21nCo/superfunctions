@@ -1,5 +1,6 @@
 """Main Sendfn client."""
 
+import asyncio
 from datetime import datetime
 from typing import Any, Optional
 
@@ -106,6 +107,7 @@ class Sendfn:
         # Template registry must exist before any email-service wiring touches it.
         self.template_registry = TemplateRegistry()
         self._closed = False
+        self._close_task: Optional["asyncio.Future[None]"] = None
 
         # Initialize email service if configured
         self.email_service: Optional[EmailService] = None
@@ -588,9 +590,22 @@ class Sendfn:
         }
 
     async def close(self) -> None:
-        """Close all configured providers and the underlying adapter exactly once."""
-        if self._closed:
+        """Close all configured providers and the underlying adapter exactly once.
+
+        Concurrent callers share one shutdown. Every resource is closed even if
+        an earlier one fails; the first failure is then raised to every caller.
+        """
+        task = self._close_task
+        if task is not None and task.done():
+            task.result()
             return
+        if task is None:
+            task = self._close_task = asyncio.ensure_future(self._close_resources())
+            task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.shield(task)
+
+    async def _close_resources(self) -> None:
+        first_error: Optional[BaseException] = None
 
         resources: list[Any] = []
         if self.email_service:
@@ -610,9 +625,15 @@ class Sendfn:
 
             close = getattr(resource, "close", None)
             if callable(close):
-                await close()
+                try:
+                    await close()
+                except Exception as error:
+                    if first_error is None:
+                        first_error = error
 
         self._closed = True
+        if first_error is not None:
+            raise first_error
 
 
 def create_sendfn(config: SendfnConfig) -> Sendfn:
