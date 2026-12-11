@@ -400,10 +400,8 @@ current workflow repair.
 
 <p>
   Powered by
-  <a href="https://e2b.dev">
-    <img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle">
-    <img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle">
-  </a>
+  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
+  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
 </p>
 
 ## Repositories
