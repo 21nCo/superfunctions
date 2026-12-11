@@ -347,8 +347,9 @@ describe("share SPV2 mutation semantics", () => {
       await db.updateMany({
         model: globalPermissionsTable, where: [], namespace, data: { grantIncarnation: null },
       });
-      const deleteMany: Adapter["deleteMany"] = db.deleteMany.bind(db);
-      vi.spyOn(db, "deleteMany").mockImplementationOnce(async (params: Parameters<typeof deleteMany>[0]) => {
+      const adapter: Adapter = db;
+      const deleteMany = adapter.deleteMany.bind(adapter);
+      vi.spyOn(adapter, "deleteMany").mockImplementationOnce(async (params) => {
         await classifyLegacyGrantIdentities(db, { namespace, regionField: false });
         return deleteMany(params);
       });
