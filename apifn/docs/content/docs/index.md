@@ -9,6 +9,10 @@ ApiFn is a code-first API toolkit. Generate OpenAPI 3.1 from a `@superfunctions/
 
 ## Install
 
-Install the CLI with the command at the top of this page, then run `npx @apifn/cli --help`, or start with [Getting started](/docs/getting-started).
+```sh
+npm install --save-dev @apifn/cli
+```
+
+Then run `npx @apifn/cli --help`, or start with [Getting started](/docs/getting-started).
 
 Source: [apifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/apifn).

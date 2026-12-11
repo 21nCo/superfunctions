@@ -64,6 +64,10 @@ DevFn runs each worktree's local stack on its own ports and URLs. One command st
 
 **Status:** early release, version 0.1. All eight `@devfn/*` packages are on npm (`@devfn/cli` 0.1.1). macOS and Linux are the tested hosts, and it needs Node 22 or newer. Version 0.1 keeps its state in the CLI rather than a background daemon, and minor releases can change the manifest and commands.
 
+```sh
+npm install --save-dev @devfn/cli
+```
+
 With 0.1.1, run the CLI as `node node_modules/@devfn/cli/dist/index.js`: through npm's bin link (`npx @devfn/cli`) it exits without doing anything. [Getting started](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/getting-started.md) shows a shell function for it.
 
 Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/getting-started.md), then define a [manifest](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/configuration.md) and run a [profile](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/lifecycle.md). Read [trust and exposure](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/security.md) before loading a manifest or opening a public port. Existing projects can follow the [migration guide](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/migration.md).

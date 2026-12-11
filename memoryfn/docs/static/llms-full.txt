@@ -189,6 +189,10 @@ The router does not supply membership checks or a token verifier. The applicatio
 
 MemoryFn's TypeScript package, `@memoryfn/core`, stores tenant-scoped memories, searches them by embedding, updates them with revisions, and forgets them with tombstones. It also offers an authorized HTTP router and a scoped stdio MCP adapter.
 
+```sh
+npm install @memoryfn/core
+```
+
 **Status:** `@memoryfn/core` 0.0.8 on npm (the unscoped `memoryfn` 0.0.8 re-exports it). It is early: the API can change between releases, and only OpenAI is supported for embeddings and extraction. These pages cover the TypeScript package only. Python has an early `memoryfn` 0.0.1 on PyPI that these pages don't cover.
 
 ## Choose a path

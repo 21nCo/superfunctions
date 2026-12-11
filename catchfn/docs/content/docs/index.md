@@ -12,4 +12,22 @@ evidence is up to your application.
 0.2.0 moved console events to `schemaVersion` 2, which older validators reject. Runs in browsers
 and Node.js 18.17 or later. There is no Python package for these collectors.
 
+## Install
+
+```sh
+npm install catchfn
+```
+
+## Pages
+
+- [Install](/docs/install)
+- [Quick start](/docs/quick-start)
+- [Evidence event formats](/docs/evidence-event-formats)
+- [Time-window queries](/docs/time-window-queries)
+- [Patching and `stop()`](/docs/patching-and-stop)
+- [Patching edge cases](/docs/patching-details)
+- [Serialization](/docs/serialization)
+- [Redaction](/docs/redaction)
+- [Packages](/docs/packages)
+
 Source: [catchfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/catchfn).

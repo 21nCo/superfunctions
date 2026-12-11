@@ -118,6 +118,12 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0`) and a SQLite adapter; the [quick start](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/quick-start.md) uses `drizzle-orm` and `better-sqlite3`.
 
+## Pages
+
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/quick-start.md): ingest and query events in memory, then switch to SQLite.
+- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/entry-points.md): what each import contains.
+- [Behaviour](https://github.com/21nCo/superfunctions/blob/dev/watchfn/docs/content/docs/behaviour.md): validation, storage, queries, lifecycle and HTTP routes.
+
 ---
 
 <!-- page:docs:quick-start.md path:/docs/quick-start -->

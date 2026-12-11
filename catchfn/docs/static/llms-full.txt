@@ -60,6 +60,24 @@ evidence is up to your application.
 0.2.0 moved console events to `schemaVersion` 2, which older validators reject. Runs in browsers
 and Node.js 18.17 or later. There is no Python package for these collectors.
 
+## Install
+
+```sh
+npm install catchfn
+```
+
+## Pages
+
+- [Install](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md)
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/quick-start.md)
+- [Evidence event formats](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/evidence-event-formats.md)
+- [Time-window queries](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/time-window-queries.md)
+- [Patching and `stop()`](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md)
+- [Patching edge cases](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-details.md)
+- [Serialization](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/serialization.md)
+- [Redaction](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/redaction.md)
+- [Packages](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/packages.md)
+
 Source: [catchfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/catchfn).
 
 ---

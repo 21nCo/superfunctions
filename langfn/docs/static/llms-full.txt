@@ -211,6 +211,10 @@ output, tools, state graphs and agents, memory and retrieval, tracing, evaluatio
 and an MCP adapter. Your code decides which model runs, which tools it may call and where
 traces are stored.
 
+```sh
+npm install langfn
+```
+
 ```ts
 import { langfn } from "langfn";
 import { MockChatModel } from "langfn/models";
