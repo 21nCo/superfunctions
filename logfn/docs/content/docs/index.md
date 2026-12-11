@@ -4,9 +4,11 @@ description: "Structured logs for browser and server, with redaction and samplin
 ---
 
 LogFn is a structured logger for browser and server code. Each event passes
-through a pipeline (add context, redact secrets, sample by level) and then to
-one or more sinks: the console, or an HTTP collector with batching, retries and
-a bounded queue. It has no runtime dependencies.
+through the pipeline stages you configure (add context, redact secrets, sample
+by level) and then to one or more sinks: the console, or an HTTP collector with
+batching, retries and a bounded queue. The default pipeline is empty, so nothing
+is redacted until you add a stage such as `redactSecFn()`. It has no runtime
+dependencies.
 
 **Status: not published yet.** The API on these pages is `@logfn/core` 0.1.2,
 which is not on npm yet. npm has 0.1.1, an older API without the `/browser` and

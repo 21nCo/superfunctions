@@ -32,4 +32,4 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 
 ## Before a public launch
 
-Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. See [Operations and limits](/docs/operations-and-limits).
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. Before you set `MAILFN_PRODUCTION_SECURITY_APPROVED`, also have domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks reviewed outside the team that built the deployment. The defaults in the code don't replace those reviews. See [Operations and limits](/docs/operations-and-limits).
