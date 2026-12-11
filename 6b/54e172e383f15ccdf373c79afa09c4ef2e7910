@@ -1,0 +1,33 @@
+authfn/client/src/__tests__/regional-client.test.ts
+  s_ed8f6f56b99cf1::t_590e66b7307d52 217-218,222-230
+authfn/client/src/regional-client.ts
+  s_ed8f6f56b99cf1::t_f38961846a183c 102,106,117,131,141,146-157
+authfn/python/authfn/plugins/multi_region.py
+  s_ed8f6f56b99cf1::t_7b7c01dea9c1c7 21,211-215
+authfn/python/tests/test_multi_region.py
+  s_f9f1a69034f237::t_3ce9d447d653c0 29,979-1011
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b54e172e383f15ccdf373c79afa09c4ef2e7910",
+  "prompts": {},
+  "sessions": {
+    "s_ed8f6f56b99cf1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ded75313-0067-42c3-a21c-6f79a9c568eb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_f9f1a69034f237": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26400-92bb-77c3-8e5e-900243e44b00",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
