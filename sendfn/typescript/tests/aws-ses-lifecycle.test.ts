@@ -103,18 +103,36 @@ describe('owned SES transport', () => {
     await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(0);
   });
-  it('sees a caller abort that another listener stopped from propagating', async () => {
+  it('a caller abort that another listener stopped still cancels a stalled response', async () => {
     let received!: () => void;
     const ready = new Promise<void>(resolve => { received = resolve; });
-    let respond!: () => void;
-    const f = await fixture(res => { respond = () => res.end(xml); received(); });
+    const f = await fixture(res => { res.writeHead(200); res.write('<SendEmailResponse>'); received(); }, { timeoutMs: 5000 });
     const controller = new AbortController();
     controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
     const pending = f.provider.sendEmail(message, { signal: controller.signal });
     await ready;
+    const started = Date.now();
     controller.abort();
-    respond();
     expect((await pending).success).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2000); // Cancelled, not ended by the 5 s attempt timeout.
+    await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(1);
+  });
+  it('a close() started from an options getter still drains the send', async () => {
+    const f = await fixture(res => res.end(xml));
+    let closing: Promise<void> | undefined;
+    const options = { get signal() { closing ??= f.provider.close(); return undefined; } };
+    expect((await f.provider.sendEmail(message, options)).success).toBe(false);
+    await closing;
+    expect(f.requests()).toBe(0);
+  });
+  it('close() destroys the client even when a send rejects', async () => {
+    const f = await fixture(res => res.end(xml));
+    const hostile = new Proxy({}, { getPrototypeOf() { throw new Error('hostile'); } });
+    const request = { ...message, get from(): string { f.provider.close(); throw hostile; } };
+    const result = await f.provider.sendEmail(request);
+    expect(result.success).toBe(false);
+    await f.provider.close();
+    expect(f.requests()).toBe(0);
   });
 });

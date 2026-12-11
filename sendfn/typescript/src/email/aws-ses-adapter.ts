@@ -20,8 +20,10 @@ export interface SesSendOptions { signal?: AbortSignal }
 
 /**
  * Listens for an abort in a way another listener's stopImmediatePropagation()
- * cannot block (Node's events.addAbortListener, Node 20.5+), falling back to a
- * plain listener on older runtimes. Returns the unsubscribe function.
+ * cannot block (Node's events.addAbortListener, else a derived AbortSignal.any),
+ * falling back to a plain listener on runtimes with neither (where such a
+ * listener can delay cancellation until the attempt timeout). Returns the
+ * unsubscribe function.
  */
 function subscribeAbort(signal: AbortSignal | undefined, listener: () => void): () => void {
   if (!signal) return () => {};
@@ -30,6 +32,13 @@ function subscribeAbort(signal: AbortSignal | undefined, listener: () => void): 
   if (typeof add === 'function' && dispose) {
     const subscription = add(signal, listener);
     return () => subscription[dispose]();
+  }
+  // A private derived signal: nobody else holds it, so no other listener can stop its event.
+  const any = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof any === 'function') {
+    const forwarded = any.call(AbortSignal, [signal]);
+    forwarded.addEventListener('abort', listener, { once: true });
+    return () => forwarded.removeEventListener('abort', listener);
   }
   signal.addEventListener('abort', listener, { once: true });
   return () => signal.removeEventListener('abort', listener);
@@ -107,6 +116,8 @@ export class AwsSesAdapter implements EmailProvider {
       maxAttempts: 1,
       // Adaptive mode's client-side rate limiter waits without honoring the abort signal.
       retryMode: 'standard',
+      // 'auto' can start an EC2 metadata lookup that ignores the abort signal.
+      defaultsMode: 'legacy',
       endpoint: config.endpoint,
       region: config.region,
       credentials: {
@@ -152,18 +163,20 @@ export class AwsSesAdapter implements EmailProvider {
 
   sendEmail(params: SendEmailRequest, options: SesSendOptions = {}): Promise<SendEmailResponse> {
     if (this.closing) return Promise.resolve(this.handleError(new Error('SES provider is closed')));
-    const caller = options.signal;
-    if (caller?.aborted) return Promise.resolve(this.handleError(new Error('SES operation aborted')));
     const controller = new AbortController();
-    const abort = () => controller.abort();
-    // Not stopped by another listener calling stopImmediatePropagation(); the caller's signal is also read directly below.
-    const unsubscribe = subscribeAbort(caller, abort);
-    const timer = setTimeout(abort, this.timeoutMs);
-    const cancelled = () => controller.signal.aborted || caller?.aborted === true;
-    const operation = (async () => {
-      // Registered (below) before anything reads the request, so a close() from a getter still sees this send.
+    const operation = (async (): Promise<SendEmailResponse> => {
+      // Registered (below) before anything reads the request or its options, so a
+      // close() started from a getter still aborts and drains this send.
       await null;
+      let unsubscribe = () => {};
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        const caller = options.signal;
+        const abort = () => controller.abort();
+        unsubscribe = subscribeAbort(caller, abort);
+        timer = setTimeout(abort, this.timeoutMs);
+        // The caller's signal is also read directly, for runtimes where a listener can still be stopped.
+        const cancelled = () => controller.signal.aborted || caller?.aborted === true;
         if (cancelled()) throw new Error('SES operation aborted');
         const raw = Boolean(params.attachments?.length || Object.keys(params.headers ?? {}).length || params.idempotencyKey);
         const command = raw ? this.rawEmailCommand(params) : this.simpleEmailCommand(params);
@@ -307,7 +320,8 @@ export class AwsSesAdapter implements EmailProvider {
       this.closing = true;
       for (const controller of this.active.values()) controller.abort();
       this.closeTask = (async () => {
-        await Promise.all([...this.active.keys()]);
+        // Every send settles before the client goes, even if one rejected.
+        await Promise.allSettled([...this.active.keys()]);
         this.sesClient.destroy();
       })();
       void this.closeTask.catch(() => {});
@@ -316,13 +330,18 @@ export class AwsSesAdapter implements EmailProvider {
   }
 
   private handleError(error: unknown): SendEmailResponse {
-    const failure = error instanceof Error ? error : new Error('Unknown SES failure');
+    let failure: Error;
+    try {
+      failure = error instanceof Error ? error : new Error('Unknown SES failure');
+    } catch {
+      failure = new Error('Unknown SES failure'); // A hostile value (a throwing proxy) is not inspected.
+    }
     let code = 'SENDFN_INTERNAL_ERROR';
     let retryable = false;
 
-    if (error instanceof MessageRejected) {
+    if (failure instanceof MessageRejected) {
       code = 'MESSAGE_REJECTED';
-    } else if (error instanceof LimitExceededException) {
+    } else if (failure instanceof LimitExceededException) {
       code = 'LIMIT_EXCEEDED';
       retryable = true;
     } else if (failure.name === 'ThrottlingException') {
