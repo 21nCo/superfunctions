@@ -1,0 +1,19 @@
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_2bbb1d7001cdcf::t_adc8d3d75eebec 2848,19973-19976
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "234679d7b7aa8a308974ce5fa3d938be8f9347ad",
+  "prompts": {},
+  "sessions": {
+    "s_2bbb1d7001cdcf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "92e88e08-eb3a-4f4c-ac68-19937e3f12a5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
