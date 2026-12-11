@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+import { writeFileNoFollow } from "./no-follow-write.js";
 import {
   APP_FORM_KEYS,
   appConfigFile,
@@ -118,6 +120,20 @@ function resolveConfigTarget(pathOrOptions: string | ProjectConfigOptions | unde
 }
 
 /**
+ * Creates the file exclusively, or replaces an existing regular file by renaming a sibling temporary file over it. A
+ * final symbolic link (dangling or not) or any other kind of entry is rejected before anything is written, so the
+ * target of a link is never created or truncated.
+ */
+function writeConfigFile(path: string, value: unknown, mkdirOptions: { recursive: true; mode?: number }): void {
+  mkdirSync(dirname(path), mkdirOptions);
+  writeFileNoFollow(path, `${JSON.stringify(value, null, 2)}\n`, (entry) => {
+    if (entry.kind === "symlink") throw new InvalidConfigError(path, "refusing to write through a symbolic link");
+    if (entry.kind !== "file") throw new InvalidConfigError(path, "config path is not a regular file");
+    return "replace";
+  });
+}
+
+/**
  * A path string or `ProjectConfigOptions`. Without an argument the store keeps the Conduct default
  * `conduct.config.json` in the working directory at import time (D2).
  */
@@ -125,15 +141,15 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
   pathOrOptions?: string | ProjectConfigOptions,
 ): ProjectConfigStore<TConfig> {
   const { path, dirMode } = resolveConfigTarget(pathOrOptions);
-  const mkdirOptions = dirMode === undefined ? { recursive: true } : { recursive: true, mode: dirMode };
+  const mkdirOptions: { recursive: true; mode?: number } =
+    dirMode === undefined ? { recursive: true } : { recursive: true, mode: dirMode };
   return {
     path,
     read(): TConfig {
       return parseConfig<TConfig>(path);
     },
     write(next: TConfig): void {
-      mkdirSync(dirname(path), mkdirOptions);
-      writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+      writeConfigFile(path, next, mkdirOptions);
     },
     get<TKey extends keyof TConfig>(key: TKey): TConfig[TKey] | undefined {
       const parsed = parseConfig<TConfig>(path);
@@ -142,8 +158,7 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
     set<TKey extends string, TValue>(key: TKey, value: TValue): void {
       const parsed = parseConfig<Record<string, unknown>>(path);
       parsed[key] = value;
-      mkdirSync(dirname(path), mkdirOptions);
-      writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+      writeConfigFile(path, parsed, mkdirOptions);
     },
   };
 }

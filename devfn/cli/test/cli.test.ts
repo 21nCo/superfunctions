@@ -233,6 +233,21 @@ describe("devfn CLI", () => {
     await expect(access(path.join(cwd, "devfn.config.ts"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target (CLI-24).
+  it.each(["existing", "dangling"])("refuses a manifest link (%s) and leaves the outside target untouched", async (kind) => {
+    const cwd = tempDir("devfn-init-");
+    const outside = path.join(tempDir("devfn-outside-"), "devfn.config.ts");
+    await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
+    if (kind === "existing") await writeFile(outside, "outside\n", "utf8");
+    await symlink(outside, path.join(cwd, "devfn.config.ts"));
+    let stdout = "";
+    expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
+    expect(JSON.parse(stdout).error.code).toBe("DEVFN_CONFIG_INVALID");
+    if (kind === "existing") expect(await readFile(outside, "utf8")).toBe("outside\n");
+    else await expect(access(outside)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(path.join(cwd, ".gitignore"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("runs the local up, status, url, and down lifecycle with JSON receipts", async () => {
     const cwd = tempDir("devfn-lifecycle-");
     const stateDir = tempDir("devfn-state-");

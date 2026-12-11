@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.2
+
+- `createScaffold().apply()` and `createProjectConfig()` no longer write through a symlink at the target itself (CLI-24). A dangling link was previously treated as missing, and the write created its target outside the project. A config `write` or `set` truncated the target of an existing link. A `write-file` operation now creates a new file only when no entry of any kind is at the path. It replaces an existing regular file by renaming a temporary file over it with the same mode, so a link swapped in during the write is replaced, not followed.
+- Scaffold: `error` reports a link at the target as `CLIFN_SCAFFOLD_EXISTS` and `skip` skips it. `overwrite` rejects a link, or any other entry that is not a regular file, with `CLIFN_SCAFFOLD_INVALID_PATH`. A dry run reports the same outcome. Regular files keep their `error`, `skip` and `overwrite` behaviour.
+- Config: `write` and `set` throw `InvalidConfigError` for a link or any other entry that is not a regular file, and leave the link and its target untouched. `read` and `get` are unchanged.
+- No export changed. Directories along the path are still checked only once, before the write; concurrent replacement of ancestor directories is tracked in CLI-3.
+
 ## 0.13.1
 
 - `@clifn/core/auth` keeps an OAuth session in the system keychain when its JSON is larger than one Windows credential value (CLI-58). A session longer than 1,200 UTF-16 code units is split into shards of at most 1,200 units. Each shard is stored as its own keychain entry. The first entry also holds a header with the shard count and a SHA-256 of the session, and still fits in one Windows credential value. A session that fits in one shard is stored as 0.13.0 stored it. A refresh writes new entries before switching to them. A session that would need more than 16 shards is stored in the private credential file, and the CLI prints a warning on stderr. A session or staged grant that is in the file only because the keychain was unavailable, or because 0.13.0 could not fit it in one credential value, moves back to the keychain on its next write.
