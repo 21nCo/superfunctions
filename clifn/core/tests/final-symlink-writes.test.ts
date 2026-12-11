@@ -1,6 +1,7 @@
 // Final-symlink hardening of the scaffold and project config writers (CLI-24). The fixtures create symbolic
 // links; a Windows runner needs Developer Mode or the SeCreateSymbolicLinkPrivilege right for `symlinkSync`.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -9,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -103,30 +105,49 @@ afterEach(() => {
 });
 
 it.skipIf(process.platform !== "win32").each([
-  ["filesystem writes denied", true, false, "ERR_ACCESS_DENIED"],
-  ["native addons denied", false, true, "ERR_DLOPEN_DISABLED"],
-  ["both permissions granted", true, true, undefined],
-] as const)("enforces Node permissions for the shared Windows writer when %s", (_, addons, writes, errorCode) => {
+  ["filesystem writes denied", true, false, "write", "ERR_ACCESS_DENIED"],
+  ["native addons denied", false, true, "write", "ERR_DLOPEN_DISABLED"],
+  ["both permissions granted", true, true, "write", undefined],
+  ["rollback at the granted path", true, true, "rollback", undefined],
+  ["rollback after a move outside the write grant", true, true, "move", undefined],
+] as const)("enforces Node permissions for the shared Windows writer: %s", async (_, addons, writes, action, errorCode) => {
   const { project } = fixture();
-  const target = join(project, "config.json");
+  const target = join(realpathSync(project), "config.json");
+  const moved = join(project, "moved.json");
   const permissions = ["--permission", "--allow-fs-read=*"];
   if (addons) permissions.push("--allow-addons");
   if (writes) permissions.push(`--allow-fs-write=${target}`);
   const moduleUrl = new URL("../src/windows-file.mjs", import.meta.url).href;
   const script = `import { openWindowsFile } from ${JSON.stringify(moduleUrl)};
     const file = openWindowsFile(process.argv[1], "create");
-    try { file.write(Buffer.from("test-content")); } finally { file.close(); }`;
-  const result = spawnSync(process.execPath, [...permissions, "--input-type=module", "-e", script, target], {
-    encoding: "utf8", timeout: 10_000,
+    try {
+      file.write(Buffer.from("test-content"));
+      if (process.argv[2] === "move") {
+        process.stdout.write("1");
+        for await (const _ of process.stdin) {}
+      }
+      if (process.argv[2] !== "write") file.rollback();
+    } finally { file.close(); }`;
+  const child = spawn(process.execPath, [...permissions, "--input-type=module", "-e", script, target, action], {
+    signal: AbortSignal.timeout(10_000),
   });
-  expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr).toBe(errorCode === undefined ? 0 : 1);
-  if (errorCode === undefined) expect(readFileSync(target, "utf8")).toBe("test-content");
-  else {
-    expect(result.stderr).toContain(errorCode);
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
+  const movedWhenReady = async () => {
+    for await (const _ of child.stdout) {
+      try { renameSync(target, moved); }
+      finally { child.stdin.end(); }
+    }
+  };
+  const [[status]] = await Promise.all([once(child, "close"), movedWhenReady()]);
+  expect(status, stderr).toBe(errorCode === undefined ? 0 : 1);
+  if (errorCode !== undefined || action === "rollback") {
+    if (errorCode !== undefined) expect(stderr).toContain(errorCode);
     expect(existsSync(target)).toBe(false);
+  } else {
+    expect(readFileSync(action === "move" ? moved : target, "utf8")).toBe("test-content");
   }
-});
+}, 15_000);
 
 describe("scaffold write-file with a final symbolic link", () => {
   it.each<[string, "existing" | "dangling", FileExistsBehavior, boolean, { written: string[]; skipped: string[] } | string]>([

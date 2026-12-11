@@ -2,12 +2,14 @@ import { createRequire } from "node:module";
 import { resolve, toNamespacedPath } from "node:path";
 
 const SHARE_ALL = 7; // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+const SHARE_READ_WRITE = 3;
 const OPEN_REPARSE_POINT = 0x00200000;
 const CREATE_NEW = 1;
 const OPEN_EXISTING = 3;
 const GENERIC_READ = 0x80000000;
 const GENERIC_WRITE = 0x40000000;
 const READ_ATTRIBUTES = 0x80;
+const DELETE = 0x10000;
 const APPEND_DATA = 4;
 const ACCESS = {
   identify: READ_ATTRIBUTES, read: GENERIC_READ, replace: GENERIC_WRITE | READ_ATTRIBUTES,
@@ -28,6 +30,7 @@ function win32() {
     write: kernel.func("int __stdcall WriteFile(intptr_t handle, void *buffer, uint32_t length, _Out_ uint32_t *count, void *overlapped)"),
     truncate: kernel.func("int __stdcall SetEndOfFile(intptr_t handle)"),
     reopen: kernel.func("intptr_t __stdcall ReOpenFile(intptr_t handle, uint32_t access, uint32_t share, uint32_t flags)"),
+    finalPath: kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t handle, void *path, uint32_t length, uint32_t flags)"),
     disposition: kernel.func("int __stdcall SetFileInformationByHandle(intptr_t handle, int kind, void *info, uint32_t length)"),
     error: kernel.func("uint32_t __stdcall GetLastError()"),
   };
@@ -113,10 +116,16 @@ export function openWindowsFile(path, mode) {
     },
     rollback() {
       if (mode !== "create") return;
-      // Ask for DELETE only on rollback. ReOpenFile targets the object we created even if its name has changed.
-      const removable = fs.reopen(handle, 0x10000, SHARE_ALL, OPEN_REPARSE_POINT);
+      // Reopen the created object without delete sharing to keep its final name stable through disposition.
+      const removable = fs.reopen(handle, DELETE | READ_ATTRIBUTES, SHARE_READ_WRITE, OPEN_REPARSE_POINT);
       if (removable === -1 || removable === -1n) return;
       try {
+        const name = Buffer.alloc(65_536);
+        const capacity = name.length / 2;
+        const length = fs.finalPath(removable, name, capacity, 0); // Normalized DOS path, in UTF-16 code units.
+        if (length === 0 || length >= capacity) return;
+        const currentPath = name.toString("utf16le", 0, length * 2);
+        if (process.permission?.has("fs.write", currentPath) === false) return;
         fs.disposition(removable, 4, Buffer.from([1]), 1); // FileDispositionInfo contains one BOOLEAN.
       } finally {
         fs.close(removable);

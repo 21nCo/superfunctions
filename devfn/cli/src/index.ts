@@ -319,13 +319,18 @@ async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string
     try {
       await addRuntimeIgnore(await resolveContainedPath(cwd, ".gitignore", ".gitignore"));
     } catch (error) {
-      if (created !== undefined) created.rollback();
-      else await rm(manifest, { force: true }).catch(() => undefined);
+      if (created !== undefined) {
+        try { created.rollback(); } catch { /* Keep the original init error. */ }
+      } else {
+        await rm(manifest, { force: true }).catch(() => undefined);
+      }
       throw error;
     }
-  } finally {
-    created?.close();
+  } catch (error) {
+    try { created?.close(); } catch { /* Keep the original init error. */ }
+    throw error;
   }
+  created?.close();
   return { ok: true, written: true, manifest, findings: discovery.findings };
 }
 

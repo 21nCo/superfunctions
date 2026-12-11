@@ -351,19 +351,38 @@ describe("devfn CLI", () => {
     [".gitignore", "dangling", "after its containment check", "no O_NOFOLLOW"],
   ])("refuses a %s link (%s, planted %s, %s) and leaves the outside target untouched", expectInitRefusesLink);
 
-  it.skipIf(process.platform !== "win32")("rolls back only the manifest it created on Windows", async () => {
+  it.skipIf(process.platform !== "win32").each(["granted", "denied", "unavailable"])("rolls back only the manifest it created on Windows (write grant: %s)", async (grant) => {
     const { cwd } = await initLinkFixture();
     const manifest = path.join(cwd, "devfn.config.ts");
     const moved = path.join(cwd, "moved.ts");
     const ignorePath = path.join(await realpath(cwd), ".gitignore");
     await mkdir(ignorePath);
+    let generated = "";
     Object.assign(fsHook, { call: "resolveContainedPath", path: ignorePath, run: async () => {
+      generated = await readFile(manifest, "utf8");
       await rename(manifest, moved);
       await writeFile(manifest, "replacement\n", { flag: "wx" });
     } });
-    expect(await runInit(cwd)).toMatchObject({ code: 1, error: { code: "DEVFN_CONFIG_INVALID" } });
+    const has = vi.fn((scope: string, name: string) => {
+      if (scope !== "fs.write" || path.basename(name) !== "moved.ts") return true;
+      if (grant === "unavailable") throw new Error("test permission check unavailable");
+      return grant === "granted";
+    });
+    const permission = Object.getOwnPropertyDescriptor(process, "permission");
+    Object.defineProperty(process, "permission", { configurable: true, value: { has } });
+    try {
+      expect(await runInit(cwd)).toEqual({ code: 1, error: {
+        code: "DEVFN_CONFIG_INVALID",
+        message: ".gitignore is a link or other entry that is not a regular file; init will not update it.",
+      } });
+    } finally {
+      if (permission === undefined) Reflect.deleteProperty(process, "permission");
+      else Object.defineProperty(process, "permission", permission);
+    }
+    expect(has).toHaveBeenCalledWith("fs.write", expect.stringMatching(/\\moved\.ts$/i));
     expect(await readFile(manifest, "utf8")).toBe("replacement\n");
-    await expect(access(moved)).rejects.toMatchObject({ code: "ENOENT" });
+    if (grant === "granted") await expect(access(moved)).rejects.toMatchObject({ code: "ENOENT" });
+    else expect(await readFile(moved, "utf8")).toBe(generated);
   });
 
   // Without O_NOFOLLOW the open follows the link and fails on the target's mode before any identity check.
