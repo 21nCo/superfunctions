@@ -616,6 +616,13 @@ async def _set_owner_metadata(setup: _Setup, metadata: Dict[str, Any]) -> None:
     )
 
 
+async def _assert_derive_revoked_while_disabled(setup: _Setup, request: TestRequest) -> None:
+    await _set_owner_metadata(setup, {"disabled": True})
+    with pytest.raises(SessionRevokedError, match="^Session revoked$") as failure:
+        await setup.issuer.derive(request)
+    assert failure.value.code == "AUTHFN_SESSION_REVOKED"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("credential", ["cookie", "bearer"])
 async def test_refuses_sessions_while_user_is_disabled(credential: str) -> None:
@@ -625,9 +632,7 @@ async def test_refuses_sessions_while_user_is_disabled(credential: str) -> None:
         request = _bearer_session_request(setup)
 
     original = await setup.issuer.derive(request)
-    await _set_owner_metadata(setup, {"disabled": True})
-    with pytest.raises(SessionRevokedError, match="^Session revoked$"):
-        await setup.issuer.derive(request)
+    await _assert_derive_revoked_while_disabled(setup, request)
     with pytest.raises(SessionRevokedError, match="^Session revoked$"):
         await setup.issuer.issue_signed(request)
 
@@ -1018,9 +1023,7 @@ async def test_evaluates_cookie_and_bearer_expiry_against_issuer_clock() -> None
     assert cookie_context.home_region == "us-east-1"
     assert bearer_context.session_binding == cookie_context.session_binding
 
-    await _set_owner_metadata(setup, {"disabled": True})
-    with pytest.raises(SessionRevokedError, match="^Session revoked$"):
-        await setup.issuer.derive(setup.request)
+    await _assert_derive_revoked_while_disabled(setup, setup.request)
 
 
 @pytest.mark.asyncio
@@ -1029,11 +1032,7 @@ async def test_refuses_disabled_cookie_after_issuer_clock_moves_backward() -> No
     setup = await _setup(clock=clock)
     expires_at = setup.issued["record"]["expiresAt"].timestamp()
     clock.side_effect = [expires_at, expires_at - 1, expires_at - 1]
-    await _set_owner_metadata(setup, {"disabled": True})
-
-    with pytest.raises(SessionRevokedError) as failure:
-        await setup.issuer.derive(setup.request)
-    assert failure.value.code == "AUTHFN_SESSION_REVOKED"
+    await _assert_derive_revoked_while_disabled(setup, setup.request)
 
 
 @pytest.mark.asyncio
