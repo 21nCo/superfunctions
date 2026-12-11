@@ -538,6 +538,15 @@ describe("@mdfn/dom", () => {
       all.editor.destroy();
     });
 
+    it("keeps an existing empty-projecting paragraph when Enter adds a view-only one before it", () => {
+      const m = mount("A\n\n[](https://x.example)\n\nB\n");
+      m.select(2);
+      m.enter();
+      m.type("new");
+      expect(m.markdown()).toBe("A\n\nnew\n\n[](https://x.example)\n\nB\n");
+      m.editor.destroy();
+    });
+
     it("keeps a pending paragraph next to an empty-projecting link paragraph, and leaves a read-only view alone", () => {
       const m = mount("A\n\n[](https://x.example)\n\nB\n");
       m.selectEnd();

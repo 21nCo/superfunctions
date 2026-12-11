@@ -26,7 +26,7 @@ const tables = tableNodes({ tableGroup: "block", cellContent: "block+", cellAttr
 export const mdfnSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
-    paragraph: block({ content: "inline*", group: "block", parseDOM: [{ tag: "p" }], toDOM: () => ["p", 0] }),
+    paragraph: block({ attrs: { ...sourceAttrs, sourced: { default: false } }, content: "inline*", group: "block", parseDOM: [{ tag: "p" }], toDOM: () => ["p", 0] }),
     heading: block({ attrs: { ...sourceAttrs, level: { default: 1 } }, content: "inline*", group: "block", defining: true, parseDOM: [1, 2, 3, 4, 5, 6].map((level) => ({ tag: `h${level}`, attrs: { level } })), toDOM: (node) => [`h${node.attrs.level}`, 0] }),
     blockquote: block({ content: "block+", group: "block", defining: true, parseDOM: [{ tag: "blockquote" }], toDOM: () => ["blockquote", 0] }),
     horizontal_rule: block({ group: "block", parseDOM: [{ tag: "hr" }], toDOM: () => ["hr"] }),
@@ -87,7 +87,11 @@ function inlineNodes(nodes: readonly MdfnNode[] | undefined, active: readonly Ma
 function blockNode(node: MdfnNode): PmNode {
   const source = attrsFromSource(node.source);
   switch (node.type) {
-    case "paragraph": return mdfnSchema.nodes.paragraph.create(source, inlineNodes(node.content));
+    case "paragraph": {
+      const content = inlineNodes(node.content);
+      // A paragraph that exists in the source but shows nothing (a link with no text) is not a view-only empty one.
+      return mdfnSchema.nodes.paragraph.create({ ...source, sourced: content.length === 0 && Boolean(node.source) }, content);
+    }
     case "heading": return mdfnSchema.nodes.heading.create({ ...source, level: Number(node.attrs?.level ?? 1) }, inlineNodes(node.content));
     case "blockquote": return mdfnSchema.nodes.blockquote.create(source, (node.content ?? []).map(blockNode));
     case "thematicBreak": return mdfnSchema.nodes.horizontal_rule.create(source);
