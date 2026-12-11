@@ -221,6 +221,7 @@ def test_invalid_socket_bounds_fail_before_client_creation(value):
         "https://[not-ipv6]",
         "http://[fe80::1%25en0]/private-path",
         "https://[v1.example]/private-path",
+        "https://" + ".".join(["a" * 63] * 4) + "./private-path",
     ],
 )
 def test_invalid_endpoint_rejected_without_echoing_it(value):

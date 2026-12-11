@@ -56,8 +56,10 @@ def _valid_endpoint_url(value: Optional[str]) -> bool:
         except ValueError:
             return False
         return True
+    if len(host) > 255:  # Measured before a trailing dot is dropped, as botocore does.
+        return False
     host = host[:-1] if host.endswith(".") else host
-    return 0 < len(host) <= 255 and all(_HOST_LABEL.fullmatch(label) for label in host.split("."))
+    return 0 < len(host) and all(_HOST_LABEL.fullmatch(label) for label in host.split("."))
 
 
 def _is_transport_error(error: Exception) -> bool:
