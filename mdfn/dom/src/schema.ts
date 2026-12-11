@@ -9,11 +9,15 @@ const sourceAttrs = {
   mdfnPreservation: { default: null },
 } as const;
 
+// The live editor keeps source spans in a side table instead of node attributes,
+// so projections for it are built with `source: false`.
+let projectSource = true;
+
 const attrsFromSource = (source: SourceSpan | undefined): Record<string, unknown> => ({
-  mdfnFrom: source?.from ?? null,
-  mdfnTo: source?.to ?? null,
-  mdfnRaw: source?.raw ?? null,
-  mdfnPreservation: source?.preservation ?? null,
+  mdfnFrom: projectSource ? source?.from ?? null : null,
+  mdfnTo: projectSource ? source?.to ?? null : null,
+  mdfnRaw: projectSource ? source?.raw ?? null : null,
+  mdfnPreservation: projectSource ? source?.preservation ?? null : null,
 });
 
 const block = (spec: NodeSpec): NodeSpec => ({ ...spec, attrs: { ...sourceAttrs, ...(spec.attrs ?? {}) } });
@@ -106,9 +110,20 @@ function blockNode(node: MdfnNode): PmNode {
   }
 }
 
-export function documentToProseMirror(document: MdfnDocument): PmNode {
-  const content = document.content.map(blockNode);
-  return mdfnSchema.nodes.doc.create(undefined, content.length > 0 ? content : [mdfnSchema.nodes.paragraph.create()]);
+export interface ProjectionOptions {
+  /** Store each block's source span in node attributes (default). The live editor passes false. */
+  readonly source?: boolean;
+}
+
+export function documentToProseMirror(document: MdfnDocument, options: ProjectionOptions = {}): PmNode {
+  const previous = projectSource;
+  projectSource = options.source ?? true;
+  try {
+    const content = document.content.map((node) => blockNode(node));
+    return mdfnSchema.nodes.doc.create(undefined, content.length > 0 ? content : [mdfnSchema.nodes.paragraph.create()]);
+  } finally {
+    projectSource = previous;
+  }
 }
 
 function sourceFromAttrs(node: PmNode, dirty: boolean): SourceSpan | undefined {
@@ -150,8 +165,8 @@ function inlineFromPm(node: PmNode): MdfnNode[] {
   return output;
 }
 
-function pmToBlock(node: PmNode, dirty: boolean): MdfnNode {
-  const source = sourceFromAttrs(node, dirty);
+function pmToBlock(node: PmNode, dirty: boolean, topLevelSource?: SourceSpan): MdfnNode {
+  const source = topLevelSource ?? sourceFromAttrs(node, dirty);
   if (node.type === mdfnSchema.nodes.paragraph) return { type: "paragraph", source, content: inlineFromPm(node) };
   if (node.type === mdfnSchema.nodes.heading) return { type: "heading", source, attrs: { level: node.attrs.level }, content: inlineFromPm(node) };
   if (node.type === mdfnSchema.nodes.blockquote) return { type: "blockquote", source, content: node.content.content.map((child) => pmToBlock(child, dirty)) };
@@ -171,6 +186,11 @@ function pmToBlock(node: PmNode, dirty: boolean): MdfnNode {
     return { type: String(node.attrs.nodeType), source, attrs, content, text: String(node.attrs.text ?? "") || undefined };
   }
   return { type: "paragraph", source, content: inlineFromPm(node) };
+}
+
+/** Converts one top-level block to an MDFN node that carries the given source span. */
+export function blockToMdfnNode(node: PmNode, source: SourceSpan): MdfnNode {
+  return pmToBlock(node, Boolean(source.dirty), source);
 }
 
 export function proseMirrorToDocument(current: PmNode, previous?: PmNode, schemaVersion = 1): MdfnDocument {

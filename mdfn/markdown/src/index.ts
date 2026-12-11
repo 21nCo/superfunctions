@@ -418,24 +418,89 @@ function convertNodeToMdast(node: MdfnNode, registry: ResolvedExtensionRegistry)
   }
 }
 
-function stringifyMdast(root: MdastNode, dialect: MarkdownDialect): string {
+function stringifyMdast(root: MdastNode, dialect: MarkdownDialect, bullet?: "-" | "*" | "+"): string {
   const handlers = {
     mdfnRaw(node: MdastNode): string { return node.value ?? ""; },
   };
   return toMarkdown(root as never, {
     extensions: dialect === "gfm" ? [gfmToMarkdown()] : [],
     handlers: handlers as never,
+    ...(bullet ? { bullet } : {}),
   });
 }
 
 function isDirty(node: MdfnNode): boolean {
-  return Boolean(node.source?.dirty) || (node.content?.some(isDirty) ?? false);
+  return Boolean(node.source?.dirty) || Boolean(node.source?.removes?.length) || (node.content?.some(isDirty) ?? false);
 }
 
 function normalizeRegion(value: string, original: string): string {
   if (original.endsWith("\n") && !value.endsWith("\n")) return `${value}\n`;
   if (!original.endsWith("\n") && value.endsWith("\n")) return value.slice(0, -1);
   return value;
+}
+
+interface SourceEdit {
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+}
+
+function listMarker(region: string): "-" | "*" | "+" | undefined {
+  const match = /^[ \t]*([-*+])[ \t]/m.exec(region);
+  return match ? (match[1] as "-" | "*" | "+") : undefined;
+}
+
+/**
+ * Patches the original source with one edit per touched top-level block.
+ * A node whose span is zero-width is a block inserted at that offset; a span's
+ * `removes` ranges are blocks deleted from the source. Returns undefined when
+ * the spans cannot be trusted, so the caller can normalize the whole document.
+ */
+function patchSource(
+  nodes: readonly MdfnNode[],
+  original: string,
+  render: (node: MdfnNode, region: string) => string,
+  diagnostics: MdfnDiagnostic[],
+): string | undefined {
+  const spanValid = (span: SourceSpan | undefined): span is SourceSpan => Boolean(span)
+    && span!.from >= 0 && span!.to >= span!.from && span!.to <= original.length
+    && (!span!.raw || original.slice(span!.from, span!.to) === span!.raw)
+    && (span!.removes ?? []).every((range) => range.from >= 0 && range.to >= range.from && range.to <= original.length);
+  if (!nodes.every((node) => spanValid(node.source))) return undefined;
+
+  const edits: SourceEdit[] = [];
+  let seenSourced = false;
+  nodes.forEach((node, index) => {
+    const span = node.source!;
+    for (const range of span.removes ?? []) edits.push({ from: range.from, to: range.to, text: "" });
+    const insertion = span.from === span.to && Boolean(span.dirty);
+    if (!insertion) seenSourced = true;
+    if (!span.dirty && !node.content?.some(isDirty)) return;
+    if (insertion) {
+      const body = (node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "")).replace(/\n+$/, "");
+      const text = seenSourced ? `\n\n${body}` : `${body}${index < nodes.length - 1 ? "\n\n" : "\n"}`;
+      edits.push({ from: span.from, to: span.to, text });
+      return;
+    }
+    const region = original.slice(span.from, span.to);
+    if (node.type === "opaque") {
+      const verbatim = node.text ?? "";
+      if (verbatim.length > 0 && verbatim !== region) edits.push({ from: span.from, to: span.to, text: verbatim });
+      else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
+      return;
+    }
+    edits.push({ from: span.from, to: span.to, text: normalizeRegion(render(node, region), region) });
+  });
+
+  edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));
+  let output = "";
+  let cursor = 0;
+  for (const edit of edits) {
+    if (edit.from < cursor) return undefined;
+    output += original.slice(cursor, edit.from) + edit.text;
+    cursor = edit.to;
+  }
+  return output + original.slice(cursor);
 }
 
 export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResult {
@@ -452,27 +517,15 @@ export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResul
   }
 
   const nodes = input.document.content;
-  const patchable = nodes.every((node) => {
-    const span = node.source;
-    return span && span.from >= 0 && span.to >= span.from && span.to <= input.originalSource.length && (!span.raw || input.originalSource.slice(span.from, span.to) === span.raw);
-  });
-  if (patchable) {
-    let output = input.originalSource;
-    for (const node of [...nodes].sort((a, b) => (b.source?.from ?? 0) - (a.source?.from ?? 0))) {
-      if (!isDirty(node)) continue;
-      const span = node.source!;
-      if (node.type === "opaque") {
-        diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
-        continue;
-      }
-      const replacement = normalizeRegion(
-        stringifyMdast({ type: "root", children: [convertNodeToMdast(node, registry)] }, dialect),
-        input.originalSource.slice(span.from, span.to),
-      );
-      output = `${output.slice(0, span.from)}${replacement}${output.slice(span.to)}`;
-    }
+  const patched = patchSource(
+    nodes,
+    input.originalSource,
+    (node, region) => stringifyMdast({ type: "root", children: [convertNodeToMdast(node, registry)] }, dialect, listMarker(region)),
+    diagnostics,
+  );
+  if (patched !== undefined) {
     return {
-      markdown: output,
+      markdown: patched,
       diagnostics,
       preservation: { exactUntouched: false, semanticSupported: true, opaqueUnsupported: true, touchedRegionOnly: true },
     };

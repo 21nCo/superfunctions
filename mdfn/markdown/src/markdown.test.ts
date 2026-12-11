@@ -113,4 +113,43 @@ describe("@mdfn/markdown", () => {
     expect(parsed.document.content[0].content?.[0]).toMatchObject({ type: "asset", attrs: { provider: "filefn", id: "asset-1", documentId: "doc", versionId: "v1" } });
     expect(parsed.diagnostics.map((entry) => entry.code)).not.toContain("MDFN_UNSAFE_URL");
   });
+
+  describe("inserted and removed blocks", () => {
+    const paragraph = (text: string, source?: { from: number; to: number; dirty?: boolean; removes?: { from: number; to: number }[] }) => ({
+      type: "paragraph", content: [{ type: "text", text }],
+      ...(source ? { source: { preservation: "semantic" as const, ...source } } : {}),
+    });
+    const run = (original: string, edit: (nodes: ReturnType<typeof parseMarkdown>["document"]["content"]) => unknown[]): string => {
+      const parsed = parseMarkdown(original);
+      return serializeMarkdown({ document: { ...parsed.document, content: edit(parsed.document.content) as never }, originalSource: original }).markdown;
+    };
+
+    it("writes a zero-width span as a block inserted with blank-line separators", () => {
+      const original = "a\n\nb\n";
+      expect(run(original, ([a, b]) => [a, paragraph("new", { from: 1, to: 1, dirty: true }), b])).toBe("a\n\nnew\n\nb\n");
+      expect(run(original, ([a, b]) => [paragraph("lead", { from: 0, to: 0, dirty: true }), a, b])).toBe("lead\n\na\n\nb\n");
+      expect(run(original, ([a, b]) => [a, b, paragraph("tail", { from: 4, to: 4, dirty: true })])).toBe("a\n\nb\n\ntail\n");
+    });
+
+    it("deletes the ranges a neighbouring block absorbs without rewriting that neighbour", () => {
+      const original = "_a_\n\nb\n\nc\n";
+      expect(run(original, ([a, , c]) => [{ ...a, source: { ...a.source!, removes: [{ from: 3, to: 6 }] } }, c])).toBe("_a_\n\nc\n");
+      expect(run(original, ([, b, c]) => [b, { ...c, source: { ...c.source!, removes: [{ from: 0, to: 5 }] } }])).toBe("b\n\nc\n");
+    });
+
+    it("writes an opaque block that replaces existing source verbatim", () => {
+      const original = "a\n";
+      const html = "<div>raw</div>";
+      expect(run(original, () => [{ type: "opaque", text: html, source: { from: 0, to: 1, preservation: "opaque", dirty: true } }])).toBe(`${html}\n`);
+    });
+
+    it("keeps the original list marker when an edited list gains an item", () => {
+      const original = "- a\n- b\n";
+      const parsed = parseMarkdown(original);
+      const list = parsed.document.content[0];
+      const item = list.content![0];
+      const edited = { ...list, source: { ...list.source!, dirty: true }, content: [...list.content!, item] };
+      expect(serializeMarkdown({ document: { ...parsed.document, content: [edited] }, originalSource: original }).markdown).toBe("- a\n- b\n- a\n");
+    });
+  });
 });

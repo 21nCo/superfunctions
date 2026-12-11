@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createEditor, Transaction } from "@mdfn/core";
 import { createMarkdownProjector, parseMarkdown } from "@mdfn/markdown";
 import { commonmarkExtension, createDirectiveExtension } from "@mdfn/extensions";
-import { EditorState, TextSelection } from "prosemirror-state";
-import { createDomEditor, documentToProseMirror, proseMirrorToDocument } from "./index";
+import { EditorState, Selection, TextSelection } from "prosemirror-state";
+import { createDomEditor, documentToProseMirror, mdfnSchema, proseMirrorToDocument } from "./index";
 
 describe("@mdfn/dom", () => {
   it("projects documents without losing top-level source metadata", () => {
@@ -324,5 +324,142 @@ describe("@mdfn/dom", () => {
     expect(observed).toEqual({ text: "x", source: "# Hello\n", from: 7, to: 7 });
     expect(controller.getState().markdown).toBe("# HelloX\n");
     editor.destroy();
+  });
+
+  describe("visual edits against current source spans (SFN-56)", () => {
+    const mount = (markdown: string) => {
+      const controller = createEditor({ markdown, projector: createMarkdownProjector() });
+      const target = document.createElement("div");
+      document.body.append(target);
+      const editor = createDomEditor({ target, controller });
+      const view = editor.view;
+      const select = (from: number, to = from) => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+      const selectEnd = () => view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
+      const type = (text: string) => view.dispatch(view.state.tr.insertText(text));
+      const enter = () => view.someProp("handleKeyDown", (handler) => handler(view, new KeyboardEvent("keydown", { key: "Enter" })));
+      return { controller, editor, view, target, select, selectEnd, type, enter, markdown: () => controller.getState().markdown };
+    };
+
+    it("keeps consecutive typing at the start of a block exact", () => {
+      const m = mount("abc\n");
+      m.select(1);
+      m.type("x");
+      m.type("y");
+      expect(m.markdown()).toBe("xyabc\n");
+      expect(m.view.state.doc.textContent).toBe("xyabc");
+      m.editor.destroy();
+    });
+
+    it("splits a block at any position without losing text", () => {
+      for (const [position, markdown, blocks] of [[1, "Text\n", 2], [3, "Te\n\nxt\n", 2], [5, "Text\n", 2]] as const) {
+        const m = mount("Text\n");
+        m.select(position);
+        expect(m.enter()).toBe(true);
+        expect(m.markdown()).toBe(markdown);
+        expect(m.view.state.doc.childCount).toBe(blocks);
+        m.editor.destroy();
+      }
+    });
+
+    it("keeps an empty paragraph from Enter until text is typed into it", () => {
+      const m = mount("# Release notes\n\nBody.\n");
+      m.select(14);
+      m.enter();
+      expect(m.markdown()).toBe("# Release notes\n\nBody.\n");
+      expect(m.view.state.doc.childCount).toBe(3);
+      m.type("New line");
+      expect(m.markdown()).toBe("# Release notes\n\nNew line\n\nBody.\n");
+      expect(m.view.state.doc.child(1).textContent).toBe("New line");
+      m.editor.destroy();
+    });
+
+    it("removes the empty paragraph again when the typed edit is undone", () => {
+      const m = mount("Text\n");
+      m.select(5);
+      m.enter();
+      m.type("More");
+      expect(m.markdown()).toBe("Text\n\nMore\n");
+      expect(m.editor.run("undo")).toBe(true);
+      expect(m.markdown()).toBe("Text\n");
+      expect(m.view.state.doc.childCount).toBe(1);
+      m.editor.destroy();
+    });
+
+    it("joins blocks without leaving the removed block's text behind", () => {
+      const m = mount("abc\n\ndef\n");
+      m.view.dispatch(m.view.state.tr.join(5));
+      expect(m.markdown()).toBe("abcdef\n");
+      expect(m.view.state.doc.childCount).toBe(1);
+      m.editor.destroy();
+    });
+
+    it("deletes whole blocks from the Markdown", () => {
+      for (const [from, to, expected] of [[3, 6, "a\n\nc\n"], [0, 3, "b\n\nc\n"], [6, 9, "a\n\nb\n"]] as const) {
+        const m = mount("a\n\nb\n\nc\n");
+        m.view.dispatch(m.view.state.tr.delete(from, to));
+        expect(m.markdown()).toBe(expected);
+        m.editor.destroy();
+      }
+      const all = mount("a\n\nb\n");
+      all.view.dispatch(all.view.state.tr.delete(0, all.view.state.doc.content.size));
+      expect(all.markdown()).toBe("");
+      expect(all.view.state.doc.childCount).toBe(1);
+      all.editor.destroy();
+    });
+
+    it("leaves untouched sibling blocks byte-for-byte", () => {
+      const m = mount("_em_ and *more*\n\ntext\n\n- a\n- b\n");
+      m.select(m.view.state.doc.child(0).nodeSize + 1);
+      m.type("X");
+      expect(m.markdown()).toBe("_em_ and *more*\n\nXtext\n\n- a\n- b\n");
+      m.selectEnd();
+      m.type("c");
+      expect(m.markdown()).toBe("_em_ and *more*\n\nXtext\n\n- a\n- bc\n");
+      m.editor.destroy();
+    });
+
+    it("adds a list item without rewriting the list's markers", () => {
+      const m = mount("- [x] a\n- [ ] b\n");
+      m.selectEnd();
+      expect(m.enter()).toBe(true);
+      m.type("Write the docs");
+      expect(m.markdown()).toBe("- [x] a\n- [ ] b\n- [ ] Write the docs\n");
+      m.editor.destroy();
+    });
+
+    it("keeps stored marks across the controller update", () => {
+      const m = mount("plain\n");
+      m.select(6);
+      expect(m.editor.run("bold")).toBe(true);
+      m.type("x");
+      expect(m.markdown()).toBe("plain**x**\n");
+      m.type("y");
+      expect(m.markdown()).toBe("plain**xy**\n");
+      m.editor.destroy();
+    });
+
+    it("does not re-create the edited block's DOM, so composition is not interrupted", () => {
+      const m = mount("one\n\ntwo\n");
+      const paragraph = m.target.querySelector("p");
+      m.select(4);
+      m.type("1");
+      m.type("2");
+      expect(m.target.querySelector("p")).toBe(paragraph);
+      expect(m.markdown()).toBe("one12\n\ntwo\n");
+      m.editor.destroy();
+    });
+
+    it("writes a newly inserted opaque block verbatim, even over the whole document", () => {
+      const raw = "<div>raw</div>";
+      const opaque = () => mdfnSchema.nodes.opaque_block.create({ syntax: "html", raw });
+      const beside = mount("a\n\nb\n");
+      beside.view.dispatch(beside.view.state.tr.insert(3, opaque()));
+      expect(beside.markdown()).toBe(`a\n\n${raw}\n\nb\n`);
+      beside.editor.destroy();
+      const whole = mount("a\n\nb\n");
+      whole.view.dispatch(whole.view.state.tr.replaceWith(0, whole.view.state.doc.content.size, opaque()));
+      expect(whole.markdown()).toBe(`${raw}\n`);
+      whole.editor.destroy();
+    });
   });
 });
