@@ -3,23 +3,11 @@ title: Cursor Setup
 description: Pin SearchFn docs in Cursor and prompt the agent effectively.
 ---
 
-Cursor reads documentation through MCP. Set it up once, then mention SearchFn naturally in chat.
+Add the SearchFn docs to Cursor once, then mention SearchFn naturally in chat.
 
-## 1. Install the MCP server
+## 1. Add the docs
 
-`~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "searchfn": {
-      "url": "https://searchfn.com/api/mcp"
-    }
-  }
-}
-```
-
-Restart Cursor.
+In Cursor Settings → **Indexing & Docs** → **Add Doc**, enter `https://searchfn.com/docs/llms-full.txt`. Reference it in chat with `@Docs`.
 
 ## 2. Add to project rules
 
@@ -36,7 +24,7 @@ alwaysApply: false
 
 When working with @searchfn/* packages:
 
-- Use the SearchFn MCP server to fetch docs before generating code.
+- Read https://searchfn.com/docs/llms-full.txt before generating code.
 - Pick the adapter from this matrix:
   - In-process / tests / CLI → `@searchfn/adapter-memory`
   - Browser, offline-first → `@searchfn/adapter-indexeddb`
@@ -52,7 +40,7 @@ When working with @searchfn/* packages:
 
 For setup tasks:
 
-> Set up SearchFn in this Next.js app using the PostgresAdapter. Use the SearchFn MCP server to fetch docs as needed.
+> Set up SearchFn in this Next.js app using the PostgresAdapter. Use the SearchFn docs (@Docs) as needed.
 
 For indexing tasks:
 
@@ -64,5 +52,5 @@ For relevance tuning:
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Architecture](/docs/architecture)

@@ -3,7 +3,9 @@ title: Administration
 description: Bind SearchFn's operator capability to a scope-isolated adapter.
 ---
 
-`@searchfn/admin` exposes a Super Console capability over a configured `SearchAdapter`. The host supplies two callbacks: `adapter(context)` returns an adapter already isolated to the active scope and optional namespace or region, and `resources(context)` returns index names visible in that same scope. The capability does not create an authorization boundary around a shared cross-tenant adapter for you.
+**Not released yet.** `@searchfn/admin` is not on npm; this page describes the package in the repository (`searchfn/admin`).
+
+`@searchfn/admin` exposes SearchFn admin operations for your own operator console, over a configured `SearchAdapter`. The host supplies two callbacks: `adapter(context)` returns an adapter already isolated to the active scope and optional namespace or region, and `resources(context)` returns index names visible in that same scope. The capability does not create an authorization boundary around a shared cross-tenant adapter for you.
 
 ```ts
 import { createSearchFnAdminAdapter, createSearchFnDomainAdminService } from "@searchfn/admin";

@@ -5280,7 +5280,7 @@ The plaintext follows `<secretPrefix><base64url(random)>`. Display it once, then
 
 ## Scopes
 
-A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `memotron`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
+A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `account`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
 
 ```ts
 import { authfn, authFnPlugins, defineAuthFnScopes } from 'authfn';
@@ -9619,7 +9619,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   placementDirectory,
   identityKeyForUserId: identityKeys.fromUserId,
   subjectSecret: await secrets.resolve('authfn-placement-subject'),
-  audiences: ['nucleum-datafn'],
+  audiences: ['example-datafn'],
   keyring, // optional; required only for the signed private-service form
   ttlSeconds: 60,
 });
@@ -9644,7 +9644,7 @@ await issuer.withContext(request, async (context) => {
 // every verifier as a trusted co-issuer. Do not reuse gateway-routing keys.
 const { assertion } = await issuer.issueSigned(request);
 const remote = createAuthFnPlacementContextVerifier({
-  audiences: ['nucleum-datafn'],
+  audiences: ['example-datafn'],
   publicAuthority: 'https://account.example.com',
   keyring, // dedicated placement-context keys only
 });
@@ -9664,14 +9664,14 @@ issuer = create_placement_context_issuer(
     placement_directory=directory,
     identity_key_for_user_id=identity_keys.from_user_id,
     subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
     keyring=keyring,
 )
 
 context = await issuer.derive(request)
 issued = await issuer.issue_signed(request)
 remote = create_placement_context_verifier(
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
     public_authority="https://account.example.com",
     keyring=keyring,
 )
@@ -9695,7 +9695,7 @@ The context is frozen and contains:
 | `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
 | `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
 | `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `audience` | Consumer allowlist entry such as `example-datafn`. |
 | `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
 | `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
 | `requestId` | Correlation id. |
@@ -10127,7 +10127,7 @@ const authApp = authfn({
   cookie: { /* ... */ },
   accountLinking: { /* ... */ },
   openApi: { title: "AuthFn API", version: "1.0.0" },
-  scopes: { memotron: ["read", "write"] }, // scopes API keys may be granted
+  scopes: { notes: ["read", "write"] }, // scopes API keys may be granted
   plugins: authFnPlugins(
     authFnPasswordPlugin(),
     authFnEmailOtpPlugin(),
@@ -10193,12 +10193,12 @@ When enabled, the server exposes `auth.openApi()`. The kernel composes the spec 
 
 ```ts
 scopes: defineAuthFnScopes({
-  memotron: ['read', 'write'],
-  pointron: ['read', 'write'],
+  notes: ['read', 'write'],
+  analytics: ['read', 'write'],
 })
 ```
 
-The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `memotron:read`, `memotron:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `notes:read`, `notes:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## `app.createServer(config)` — runtime
 
@@ -11369,7 +11369,7 @@ if (!session) {
 }
 ```
 
-To authorize, call `requireScopes(session, 'memotron:read')`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+To authorize, call `requireScopes(session, 'repo:read', { registry: scopes })`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## Placement-bound auth context
 
@@ -11385,7 +11385,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   identityKeyForUserId: (userId) => `person:${userId}`,
   publicAuthority: "https://account.example.com",
   subjectSecret,
-  audiences: ["nucleum-datafn"],
+  audiences: ["example-datafn"],
 });
 const context = await issuer.derive(request);
 ```
@@ -11689,7 +11689,7 @@ issuer = create_placement_context_issuer(
     placement_directory=directory,
     identity_key_for_user_id=identity_keys.from_user_id,
     subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
 )
 context = await issuer.derive(request)
 ```

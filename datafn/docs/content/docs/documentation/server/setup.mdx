@@ -18,8 +18,10 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```
   </Tab>
   <Tab value="Python">
+    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. `@dev` follows the latest code and can change between installs; put a commit SHA in its place for a reproducible install.
+
     ```bash
-    pip install datafn
+    pip install "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
     ```
 
     Or in `pyproject.toml`:
@@ -27,7 +29,7 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```toml
     [project]
     dependencies = [
-        "datafn",
+        "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python",
     ]
     ```
   </Tab>
