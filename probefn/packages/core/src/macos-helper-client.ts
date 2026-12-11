@@ -94,7 +94,7 @@ export class MacosHelperClient {
       child.kill('SIGKILL');
       throw createProbefnError({
         code: 'E_MACOS_HELPER_UNAVAILABLE',
-        message: `macOS helper speaks protocol ${String(protocol)}; this client needs ${MACOS_HELPER_PROTOCOL_VERSION}.`,
+        message: `macOS helper speaks protocol ${typeof protocol === 'number' && Number.isInteger(protocol) ? protocol : 'an unrecognized version'}; this client needs ${MACOS_HELPER_PROTOCOL_VERSION}.`,
         retryable: false,
         details: { helperPath: this.options.helperPath },
       });
