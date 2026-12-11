@@ -236,7 +236,7 @@ SearchFn doesn't ship prebuilt skills for any assistant. A "skill" here is a sho
 | Claude Code | `CLAUDE.md` at the project root, or `.claude/skills/<name>/SKILL.md` | Markdown |
 | OpenAI Codex | `AGENTS.md` at the project root | Markdown |
 
-The content can be the same in every format. Start from this and adjust the adapter choice and fields to your project:
+The content can be the same in every format. For Cursor, paste it below the frontmatter of the `.mdc` template on [Cursor setup](/docs/ai-resources/cursor), which tells Cursor when to attach the rule. Start from this and adjust the adapter choice and fields to your project:
 
 ```markdown
 # SearchFn
@@ -249,7 +249,7 @@ When working with @searchfn/* packages:
   - Browser, offline-first: `@searchfn/adapter-indexeddb`
   - Existing Postgres: `@searchfn/adapter-postgres`
   - Dedicated search service: `@searchfn/adapter-meilisearch`, or `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` at large scale
-- Call `initialize()` with `resources` and `searchFields` before `index()` or `search()`.
+- With an adapter-backed client, call `await client.initialize?.({ resources: [{ name, searchFields }] })` before `index()` or `search()`. The standalone in-memory engine has no `initialize()`; it takes its fields in the constructor.
 - `search()` returns IDs only. Fetch full records from your own store.
 - For DataFn, use `@searchfn/datafn-provider` rather than a hand-written bridge.
 ```
@@ -897,7 +897,7 @@ const browserClient = createIndexedDbSearchClient({
 
 ## Breaking Change and Migration
 
-The legacy aggregate adapters package has been removed. SearchFn now ships one package per adapter plus `@searchfn/adapter-contracts`. If your code imported adapters from the aggregate package, install `@searchfn/adapter-contracts` plus the package for each adapter you use, and import each adapter from its own package:
+The legacy aggregate adapters package has been removed. SearchFn now ships one package per adapter plus `@searchfn/adapter-contracts`. If your code imported adapters from the aggregate `@searchfn/adapters` package, install `@searchfn/adapter-contracts` plus the package for each adapter you use, and import each adapter from its own package:
 
 | Adapter | Install and import from |
 | --- | --- |

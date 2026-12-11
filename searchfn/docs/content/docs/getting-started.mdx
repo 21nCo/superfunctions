@@ -152,7 +152,7 @@ const browserClient = createIndexedDbSearchClient({
 
 ## Breaking Change and Migration
 
-The legacy aggregate adapters package has been removed. SearchFn now ships one package per adapter plus `@searchfn/adapter-contracts`. If your code imported adapters from the aggregate package, install `@searchfn/adapter-contracts` plus the package for each adapter you use, and import each adapter from its own package:
+The legacy aggregate adapters package has been removed. SearchFn now ships one package per adapter plus `@searchfn/adapter-contracts`. If your code imported adapters from the aggregate `@searchfn/adapters` package, install `@searchfn/adapter-contracts` plus the package for each adapter you use, and import each adapter from its own package:
 
 | Adapter | Install and import from |
 | --- | --- |
