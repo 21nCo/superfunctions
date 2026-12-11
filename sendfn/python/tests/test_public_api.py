@@ -178,3 +178,39 @@ async def test_concurrent_close_shares_one_shutdown_and_closes_everything() -> N
         await client.close()
     assert FailingProvider.calls == 1
     assert adapter.close_calls == 1
+
+
+def test_close_from_another_thread_shares_the_shutdown_outcome() -> None:
+    import asyncio
+    import threading
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+    started, finish = threading.Event(), threading.Event()
+
+    class SlowProvider:
+        async def close(self) -> None:
+            started.set()
+            await asyncio.to_thread(finish.wait, 5)
+
+    class Service:
+        provider = SlowProvider()
+
+    client.email_service = Service()  # type: ignore[assignment]
+    first = threading.Thread(target=lambda: asyncio.run(client.close()))
+    first.start()
+    assert started.wait(2)
+    errors: list[BaseException] = []
+
+    def second() -> None:
+        try:
+            asyncio.run(client.close())
+        except BaseException as error:  # pragma: no cover - reported below
+            errors.append(error)
+
+    other = threading.Thread(target=second)
+    other.start()
+    finish.set()
+    first.join(5)
+    other.join(5)
+    assert not errors and adapter.close_calls == 1

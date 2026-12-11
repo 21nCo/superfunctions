@@ -69,6 +69,11 @@ def _is_transport_error(error: Exception) -> bool:
     return isinstance(error, (HTTPClientError, BotocoreConnectionError))
 
 
+def _consume(future: "asyncio.Future[Any]") -> None:
+    if not future.cancelled():
+        future.exception()
+
+
 class AwsSesProvider:
     """AWS SES email provider implementation."""
 
@@ -121,6 +126,17 @@ class AwsSesProvider:
     def _start_work(
         self, operation: Callable[..., Any], **kwargs: Any
     ) -> concurrent.futures.Future[Any]:
+        admitted = False
+
+        def run() -> Any:
+            # Runs only once registered: a job left queued by a submit() that
+            # raised never reaches SES. Registration holds the lock, so this
+            # check waits for it.
+            with self._lock:
+                if not admitted:
+                    raise EmailProviderError("AWS SES operation was not admitted", retryable=False)
+            return operation(**kwargs)
+
         with self._lock:
             if self._closing:
                 raise EmailProviderError("AWS SES provider is closing", retryable=False)
@@ -128,7 +144,8 @@ class AwsSesProvider:
                 self._executor = concurrent.futures.ThreadPoolExecutor(
                     thread_name_prefix="sendfn-ses"
                 )
-            future = self._executor.submit(operation, **kwargs)
+            future = self._executor.submit(run)
+            admitted = True
             self._pending.add(future)
         future.add_done_callback(self._finished)
         return future
@@ -138,9 +155,15 @@ class AwsSesProvider:
             self._pending.discard(future)
 
     @staticmethod
-    async def _owned(future: concurrent.futures.Future[Any]) -> Any:
-        """Await owned work from any loop; cancelling the await leaves the work owned."""
-        return await asyncio.shield(asyncio.wrap_future(future))
+    async def _owned(future: "concurrent.futures.Future[Any]") -> Any:
+        """Await owned work from any loop; cancelling the await leaves the work owned.
+
+        A failure nobody awaits any more is consumed, so asyncio never logs the
+        raw SDK error (whose text can name the endpoint).
+        """
+        wrapped = asyncio.wrap_future(future)
+        wrapped.add_done_callback(_consume)
+        return await asyncio.shield(wrapped)
 
     def _create_client(self) -> Any:
         try:
@@ -289,17 +312,20 @@ class AwsSesProvider:
         extend this wait.
         """
         with self._lock:
+            self._closing = True
             if self._close_future is None:
-                self._closing = True
-                self._close_future = concurrent.futures.Future()
+                closing: concurrent.futures.Future[None] = concurrent.futures.Future()
+                # Published only once its drain thread runs, so a start failure
+                # lets a later close() try again (admission stays closed).
                 threading.Thread(
                     target=self._drain_and_close,
-                    args=(self._close_future,),
+                    args=(closing,),
                     name="sendfn-ses-close",
                     daemon=True,
                 ).start()
+                self._close_future = closing
             closing = self._close_future
-        await asyncio.shield(asyncio.wrap_future(closing))
+        await self._owned(closing)
 
     def _drain_and_close(self, outcome: concurrent.futures.Future[None]) -> None:
         try:

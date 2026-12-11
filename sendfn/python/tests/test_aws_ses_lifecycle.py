@@ -1,6 +1,7 @@
 """Owned SES Query HTTP acceptance; no AWS/provider service calls."""
 
 import asyncio
+import concurrent.futures
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -467,3 +468,42 @@ async def test_connection_refused_before_sending_is_retryable():
     finally:
         await provider.close()
     assert not result.success and result.error["retryable"] is True
+
+
+def test_job_left_queued_by_a_failed_submit_never_runs(endpoint, monkeypatch):
+    config, state, entered, release = endpoint
+    provider = AwsSesProvider(config)
+    calls = []
+
+    class QueueThenFail(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            super().submit(fn, *args, **kwargs)  # Queued, as CPython does before a worker start fails.
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", QueueThenFail)
+    with pytest.raises(RuntimeError):
+        provider._start_work(lambda: calls.append(True))
+    provider._executor.shutdown(wait=True)
+    assert not calls and provider.pending_operations == 0
+
+
+def test_close_retries_a_drain_thread_that_failed_to_start(endpoint, monkeypatch):
+    config, state, entered, release = endpoint
+    provider = AwsSesProvider(config)
+    real_thread = threading.Thread
+    failures = []
+
+    class FailOnce(real_thread):
+        def start(self):
+            if not failures:
+                failures.append(True)
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(threading, "Thread", FailOnce)
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider.close())
+    monkeypatch.setattr(threading, "Thread", real_thread)
+    asyncio.run(asyncio.wait_for(provider.close(), timeout=2))
+    with pytest.raises(EmailProviderError, match="closing"):
+        asyncio.run(provider.send_email(request()))

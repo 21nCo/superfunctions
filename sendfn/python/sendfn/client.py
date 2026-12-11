@@ -1,6 +1,8 @@
 """Main Sendfn client."""
 
 import asyncio
+import concurrent.futures
+import threading
 from datetime import datetime
 from typing import Any, Optional
 
@@ -107,7 +109,8 @@ class Sendfn:
         # Template registry must exist before any email-service wiring touches it.
         self.template_registry = TemplateRegistry()
         self._closed = False
-        self._close_task: Optional["asyncio.Future[None]"] = None
+        self._close_lock = threading.Lock()
+        self._close_outcome: Optional["concurrent.futures.Future[None]"] = None
 
         # Initialize email service if configured
         self.email_service: Optional[EmailService] = None
@@ -595,14 +598,17 @@ class Sendfn:
         Concurrent callers share one shutdown. Every resource is closed even if
         an earlier one fails; the first failure is then raised to every caller.
         """
-        task = self._close_task
-        if task is not None and task.done():
-            task.result()
-            return
-        if task is None:
-            task = self._close_task = asyncio.ensure_future(self._close_resources())
-            task.add_done_callback(lambda done: done.cancelled() or done.exception())
-        await asyncio.shield(task)
+        with self._close_lock:
+            outcome = self._close_outcome
+            if outcome is None:
+                # The shutdown runs on the first caller's loop; its outcome is a
+                # thread-safe future, so callers on other loops or threads share it.
+                outcome = self._close_outcome = concurrent.futures.Future()
+                task = asyncio.ensure_future(self._close_resources())
+                task.add_done_callback(lambda done: _settle(done, outcome))
+        wrapped = asyncio.wrap_future(outcome)
+        wrapped.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.shield(wrapped)
 
     async def _close_resources(self) -> None:
         first_error: Optional[BaseException] = None
@@ -634,6 +640,15 @@ class Sendfn:
         self._closed = True
         if first_error is not None:
             raise first_error
+
+
+def _settle(task: "asyncio.Future[None]", outcome: "concurrent.futures.Future[None]") -> None:
+    if task.cancelled():
+        outcome.set_exception(RuntimeError("Sendfn shutdown was cancelled before it finished"))
+    elif task.exception() is not None:
+        outcome.set_exception(task.exception())  # type: ignore[arg-type]
+    else:
+        outcome.set_result(None)
 
 
 def create_sendfn(config: SendfnConfig) -> Sendfn:
