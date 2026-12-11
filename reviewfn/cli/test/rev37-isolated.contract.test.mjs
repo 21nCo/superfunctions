@@ -90,6 +90,15 @@ for (const failure of ["create", "start"]) {
   });
 }
 
+test("legacy container creation and attach share the remaining batch budget", async (t) => {
+  const { request, host, calls } = isolatedFixture({ setup: { create: { runtimeMs: 31_000 } } });
+  t.mock.method(Date, "now", () => 0);
+  const policy = { ...request.policy, limits: { ...request.policy.limits, testTimeoutMs: 90_000 } };
+  const [receipt] = await new LocalIsolatedExecutionAdapter(undefined, host).run(request.root, request.commit, [request.gate.argv], policy);
+  assert.deepEqual(calls.filter(call => ["create", "start"].includes(call.step)).map(call => call.timeout), [90_000, 59_000]);
+  assert.equal(receipt.exitCode, 0);
+});
+
 for (const incompleteCapture of [false, true]) {
   test(`legacy exit 125 ${incompleteCapture ? "is withheld after incomplete capture" : "is retained after archive delivery"}`, async () => {
     const { request, host, store } = isolatedFixture({ execution: { exitCode: 125, incompleteCapture } });

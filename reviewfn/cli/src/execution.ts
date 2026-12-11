@@ -189,7 +189,6 @@ function classifyGateCapture(result: ProcessResult, budget: number): GateCapture
 
 class CanceledSetup extends Error {}
 class InvalidCommit extends Error {}
-class ArchiveOpenError extends Error {}
 
 function requireSetup(result: ProcessResult, message: string, signal?: AbortSignal): void {
   const terminal = interruption(result, signal);
@@ -269,15 +268,16 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     try {
       // Keep Docker creation warnings ahead of attach, where they cannot obscure the first protocol record.
       const createOptions = kind === "gate" ? ["--log-driver=local", "--log-opt=mode=blocking"] : ["--rm"];
-      const createTimeout = kind === "gate" ? 30_000 : Math.min(30_000, timeout);
+      const createTimeout = kind === "gate" ? 30_000 : timeout;
       const created = await this.host.runProcess("docker", ["create", ...createOptions, ...options], root, createTimeout, 64_000, signal);
       if (kind === "test" && (created.exitCode !== 0 || interruption(created, signal))) return { ...created, stdout: "", stderr: "" };
       requireSetup(created, `Unable to create isolated ${kind} container.`, signal);
       const prefixBytes = kind === "gate" ? STARTED.length : TEST_READY.length;
       const captureBudget = budget + prefixBytes + (kind === "gate" ? MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length : 0);
       const attachTimeout = kind === "gate" ? timeout : Math.max(1, timeout - created.runtimeMs);
+      // Preserve earlier legacy receipts when this attach fails before returning a capture.
       const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdinFile: archive.file }).catch((error: unknown) => {
-        if (kind !== "test" || !(error instanceof ArchiveOpenError)) throw error;
+        if (kind === "gate") throw error;
         return undefined;
       });
       if (!result) return { ...created, exitCode: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0 };
@@ -417,7 +417,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
 
 export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, { stderrPrefixBytes = 0, stdinFile }: { stderrPrefixBytes?: number; stdinFile?: string } = {}): Promise<ProcessResult> {
   const input = stdinFile && !signal?.aborted
-    ? await open(stdinFile, "r").catch(() => { throw new ArchiveOpenError("Unable to open the isolated execution archive."); })
+    ? await open(stdinFile, "r").catch(() => { throw new Error("Unable to open the isolated execution archive."); })
     : undefined;
   return new Promise<ProcessResult>((resolve, reject) => {
     if (signal?.aborted) {

@@ -55,7 +55,8 @@ it.each([
   { name: "short archive", failAt: 0, outcomes: [false] },
   { name: "command exit", failAt: -1, outcomes: [true] },
   { name: "short archive after a completed command", failAt: 1, outcomes: [true, false] },
-  { name: "missing archive after a completed command", failAt: 1, outcomes: [true, false], missing: true },
+  { name: "missing archive after a completed command", failAt: 1, outcomes: [true, false], missing: "archive" },
+  { name: "attach spawn failure after a completed command", failAt: 1, outcomes: [true, false], missing: "docker" },
 ])("distinguishes legacy reproduction evidence for $name with exit 125", async ({ failAt, outcomes, missing }) => {
   let attached = 0;
   const { request, host, calls } = isolatedFixture({
@@ -65,16 +66,21 @@ it.each([
   const { root, head, store } = await fixture();
   const argv = ["node", "-e", "process.exit(125)"];
   const commands = failAt === -1 ? [argv] : [...outcomes.map(() => argv), argv];
-  const runWithMissingArchive: typeof runProcess = (...parameters) => {
+  const runWithMissingResource: typeof runProcess = (...parameters) => {
     const [, args, cwd, timeout, budget, signal, capture] = parameters;
     if (args[0] !== "start" || attached++ !== failAt) return host.runProcess(...parameters);
+    if (missing === "docker") {
+      return runProcess(path.join(root, "missing-docker"), args, cwd, timeout, budget, signal, {
+        ...capture, stdinFile: path.join(root, "README.md"),
+      });
+    }
     // A real open failure must stop the attach before this command can run.
     const unexpectedLaunch = "process.stderr.write('reviewfn:archive:ready\\n'); process.exitCode = 125;";
     return runProcess(process.execPath, ["-e", unexpectedLaunch], cwd, timeout, budget, signal, {
       ...capture, stdinFile: path.join(root, "missing.tar"),
     });
   };
-  const adapter = new LocalIsolatedExecutionAdapter(store, missing ? { ...host, runProcess: runWithMissingArchive } : host);
+  const adapter = new LocalIsolatedExecutionAdapter(store, missing ? { ...host, runProcess: runWithMissingResource } : host);
   const receipts = await adapter.run(root, head, commands, request.policy);
   expect(receipts.map(receipt => receipt.exitCode)).toEqual(outcomes.map(reproduced => reproduced ? 125 : null));
   expect(calls.filter(call => call.step === "rm")).toHaveLength(outcomes.length);
