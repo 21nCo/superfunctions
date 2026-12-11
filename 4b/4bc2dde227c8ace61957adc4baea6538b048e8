@@ -1,0 +1,43 @@
+clifn/core/src/config.ts
+  s_81cb3574e2f041::t_e4c1f8118f670e 4,123-124,126-131,135,163-164
+devfn/cli/src/index.ts
+  s_81cb3574e2f041::t_97cfcc16bae9af 6,180-184
+devfn/cli/test/cli.test.ts
+  s_81cb3574e2f041::t_4a14fbc6fff090 16-57,268-269,271,275-288,292-293
+clifn/core/CHANGELOG.md
+  s_b79b6a69c2c037::t_8567c059779296 5-7
+clifn/core/src/no-follow-write.ts
+  s_b79b6a69c2c037::t_9049bf6dd3244f 1,5,9,14,17-18,21-25,29,32,37-38,41-42,45-47,49,51-55,59-69,74,76-86,88,91,95-97,99-100,102,104-105,108-113,118-120,137
+clifn/core/tests/final-symlink-writes.test.ts
+  s_b79b6a69c2c037::t_79fba9c65ee52d 4,71-78,124,128,134,146,154,156,158,162-171,173,176-178,180-197,211-212,215,217,231-233
+clifn/docs/content/docs/automation.md
+  s_b79b6a69c2c037::t_ed64981346b1ae 20
+clifn/docs/content/docs/configuration.md
+  s_b79b6a69c2c037::t_2a53bfba42bd65 51
+clifn/docs/static/llms-full.txt
+  s_b79b6a69c2c037::t_a6c4f2b4901975 80,284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b4bc2dde227c8ace61957adc4baea6538b048e8",
+  "prompts": {},
+  "sessions": {
+    "s_81cb3574e2f041": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "69ef7a1c-3bb2-478b-82ec-478f7d1550c0",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b79b6a69c2c037": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6aba3926-8ce2-47a9-8871-97a51162f5d5",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
