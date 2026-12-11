@@ -518,7 +518,7 @@ export function catalogTopbarHtml(
           </div>
         </details>
         ${markdown ? `<button type="button" class="catalog-topbar-button catalog-copy-markdown" data-copy-text="${escapeHtml(markdown)}">Copy page</button>` : ''}
-        <a class="catalog-topbar-button catalog-github-link" href="https://github.com/21nCo/super-functions/tree/main/uifn" rel="noreferrer">GitHub</a>
+        <a class="catalog-topbar-button catalog-github-link" href="https://github.com/21nCo/superfunctions/tree/main/uifn" rel="noreferrer">GitHub</a>
         <button type="button" class="catalog-icon-button" data-catalog-theme-toggle aria-label="Switch color theme" title="Switch color theme">
           <span data-catalog-theme-icon aria-hidden="true">◐</span>
         </button>

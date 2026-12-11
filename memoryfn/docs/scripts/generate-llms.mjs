@@ -18,7 +18,7 @@ if (!artifacts.llmsFullTxt.includes(generatedFooter)) {
 }
 const indexUrl = canonicalUrl
   ? `${canonicalUrl.replace(/\/+$/, "")}/docs/llms.txt`
-  : "https://github.com/21nCo/super-functions/blob/dev/memoryfn/docs/static/llms.txt";
+  : "https://github.com/21nCo/superfunctions/blob/dev/memoryfn/docs/static/llms.txt";
 artifacts.llmsFullTxt = artifacts.llmsFullTxt.replace(generatedFooter, `For a page index, see ${indexUrl}.`);
 artifacts.llmsTxt = withSourceLinks(artifacts.llmsTxt, manifest, "memoryfn", canonicalUrl);
 artifacts.llmsFullTxt = withSourceLinks(artifacts.llmsFullTxt, manifest, "memoryfn", canonicalUrl);

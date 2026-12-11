@@ -9,19 +9,19 @@ The DataFn Apple runtime owns a local CoreData store and syncs with your DataFn 
 
 ## 1. Add the package
 
-In Xcode → **File → Add Packages…** add `https://github.com/21nCo/super-functions`. Pick the `DatafnAppleRuntime` product.
+In Xcode → **File → Add Packages…** add `https://github.com/21nCo/superfunctions`. Pick the `DatafnAppleRuntime` product.
 
 In `Package.swift` (for a SwiftPM project):
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
+    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "super-functions"),
+            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
         ]
     ),
 ]

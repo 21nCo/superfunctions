@@ -57,7 +57,7 @@ export default defineExtension({
 });
 ```
 
-Side-panel support is target-gated; do not assume Firefox supports the Chromium side-panel surface. Resolver and manifest behavior live in the [config source](https://github.com/21nCo/super-functions/blob/dev/extfn/core/src/config.ts) and [manifest builder](https://github.com/21nCo/super-functions/blob/dev/extfn/vite/src/manifest/buildManifest.ts). Review generated manifests before requesting browser permissions.
+Side-panel support is target-gated; do not assume Firefox supports the Chromium side-panel surface. Resolver and manifest behavior live in the [config source](https://github.com/21nCo/superfunctions/blob/dev/extfn/core/src/config.ts) and [manifest builder](https://github.com/21nCo/superfunctions/blob/dev/extfn/vite/src/manifest/buildManifest.ts). Review generated manifests before requesting browser permissions.
 
 ---
 
@@ -71,7 +71,7 @@ The config can declare several content scripts, each with its own ID, entry, mat
 
 Background handlers are separate modules discovered from `messageHandlersDir` and `portHandlersDir`. A message handler uses `defineBackgroundHandler({ namespace, method, handle })`; a port handler uses `defineBackgroundPortHandler({ channel, onMessage })`. The namespace/method pair and port channel must each be unique across discovered handlers.
 
-`@extfn/svelte` supplies thin page and content mount functions. Components remain ordinary Svelte components; config owns DOM placement and isolation. The [multi-content source guide](/docs/reference/multi-content-and-background-handlers) includes complete examples and the [Svelte demo](https://github.com/21nCo/super-functions/tree/dev/extfn/examples/svelte-multi-content-demo) shows shadow and light DOM mounts.
+`@extfn/svelte` supplies thin page and content mount functions. Components remain ordinary Svelte components; config owns DOM placement and isolation. The [multi-content source guide](/docs/reference/multi-content-and-background-handlers) includes complete examples and the [Svelte demo](https://github.com/21nCo/superfunctions/tree/dev/extfn/examples/svelte-multi-content-demo) shows shadow and light DOM mounts.
 
 ---
 
@@ -104,7 +104,7 @@ npm exec extfn scan -- --config extfn.config.ts
 npm exec extfn package -- --config extfn.config.ts
 ```
 
-Development emits an unpacked extension at `dist/<target>-dev`; production builds emit `dist/<target>`. `package` always rebuilds the selected targets, scans by default, and emits `.zip` for Chromium or `.xpi` for Firefox. Loading an unpacked extension into Firefox remains manual even when `--open` launches `about:debugging`. See [CLI workflow](/docs/cli) and the [vanilla example](https://github.com/21nCo/super-functions/tree/dev/extfn/examples/vanilla-messaging-demo).
+Development emits an unpacked extension at `dist/<target>-dev`; production builds emit `dist/<target>`. `package` always rebuilds the selected targets, scans by default, and emits `.zip` for Chromium or `.xpi` for Firefox. Loading an unpacked extension into Firefox remains manual even when `--open` launches `about:debugging`. See [CLI workflow](/docs/cli) and the [vanilla example](https://github.com/21nCo/superfunctions/tree/dev/extfn/examples/vanilla-messaging-demo).
 
 ---
 
@@ -132,7 +132,7 @@ ExtFn owns extension infrastructure. Domain logic stays in packages such as `@da
 
 `@datafn/extfn` lives under `datafn/` and owns DataFn authority and proxy behavior in extension contexts. Keep any other domain-specific integration in its owning package tree, reusing its public contracts. The root ExtFn README names possible future SearchFn and FileFn integrations as examples; those examples are not shipped ExtFn packages here.
 
-`@extfn/admin` currently declares an `unavailable` Super Console capability and an unavailable adapter. There is no supported ExtFn operator action surface in that package. Check the [admin source](https://github.com/21nCo/super-functions/blob/dev/extfn/admin/src/index.ts) before planning a console integration.
+`@extfn/admin` currently declares an `unavailable` Super Console capability and an unavailable adapter. There is no supported ExtFn operator action surface in that package. Check the [admin source](https://github.com/21nCo/superfunctions/blob/dev/extfn/admin/src/index.ts) before planning a console integration.
 
 ---
 
@@ -459,7 +459,7 @@ without requiring changes in `extfn` itself.
 
 - `extfn` runtime APIs are documented in [Runtime](/docs/runtime)
 - CLI workflow is documented in [CLI reference](/docs/reference/cli)
-- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/super-functions/blob/dev/datafn/extfn/README.md)
+- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/superfunctions/blob/dev/datafn/extfn/README.md)
 
 ---
 
@@ -771,7 +771,7 @@ const tabs = await runtime.browser.call("tabs.query", { active: true, currentWin
 
 Use `runtime.browser.call(...)` for Promise-first calls, `runtime.browser.namespace(...)` for a specific API namespace, and `runtime.browser.raw` only when raw behavior is needed. Branch on `runtime.capabilities` for side panel, offscreen, and scripting support. The runtime does not grant browser permissions; declare and justify them in extension config and generated manifests.
 
-Use `runtime.rpc`, `runtime.events`, and `runtime.ports` for coordination within the current runtime. They do not currently bridge separate extension contexts; use the browser messaging APIs for cross-context communication. Define background handlers in the service worker and avoid putting domain authority in a content script. The [source runtime exports](https://github.com/21nCo/super-functions/blob/dev/extfn/core/src/index.ts) and [messaging example](https://github.com/21nCo/super-functions/tree/dev/extfn/examples/vanilla-messaging-demo) show the concrete APIs.
+Use `runtime.rpc`, `runtime.events`, and `runtime.ports` for coordination within the current runtime. They do not currently bridge separate extension contexts; use the browser messaging APIs for cross-context communication. Define background handlers in the service worker and avoid putting domain authority in a content script. The [source runtime exports](https://github.com/21nCo/superfunctions/blob/dev/extfn/core/src/index.ts) and [messaging example](https://github.com/21nCo/superfunctions/tree/dev/extfn/examples/vanilla-messaging-demo) show the concrete APIs.
 
 ---
 

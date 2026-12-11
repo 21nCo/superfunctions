@@ -13,7 +13,7 @@ generated schema and the same migration.
 
 ## What is verified
 
-The [SQLite storage conformance suite](https://github.com/21nCo/super-functions/tree/dev/authfn/core/src/__tests__/sqlite)
+The [SQLite storage conformance suite](https://github.com/21nCo/superfunctions/tree/dev/authfn/core/src/__tests__/sqlite)
 runs in CI against better-sqlite3 on Node 22 and against a local D1 database
 in workerd (Miniflare). It applies the migration below to an empty database
 and covers:
