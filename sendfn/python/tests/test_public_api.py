@@ -150,3 +150,118 @@ def test_template_registry_exists_before_email_service_init(monkeypatch: pytest.
     )
 
     assert observed["has_template_registry"] is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_close_shares_one_shutdown_and_closes_everything() -> None:
+    """A failing provider close does not stop the adapter from closing."""
+    import asyncio
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+
+    class FailingProvider:
+        calls = 0
+
+        async def close(self) -> None:
+            FailingProvider.calls += 1
+            await asyncio.sleep(0)
+            raise RuntimeError("provider close failed")
+
+    class Service:
+        provider = FailingProvider()
+
+    client.email_service = Service()  # type: ignore[assignment]
+    results = await asyncio.gather(client.close(), client.close(), return_exceptions=True)
+    assert all(isinstance(result, RuntimeError) for result in results)
+    assert FailingProvider.calls == 1
+    assert adapter.close_calls == 1
+    # A failed shutdown is not final: a later close retries only what is still open.
+    with pytest.raises(RuntimeError):
+        await client.close()
+    assert FailingProvider.calls == 2
+    assert adapter.close_calls == 1
+
+
+def test_close_cancelled_with_its_loop_resumes_on_a_later_call() -> None:
+    import asyncio
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+
+    class SlowProvider:
+        closed = False
+
+        async def close(self) -> None:
+            await asyncio.sleep(0.2)
+            SlowProvider.closed = True
+
+    class Service:
+        provider = SlowProvider()
+
+    client.email_service = Service()  # type: ignore[assignment]
+
+    async def give_up() -> None:
+        try:
+            await asyncio.wait_for(client.close(), timeout=0.01)
+        except (asyncio.TimeoutError, RuntimeError):
+            pass
+
+    asyncio.run(give_up())
+    assert adapter.close_calls == 0
+    asyncio.run(client.close())
+    assert SlowProvider.closed and adapter.close_calls == 1
+
+
+def test_close_from_another_thread_shares_the_shutdown_outcome() -> None:
+    import asyncio
+    import threading
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+    started, finish = threading.Event(), threading.Event()
+
+    class SlowProvider:
+        async def close(self) -> None:
+            started.set()
+            await asyncio.to_thread(finish.wait, 5)
+
+    class Service:
+        provider = SlowProvider()
+
+    client.email_service = Service()  # type: ignore[assignment]
+    first = threading.Thread(target=lambda: asyncio.run(client.close()))
+    first.start()
+    assert started.wait(2)
+    errors: list[BaseException] = []
+
+    def second() -> None:
+        try:
+            asyncio.run(client.close())
+        except BaseException as error:  # pragma: no cover - reported below
+            errors.append(error)
+
+    other = threading.Thread(target=second)
+    other.start()
+    finish.set()
+    first.join(5)
+    other.join(5)
+    assert not errors and adapter.close_calls == 1
+
+
+def test_close_retries_when_the_shutdown_task_cannot_be_created() -> None:
+    import asyncio
+
+    adapter = TrackingMemoryAdapter()
+    client = Sendfn(SendfnConfig(database=adapter))
+
+    async def attempt() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_task_factory(lambda _loop, coro, **_: (coro.close(), (_ for _ in ()).throw(RuntimeError("no tasks")))[1])
+        with pytest.raises(RuntimeError, match="no tasks"):
+            await client.close()
+        loop.set_task_factory(None)
+        await asyncio.wait_for(client.close(), timeout=2)
+
+    asyncio.run(attempt())
+    assert adapter.close_calls == 1
