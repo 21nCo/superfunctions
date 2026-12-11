@@ -1071,7 +1071,7 @@ Returns an array of `MdfnSearchRecord`. The first record has `kind: "document"` 
 
 | Field | Notes |
 | --- | --- |
-| `id` | Stable: `document:<namespace>` or `chunk:<namespace>:<index>`, where the namespace encodes `documentId`. Reindexing the same document overwrites the same ids. |
+| `id` | Stable: `document:<namespace>` or `chunk:<namespace>:<index>`, where the namespace encodes `documentId`. Reindexing the same document overwrites the same ids, but a document that shrinks returns fewer chunks: delete its earlier chunk ids that the new batch doesn't contain (or delete every record for the `documentId` first), or their old text stays searchable. |
 | `documentId` | As passed in. |
 | `kind`, `ordinal` | `"document"` (ordinal 0) or `"chunk"` (0, 1, 2, …). |
 | `text` | Plain text. |
