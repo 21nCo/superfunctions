@@ -459,8 +459,9 @@ resumes after its queue lease expired. A queued retry becomes eligible for
 redispatch by the next backfill after 30 minutes without job activity or a
 dispatch attempt. A backfill reserves that window before it tries to enqueue.
 If the enqueue is interrupted, a later backfill can try again after the window.
-Apply the schema update to add the nullable `historyRetryDispatchAt` field to
-existing reconciliation job tables before upgrading.
+Apply the [schema 7 to 8 migration](/docs/reference/schema#schema-7-to-8-billfncore-0100)
+to add the nullable `historyRetryDispatchAt` field to existing reconciliation job
+tables before upgrading to 0.10.0.
 BillFn discards the capped message after success, exhaustion, or return to
 backfill. If BillFn cannot confirm one of those states, it emits
 `billfn.reconciliation.job.cleanup_failed` and retries the message.

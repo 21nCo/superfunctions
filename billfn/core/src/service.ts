@@ -882,6 +882,25 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return job;
   }
 
+  async function enqueueRequestedReconciliationJob(input: BillFnEnqueueReconciliationJobRequest, delayMs?: number) {
+    if (input.kind === 'webhook-event') {
+      throw createBillFnError({
+        code: 'BILLFN_VALIDATION_ERROR',
+        message: 'webhook-event jobs are created by webhook ingestion; use webhook-replay for operations reprocessing'
+      });
+    }
+    // The service keeps the job's retry budget and whether it is spent.
+    return enqueueReconciliationJobInternal({
+      kind: input.kind,
+      provider: input.provider,
+      billingAccountId: input.billingAccountId,
+      subscriptionId: input.subscriptionId,
+      providerEventId: input.providerEventId,
+      cursor: input.cursor,
+      ...(input.payload ? { payload: withoutWebhookJobState(input.payload) } : {})
+    }, { delayMs });
+  }
+
   async function dispatchReconciliationJob(job: BillFnReconciliationJob, options?: { delayMs?: number }) {
     const queuedJob = jobToQueuePayload(job);
     if (deps.queue) {
@@ -2163,22 +2182,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       return ok(response);
     },
     async enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse> {
-      if (input.kind === 'webhook-event') {
-        throw createBillFnError({
-          code: 'BILLFN_VALIDATION_ERROR',
-          message: 'webhook-event jobs are created by webhook ingestion; use webhook-replay for operations reprocessing'
-        });
-      }
-      // The service keeps a job's retry state (its budget, and whether it is spent); a caller cannot set it.
-      const job = await enqueueReconciliationJobInternal({
-        kind: input.kind,
-        provider: input.provider,
-        billingAccountId: input.billingAccountId,
-        subscriptionId: input.subscriptionId,
-        providerEventId: input.providerEventId,
-        cursor: input.cursor,
-        ...(input.payload ? { payload: withoutWebhookJobState(input.payload) } : {})
-      });
+      const job = await enqueueRequestedReconciliationJob(input);
       return ok({ job });
     },
     async getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse> {
@@ -2208,6 +2212,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     service: deliveringLifecycleEvents(deps.lifecycle, service),
     now,
     metrics,
+    enqueueReconciliationJob: (input: BillFnEnqueueReconciliationJobRequest, delayMs?: number) =>
+      deps.lifecycle.deliverAfter(() => enqueueRequestedReconciliationJob(input, delayMs)),
     runReconciliationJob: (
       jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard, onFailureRecorded?: (failure: RecordedReconciliationFailure) => void
     ) =>
@@ -2312,27 +2318,27 @@ function isQueueLeaseLost(error: unknown): boolean {
 
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
   const {
-    service, now, metrics, runReconciliationJob, exhaustWebhookRetry, exhaustedWebhookRetry, finishWebhookDeliveryCap,
+    enqueueReconciliationJob, now, metrics, runReconciliationJob, exhaustWebhookRetry, exhaustedWebhookRetry, finishWebhookDeliveryCap,
     retainContendedWebhookRetry
   } = createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
-  async function enqueueQueuedJob(job: BillFnQueuedJob) {
-    const enqueued = await service.enqueueReconciliationJob({
+  async function enqueueQueuedJob(job: BillFnQueuedJob, delayMs?: number) {
+    const enqueued = await enqueueReconciliationJob({
       kind: job.type,
       provider: 'provider' in job ? job.provider : undefined,
       billingAccountId: 'billingAccountId' in job ? job.billingAccountId : undefined,
       subscriptionId: 'subscriptionId' in job ? job.subscriptionId : undefined,
       providerEventId: 'providerEventId' in job ? job.providerEventId : undefined,
       cursor: 'cursor' in job ? job.cursor : undefined
-    });
-    return enqueued.ok ? enqueued.data.job.id : undefined;
+    }, delayMs);
+    return enqueued.id;
   }
 
   return {
     async run(job: BillFnQueuedJob) {
       const jobId = job.jobId || await enqueueQueuedJob(job);
-      return jobId ? runReconciliationJob(jobId) : null;
+      return runReconciliationJob(jobId);
     },
     async runNext() {
       if (!queue) {
@@ -2387,10 +2393,10 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
       let jobId: string | undefined;
       let failure: RecordedReconciliationFailure | undefined;
       try {
-        jobId = claimed.payload.jobId || await enqueueQueuedJob(claimed.payload);
-        result = jobId
-          ? await runReconciliationJob(jobId, extendQueueLease, (recorded) => { failure = recorded; })
-          : null;
+        // A legacy replay without a job ID runs now. Its durable follow-up must wait out the settlement delay.
+        const followUpDelay = claimed.payload.type === 'webhook-replay' ? REFUND_SETTLEMENT_RETRY_MS : undefined;
+        jobId = claimed.payload.jobId || await enqueueQueuedJob(claimed.payload, followUpDelay);
+        result = await runReconciliationJob(jobId, extendQueueLease, (recorded) => { failure = recorded; });
       } catch (error) {
         // The queue rejects an empty dead-letter reason, which would mask the run's error.
         const reason =

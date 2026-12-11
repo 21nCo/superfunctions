@@ -9,6 +9,7 @@ import type {
   BillFnProviderAdapter,
   BillFnProviderRefundResult,
   BillFnQueuedJob,
+  BillFnReconciliationJob,
   BillFnRefund,
   BillFnRefundChargeInput,
   BillFnWebhookReceipt
@@ -264,6 +265,10 @@ export function rejectJobWrite(env: PartialRefundReceipt['env'], matches: (args:
   };
 }
 
+export function rejectsMarkerWrite(marker: BillFnReconciliationJob['deferredHistoryRetry']) {
+  return ({ data }: DbArgs) => data?.deferredHistoryRetry === marker;
+}
+
 export async function expectRefundReceiptSettled({ env, event }: PartialRefundReceipt) {
   const receipts = await env.rows<BillFnWebhookReceipt>('webhookReceipts');
   expect(receipts.find(({ providerEventId }) => providerEventId === event.providerEventId)).toMatchObject({
@@ -275,8 +280,8 @@ export async function expectRefundReceiptSettled({ env, event }: PartialRefundRe
 
 export async function settleRefundReceiptAfterLease(
   fixture: PartialRefundReceipt,
-  { redeliver = false, backfill = false, runWorker = true, jobId, waitMs = REFUND_RECEIPT_LEASE }: {
-    redeliver?: boolean; backfill?: boolean; runWorker?: boolean; jobId?: string; waitMs?: number;
+  { redeliver = false, backfill = false, runWorker = true, jobId, queuedJob, waitMs = REFUND_RECEIPT_LEASE }: {
+    redeliver?: boolean; backfill?: boolean; runWorker?: boolean; jobId?: string; queuedJob?: BillFnQueuedJob; waitMs?: number;
   } = {}
 ) {
   const { env, event, worker, advance } = fixture;
@@ -289,8 +294,9 @@ export async function settleRefundReceiptAfterLease(
     await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
   }
   if (runWorker) {
-    const expected = jobId ? { id: jobId, status: 'succeeded' } : { status: 'succeeded' };
-    await expect(worker.runNext()).resolves.toMatchObject(expected);
+    const expectedId = queuedJob?.jobId ?? jobId;
+    const run = queuedJob ? worker.run(queuedJob) : worker.runNext();
+    await expect(run).resolves.toMatchObject({ status: 'succeeded', ...(expectedId ? { id: expectedId } : {}) });
   }
   await expectRefundReceiptSettled(fixture);
 }

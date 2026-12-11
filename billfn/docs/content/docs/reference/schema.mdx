@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `7` with seventeen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `8` with seventeen table definitions.
 
 ## Tables
 
@@ -60,9 +60,13 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `7`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `8`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 7 to 8 (`@billfn/core` 0.10.0)
+
+Version `8` adds the optional string field `historyRetryDispatchAt` to `reconciliationJobs`. Create the nullable column before deploying `@billfn/core` or `billfn` 0.10.0. BillFn uses it to limit how often a backfill redispatches an inactive queued retry. No backfill is needed. A null value means the job is eligible for redispatch once it meets the inactivity bound. The migration is additive, so rolling back to 0.9.x leaves the column unused.
 
 ### Schema 6 to 7 (`@billfn/core` 0.9.0)
 

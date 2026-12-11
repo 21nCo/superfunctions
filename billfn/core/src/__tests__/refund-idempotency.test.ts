@@ -23,6 +23,7 @@ import {
   pauseStoreCall,
   refundEvent,
   rejectJobWrite,
+  rejectsMarkerWrite,
   settleRefundReceiptAfterLease,
   setupPartialRefundReceipt,
   setupRefundTest as setup,
@@ -4842,7 +4843,7 @@ describe('queued refund events that meet a conflict', () => {
     return expect(run)[outcome].toMatchObject({ details: { reason: 'refund_ledger_contended' } });
   }
 
-  async function queuedSettledPartial(kind: 'webhook-event' | 'webhook-replay' | 'history' = 'webhook-event') {
+  async function queuedSettledPartial(kind: 'webhook-event' | 'webhook-replay' | 'history' = 'webhook-event', idless = false) {
     const fixture = await setupPartialRefundReceipt('evt_contended');
     const { env, queue, advance, event } = fixture;
     if (kind !== 'history') await env.deliver([event]);
@@ -4851,7 +4852,12 @@ describe('queued refund events that meet a conflict', () => {
       const delivery = (await queue.claim(queueName, { leaseMs: jobLease }))!;
       await queue.ack(delivery.id, { attempt: delivery.attempt });
       advance(jobLease);
-      await env.billfn.enqueueReconciliationJob({ kind, provider: 'dodo', providerEventId: event.providerEventId });
+      const target = { provider: 'dodo' as const, providerEventId: event.providerEventId };
+      if (idless) {
+        await queue.enqueue(queueName, { type: kind, ...target });
+      } else {
+        await env.billfn.enqueueReconciliationJob({ kind, ...target });
+      }
     }
     /** Every read of the charge's ledger is followed by another writer's revision. */
     const contend = () => {
@@ -4873,9 +4879,12 @@ describe('queued refund events that meet a conflict', () => {
   it.each([
     ['webhook-event', 'refund_ledger_contended'],
     ['webhook-event', 'refund_row_contended'],
-    ['webhook-replay', 'refund_ledger_contended']
-  ] as const)('retries a %s run that meets %s on the settlement schedule', async (kind, reason) => {
-    const fixture = await queuedSettledPartial(kind);
+    ['webhook-replay', 'refund_ledger_contended'],
+    ['webhook-replay without a job ID', 'refund_ledger_contended']
+  ] as const)('retries a %s run that meets %s on the settlement schedule', async (delivery, reason) => {
+    const idless = delivery === 'webhook-replay without a job ID';
+    const kind = idless ? 'webhook-replay' : delivery;
+    const fixture = await queuedSettledPartial(kind, idless);
     const { env, queue, worker, contend, advance } = fixture;
     if (reason === 'refund_ledger_contended') {
       contend();
@@ -4889,8 +4898,16 @@ describe('queued refund events that meet a conflict', () => {
     await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', retryable: true, details: { reason } });
     env.hooks.afterFindOne = undefined;
     env.hooks.beforeUpdateMany = undefined;
-    expect(await queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
-    expect(await deferredRetries(env)).toMatchObject([{ kind, deferredHistoryRetry: 'queued' }]);
+    if (idless) {
+      const jobs = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((job) => job.kind === kind);
+      expect(jobs).toMatchObject([{ status: 'failed', attempts: 1 }]);
+      expect(await queue.peek(queueName, 2)).toMatchObject([
+        { state: 'pending', attempt: 0, payload: { jobId: jobs[0]!.id } }
+      ]);
+    } else {
+      expect(await queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
+      expect(await deferredRetries(env)).toMatchObject([{ kind, deferredHistoryRetry: 'queued' }]);
+    }
     advance(settlementDelay - 1);
     expect(await worker.runNext()).toBeNull();
     advance(1);
@@ -4937,7 +4954,7 @@ describe('queued refund events that meet a conflict', () => {
         rejectJobWrite(env, failsRunRecord);
       }
       if (loseRetain) {
-        rejectJobWrite(env, ({ data }) => data?.deferredHistoryRetry === 'queued');
+        rejectJobWrite(env, rejectsMarkerWrite('queued'));
       }
       await spendDeliveriesBeforeCap(queue, directRun ? 39 : 38);
       contend();
@@ -4961,7 +4978,7 @@ describe('queued refund events that meet a conflict', () => {
           await receiptRead.waitForPause(concurrent);
         }
         if (loseHandback) {
-          rejectJobWrite(env, ({ data }) => data?.deferredHistoryRetry === 'unqueued');
+          rejectJobWrite(env, rejectsMarkerWrite('unqueued'));
         }
         const [running] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
         expect(running).toMatchObject({ status: 'running' });
@@ -5138,7 +5155,7 @@ describe('queued refund events that meet a conflict', () => {
 
   it('redispatches a stale retry once per window and gives the next batch a turn', async () => {
     const fixture = await startContendedHistory();
-    const { env, worker, queue, advance } = fixture;
+    const { env, queue, advance } = fixture;
     const original = await loseInitialHistoryMessage(fixture);
     const [retry] = await deferredRetries(env);
 
@@ -5176,14 +5193,12 @@ describe('queued refund events that meet a conflict', () => {
     await expect(runBackfillById(fixture)).resolves.toMatchObject({ status: 'succeeded' });
     expect(await queuedHistoryRetryIds(queue)).toEqual(jobIds);
 
-    env.hooks.afterFindOne = undefined;
-    await expect(worker.run(original)).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
-    await expectRefundReceiptSettled(fixture);
+    await settleRefundReceiptAfterLease(fixture, { queuedJob: original, waitMs: 0 });
   });
 
   it('can redispatch again after an interrupted redispatch reservation expires', async () => {
     const fixture = await startContendedHistory();
-    const { env, worker, queue, advance } = fixture;
+    const { queue, advance } = fixture;
     const original = await loseInitialHistoryMessage(fixture);
     advance(2 * jobLease);
 
@@ -5204,9 +5219,7 @@ describe('queued refund events that meet a conflict', () => {
     advance(1);
     await expect(runBackfillById(fixture)).resolves.toMatchObject({ status: 'succeeded' });
     expect(await queuedHistoryRetryIds(queue)).toEqual([original.jobId]);
-    env.hooks.afterFindOne = undefined;
-    await expect(worker.run(original)).resolves.toMatchObject({ id: original.jobId, status: 'succeeded' });
-    await expectRefundReceiptSettled(fixture);
+    await settleRefundReceiptAfterLease(fixture, { queuedJob: original, waitMs: 0 });
   });
 
   it('keeps a contended history event in its own retry and advances the page', async () => {
