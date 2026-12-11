@@ -1,0 +1,21 @@
+clifn/core/src/auth/session-store.ts
+  s_373c85c5630700::t_2f8b2790a0f1a7 409-414,446,473-475,613
+clifn/core/tests/auth-native-value.test.ts
+  s_373c85c5630700::t_1636eb864f4ae6 262-277
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d83d47c0f8667980549a2ca0e1d3c9081acfc346",
+  "prompts": {},
+  "sessions": {
+    "s_373c85c5630700": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a482fdc6-bd4e-4d86-82b9-012d47149ce5",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
