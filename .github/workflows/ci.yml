@@ -208,7 +208,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          # Pull requests skip the shared npm cache: Depot's (fork pull requests) is shared across branches. Kept on Jog as pilot policy.
+          # Pull requests (Depot) skip the shared npm cache: Depot's is shared across branches.
           cache: ${{ github.event_name != 'pull_request' && 'npm' || '' }}
 
       - name: Verify offline ReviewFn contracts
@@ -274,7 +274,7 @@ jobs:
       # fatal cache step is a run that cannot set its restored entries aside, since it must not replay them. On a
       # push, nightly run or manual run the release CI gate needs every task run on the release commit, so the job
       # sets the restored entries aside, runs every selected task, then merges back entries for current hashes it did
-      # not rewrite. A failed run leaves the last complete cache entry in place. Pull requests (Jog, or Depot for forks) skip restoring
+      # not rewrite. A failed run leaves the last complete cache entry in place. Pull requests (Depot) skip restoring
       # and saving the cross-run cache while keeping job-local reads and writes. `--cache=local:w` would make each
       # step rebuild every `^build` instead of reading the Build step's results. The cache key includes the Node major
       # version and job name, so runs on a different Node major or in a different job have separate entries.
