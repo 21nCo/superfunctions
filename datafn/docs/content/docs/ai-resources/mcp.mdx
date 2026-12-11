@@ -5,7 +5,7 @@ audience: guide
 applies_to: both
 ---
 
-[Model Context Protocol](https://modelcontextprotocol.io) is a JSON-RPC protocol that lets LLM clients (Claude Desktop, Cursor, agentic frameworks) discover and call tools. DataFn doesn't ship an MCP server yet. This page suggests tools a server could expose for the documentation and the live HTTP surface, and shows a minimal docs-only server you can run yourself.
+[Model Context Protocol](https://modelcontextprotocol.io) is a JSON-RPC protocol that lets LLM clients (Claude Desktop, Cursor, agentic frameworks) discover and call tools. DataFn doesn't ship an MCP server yet. This page suggests tools a server could expose for the documentation and the live HTTP surface, and sketches a minimal docs-only server.
 
 ## Suggested tools to expose
 
@@ -25,7 +25,7 @@ Optional extras:
 
 ## Reference implementation
 
-A minimal Node.js implementation of the two documentation tools (`search_docs` and `fetch_page`); the live API tools above are left for you to add:
+An illustrative Node.js sketch of the two documentation tools (`search_docs` and `fetch_page`). Adapt the imports and tool schemas to the MCP TypeScript SDK version you install (see its server guide), and add the live API tools above yourself:
 
 ```typescript
 import { McpServer, StdioServerTransport } from "@modelcontextprotocol/sdk/server";
