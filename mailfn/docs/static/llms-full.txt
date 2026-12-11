@@ -195,7 +195,10 @@ npx wrangler deploy
 Finally, send mail to the Worker. In the Cloudflare dashboard, open Email Routing for your zone,
 enable it, and add a catch-all rule (or a rule for the `MAILFN_DOMAIN` addresses) whose action is
 **Send to a Worker** with this Worker selected. Email Routing is configured on the zone, not in
-`wrangler.jsonc`.
+`wrangler.jsonc`. MailFn rejects mail to addresses that aren't registered inboxes, so if the zone
+already has a catch-all that forwards mail somewhere else, replacing it stops that mail. Generated
+inbox addresses need the catch-all, so give MailFn a zone of its own rather than sharing one that
+already receives mail.
 
 `wrangler deploy` prints the Worker's URL. Save it and check the service is up:
 
@@ -502,7 +505,7 @@ Production runtimes must provide durable `MailFnStore` and `MailFnObjectStore` i
 <!-- page:docs:reference/facade.md path:/docs/reference/facade -->
 # mailfn facade
 
-> The mailfn package: one import for the client and helpers.
+> The mailfn package: one import for the client and the core types.
 
 
 Convenience facade for the MailFn TypeScript client and public core types.
@@ -563,7 +566,7 @@ Use `@mailfn/cloudflare` and copy `wrangler.example.jsonc`. Provision one D1 dat
 - optional `MAILFN_CORS_ORIGINS`
 - optional Cloudflare API token, zone ID, and Worker name for custom domains
 - custom domains also require `CLOUDFLARE_ZONE_NAME`; it must exactly match the custom domain being enabled, which must be the apex of the zone identified by `CLOUDFLARE_ZONE_ID`
-- keep `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_BILLING_ENABLED` and `MAILFN_SUPPORT_ENABLED` set to false unless you run MailFn as a hosted multi-tenant service, and keep `MAILFN_PRODUCTION_SECURITY_APPROVED` false until that service has passed a security review
+- keep `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_BILLING_ENABLED` and `MAILFN_SUPPORT_ENABLED` set to false unless you run MailFn as a hosted multi-tenant service, and turn each one on only after it has been approved on its own; keep `MAILFN_PRODUCTION_SECURITY_APPROVED` false until that service has passed a security review
 - keep `MAILFN_PROTOCOL_SERVICES_ENABLED=false`; HTTP/MCP availability never authorizes public IMAP/SMTP/JMAP services
 
 Apply `migrations/0001_mailfn.sql` or allow `createCloudflareMailFn` to run versioned migrations. Bootstrap once with `POST /v1/admin/projects`, store the returned project credential in a secret manager, then set the project ID used by administrative operations.
@@ -591,7 +594,7 @@ Alert on Queue DLQ growth, `queue_failed` or `parse_failed` messages, webhook qu
 - Custom-domain activation: if D1 cannot persist the active rule ID, MailFn deletes the newly created provider rule. Rule creation first reuses a matching owned rule to make retry safe.
 - Outbound failure: a newly created daily quota reservation is released when SendFn rejects before accepting the send; queued/sent provider acceptance keeps one deterministic per-draft usage record.
 
-Before runtime changes, record a D1 Time Travel bookmark (`wrangler d1 time-travel info <database>`; `wrangler d1 export` can't produce a reimportable dump because MailFn's search index is an FTS5 virtual table), confirm a recent copy of the R2 bucket exists (R2 has no object versioning, and D1 holds no raw mail or attachments), and retain the prior Worker version and Email Routing rule ID. Time Travel restores a database in place, so rehearse the restore on a separate disposable deployment with its own bookmark, and compare message IDs, raw object keys, attachment hashes, credential status and schema version there. The rehearsal tests the procedure, not the production bookmark. Rollback restores the previous Worker route; keep the current D1 data when the schema is still compatible, because the pre-release bookmark predates any mail and credentials written since. Restore D1 to the bookmark (`wrangler d1 time-travel restore <database> --bookmark=<bookmark>`) only for an incompatible schema change, after stopping writes and preserving or replaying every write made after the bookmark. Never roll schema state backward while leaving a newer Worker active.
+Before runtime changes, record a D1 Time Travel bookmark (`wrangler d1 time-travel info <database>`; `wrangler d1 export` can't produce a reimportable dump because MailFn's search index is an FTS5 virtual table), confirm a recent copy of the R2 bucket exists (R2 has no object versioning, and D1 holds no raw mail or attachments), and retain the prior Worker version and Email Routing rule ID. Time Travel restores a database in place, so rehearse the restore on a separate disposable deployment with its own bookmark, and compare message IDs, raw object keys, attachment hashes, credential status and schema version there. The rehearsal tests the procedure, not the production bookmark. Rollback restores the previous Worker route; keep the current D1 data when the schema is still compatible, because the pre-release bookmark predates any mail and credentials written since. Restore D1 to the bookmark (`wrangler d1 time-travel restore <database> --bookmark=<bookmark>`) only for an incompatible schema change, after stopping writes and preserving or replaying every write made after the bookmark. Time Travel keeps restore points for a limited window (30 days on the Workers Paid plan, 7 on Free), and a bookmark older than that can't be restored. Finish verifying a release inside the window; past it, an incompatible schema has to be fixed forward with a new migration. Never roll schema state backward while leaving a newer Worker active.
 
 ---
 
@@ -676,7 +679,7 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 
 ## Before a public launch
 
-Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until you have reviewed tenant isolation, webhook egress and abuse handling for your deployment. See [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until the deployment has had an independent review, outside the team that built it, of tenant isolation, webhook egress, abuse handling, domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks. The defaults in the code don't replace those reviews. See [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
 
 ---
 

@@ -24,23 +24,26 @@ export const INTERNAL_TERMS = [
   { id: "verify-script", pattern: /\bnpm run verify:[a-z0-9:-]+/i, hint: "repository verification commands belong in the repo README" },
   { id: "turbo", pattern: /\bturbo run\b/i, hint: "monorepo build commands belong in the repo README" },
   { id: "workspace-flag", pattern: /--workspaces?\b|\bnpm\b[^\n\x60]*\s-w\s/, hint: "monorepo workspace commands belong in the repo README" },
-  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+[\"']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)\//, hint: "commands run inside the repository belong in the repo README" },
+  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+["']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)\//, hint: "commands run inside the repository belong in the repo README" },
   { id: "keep-aligned", pattern: /keep (?:the )?source and site copies aligned/i, hint: "maintainer note; remove it" },
   { id: "source-aligned", pattern: /\bsource-aligned\b/i, hint: "say what the page covers" },
   { id: "origin-dev", pattern: /\borigin\/dev\b/, hint: "document the published version, not a branch" },
   { id: "dev-branch", pattern: /\bon the dev branch\b|\bthe dev branch\b/i, hint: "document the published version, not a branch" },
   { id: "release-lane", pattern: /\brelease lanes?\b|\bstable lane\b/i, hint: "maintainer process; describe stability for users" },
   { id: "clean-room", pattern: /\bclean-room\b/i, hint: "internal framing; remove it" },
-  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:for now\b|until then\b|(?:until|pending) (?:(?:the|a|its) )?(?:next )?(?:release|publication)\b|until [^.\n]* is (?:released|published|shipped)\b)/i, hint: "internal release wording; say what is supported" },
+  // Three patterns share the fail-closed id so each stays simple; a line is reported once per id.
+  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:for now|until then)\b/i, hint: "internal release wording; say what is supported" },
+  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:until|pending) (?:(?:the|a|its) )?(?:next )?(?:release|publication)\b/i, hint: "internal release wording; say what is supported" },
+  { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed until [^.\n]* is (?:released|published|shipped)\b/i, hint: "internal release wording; say what is supported" },
   { id: "super-console", pattern: /\bSuper ?Console\b/i, hint: "internal product; remove it or say what the package does" },
   { id: "internal-product", pattern: /\b(?:Nucleus|Nucleum|Memotron|Pointron|ContentFn)\b/, hint: "internal product name; use a neutral example" },
   { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:repository|repo)\b/i, hint: "private repository; remove the reference" },
   { id: "old-repo", pattern: /21nCo\/super-functions(?![\w-]|\.next\b)/i, hint: "the repository is 21nCo/superfunctions" },
   { id: "old-domain", pattern: /\b[a-z]+fn\.21n\.co\b/i, hint: "use the product's own domain, for example datafn.dev" },
   { id: "linear", pattern: /linear\.app\/21n/i, hint: "private issue tracker; link a public issue or describe the limit" },
-  { id: "issue-key", pattern: new RegExp(`\\b(?:${ISSUE_PREFIXES.join("|")})-\\d+\\b`), hint: "private issue key; describe the limit instead" },
+  { id: "issue-key", pattern: new RegExp(String.raw`\b(?:${ISSUE_PREFIXES.join("|")})-\d+\b`), hint: "private issue key; describe the limit instead" },
   { id: "unpublished-candidate", pattern: /\bunpublished candidate\b/i, hint: "document the published release" },
-  { id: "phase", pattern: /\bPhase [0-9]+\b/, hint: "internal project phase; say what ships in which version" },
+  { id: "phase", pattern: /\bPhase \d+\b/, hint: "internal project phase; say what ships in which version" },
 ];
 
 /**
@@ -57,7 +60,7 @@ async function* markdownFiles(dir) {
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch (error) {
-    if (error && error.code === "ENOENT") return;
+    if (error?.code === "ENOENT") return;
     throw error;
   }
   for (const entry of entries) {
@@ -79,9 +82,13 @@ export function findInternalTerms(text) {
   const findings = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index++) {
+    const reported = new Set();
     for (const rule of INTERNAL_TERMS) {
+      if (reported.has(rule.id)) continue;
       const match = rule.pattern.exec(lines[index]);
-      if (match) findings.push({ line: index + 1, id: rule.id, match: match[0], hint: rule.hint });
+      if (!match) continue;
+      reported.add(rule.id);
+      findings.push({ line: index + 1, id: rule.id, match: match[0], hint: rule.hint });
     }
   }
   return findings;
@@ -92,14 +99,12 @@ export function findInternalTerms(text) {
  * @param {string[]} dirs
  */
 export async function scanInternalTerms(dirs) {
-  const results = [];
+  const files = [];
   for (const dir of dirs) {
-    for await (const file of markdownFiles(dir)) {
-      const text = await readFile(file, "utf8");
-      for (const finding of findInternalTerms(text)) results.push({ file, ...finding });
-    }
+    for await (const file of markdownFiles(dir)) files.push(file);
   }
-  return results;
+  const texts = await Promise.all(files.map((file) => readFile(file, "utf8")));
+  return files.flatMap((file, i) => findInternalTerms(texts[i]).map((finding) => ({ file, ...finding })));
 }
 
 /** Throws with a readable list when any content directory carries internal terms. */
