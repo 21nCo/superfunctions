@@ -458,6 +458,14 @@ export interface AuthFnRegionLookup {
 export interface AuthFnRegionLookupResult extends AuthFnRegionLookup {
   identifier: string;
   continueLocally: boolean;
+  /**
+   * True when the identifier belongs to an account owned by another region
+   * than the one answering. On a server with a configured region, an account
+   * it serves gets the same answer as an unknown identifier, so this is not
+   * set for one (the Python SDK also sets it for an account of its own region
+   * stored under another authority, which it cannot sign in).
+   */
+  ownedElsewhere?: boolean;
   redirectTo?: string;
 }
 
