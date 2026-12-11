@@ -7,7 +7,7 @@ import { ensureWorkbenchServer } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
-import { assertVisual } from "./assertions/visual.mjs";
+import { assertVisual, readChromeMask } from "./assertions/visual.mjs";
 
 const viewports = {
   mobile: { width: 390, height: 844 },
@@ -1349,6 +1349,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     a11ySelector,
   );
   const surfaceA11y = surfaceOutsideA11yScope ? await assertA11y(page, surface) : undefined;
+  // Only the open overlay is under test; see readChromeMask for the workbench chrome.
+  const chromeMask = surface && shape && !captureSelector ? await readChromeMask(page, surface) : undefined;
   const visual = await assertVisual(page, {
     framework,
     family: route.family,
@@ -1359,6 +1361,7 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     viewport: page.viewportSize(),
     shape,
     captureSelector,
+    chromeMask,
     // Text behind a modal scrim intentionally shares screen coordinates with the modal.
     foregroundSelector,
     allowBaselineUpdate: surface ? geometry.ok && a11y.ok && surfaceA11y?.ok !== false : undefined,

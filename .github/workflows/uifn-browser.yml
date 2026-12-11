@@ -138,6 +138,9 @@ jobs:
           node scripts/ci-install-rollup-native.mjs
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
+      - name: Shape comparison tests
+        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs
+
       - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only
 
