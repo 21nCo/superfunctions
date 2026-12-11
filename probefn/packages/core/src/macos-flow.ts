@@ -296,5 +296,5 @@ function withFailureDetails(error: unknown, details: MacosFlowFailureDetails): u
   // Helper stderr spans the helper's whole life and may hold typed text or launch arguments from any earlier step.
   const { stderr: _stderr, ...safeDetails } = error.details ?? {};
   const merged: JsonObject = { ...safeDetails, runId: details.runId, sessionId: details.sessionId, failedStep: details.failedStep, reportPath: details.reportPath };
-  return createProbefnError({ code: error.code, message: error.message, retryable: error.retryable, details: merged, cause: error });
+  return createProbefnError({ code: error.code, message: error.message, retryable: error.retryable, details: merged });
 }

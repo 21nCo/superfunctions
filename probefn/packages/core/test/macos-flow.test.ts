@@ -147,6 +147,7 @@ describe('macOS flow adapter', () => {
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_MACOS_HELPER_CRASHED');
     expect(JSON.stringify({ message: (error as any).message, details: (error as any).details })).not.toContain('test-typed-secret');
+    expect((error as any).cause).toBeUndefined();
   });
 
   it('times out a helper that stops answering', async () => {
