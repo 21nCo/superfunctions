@@ -802,6 +802,17 @@ describe("@mdfn/dom", () => {
         m.editor.destroy();
       });
 
+      it("does not let inserted Markdown complete front matter with a leading thematic break", () => {
+        const m = mount("---\n");
+        m.selectEnd();
+        m.enter();
+        expect(m.editor.insertMarkdown("\n\nTitle\n\n---\n")).toBe(true);
+        const types = m.controller.getState().document.content.map((node) => node.type);
+        expect(types).not.toContain("opaque");
+        expect(types).toContain("paragraph");
+        m.editor.destroy();
+      });
+
       it("keeps a source edit another subscriber makes while the selection is published", () => {
         const m = mount("a\n");
         let replaced = false;

@@ -203,8 +203,11 @@ export function sanitizePastedHtml(html: string): string {
   return document.body.innerHTML;
 }
 
-/** Block types that end where their source ends, so a block after a blank line stays a separate block. */
-const closedBlockTypes: ReadonlySet<string> = new Set(["paragraph", "heading", "blockquote", "list", "table", "thematicBreak", "definition", "codeBlock"]);
+/**
+ * Block types that end where their source ends, so a block after a blank line stays a separate block.
+ * A thematic break is left out: a `---` at the start of the document can pair with a `---` in the snippet as front matter.
+ */
+const closedBlockTypes: ReadonlySet<string> = new Set(["paragraph", "heading", "blockquote", "list", "table", "definition", "codeBlock"]);
 
 /** Line breaks (CRLF counts once) that end `source` just before `offset`, at most two. */
 function trailingBreaks(source: string, offset: number): number {
