@@ -277,7 +277,8 @@ function scrub(action: string, error: unknown): unknown {
   if (!isProbefnError(error)) return error;
   return createProbefnError({
     code: error.code, message: `${action} failed (${error.code})`, retryable: error.retryable,
-    ...(error.details ? { details: error.details } : {}),
+    // Helper stderr may hold the same text.
+    ...(error.details ? { details: Object.fromEntries(Object.entries(error.details).filter(([key]) => key !== 'stderr')) } : {}),
   });
 }
 

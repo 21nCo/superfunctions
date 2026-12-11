@@ -135,10 +135,18 @@ describe('macOS flow adapter', () => {
     const { promise } = await run(flow([{ command: 'app.type', identifier: 'leaky-field', text: 'test-typed-secret' }]));
     const error = await failure(promise);
     expect((error as any).message).not.toContain('test-typed-secret');
+    expect(JSON.stringify((error as any).details)).not.toContain('test-typed-secret');
     const details = (error as any).details;
     const log = await readFile(path.resolve(projectRoot, `.artifacts/runs/${details.runId}/events/actions.ndjson`), 'utf8');
     expect(log).not.toContain('test-typed-secret');
     expect(await readFile(path.resolve(projectRoot, details.reportPath), 'utf8')).not.toContain('test-typed-secret');
+  });
+
+  it('keeps typed text out of a crash error that carries helper stderr', async () => {
+    const { promise } = await run(flow([{ command: 'app.type', identifier: 'crashy-field', text: 'test-typed-secret' }]));
+    const error = await failure(promise);
+    expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_MACOS_HELPER_CRASHED');
+    expect(JSON.stringify({ message: (error as any).message, details: (error as any).details })).not.toContain('test-typed-secret');
   });
 
   it('times out a helper that stops answering', async () => {

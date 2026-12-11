@@ -33,7 +33,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       if (request.bundleId === 'dev.probefn.missing') return fail(id, 'app_not_found', 'no such application');
       session = request.bundleId; return reply(id, { pid: 4242, bundleId: session });
     case 'click': if (element()) { value = `Hello, ${value || 'World'}!`; reply(id, {}); } return;
-    case 'type': if (request.identifier === 'leaky-field') return fail(id, 'action_failed', `cannot type ${request.text}`); if (request.identifier && !element()) return; value = request.text; return reply(id, {});
+    case 'type': if (request.identifier === 'crashy-field') { process.stderr.write(`cannot type ${request.text}\n`); process.exit(3); } if (request.identifier === 'leaky-field') { process.stderr.write(`cannot type ${request.text}\n`); return fail(id, 'action_failed', `cannot type ${request.text}`); } if (request.identifier && !element()) return; value = request.text; return reply(id, {});
     case 'press': return reply(id, {});
     case 'read': if (element()) reply(id, { value }); return;
     case 'wait': if (!element()) return; if (request.condition === 'valueEquals' && request.expected !== value) return fail(id, 'timeout', 'condition not met'); return reply(id, {});
