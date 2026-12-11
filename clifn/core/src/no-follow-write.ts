@@ -58,7 +58,7 @@ function isSameFile(stats: BigIntStats | undefined, identity: { dev: bigint; ino
   return stats !== undefined && stats.isFile() && stats.dev === identity.dev && stats.ino === identity.ino;
 }
 
-/** Validates and encodes the content before anything is opened, as `writeFile` does, so bad input never truncates. */
+/** Validates and encodes the content before the file is opened, as `writeFile` does, so bad input never truncates. */
 function encodeContent(content: string): Buffer {
   const value: unknown = content;
   if (typeof value === "string") return Buffer.from(value, "utf8");
@@ -102,6 +102,9 @@ function withVerifiedFile<T>(
   } catch (error) {
     const code = errorCode(error);
     if (code !== undefined && ENTRY_CHANGED.has(code)) return CHANGED;
+    // Without O_NOFOLLOW the open may have followed a link swapped in for the file to an entry it cannot open (EACCES,
+    // EPERM). Only an error from the file that was checked, still at the path, is reported as it is.
+    if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
     throw error;
   }
   return withDescriptor(fd, () => {
@@ -146,7 +149,8 @@ function notRegularFile(filePath: string, kind: FinalEntry["kind"]): TypeError {
  * an existing entry goes to `decide`, which returns `"skip"`, returns `"replace"` for a regular file, or throws. A
  * regular file is updated in place, like `writeFile`, so its owner, mode, hard links, ACLs and extended attributes are
  * kept and the parent directory need not be writable; it is truncated only after it is confirmed to be the file that
- * was checked. When the entry changes between the check and the write, it is inspected and decided again. The parent
+ * was checked. The content is validated after `decide` and before any create or open, so invalid content never
+ * truncates a file. When the entry changes between the check and the write, it is inspected and decided again. The parent
  * directory must already exist. Ancestor directories are not re-checked here (CLI-3).
  */
 export function writeFileNoFollow(
@@ -154,14 +158,17 @@ export function writeFileNoFollow(
   content: string,
   decide: (entry: Exclude<FinalEntry, { kind: "missing" }>) => ExistingEntryAction,
 ): "written" | "skipped" {
-  const data = encodeContent(content);
+  // Encoded once, only when something is to be written: a skipped or rejected entry reports that first, as before.
+  let data: Buffer | undefined;
+  const encoded = () => (data ??= encodeContent(content));
   return retryWhileChanging(filePath, (entry) => {
-    if (entry.kind === "missing") return createExclusive(filePath, data);
+    if (entry.kind === "missing") return createExclusive(filePath, encoded());
     if (decide(entry) === "skip") return "skipped";
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
+    const bytes = encoded();
     return withVerifiedFile(filePath, OPEN_EXISTING, entry, (fd) => {
       ftruncateSync(fd, 0);
-      writeFileSync(fd, data);
+      writeFileSync(fd, bytes);
       return "written" as const;
     });
   });

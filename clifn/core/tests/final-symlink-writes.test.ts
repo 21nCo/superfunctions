@@ -154,17 +154,26 @@ describe("scaffold write-file with a final symbolic link", () => {
     expect(statSync(target)).toMatchObject({ ino: before.ino, mode: before.mode });
   });
 
-  it.each([undefined, 42])("rejects content %s before it opens an existing file, keeping its bytes", async (content) => {
+  // Invalid content is rejected before an overwrite opens the file; skip and error report the existing entry first.
+  it.each(
+    [undefined, 42].flatMap((content) => [
+      [content, "overwrite", "a TypeError"],
+      [content, "skip", "skipped"],
+      [content, "error", "CLIFN_SCAFFOLD_EXISTS"],
+    ]) as [unknown, FileExistsBehavior, string][],
+  )("handles content %s with ifExists %s on an existing file (%s), keeping its bytes", async (content, ifExists, expected) => {
     const fx = fixture();
     const target = join(fx.project, "keep.txt");
     writeFileSync(target, "keep\n", "utf8");
 
-    await expect(
-      createScaffold().apply(
-        [{ kind: "write-file", path: "keep.txt", content: content as unknown as string, ifExists: "overwrite" }],
-        { cwd: fx.project },
-      ),
-    ).rejects.toBeInstanceOf(TypeError);
+    const result = createScaffold().apply(
+      [{ kind: "write-file", path: "keep.txt", content: content as string, ifExists }],
+      { cwd: fx.project },
+    );
+
+    if (expected === "a TypeError") await expect(result).rejects.toBeInstanceOf(TypeError);
+    else if (expected === "skipped") await expect(result).resolves.toEqual({ written: [], skipped: ["keep.txt"] });
+    else await expect(result).rejects.toMatchObject({ code: expected });
     expect(readFileSync(target, "utf8")).toBe("keep\n");
   });
 });
@@ -269,9 +278,10 @@ describe.each<[string, () => Promise<Modules>]>([
   const configSet: Write = async (modules, _fx, target) => modules.createProjectConfig(target).set("written", true);
 
   // A missing target gets a dangling link; a regular file is moved outside and replaced by a link to it, which an open
-  // without O_NOFOLLOW follows to the same file. The writer notices (EEXIST, ELOOP, or the path no longer being that
-  // file), inspects the entry again and rejects the link it now sees.
-  it.each<[string, "missing" | "file", Write, string]>([
+  // without O_NOFOLLOW follows to the same file. An "unreadable file" is also made unopenable (mode 0) once moved, so
+  // that open fails with EACCES. The writer notices (EEXIST, ELOOP, EACCES, or the path no longer being that file),
+  // inspects the entry again and rejects the link it now sees.
+  it.each<[string, "missing" | "file" | "unreadable file", Write, string]>([
     ["scaffold error mode", "missing", scaffoldWrite("error"), "CLIFN_SCAFFOLD_EXISTS"],
     ["scaffold overwrite mode", "missing", scaffoldWrite("overwrite"), "CLIFN_SCAFFOLD_INVALID_PATH"],
     ["scaffold overwrite mode", "file", scaffoldWrite("overwrite"), "CLIFN_SCAFFOLD_INVALID_PATH"],
@@ -279,21 +289,29 @@ describe.each<[string, () => Promise<Modules>]>([
     ["config write", "file", configWrite, "CLIFN_INVALID_CONFIG"],
     ["config set", "missing", configSet, "CLIFN_INVALID_CONFIG"],
     ["config set", "file", configSet, "CLIFN_INVALID_CONFIG"],
+    ...(posixPermissions
+      ? ([
+          ["scaffold overwrite mode", "unreadable file", scaffoldWrite("overwrite"), "CLIFN_SCAFFOLD_INVALID_PATH"],
+          ["config set", "unreadable file", configSet, "CLIFN_INVALID_CONFIG"],
+        ] as const)
+      : []),
   ])("%s does not follow a link swapped in after a %s target was checked", async (_label, initial, write, code) => {
     const modules = await load();
     const fx = fixture();
     const target = join(fx.project, "out.json");
-    if (initial === "file") writeFileSync(target, OUTSIDE, "utf8");
-    const kind = initial === "file" ? "existing" : "dangling";
+    if (initial !== "missing") writeFileSync(target, OUTSIDE, "utf8");
+    const kind = initial === "missing" ? "dangling" : "existing";
     lstatHook.path = target;
     lstatHook.run = () => {
-      if (initial === "file") renameSync(target, fx.outsideFile);
+      if (initial !== "missing") renameSync(target, fx.outsideFile);
+      if (initial === "unreadable file") chmodSync(fx.outsideFile, 0o000);
       symlinkSync(fx.outsideFile, target);
     };
 
     await expect(write(modules, fx, target)).rejects.toMatchObject({ code });
     expectLinkKept(fx, target);
     expect(lstatHook.run).toBeUndefined();
+    if (initial === "unreadable file") chmodSync(fx.outsideFile, 0o644);
     expectOutsideUntouched(fx, kind);
   });
 });

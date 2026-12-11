@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { lstat, readFile, rm, writeFile } from "node:fs/promises";
+import { constants, lstat, open, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -164,6 +164,36 @@ async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
   }
 }
 
+// The runtime ignore file is opened once, never through a final link (CLI-24): a new file is created exclusively, an
+// existing one is opened without O_CREAT, so a dangling link is never created through. Windows has no O_NOFOLLOW, so
+// the open file is also compared with the entry at the path before anything is written.
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+const IGNORE_CREATE = constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW;
+// O_NONBLOCK keeps a FIFO at the path from blocking the open.
+const IGNORE_OPEN_EXISTING = constants.O_RDWR | NO_FOLLOW | (constants.O_NONBLOCK ?? 0);
+const IGNORE_NOT_A_FILE = new Set(["ELOOP", "EMLINK", "ENXIO", "ENOENT", "EISDIR"]);
+
+async function addRuntimeIgnore(ignorePath: string): Promise<void> {
+  const notAFile = () => new DevFnConfigError("DEVFN_CONFIG_INVALID", ".gitignore is a link or other entry that is not a regular file; init will not update it.");
+  const handle = await open(ignorePath, IGNORE_CREATE, 0o666)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+      return open(ignorePath, IGNORE_OPEN_EXISTING);
+    })
+    .catch((error: NodeJS.ErrnoException) => { throw error.code !== undefined && IGNORE_NOT_A_FILE.has(error.code) ? notAFile() : error; });
+  try {
+    const opened = await handle.stat({ bigint: true });
+    const atPath = await lstat(ignorePath, { bigint: true }).catch(() => undefined);
+    if (!opened.isFile() || !atPath?.isFile() || atPath.dev !== opened.dev || atPath.ino !== opened.ino) throw notAFile();
+    const bytes = await handle.readFile();
+    const ignore = bytes.toString("utf8");
+    if (ignore.split(/\r?\n/).includes(".devfn/")) return;
+    await handle.write(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, bytes.length, "utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
 async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string, unknown>> {
   const configName = args.configPath ?? "devfn.config.ts";
   if (path.extname(configName).toLowerCase() !== ".ts") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `devfn init can only generate a TypeScript manifest; ${configName} must end in .ts.`);
@@ -183,9 +213,7 @@ async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string
     throw error;
   });
   try {
-    const ignorePath = await resolveContainedPath(cwd, ".gitignore", ".gitignore");
-    const ignore = await readFile(ignorePath, "utf8").catch(() => "");
-    if (!ignore.split(/\r?\n/).includes(".devfn/")) await writeFile(ignorePath, `${ignore}${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, "utf8");
+    await addRuntimeIgnore(await resolveContainedPath(cwd, ".gitignore", ".gitignore"));
   } catch (error) {
     await rm(path.join(cwd, configName), { force: true }).catch(() => undefined);
     throw error;

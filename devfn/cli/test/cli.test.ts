@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,8 +13,18 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 // Removed after each test, whether it passes, fails or times out.
 const tempDir = temporaryDirectories(afterEach);
 
-// Runs once, right after the CLI's own lstat of `path`, to plant an entry before init writes the manifest (CLI-24).
-const lstatHook = vi.hoisted(() => ({ path: "", run: undefined as undefined | (() => Promise<void>) }));
+// Runs once, right after the CLI's own lstat of `path` or right after resolveContainedPath returns `path`, to plant an
+// entry while init runs (CLI-24).
+const fsHook = vi.hoisted(() => {
+  const hook = { call: "lstat" as "lstat" | "resolveContainedPath", path: "", run: undefined as undefined | (() => Promise<void>) };
+  async function fire(call: typeof hook.call, target: unknown) {
+    const run = hook.run;
+    if (run === undefined || hook.call !== call || String(target) !== hook.path) return;
+    hook.run = undefined;
+    await run();
+  }
+  return Object.assign(hook, { fire });
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -22,18 +32,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     try {
       return await actual.lstat(...args);
     } finally {
-      const run = lstatHook.run;
-      if (run !== undefined && String(args[0]) === lstatHook.path) {
-        lstatHook.run = undefined;
-        await run();
-      }
+      await fsHook.fire("lstat", args[0]);
     }
   }) as typeof actual.lstat;
   return { ...actual, lstat, default: { ...actual, lstat } };
 });
 
+vi.mock("@devfn/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@devfn/config")>();
+  const resolveContainedPath: typeof actual.resolveContainedPath = async (...args) => {
+    const resolved = await actual.resolveContainedPath(...args);
+    await fsHook.fire("resolveContainedPath", resolved);
+    return resolved;
+  };
+  return { ...actual, resolveContainedPath };
+});
+
 afterEach(() => {
-  lstatHook.run = undefined;
+  fsHook.run = undefined;
 });
 
 /**
@@ -264,6 +280,21 @@ describe("devfn CLI", () => {
     await expect(access(path.join(cwd, "devfn.config.ts"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  // The runtime ignore is updated through one descriptor (CLI-24); a regular file keeps its inode and gets one entry.
+  it.each<[string | undefined, string]>([
+    [undefined, ".devfn/\n"],
+    ["node_modules", "node_modules\n.devfn/\n"],
+    ["dist\r\n.devfn/\r\n", "dist\r\n.devfn/\r\n"],
+  ])("updates a regular runtime ignore file in place (seeded %j)", async (seed, expected) => {
+    const { cwd } = await initLinkFixture();
+    const ignorePath = path.join(cwd, ".gitignore");
+    if (seed !== undefined) await writeFile(ignorePath, seed, "utf8");
+    const before = seed === undefined ? undefined : await lstat(ignorePath);
+    expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: () => undefined, stderr: () => undefined })).toBe(0);
+    expect(await readFile(ignorePath, "utf8")).toBe(expected);
+    if (before !== undefined) expect((await lstat(ignorePath)).ino).toBe(before.ino);
+  });
+
   it("refuses to update a runtime ignore symlink outside the repository", async () => {
     const { cwd, plant, expectOutsideUntouched } = await initLinkFixture();
     await plant(".gitignore");
@@ -273,25 +304,29 @@ describe("devfn CLI", () => {
   });
 
   // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target, both
-  // when the checkout supplies the link and when it appears after the precheck, before the write (CLI-24).
-  it.each<["existing" | "dangling", "before init" | "after the precheck"]>([
-    ["existing", "before init"],
-    ["dangling", "before init"],
-    ["existing", "after the precheck"],
-    ["dangling", "after the precheck"],
-  ])("refuses a manifest link (%s, planted %s) and leaves the outside target untouched", async (kind, when) => {
+  // when the checkout supplies the link and when it appears after the precheck, before the write. A link swapped in for
+  // .gitignore after its containment check is refused too, and the manifest is rolled back (CLI-24).
+  it.each<["devfn.config.ts" | ".gitignore", "existing" | "dangling", "before init" | "after the precheck" | "after its containment check"]>([
+    ["devfn.config.ts", "existing", "before init"],
+    ["devfn.config.ts", "dangling", "before init"],
+    ["devfn.config.ts", "existing", "after the precheck"],
+    ["devfn.config.ts", "dangling", "after the precheck"],
+    [".gitignore", "existing", "after its containment check"],
+    [".gitignore", "dangling", "after its containment check"],
+  ])("refuses a %s link (%s, planted %s) and leaves the outside target untouched", async (name, kind, when) => {
     const { cwd, plant, expectOutsideUntouched } = await initLinkFixture(kind);
-    if (when === "before init") await plant("devfn.config.ts");
-    else {
-      lstatHook.path = path.join(cwd, "devfn.config.ts");
-      lstatHook.run = () => plant("devfn.config.ts");
-    }
+    if (when === "before init") await plant(name);
+    else if (when === "after the precheck") Object.assign(fsHook, { call: "lstat", path: path.join(cwd, name), run: () => plant(name) });
+    // The contained path is under the repository's real path.
+    else Object.assign(fsHook, { call: "resolveContainedPath", path: path.join(await realpath(cwd), name), run: () => plant(name) });
     let stdout = "";
     expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
     expect(JSON.parse(stdout).error.code).toBe("DEVFN_CONFIG_INVALID");
-    expect(lstatHook.run).toBeUndefined();
+    expect(fsHook.run).toBeUndefined();
     await expectOutsideUntouched();
-    await expect(access(path.join(cwd, ".gitignore"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await lstat(path.join(cwd, name))).isSymbolicLink()).toBe(true);
+    const other = name === ".gitignore" ? "devfn.config.ts" : ".gitignore";
+    await expect(access(path.join(cwd, other))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("runs the local up, status, url, and down lifecycle with JSON receipts", async () => {
