@@ -300,8 +300,9 @@ export async function signInWithPassword(
   const matchesLegacy = timingSafeEqual(legacyKey, legacyHash.digest);
   if (!user || !credential || !stored || !(stored.cost === 'current' ? matchesCurrent : matchesLegacy)) {
     if (user && credential && stored === undefined) {
-      // The caller gets the usual answer; operators learn the stored hash is unusable.
-      await emitAuthEvent(config, {
+      // The caller gets the usual answer; operators learn the stored hash is
+      // unusable. Not awaited, so a slow event sink cannot change the timing.
+      void emitAuthEvent(config, {
         type: 'authfn.password.hash_invalid',
         requestId: eventRequestId(options.request),
         userId: user.id,
@@ -320,8 +321,9 @@ export async function signInWithPassword(
     // credential below, including when a write throws or reports no outcome.
     await updateRowIfMatches(config, 'password_credentials', credential.id, [
       { field: 'passwordHash', operator: 'eq', value: credential.passwordHash }
-    ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch(async (error: unknown) => {
-      await emitAuthEvent(config, {
+    ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch((error: unknown) => {
+      // Not awaited, so a slow event sink cannot hold up the sign-in.
+      void emitAuthEvent(config, {
         type: 'authfn.password.hash_upgrade_failed',
         requestId: eventRequestId(options.request),
         userId: user.id,
