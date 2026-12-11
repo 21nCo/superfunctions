@@ -9,4 +9,4 @@ description: Integrate BotFn operator resources with Super Console.
 
 The capability declares project minimum scope and separate read, write, and delete permissions. Connecting a channel requires recent authentication confirmation and runs `verifyChannel` before persistence. Deleting a bot requires its channels to be disconnected. Provide durable store semantics and audit infrastructure at the host boundary; the capability package does not deploy a database or a console by itself.
 
-See the [admin source](https://github.com/21nCo/super-functions/blob/dev/botfn/admin/src/index.ts) and [operator service](https://github.com/21nCo/super-functions/blob/dev/botfn/admin/src/operator-service.ts) for operation schemas and store methods.
+See the [admin source](https://github.com/21nCo/superfunctions/blob/dev/botfn/admin/src/index.ts) and [operator service](https://github.com/21nCo/superfunctions/blob/dev/botfn/admin/src/operator-service.ts) for operation schemas and store methods.

@@ -31,7 +31,7 @@ test('the published tokens carry the light and dark Superfunctions palette', () 
   assert.match(css, /--radius-lg:\s*0px;/);
 });
 
-const gitConfig = { user: '21nCo', repo: 'super-functions', branch: 'dev' };
+const gitConfig = { user: '21nCo', repo: 'superfunctions', branch: 'dev' };
 
 
 test('custom navigation and reserved branch characters preserve the public URL contract', () => {
@@ -41,7 +41,7 @@ test('custom navigation and reserved branch characters preserve the public URL c
   }, '/reference');
   assert.deepEqual(options, {
     nav: { title: 'API & Guides', url: '/reference' },
-    githubUrl: 'https://github.com/21nCo/super-functions/tree/release%2Fdocs%20%231%3Fpreview%3Dtrue',
+    githubUrl: 'https://github.com/21nCo/superfunctions/tree/release%2Fdocs%20%231%3Fpreview%3Dtrue',
   });
 });
 

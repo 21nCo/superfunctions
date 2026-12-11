@@ -52,7 +52,7 @@ message_id=$(printf '%s' "$waited" | jq -er 'select(.status == "matched") | .mes
 mailfn message extract "$inbox_id" "$message_id"
 ```
 
-`@mailfn/mcp` ships `mailfn-mcp` for expiring inbox creation, message wait/list/read, OTP/link extraction, and token revocation. Tool outputs are redacted by default, and sensitive values require an explicit read or extract action. Give the process an inbox-scoped token with only required scopes. See [CLI reference](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/cli.md) and [MCP reference](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/mcp.md).
+`@mailfn/mcp` ships `mailfn-mcp` for expiring inbox creation, message wait/list/read, OTP/link extraction, and token revocation. Tool outputs are redacted by default, and sensitive values require an explicit read or extract action. Give the process an inbox-scoped token with only required scopes. See [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/cli.md) and [MCP reference](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/mcp.md).
 
 ---
 
@@ -74,7 +74,7 @@ export default createMailFnCloudflareHandlers({
 
 Copy the package's `wrangler.example.jsonc`, provision its bindings, apply `migrations/0001_mailfn.sql`, set `MAILFN_SECRET_KEY` to 32 random bytes encoded as 64 hexadecimal characters or as base64 (the Worker refuses to start otherwise), and ensure `MAILFN_STORAGE_REGION` matches the D1/R2 deployment location. `MAILFN_ADMIN_TOKEN` protects initial `POST /v1/admin/projects`; set `MAILFN_PROJECT_ID` after bootstrap. Custom domains need the exact zone ID and name. Public-platform, production-security, billing, and support flags default off.
 
-Ingress checks recipient lifecycle, sender policy, size, and quotas before reading MIME. It commits raw MIME to R2 before the D1 row, then enqueues parsing. Queue failure leaves a reconcilable row. Webhook deliveries use a separate Queue so endpoint latency cannot block MIME parsing. Read the [Cloudflare guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md), [operations](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md), and [threat model](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) before deployment.
+Ingress checks recipient lifecycle, sender policy, size, and quotas before reading MIME. It commits raw MIME to R2 before the D1 row, then enqueues parsing. Queue failure leaves a reconcilable row. Webhook deliveries use a separate Queue so endpoint latency cannot block MIME parsing. Read the [Cloudflare guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md), [operations](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md), and [threat model](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) before deployment.
 
 For outbound SendFn composition, import `createSendFnAdapter` from `@mailfn/sendfn` and pass `sendAdapter: createSendFnAdapter(sendfn)` to `createMailFnCloudflareHandlers`. The configured `sendfn` instance is host-owned; the adapter is not exported by `@mailfn/cloudflare`.
 
@@ -104,7 +104,7 @@ const mailfn = new MailFn({
 });
 ```
 
-The memory stores and no-op secret protector are for tests and local examples. A production host supplies durable `MailFnStore` and `MailFnObjectStore` implementations and an encrypted `MailFnSecretProtector`, plus appropriate Queue, MIME, webhook, domain, and SendFn adapters. The [core source guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/core.md) and [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md) describe the domain contract.
+The memory stores and no-op secret protector are for tests and local examples. A production host supplies durable `MailFnStore` and `MailFnObjectStore` implementations and an encrypted `MailFnSecretProtector`, plus appropriate Queue, MIME, webhook, domain, and SendFn adapters. The [core source guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/core.md) and [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md) describe the domain contract.
 
 ---
 
@@ -118,7 +118,7 @@ Create inboxes with a project credential authorized for that action, then use th
 
 The CLI sanitizes text and JSON output by command. It redacts credentials, webhook secrets, raw data, message bodies, and verification values by default. The exception is `message extract`, an explicit action whose output (the OTP or link) is printed unredacted. `--show-secrets` explicitly reveals one-time credentials; `--show-content` explicitly reveals message content. The MCP server exposes narrow tools and redacted results; give agents only inbox-scoped credentials for their task.
 
-Public-platform outbound remains denied without explicit production-security approval, and verified sender domains are required by default. Review the [threat model](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) and [operations guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) for bootstrap, token, domain, webhook, and retention responsibilities.
+Public-platform outbound remains denied without explicit production-security approval, and verified sender domains are required by default. Review the [threat model](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) and [operations guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) for bootstrap, token, domain, webhook, and retention responsibilities.
 
 ---
 
@@ -278,10 +278,10 @@ instead of `"otp"` to pull out a link.
 
 ## Next steps
 
-- [Credentials and scope](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/credentials-and-scope.md): which token can do what.
-- [Webhooks and domains](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/webhooks-and-domains.md): get notified of new mail, or use your own domain.
-- [Cloudflare runtime](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/cloudflare-runtime.md): every setting the Worker reads.
-- [Client reference](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/client.md): the rest of the `MailFnClient` methods.
+- [Credentials and scope](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/credentials-and-scope.md): which token can do what.
+- [Webhooks and domains](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/webhooks-and-domains.md): get notified of new mail, or use your own domain.
+- [Cloudflare runtime](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/cloudflare-runtime.md): every setting the Worker reads.
+- [Client reference](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/client.md): the rest of the `MailFnClient` methods.
 
 ---
 
@@ -303,10 +303,10 @@ change between minor releases.
 
 ## Start here
 
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/getting-started.md): deploy the service, create a project and an inbox, and read a code.
-- [Cloudflare runtime](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/cloudflare-runtime.md): every setting the Worker reads.
-- [Credentials and scope](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/credentials-and-scope.md): project and inbox tokens and what each may do.
-- [Operations and limits](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md): what to monitor, retention and recovery.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/getting-started.md): deploy the service, create a project and an inbox, and read a code.
+- [Cloudflare runtime](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/cloudflare-runtime.md): every setting the Worker reads.
+- [Credentials and scope](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/credentials-and-scope.md): project and inbox tokens and what each may do.
+- [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md): what to monitor, retention and recovery.
 
 ---
 
@@ -320,7 +320,7 @@ MailFn stores original MIME in object storage before the message row and parse j
 
 The delivery identity is a SHA-256 fingerprint over normalized envelope plus raw evidence rather than sender-controlled `Message-ID`. A parse Queue failure leaves a recoverable `queue_failed` row. Scheduled work expires inboxes and independently enforces raw, attachment, message, and audit retention. Set those policies according to the application's evidence and privacy requirements.
 
-The client retries reads and explicitly idempotent writes within a bound; unsafe writes are not retried. Use idempotency keys on create or outbound flows, and keep an `AbortSignal` for cancellation. See the [client contract](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/client.md), [operations](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md), and [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md).
+The client retries reads and explicitly idempotent writes within a bound; unsafe writes are not retried. Use idempotency keys on create or outbound flows, and keep an `AbortSignal` for cancellation. See the [client contract](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/client.md), [operations](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md), and [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md).
 
 ---
 
@@ -333,7 +333,7 @@ The client retries reads and explicitly idempotent writes within a bound; unsafe
 ## Before you receive real mail
 
 - Provision D1, R2, both Queues with their dead-letter queues, the Email Routing rule and the
-  secrets described in [Getting started](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/getting-started.md).
+  secrets described in [Getting started](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/getting-started.md).
 - Keep the scheduled trigger (`*/15 * * * *` in the example config): it runs retention and
   recovers webhook deliveries that were never sent.
 - Point webhooks at a DNS name that resolves straight to your origin. Cloudflare-proxied hosts are
@@ -360,7 +360,7 @@ don't capture `Authorization` headers or message bodies.
   `wrangler d1 time-travel info <database>`, and keep the previous Worker version and Email Routing
   rule so you can roll back. Rolling back the Worker usually keeps the current D1 data; restoring
   D1 to the bookmark erases mail and credentials written since, so follow the
-  [rollback steps](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) before you restore. Don't rely on
+  [rollback steps](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) before you restore. Don't rely on
   `wrangler d1 export`: MailFn's search index is an FTS5 virtual table, and D1 can't export a
   database with virtual tables into a dump it can import again.
 - **Raw messages and attachments** live in R2, not D1, so a D1 restore doesn't bring them back. R2
@@ -376,7 +376,7 @@ service on top of MailFn: `MAILFN_PUBLIC_PLATFORM_ENABLED`, `MAILFN_BILLING_ENAB
 the public platform on, outbound mail stays blocked until `MAILFN_PRODUCTION_SECURITY_APPROVED` is
 also set. MailFn has no IMAP, SMTP or JMAP server.
 
-See the [operations guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md)
+See the [operations guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md)
 for the full detail.
 
 ---
@@ -395,7 +395,7 @@ import { createSendFnAdapter } from "@mailfn/sendfn";
 const sendAdapter = createSendFnAdapter(sendfn);
 ```
 
-The adapter passes a stable draft idempotency key, reply `In-Reply-To` and `References`, attachment IDs, MailFn inbox/draft/thread metadata, and the logical sender address. The modern `sendEmail` payload does not include the project ID; the legacy `email` surface receives it as `userId` unless you override `userId` in the adapter options. The underlying SendFn implementation must honor idempotency keys. Public-platform outbound is gated by production-security approval, domain verification, scope, and daily quotas. See [SendFn adapter reference](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/sendfn.md) and [operations](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md).
+The adapter passes a stable draft idempotency key, reply `In-Reply-To` and `References`, attachment IDs, MailFn inbox/draft/thread metadata, and the logical sender address. The modern `sendEmail` payload does not include the project ID; the legacy `email` surface receives it as `userId` unless you override `userId` in the adapter options. The underlying SendFn implementation must honor idempotency keys. Public-platform outbound is gated by production-security approval, domain verification, scope, and daily quotas. See [SendFn adapter reference](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/sendfn.md) and [operations](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md).
 
 ---
 
@@ -471,7 +471,7 @@ export default createMailFnCloudflareHandlers({
 
 Copy `wrangler.example.jsonc`, provision the declared bindings, apply `migrations/0001_mailfn.sql`, and set a 32-byte `MAILFN_SECRET_KEY`. `MAILFN_STORAGE_REGION` must match the D1/R2 deployment location. `MAILFN_ADMIN_TOKEN` protects initial `POST /v1/admin/projects`; set `MAILFN_PROJECT_ID` after bootstrap. Custom domains require an exact `CLOUDFLARE_ZONE_ID` plus `CLOUDFLARE_ZONE_NAME`. Public-platform, production-security, billing, and support flags default off.
 
-The Email Worker preflights recipient lifecycle, sender policy, declared size, ingress quota, and stored-byte quota before reading raw MIME. Delivery identity is a SHA-256 fingerprint over normalized envelope plus raw evidence, not sender-controlled `Message-ID`. Raw MIME is then committed to R2 before the D1 row; the parse Queue job is sent last. Queue failures leave a reconcilable `queue_failed` row. Events and pending webhook deliveries are committed together, then webhook-delivery jobs use a separate Queue binding and consumer so endpoint latency cannot block MIME parsing; scheduled reconciliation recovers unsent or abandoned jobs. Read the [operations guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) before deployment.
+The Email Worker preflights recipient lifecycle, sender policy, declared size, ingress quota, and stored-byte quota before reading raw MIME. Delivery identity is a SHA-256 fingerprint over normalized envelope plus raw evidence, not sender-controlled `Message-ID`. Raw MIME is then committed to R2 before the D1 row; the parse Queue job is sent last. Queue failures leave a reconcilable `queue_failed` row. Events and pending webhook deliveries are committed together, then webhook-delivery jobs use a separate Queue binding and consumer so endpoint latency cannot block MIME parsing; scheduled reconciliation recovers unsent or abandoned jobs. Read the [operations guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md) before deployment.
 
 Webhook targets must resolve directly to public origin IP addresses. Cloudflare-proxied targets are rejected when the webhook is created because the Workers TCP socket API cannot connect to Cloudflare IP ranges; use a non-proxied DNS record or a direct-origin endpoint for webhook delivery.
 
@@ -524,11 +524,11 @@ Use the focused `@mailfn/*` packages when embedding the domain service, deployin
 > Package guides, the operations guide and the threat model.
 
 
-- [Operations guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md):
+- [Operations guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md) and [threat model](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/threat-model.md):
   read before receiving live mail.
-- Packages: [core](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/core.md), [Cloudflare](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md),
-  [client](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/client.md), [`mailfn`](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/facade.md), [testing](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/testing.md),
-  [CLI](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/cli.md), [MCP](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/mcp.md) and [SendFn adapter](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/sendfn.md).
+- Packages: [core](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/core.md), [Cloudflare](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md),
+  [client](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/client.md), [`mailfn`](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/facade.md), [testing](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/testing.md),
+  [CLI](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/cli.md), [MCP](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/mcp.md) and [SendFn adapter](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/sendfn.md).
 - The full [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md) is on GitHub.
 
 ---
@@ -679,7 +679,7 @@ The protected assets are mailbox addresses, raw MIME, normalized bodies, attachm
 
 ## Before a public launch
 
-Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until the deployment has had an independent review, outside the team that built it, of tenant isolation, webhook egress, abuse handling, domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks. The defaults in the code don't replace those reviews. See [Operations and limits](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
+Keep `MAILFN_PUBLIC_PLATFORM_ENABLED` and `MAILFN_PRODUCTION_SECURITY_APPROVED` off until the deployment has had an independent review, outside the team that built it, of tenant isolation, webhook egress, abuse handling, domain ownership checks, billing enforcement, support operations, compliance and data residency, deletion evidence, alert routing and incident runbooks. The defaults in the code don't replace those reviews. See [Operations and limits](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/operations-and-limits.md).
 
 ---
 
@@ -707,7 +707,7 @@ await withInboxFixture(client, { testRunId: crypto.randomUUID() }, async ({ inbo
 });
 ```
 
-`waitForOtp` and `waitForVerificationLink` throw `MailFnAssertionError` on timeout or missing verification data. Use `client.waitForMessages` when you need to inspect a timeout result instead; cancellation still rejects. Assertions can cover sender, recipient, subject, content, headers, attachment metadata, sizes, and hashes. The [testing package guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/testing.md) has the exact API.
+`waitForOtp` and `waitForVerificationLink` throw `MailFnAssertionError` on timeout or missing verification data. Use `client.waitForMessages` when you need to inspect a timeout result instead; cancellation still rejects. Assertions can cover sender, recipient, subject, content, headers, attachment metadata, sizes, and hashes. The [testing package guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/testing.md) has the exact API.
 
 ---
 
@@ -721,6 +721,6 @@ MailFn persists events and pending webhook deliveries before enqueueing delivery
 
 Webhook targets must resolve directly to public origin IP addresses. Cloudflare-proxied targets are rejected at creation because the Workers TCP socket API cannot connect to Cloudflare IP ranges. Use a non-proxied DNS record or direct-origin endpoint for webhook delivery.
 
-Custom domains require an exact Cloudflare zone ID and zone name, plus DNS and Email Routing setup owned by the deployment operator. Local workerd integration does not prove live DNS, provider routing, or mailbox deliverability. See the [Cloudflare guide](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md) and [operations reference](https://github.com/21nCo/super-functions/blob/dev/mailfn/docs/content/docs/reference/operations.md).
+Custom domains require an exact Cloudflare zone ID and zone name, plus DNS and Email Routing setup owned by the deployment operator. Local workerd integration does not prove live DNS, provider routing, or mailbox deliverability. See the [Cloudflare guide](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/cloudflare.md) and [operations reference](https://github.com/21nCo/superfunctions/blob/dev/mailfn/docs/content/docs/reference/operations.md).
 
 ---

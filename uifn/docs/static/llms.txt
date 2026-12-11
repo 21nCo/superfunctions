@@ -4,9 +4,9 @@
 
 ## Documentation
 
-- [Accordion](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/components/accordion.md) — Stacked sections that expand and collapse.
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/getting-started.md) — Install UIFn, import the stylesheet and render a first component in Svelte or React.
-- [UIFn](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/index.md) — Accessible UI components for React, Svelte and Solid: use them headless or with the default styles.
-- [Packages](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/packages.md) — Which UIFn package to install for each framework, and what the shared packages do.
-- [Theming](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/theming.md) — Change UIFn's colours, radius and density, follow dark mode, and override the default styles.
-- [Versions and status](https://github.com/21nCo/super-functions/blob/dev/uifn/docs/content/docs/versioning.md) — How mature UIFn is, what can change between releases, and how to upgrade.
+- [Accordion](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/components/accordion.md) — Stacked sections that expand and collapse.
+- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/getting-started.md) — Install UIFn, import the stylesheet and render a first component in Svelte or React.
+- [UIFn](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/index.md) — Accessible UI components for React, Svelte and Solid: use them headless or with the default styles.
+- [Packages](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/packages.md) — Which UIFn package to install for each framework, and what the shared packages do.
+- [Theming](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md) — Change UIFn's colours, radius and density, follow dark mode, and override the default styles.
+- [Versions and status](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/versioning.md) — How mature UIFn is, what can change between releases, and how to upgrade.

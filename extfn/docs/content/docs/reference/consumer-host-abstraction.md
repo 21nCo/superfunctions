@@ -155,4 +155,4 @@ without requiring changes in `extfn` itself.
 
 - `extfn` runtime APIs are documented in [Runtime](/docs/runtime)
 - CLI workflow is documented in [CLI reference](/docs/reference/cli)
-- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/super-functions/blob/dev/datafn/extfn/README.md)
+- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/superfunctions/blob/dev/datafn/extfn/README.md)

@@ -13,7 +13,7 @@ description: The Swift package for iOS / macOS — bearer-token sessions, native
 - **Web → native handoff** with two host modes.
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 Products:
