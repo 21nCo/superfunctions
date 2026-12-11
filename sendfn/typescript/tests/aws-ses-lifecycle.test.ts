@@ -121,7 +121,7 @@ describe('owned SES transport', () => {
     if (protectedAbort) expect(Date.now() - started).toBeLessThan(2000);
     await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(1);
-  });
+  }, 10_000); // Above the 5 s attempt timeout that ends it on fallback runtimes.
   it('a close() started from an options getter still drains the send', async () => {
     const f = await fixture(res => res.end(xml));
     let closing: Promise<void> | undefined;
