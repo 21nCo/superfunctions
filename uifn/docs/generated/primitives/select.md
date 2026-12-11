@@ -28,6 +28,7 @@ Select is the stable styled selection-collection primitive. Behavior is owned by
 | `group` | `SelectGroup` | `div` | many | `string` | `value: string`, `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `value: string`, `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `value: string`, `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
 | `groupLabel` | `SelectGroupLabel` | `div` | many | `string` | `value: string`, `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `value: string`, `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `value: string`, `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
 | `hiddenInput` | `SelectHiddenInput` | `input` | many | `string` | `value: string`, `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `value: string`, `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `value: string`, `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
+| `native` | `SelectNative` | `select` | one | — | `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
 
 ## State, actions, and parts
 
@@ -125,7 +126,7 @@ Use the compound root `Select` or named parts shown above. Import `@uifn/compone
 Stable data attributes:
 
 - `data-uifn-component="select"` on all styled parts; stable.
-- `data-uifn-part="root | label | control | trigger | valueText | clear | positioner | content | item | itemText | itemIndicator | group | groupLabel | hiddenInput"` on all styled parts; stable.
+- `data-uifn-part="root | label | control | trigger | valueText | clear | positioner | content | item | itemText | itemIndicator | group | groupLabel | hiddenInput | native"` on all styled parts; stable.
 - `data-state="closed | open | selecting"` on stateful parts; stable semantic state.
 - `data-disabled="true | false"` on parts whose semantics depend on this input; stable semantic state.
 - `data-readonly="true | false"` on parts whose semantics depend on this input; stable semantic state.
@@ -141,12 +142,14 @@ CSS variables:
 - `--uifn-component-danger` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
+- `--uifn-component-panel-radius` (shared)
 - `--uifn-component-radius-lg` (shared)
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-shape-control-radius` (shared)
 
 ## Package install
 

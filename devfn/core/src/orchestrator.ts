@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
-import { FilePortRegistry, inspectContainerRunning, isPortAvailable, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
+import { FilePortRegistry, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
 import { CaddyProxyController, PUBLIC_ORIGIN_PORT, proxyListenerPorts, readRegisteredDomains, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
@@ -510,6 +510,12 @@ async function withStateDirLifecycleLock<T>(stateDir: string, instanceId: string
 }
 
 /**
+ * Give busy owners one second. For a verified-dead holder, allow the
+ * lock record to age past the stale window so gc can recover it.
+ */
+const ORPHAN_PROBE_LOCK = { busyTimeoutMs: 1_000, timeoutMs: LIFECYCLE_LOCK.staleMs + 1_000, staleMs: LIFECYCLE_LOCK.staleMs };
+
+/**
  * Remove proxy routes no lifecycle can still own, for example after a
  * worktree was deleted while running. Holding an instance's lifecycle lock
  * proves no command of it runs; every process and container identity its
@@ -537,7 +543,11 @@ export async function recoverOrphanedProxyRoutes(requestedStateDir: string, tunn
   if (routed.includes(OAUTH_RELAY_OWNER_ID) || await lstat(relayPaths(stateDir).dir).then(() => true, () => false)) {
     let entered = false;
     try {
-      if (await recoverOAuthRelayRoute(stateDir, proxy, { lockTimeoutMs: 1_000, onLocked: () => { entered = true; } })) recovered.push(OAUTH_RELAY_OWNER_ID);
+      if (await recoverOAuthRelayRoute(stateDir, proxy, {
+        lockTimeoutMs: ORPHAN_PROBE_LOCK.timeoutMs,
+        busyTimeoutMs: ORPHAN_PROBE_LOCK.busyTimeoutMs,
+        onLocked: () => { entered = true; },
+      })) recovered.push(OAUTH_RELAY_OWNER_ID);
     } catch (error) {
       // Only a relay command holding the service lock is skipped; a lock timeout inside it fails recovery.
       if (entered || !(error && typeof error === "object" && "code" in error && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT")) throw error;
@@ -559,7 +569,7 @@ export async function recoverOrphanedProxyRoutes(requestedStateDir: string, tunn
         catch (error) { failures.push(`${instanceId}: ${error instanceof Error ? error.message : String(error)}`); return; }
         await withRoutingLock(stateDir, async () => await proxy.removeInstance(instanceId));
         recovered.push(instanceId);
-      }, { timeoutMs: 1_000, staleMs: LIFECYCLE_LOCK.staleMs }); // A killed lifecycle's lock is recovered as up and down recover it.
+      }, ORPHAN_PROBE_LOCK);
     } catch (error) {
       // A lifecycle command of this instance is running; it owns its routes.
       if (!entered && error && typeof error === "object" && "code" in error && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT") continue;
@@ -948,25 +958,31 @@ export class DevFnOrchestrator {
         return receipt;
       } catch (error) {
         const cleanup = await this.cleanup(receipt, registry, supervisor, compose, proxy, true);
+        const causeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
+        const message = error instanceof Error ? error.message : String(error);
+        const details = {
+          cleanup,
+          causeCode,
+          ...(error instanceof PortRegistryError && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT" ? { causeDetails: error.details } : {}),
+        };
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
           // and routes are released, and earlier state stays as it was.
           if (error instanceof DevFnError && error.code === "DEVFN_RUNTIME_INVALID") throw new DevFnError(error.code, error.message, { ...error.details, cleanup });
-          const code = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
-          throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${error instanceof Error ? error.message : String(error)}`, { cleanup, causeCode: code });
+          throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
         }
         receipt.state = "failed";
         receipt.cleanup = cleanup;
-        receipt.error = { code: error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED", message: error instanceof Error ? error.message : String(error) };
+        receipt.error = { code: causeCode, message };
         receipt.updatedAt = new Date().toISOString();
         // The stable receipt records the failure; a runtime directory
         // redirected since the claim gets no copy.
         await save().catch(() => undefined);
         if (oldReady) {
-          throw new DevFnError("DEVFN_START_FAILED", `DevFn replacement failed after prior invocation ${oldReady.invocationId} was stopped; it was not restarted: ${receipt.error.message}`,
-            { cleanup, causeCode: receipt.error.code, priorInvocationId: oldReady.invocationId, priorStopped: true });
+          throw new DevFnError("DEVFN_START_FAILED", `DevFn replacement failed after prior invocation ${oldReady.invocationId} was stopped; it was not restarted: ${message}`,
+            { ...details, priorInvocationId: oldReady.invocationId, priorStopped: true });
         }
-        throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${receipt.error.message}`, { cleanup, causeCode: receipt.error.code });
+        throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
       } finally {
         clearInterval(heartbeat);
       }

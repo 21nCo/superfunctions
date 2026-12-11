@@ -1,3 +1,4 @@
+import { docsGenerateMetadata } from "@superfunctions/docs-theme";
 import { source } from "@/lib/source";
 import {
   DocsPage,
@@ -66,3 +67,5 @@ export default async function Page(props: {
 export function generateStaticParams() {
   return source.generateParams();
 }
+
+export const generateMetadata = docsGenerateMetadata(source, "DataFn Docs", notFound, process.env);

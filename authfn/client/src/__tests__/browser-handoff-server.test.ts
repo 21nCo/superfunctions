@@ -173,7 +173,8 @@ async function enrollTwoFactor(auth: TestServer, baseUrl: string): Promise<strin
     throw new Error(`social start failed: ${cookieStart.error.code}`);
   }
   remember(await auth.router.handle(new Request(
-    `${baseUrl}/social/callback/google?code=test-provider-code&state=${encodeURIComponent(cookieStart.data.stateId)}`
+    `${baseUrl}/social/callback/google?code=test-provider-code&state=${encodeURIComponent(cookieStart.data.stateId)}`,
+    { headers: { cookie: cookieHeader() } }
   )));
   const enrollment = await account.enableTwoFactor();
   if (!enrollment.ok) {

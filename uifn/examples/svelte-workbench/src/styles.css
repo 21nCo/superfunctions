@@ -1,2 +1,6 @@
 @import "../../react-workbench/src/styles.css";
 @import "../../react-workbench/src/catalog.css";
+
+:where(.workbench-shell[data-uifn-shape]) {
+  gap: var(--uifn-shape-shell-gap, 0);
+}

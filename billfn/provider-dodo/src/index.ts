@@ -52,6 +52,17 @@ export interface DodoProviderConfig {
   now?: () => Date;
 }
 
+type LegacyDodoRefundInput = BillFnRefundChargeInput & { acceptsPendingResult?: undefined };
+// These shapes also work when the adapter is built against the published core that predates pending results.
+type DodoRefundInput = BillFnRefundChargeInput & { acceptsPendingResult?: true };
+type DodoRefundResult = BillFnProviderOperationResult | (
+  Omit<BillFnProviderOperationResult, 'operationStatus'> & { operationStatus: 'unknown' }
+);
+interface DodoProviderAdapter extends Omit<BillFnProviderAdapter, 'refundCharge'> {
+  refundCharge(input: LegacyDodoRefundInput): Promise<BillFnProviderOperationResult>;
+  refundCharge(input: DodoRefundInput): Promise<DodoRefundResult>;
+}
+
 const DODO_CHECKOUT_SESSION_METADATA_KEY = 'billfn_checkout_session_id';
 const DODO_BILLING_ACCOUNT_METADATA_KEY = 'billfn_billing_account_id';
 const DODO_REFUND_METADATA_KEY = 'billfn_refund_id';
@@ -62,22 +73,29 @@ const DODO_PAYMENT_ID_PREFIX = 'pay_';
 /** The currency of the catalog price the checkout sold, in which BillFn records the payment's refunds. */
 const DODO_CURRENCY_METADATA_KEY = 'billfn_currency';
 
-export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAdapter {
+export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdapter {
   const fetchImpl = config.fetch ?? fetch;
   const baseUrl = resolveDodoBaseUrl(config);
   const webhookSignatureHeader = (config.webhookSignatureHeader ?? 'webhook-signature').toLowerCase();
   const get = (...segments: string[]) =>
     requestJson(fetchImpl, dodoUrl(baseUrl, segments), { method: 'GET', headers: createHeaders(config.apiKey) });
+  const getPayment = async (paymentId: string) => {
+    const payment = asPlainRecord(await get('payments', paymentId));
+    if (!payment || readString(payment, ['payment_id']) !== paymentId) {
+      throw unusableDodoRead(`payment ${paymentId}`);
+    }
+    return payment;
+  };
   /**
    * Reads and checks what a refund needs before POST /refunds and returns the fields it adds to the body (a partial
-   * refund's line items and currency); it only reads, so a failure here sent no refund.
+   * refund's line items and currency). It may record the payment total in BillFn. Its provider calls are all reads.
    */
   const prepareRefundBody = async (input: BillFnRefundChargeInput, paymentId: string): Promise<Record<string, unknown>> => {
     if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
       assertDodoRefundAmount(input.amount);
       // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
       // the currency the customer paid, so the two must be shown to be the same before any money moves.
-      const payment = await get('payments', paymentId);
+      const payment = await getPayment(paymentId);
       const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
       const currency = assertDodoRefundCurrency(input, payment, markers);
       // The payment's total, in the paid currency the refund amount was just shown to be in, lets BillFn refuse a
@@ -98,7 +116,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       // A full refund records the payment's total too, so BillFn can refuse it when partial refunds (including
       // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
       // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
-      const payment = await get('payments', paymentId);
+      const payment = await getPayment(paymentId);
       const chargeTotal = readDodoChargeAmount(payment);
       const paid = readString(payment, ['currency'])?.toUpperCase();
       if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
@@ -129,10 +147,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       return undefined;
     }
     const observedAt = (config.now?.() ?? new Date()).toISOString();
-    const payment = asPlainRecord(await get('payments', paymentId));
-    if (!payment || readString(payment, ['payment_id']) !== paymentId) {
-      throw unusableDodoRead(`payment ${paymentId}`);
-    }
+    const payment = await getPayment(paymentId);
     const kind = classifyDodoPayment(payment);
     if (kind === 'unknown') {
       throw unusableDodoRead(`payment ${paymentId}`);
@@ -187,6 +202,82 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
     }
     return response;
   };
+
+  function refundCharge(input: LegacyDodoRefundInput): Promise<BillFnProviderOperationResult>;
+  function refundCharge(input: DodoRefundInput): Promise<DodoRefundResult>;
+  async function refundCharge(input: DodoRefundInput): Promise<DodoRefundResult> {
+    const paymentId = input.providerChargeId ?? input.subscription?.providerChargeId;
+    if (!paymentId) {
+      throw createBillFnError({
+        code: 'BILLFN_VALIDATION_ERROR',
+        message: 'Dodo refund requires providerChargeId',
+        details: { refundDispatch: 'not_sent' }
+      });
+    }
+    const refundBody: Record<string, unknown> = {
+      payment_id: paymentId,
+      reason: input.reason,
+      // Dodo stores it with the refund and returns it in the refund's webhooks, which then name the BillFn refund.
+      ...(input.refundId
+        ? { metadata: { [DODO_REFUND_METADATA_KEY]: input.refundId, [DODO_BILLING_ACCOUNT_METADATA_KEY]: input.billingAccount.id } }
+        : {})
+    };
+    // A preflight failure leaves the refund unsent since its provider calls are all reads.
+    try {
+      Object.assign(refundBody, await prepareRefundBody(input, paymentId));
+    } catch (error) {
+      throw withRefundDispatchPhase(error, 'not_sent');
+    }
+
+    let response: DodoMutationResponse;
+    try {
+      response = await sendDodoRequest(fetchImpl, dodoUrl(baseUrl, ['refunds']), {
+        method: 'POST',
+        headers: createHeaders(config.apiKey),
+        body: JSON.stringify(refundBody)
+      });
+    } catch (error) {
+      // No answer arrived (a transport failure or the deadline): the request may have reached Dodo.
+      throw withRefundDispatchPhase(error, 'unknown');
+    }
+    if (!response.ok) {
+      // A 4xx answer is Dodo refusing the refund; a 5xx or gateway answer does not say whether Dodo created it.
+      throw createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: `Dodo request failed with status ${response.error.status}`,
+        details: {
+          ...response.error,
+          refundDispatch: response.error.status >= 500 ? 'unknown' : 'refused'
+        }
+      });
+    }
+    // Dodo accepted the refund. Only an explicit success confirms its outcome.
+    const refund = asPlainRecord(response.data) ?? {};
+    const status = readString(refund, ['status']);
+    const providerRefundId = readString(refund, ['refund_id', 'id']);
+    if (status === 'failed') {
+      // The refund's id lets BillFn match its later refund.failed event to it rather than to another refund.
+      throw createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: 'Dodo reported the refund as failed',
+        details: {
+          ...(providerRefundId ? { providerRefundId } : {}),
+          status: 'failed',
+          refundDispatch: 'refused',
+          // Unlike a 4xx answer, Dodo created this refund: its own refund.failed event may still arrive.
+          providerRefundCreated: true
+        }
+      });
+    }
+
+    // Older core versions keep the charge held only if the adapter reports this accepted refund as applied.
+    // A full refund of a one-time purchase is revoked by its refund.succeeded webhook.
+    return {
+      operationStatus: status === 'succeeded' || !input.acceptsPendingResult ? 'applied' : 'unknown',
+      providerRefundId,
+      raw: committedRaw(response)
+    };
+  }
 
   return {
     provider: 'dodo',
@@ -544,77 +635,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         raw: committedRaw(attempted)
       } satisfies BillFnProviderOperationResult;
     },
-    async refundCharge(input: BillFnRefundChargeInput) {
-      const paymentId = input.providerChargeId ?? input.subscription?.providerChargeId;
-      if (!paymentId) {
-        throw createBillFnError({
-          code: 'BILLFN_VALIDATION_ERROR',
-          message: 'Dodo refund requires providerChargeId',
-          details: { refundDispatch: 'not_sent' }
-        });
-      }
-      const refundBody: Record<string, unknown> = {
-        payment_id: paymentId,
-        reason: input.reason,
-        // Dodo stores it with the refund and returns it in the refund's webhooks, which then name the BillFn refund.
-        ...(input.refundId
-          ? { metadata: { [DODO_REFUND_METADATA_KEY]: input.refundId, [DODO_BILLING_ACCOUNT_METADATA_KEY]: input.billingAccount.id } }
-          : {})
-      };
-      // Everything before POST /refunds only reads and checks: a failure there sent no refund.
-      try {
-        Object.assign(refundBody, await prepareRefundBody(input, paymentId));
-      } catch (error) {
-        throw withRefundDispatchPhase(error, 'not_sent');
-      }
-
-      let response: DodoMutationResponse;
-      try {
-        response = await sendDodoRequest(fetchImpl, dodoUrl(baseUrl, ['refunds']), {
-          method: 'POST',
-          headers: createHeaders(config.apiKey),
-          body: JSON.stringify(refundBody)
-        });
-      } catch (error) {
-        // No answer arrived (a transport failure or the deadline): the request may have reached Dodo.
-        throw withRefundDispatchPhase(error, 'unknown');
-      }
-      if (!response.ok) {
-        // A 4xx answer is Dodo refusing the refund; a 5xx or gateway answer does not say whether Dodo created it.
-        throw createBillFnError({
-          code: 'BILLFN_PROVIDER_ERROR',
-          message: `Dodo request failed with status ${response.error.status}`,
-          details: {
-            ...response.error,
-            refundDispatch: response.error.status >= 500 ? 'unknown' : 'refused'
-          }
-        });
-      }
-      // Dodo accepted the refund: an unreadable answer still records it, without its id.
-      const refund = asPlainRecord(response.data) ?? {};
-      if (readString(refund, ['status']) === 'failed') {
-        // The refund's id lets BillFn match its later refund.failed event to it rather than to another refund.
-        const providerRefundId = readString(refund, ['refund_id', 'id']);
-        throw createBillFnError({
-          code: 'BILLFN_PROVIDER_ERROR',
-          message: 'Dodo reported the refund as failed',
-          details: {
-            ...(providerRefundId ? { providerRefundId } : {}),
-            status: 'failed',
-            refundDispatch: 'refused',
-            // Unlike a 4xx answer, Dodo created this refund: its own refund.failed event may still arrive.
-            providerRefundCreated: true
-          }
-        });
-      }
-
-      // A full refund of a one-time purchase is revoked by its refund.succeeded webhook.
-      return {
-        operationStatus: 'applied',
-        providerRefundId: readString(refund, ['refund_id', 'id']),
-        raw: committedRaw(response)
-      } satisfies BillFnProviderOperationResult;
-    },
+    refundCharge,
     async getRefund(input: BillFnGetRefundInput): Promise<BillFnProviderRefundState> {
       // A failed read throws: BillFn then keeps refusing on the refund it asked about.
       const refund = await get('refunds', input.providerRefundId);
@@ -1177,18 +1198,28 @@ function readDodoRefundSettlement(
     return undefined;
   }
   const providerRefundId = readString(data, ['refund_id']);
-  const metadata = asPlainRecord(data.metadata);
-  const billfnRefundId = metadata ? readString(metadata, [DODO_REFUND_METADATA_KEY]) : undefined;
-  const billfnBillingAccountId = metadata ? readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]) : undefined;
   const { amount, is_partial: partial } = data;
   return {
     outcome,
     ...(providerRefundId ? { providerRefundId } : {}),
-    ...(billfnRefundId ? { billfnRefundId, ...(billfnBillingAccountId ? { billfnBillingAccountId } : {}) } : {}),
+    ...readDodoRefundIdentity(data.metadata),
     ...(typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? { amount } : {}),
     ...(typeof partial === 'boolean' ? { partial } : {}),
     ...(signedAt ? { occurredAt: signedAt } : {})
   };
+}
+
+function readDodoRefundIdentity(value: unknown) {
+  const metadata = asPlainRecord(value);
+  if (!metadata) {
+    return {};
+  }
+  const billfnRefundId = readString(metadata, [DODO_REFUND_METADATA_KEY]);
+  if (!billfnRefundId) {
+    return {};
+  }
+  const billfnBillingAccountId = readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]);
+  return { billfnRefundId, ...(billfnBillingAccountId ? { billfnBillingAccountId } : {}) };
 }
 
 /**

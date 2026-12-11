@@ -12,7 +12,7 @@ const config: DocsConfig = {
     basePath: "/docs",
     canonicalUrl: deploymentOrigin,
     showFooter: false,
-    editLink: { pattern: "https://github.com/21nCo/super-functions/edit/dev/plugfn/docs/{path}" },
+    editLink: { pattern: "https://github.com/21nCo/superfunctions/edit/dev/plugfn/docs/{path}" },
   },
   compat: { preset: "none" },
   content: {
@@ -27,14 +27,14 @@ const config: DocsConfig = {
   navigation: {
     topNav: [
       { label: "Docs", href: "/docs" },
-      { label: "Packages", href: "/docs/reference" },
-      { label: "GitHub", href: "https://github.com/21nCo/super-functions/tree/dev/plugfn", external: true },
+      { label: "Reference", href: "/docs/reference" },
+      { label: "GitHub", href: "https://github.com/21nCo/superfunctions/tree/dev/plugfn", external: true },
     ],
     sidebars: {
       docs: { title: "Documentation", root: true, include: ["docs/**"] },
     },
   },
-  search: { enabled: true, scopes: ["docs"], bodyIndexing: "summary" },
+  search: { enabled: true, scopes: ["docs"], bodyIndexing: "full" },
   auth: { enabled: false, mode: "public" },
   analytics: { enabled: false, provider: "watchfn", respectDnt: true },
 };

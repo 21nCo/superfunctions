@@ -61,6 +61,10 @@ function controlledStorage(local: StorageAdapter) {
     publishOnClose: null as ((key: string) => boolean) | null,
     /** Fails every delete of a matching key while set. */
     failDeletes: null as ((key: string) => boolean) | null,
+    /** Reports every delete of a matching key as of a missing object while set, as some storage does. */
+    missingOnDelete: null as ((key: string) => boolean) | null,
+    /** The error a matching key's delete throws, with the object still stored. */
+    deleteError: null as ((key: string) => unknown) | null,
     /** Holds the next server-side upload (or its close, or a delete) whose key matches until `release` is called. */
     hold(match: (key: string) => boolean, op: Gate['op'] = 'upload') {
       let reached!: () => void;
@@ -118,6 +122,13 @@ function controlledStorage(local: StorageAdapter) {
         return async (input: { key: string; target?: string }) => {
           await pass('delete', input.key);
           if (control.failDeletes?.(input.key)) throw new Error('storage unavailable');
+          const rejected = control.deleteError?.(input.key);
+          if (rejected) throw rejected;
+          if (control.missingOnDelete?.(input.key)) {
+            // The object is already gone when storage says so.
+            await target.deleteObject(input);
+            throw Object.assign(new Error('object not found'), { name: 'NotFound' });
+          }
           return target.deleteObject(input);
         };
       }
@@ -1632,5 +1643,127 @@ describe('client-supplied processing artifacts', () => {
       expect((await app.displacedRecords()).map((record) => record.storageKey)).toContain(medium.storageKey);
       expect((await storedObjects(app.root)).some((path) => path.endsWith(medium.storageKey))).toBe(true);
     });
+  });
+});
+
+describe('objects a file deletion could not delete', () => {
+  /** Records of the objects file deletion removes (see the processing service), by what they are of. */
+  const deletionRecords = async (app: Awaited<ReturnType<typeof createApp>>, of?: 'version' | 'artifact') =>
+    (await app.displacedRecords()).filter((record: any) => {
+      const object = record.metadata?.processing?.fileDeletion;
+      return of ? object === of : object === 'version' || object === 'artifact';
+    });
+  const versionObjects = async (root: string) => (await storedObjects(root)).filter((path) => !path.includes('-thumb-'));
+  const thumbObjects = async (root: string) => (await storedObjects(root)).filter((path) => path.includes('-thumb-'));
+  /** A file with a version object and two thumbnail objects stored. */
+  const appWithThumbs = async () => {
+    const app = await createApp({ processors: [thumbnailProcessor([])] });
+    await app.drainJobs();
+    return app;
+  };
+
+  it('stay recorded when their delete fails, and the sweep never deletes them', async () => {
+    const app = await appWithThumbs();
+    const before = await storedObjects(app.root);
+    expect(await versionObjects(app.root)).toHaveLength(1);
+    expect(await thumbObjects(app.root)).toHaveLength(2);
+
+    app.storageControl.failDeletes = () => true;
+    await app.clientFor('owner').deleteFile(app.fileId);
+    await expect(app.clientFor('owner').getFile(app.fileId)).rejects.toMatchObject({ status: 404 });
+
+    // Every object is still stored, and each has a record naming it.
+    expect((await storedObjects(app.root)).sort()).toEqual([...before].sort());
+    const records = await deletionRecords(app);
+    expect(records).toHaveLength(3);
+    for (const record of records) {
+      expect(record.kind).toBe('filefn.displaced-object');
+      expect(before.filter((path) => path === record.storageKey || path.endsWith(`/${record.storageKey}`))).toHaveLength(1);
+    }
+    expect(await deletionRecords(app, 'version')).toHaveLength(1);
+    expect(await deletionRecords(app, 'artifact')).toHaveLength(2);
+
+    // A deduplicated upload or a processor may name the key again at any
+    // moment, so the sweep leaves the objects and their records alone.
+    app.storageControl.failDeletes = null;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 48 * 60 * 60 * 1000);
+      expect(await app.fileFn.cleanupOrphanedArtifacts()).toEqual({ deletedObjects: 0, keptRecords: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await storedObjects(app.root)).sort()).toEqual([...before].sort());
+    expect(await deletionRecords(app)).toHaveLength(3);
+  });
+
+  it('leaves no record when every delete succeeds', async () => {
+    const app = await appWithThumbs();
+    await app.clientFor('owner').deleteFile(app.fileId);
+    expect(await storedObjects(app.root)).toEqual([]);
+    expect(await app.displacedRecords()).toEqual([]);
+  });
+
+  it('count an object storage reports missing as deleted, and leave no record for it', async () => {
+    const app = await appWithThumbs();
+    app.storageControl.missingOnDelete = () => true;
+    await app.clientFor('owner').deleteFile(app.fileId);
+    expect(await storedObjects(app.root)).toEqual([]);
+    expect(await app.displacedRecords()).toEqual([]);
+  });
+
+  it.each([
+    ['a bare HTTP 404', () => Object.assign(new Error('Not Found'), { status: 404, statusCode: 404 })],
+    ['a missing bucket', () => Object.assign(new Error('The specified bucket does not exist'), { name: 'NoSuchBucket', status: 404 })],
+  ])('stay recorded when storage answers a delete with %s', async (_answer, error) => {
+    const app = await appWithThumbs();
+    const before = await storedObjects(app.root);
+    app.storageControl.deleteError = () => error();
+    await app.clientFor('owner').deleteFile(app.fileId);
+    expect((await storedObjects(app.root)).sort()).toEqual([...before].sort());
+    expect(await deletionRecords(app)).toHaveLength(3);
+  });
+
+  it('are recorded once when a deletion fails part way and a retry finishes it', async () => {
+    const app = await appWithThumbs();
+    app.storageControl.failDeletes = () => true;
+    // The first deletion writes the version's record and fails before the version row goes.
+    app.databaseControl.onCreate = (data) => {
+      if ((data.metadata as any)?.processing?.fileDeletion !== 'version') return undefined;
+      app.databaseControl.onCreate = null;
+      app.databaseControl.down = true;
+      return 'commit-then-throw';
+    };
+    await expect(app.clientFor('owner').deleteFile(app.fileId)).rejects.toBeDefined();
+    app.databaseControl.down = false;
+    expect(await deletionRecords(app, 'version')).toHaveLength(1);
+
+    // The retry finds the record and writes no second one; with storage
+    // back, it deletes every object and retires every record.
+    app.storageControl.failDeletes = null;
+    await app.clientFor('owner').deleteFile(app.fileId);
+    expect(await storedObjects(app.root)).toEqual([]);
+    expect(await app.displacedRecords()).toEqual([]);
+  });
+
+  it("are not recorded when another file still names the object", async () => {
+    const app = await createApp();
+    const { storageKey } = (await app.database.findOne<{ storageKey: string }>({
+      model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: app.versionId }],
+    }))!;
+    await app.database.create({ model: 'files', data: {
+      fileId: 'file_other', currentVersionId: 'ver_other', ownerId: 'owner', tenantId: null, visibility: 'private',
+      policy: 'photo', name: 'other.png', mimeType: 'image/png', size: PNG.length, metadata: {},
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    } });
+    await app.database.create({ model: 'fileVersions', data: {
+      versionId: 'ver_other', fileId: 'file_other', storageKey, mimeType: 'image/png', size: PNG.length,
+      checksumSha256Base64: null, createdAt: new Date().toISOString(),
+    } });
+    await app.clientFor('owner').deleteFile(app.fileId);
+    await expect(app.clientFor('owner').getFile(app.fileId)).rejects.toMatchObject({ status: 404 });
+    expect(await deletionRecords(app)).toEqual([]);
+    // Storage deletes work, and the object the other file names is kept.
+    expect((await storedObjects(app.root)).filter((path) => path === storageKey || path.endsWith(`/${storageKey}`))).toHaveLength(1);
   });
 });
