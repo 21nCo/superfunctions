@@ -135,14 +135,30 @@ test("a short flat change in the chrome passes within the halo allowance", () =>
   assert.equal(matchesShapePixels({ width, height, data }, reference, false, mask), true);
 });
 
-test("a broken chrome beyond the masked-pixel bound still fails", () => {
+test("a low-amplitude flat strip over the chrome still fails with the chrome mask", () => {
+  // A one-pixel scrim edge with a delta of three: below the edge rule's threshold,
+  // so it takes the ordinary 64-pixel budget.
   const reference = capture();
-  const restyled = image((x, y) => {
-    if (inside(topbar, x, y)) return [30, 30, 36];
-    return [...reference.data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)];
-  });
+  const data = Buffer.from(reference.data);
+  for (let x = 0; x < width; x += 1) data[(30 * width + x) * 4] -= 3;
   const mask = createPixelMask(width, height, chromeMask);
-  assert.equal(matchesShapePixels(restyled, reference, false, mask), false);
+  assert.equal(matchesShapePixels({ width, height, data }, reference, false, mask), false);
+});
+
+test("edge-adjacent chrome changes are bounded at 1,024 pixels", () => {
+  // A topbar full of glyph stems, so every changed pixel sits next to an edge.
+  const reference = image((x, y) => (inside(topbar, x, y) && x % 3 === 0 ? [60, 60, 70] : [246, 246, 248]));
+  const changed = (count) => {
+    const data = Buffer.from(reference.data);
+    for (let index = 0; index < count; index += 1) {
+      const offset = (Math.floor(index / width) * width + (index % width)) * 4;
+      data[offset + 1] = data[offset + 1] > 128 ? data[offset + 1] - 90 : data[offset + 1] + 90;
+    }
+    return { width, height, data };
+  };
+  const mask = createPixelMask(width, height, { regions: [topbar], exclusions: [] });
+  assert.equal(matchesShapePixels(changed(1024), reference, false, mask), true);
+  assert.equal(matchesShapePixels(changed(1025), reference, false, mask), false);
 });
 
 test("no mask regions leaves the comparison unchanged", () => {

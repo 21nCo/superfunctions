@@ -122,10 +122,12 @@ function hasReferenceEdge(image, offset) {
 // bytes change: up to about 220 pixels with channel deltas up to 181 in the
 // topbar search hint, which a small per-channel limit cannot absorb. Those
 // pixels are left out of the shape comparison, except inside the overlay
-// surface and its shadow margin. Glyph noise sits on text edges, so a larger
-// change on a flat chrome pixel (a scrim gap, a moved border) still counts,
-// with a small allowance for glyph halos. A bounded total keeps a broken
-// chrome (wrong theme, missing styles) failing: that changes thousands of pixels.
+// surface and its shadow margin. Glyph noise sits on text edges, so only
+// changes next to an edge in the reference are left out, up to a bounded
+// total that keeps a broken chrome (wrong theme, missing styles) failing.
+// A change on a flat chrome pixel (a scrim gap, a moved border) still counts:
+// small deltas take the ordinary budget, larger ones a small allowance for
+// glyph halos.
 const chromeMaskSelectors = [
   "[data-uifn-workbench] [data-catalog-topbar]",
   "[data-uifn-workbench] [data-catalog-sidebar]",
@@ -198,11 +200,16 @@ export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   let flatMaskedPixels = 0;
   for (let offset = 0; offset < expected.data.length; offset += 4) {
     const maxDelta = maxChannelDelta(actual.data, offset, expected.data, offset);
-    if (mask?.[offset / 4]) {
-      if (!maxDelta) continue;
-      if (++maskedPixels > maxMaskedChromePixels) return false;
-      if (maxDelta > 4 && !isNearReferenceEdge(expected, offset) && ++flatMaskedPixels > maxFlatChromePixels) return false;
-      continue;
+    if (maxDelta && mask?.[offset / 4]) {
+      if (isNearReferenceEdge(expected, offset)) {
+        if (++maskedPixels > maxMaskedChromePixels) return false;
+        continue;
+      }
+      // Flat chrome: small deltas take the ordinary budget below.
+      if (maxDelta > 4) {
+        if (++flatMaskedPixels > maxFlatChromePixels) return false;
+        continue;
+      }
     }
     // Cropped fixtures can rasterize a handful of edge pixels differently.
     if (maxDelta > 4) {
