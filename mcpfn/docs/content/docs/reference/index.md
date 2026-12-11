@@ -3,7 +3,7 @@ title: Reference
 description: "Full API reference for each McpFn package."
 ---
 
-Use these pages for detailed API examples and edge cases after the guides. Each page documents the version on npm listed on the [docs home](/docs).
+Use these pages for detailed API examples and edge cases after the guides. Each package page documents the version on npm listed on the [docs home](/docs).
 
 - [Core runtime](/docs/reference/core): declarations, registries, profiles, resources, tasks, apps, and error behavior.
 - [Client](/docs/reference/client): targets, lifecycle, inventories, events, and OAuth completion.
@@ -15,4 +15,4 @@ Use these pages for detailed API examples and edge cases after the guides. Each 
 - [Architecture](/docs/reference/architecture): how the packages divide the work.
 - [Testing in CI](/docs/reference/testing-and-ci): manifests, scenarios and conformance in your pipeline.
 
-The package's type declarations on npm are the final word on its exact exports.
+A package's published `package.json` `exports` map decides which entry points you can import, and its type declarations describe the typed API of each one.

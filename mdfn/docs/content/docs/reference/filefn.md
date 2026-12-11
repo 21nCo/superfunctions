@@ -14,7 +14,7 @@ import { createFileFnClient } from "@filefn/client";
 import { createFileFnAssetProvider, createAuthoringAssetHandler } from "@mdfn/filefn";
 
 const provider = createFileFnAssetProvider({
-  client: createFileFnClient({ /* your FileFn config */ }),
+  client: createFileFnClient({ baseUrl: "/api/files" /* plus the rest of your FileFn config */ }),
   uploadPolicy: "document-images",
   resolveDocumentId: (fileId) => lookUpDocumentForFile(fileId), // from your FileFn upload metadata
   authorize: async (operation, reference, context) => {

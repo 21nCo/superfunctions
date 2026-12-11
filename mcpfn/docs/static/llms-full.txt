@@ -207,7 +207,7 @@ For a complete runnable example, see the [calculator server](https://github.com/
 
 McpFn provides a validated Model Context Protocol server runtime, a production client, OAuth integration, contract testing, inspection, and a command-line workflow. It delegates the wire protocol and transports to the official MCP SDK. You can adopt its testing and client packages against an existing MCP server without migrating that server to McpFn.
 
-**Status:** pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.3.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.2.0, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. TypeScript only. Use the scoped names: the unscoped `mcpfn` isn't published.
+**Status:** pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.3.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.2.0, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. Written in TypeScript; every package ships ESM and CommonJS builds with type declarations. Use the scoped names: the unscoped `mcpfn` isn't published.
 
 ## Choose a path
 
@@ -1390,6 +1390,54 @@ explicit `filterFields`.
 
 This adapter is appropriate for bounded data operations. Domain workflows with additional authorization, auditing, asset grants, or version-resolution semantics should remain explicit McpFn tools.
 
+## Scope-aware tools
+
+`createDatafnMcpAdapter` takes the same options plus `sessionScopes`, and gates tools by the scopes the session was granted. Declare on each exposed resource the scopes its read tools (list, get) and write tools (create, update, delete) need. Your own authentication supplies the scope strings. A needed `<owner>:<action>` scope is granted by the same string, by `<owner>:*` or by `*`.
+
+```ts
+import { createMcpFnServer, structuredResult } from "@mcpfn/core";
+import { createDatafnMcpAdapter } from "@mcpfn/datafn";
+
+const adapter = createDatafnMcpAdapter({
+  executor: datafnServer.executor,
+  context: (session) => ({ actorId: session.actorId }),
+  clientId: (session) => `mcp:${session.credentialId}`,
+  sessionScopes: (session) => session.scopes,
+  expose: {
+    notes: {
+      fields: ["id", "title", "updatedAt"],
+      scopes: { read: ["notes:read"], write: ["notes:write"] },
+      create: { fields: ["title"] },
+      update: { fields: ["title"] },
+    },
+  },
+});
+
+// Domain tools sit beside the generated ones; `scopes` gates them the same way.
+adapter.registerTool({
+  name: "notes_summarize",
+  description: "Summarize the session's notes.",
+  inputSchema: { type: "object" },
+  handler: async (_args, session) => structuredResult(await summarize(session)),
+}, { scopes: ["notes:read"] });
+
+const server = createMcpFnServer({
+  info: { name: "notes", version: "1.0.0" },
+  registry: adapter.registry,
+  toolVisibility: adapter.toolVisibility,
+  context: async (extra) => authenticateMcpRequest(extra),
+});
+```
+
+The adapter returns `registry`, `toolVisibility`, `registerTool(definition, { scopes })` and `requiredScopes(toolName)`.
+
+- `tools/list` omits a gated tool the session's scopes do not allow.
+- A call to such a tool, listed or not, returns a tool error with code `insufficient_scope` (`DATAFN_INSUFFICIENT_SCOPE`) and `details: { requiredScopes, missingScopes }` before any DataFn operation runs. The error is a plain `{ code, message, details }` object (`DatafnInsufficientScopeError`), not an `McpFnError`.
+- The session's scopes are resolved once per `tools/list` and afresh for every call. A resolver result that is not an array grants nothing.
+- The handlers check scopes even without the visibility hook, so a server that omits `toolVisibility` (or uses `createDatafnMcpRegistry`) still refuses the calls but lists every tool. Tools the adapter does not gate are always visible to its hook; combine it with your own as `toolVisibility: async (input) => (await adapter.toolVisibility(input)) && mine(input)`.
+- A tool with `scopes` cannot support task execution: registering one with a `taskHandler`, or a `taskSupport` other than `"forbidden"`, fails.
+- With `sessionScopes`, every enabled operation needs a non-empty, unique list of concrete `<owner>:<action>` scopes, each part lowercase letters, digits, `_`, `.` or `-` (no `*` or `<owner>:*`). Without `sessionScopes`, declaring scopes fails.
+
 ## Exposure reference
 
 - `fields` is the fixed list/get projection and must be non-empty, unique, and allowed by DataFn read policy.
@@ -1397,6 +1445,7 @@ This adapter is appropriate for bounded data operations. Domain workflows with a
 - `list.filterFields` defaults to `fields`; `sortFields` defaults to `id`; `defaultLimit` defaults to `min(50, maxLimit)`; `maxLimit` defaults to `100`.
 - `create`, `update`, and `delete` default off. Create/update require a writable `fields` allowlist. All writes require `mutationId` and use the trusted `clientId` resolver.
 - Default names are `datafn_<resource>_<operation>`; `toolPrefix`, per-operation `name`, and descriptions can be overridden.
+- `scopes.read` covers list and get; `scopes.write` covers create, update and delete.
 
 Adapter construction fails before serving if a resource is unknown, a read field is unknown or unreadable, or a mutation field is unknown, read-only, or not writable under the resolved DataFn capabilities.
 
@@ -1408,7 +1457,7 @@ Adapter construction fails before serving if a resource is unknown, a read field
 > Full API reference for each McpFn package.
 
 
-Use these pages for detailed API examples and edge cases after the guides. Each page documents the version on npm listed on the [docs home](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/index.md).
+Use these pages for detailed API examples and edge cases after the guides. Each package page documents the version on npm listed on the [docs home](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/index.md).
 
 - [Core runtime](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/core.md): declarations, registries, profiles, resources, tasks, apps, and error behavior.
 - [Client](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/client.md): targets, lifecycle, inventories, events, and OAuth completion.
@@ -1420,7 +1469,7 @@ Use these pages for detailed API examples and edge cases after the guides. Each 
 - [Architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/architecture.md): how the packages divide the work.
 - [Testing in CI](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/docs/content/docs/reference/testing-and-ci.md): manifests, scenarios and conformance in your pipeline.
 
-The package's type declarations on npm are the final word on its exact exports.
+A package's published `package.json` `exports` map decides which entry points you can import, and its type declarations describe the typed API of each one.
 
 ---
 

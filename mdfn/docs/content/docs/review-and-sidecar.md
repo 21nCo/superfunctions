@@ -8,8 +8,9 @@ Comments, replies, suggestions, review transitions, history references, audit da
 ## Example
 
 ```ts
-import { createCommentThread, transitionReview, Transaction } from "@mdfn/facade";
+import { createMdfn, createCommentThread, transitionReview, Transaction } from "@mdfn/facade";
 
+const controller = createMdfn({ markdown: "# Release notes\n\nFirst draft.\n" });
 const actor = { id: "user-7" };
 const { markdown, sidecar } = controller.getState();
 const { sidecar: withComment } = createCommentThread({
@@ -19,7 +20,7 @@ const inReview = transitionReview({ sidecar: withComment, to: "in-review", actor
 controller.dispatch(new Transaction().setSidecar(inReview).withSource("review"));
 ```
 
-Each helper returns a new sidecar and adds an audit entry (except a review move to the current state). Comment and suggestion anchors are checked against the Markdown length, and move with later edits. `decideSuggestion({ controller, suggestionId, decision, actor })` records the decision, and for an accepted suggestion also applies it to the source as an undoable change.
+`createCommentThread` returns `{ sidecar, thread }` and `createSuggestion` returns `{ sidecar, suggestion }`; `replyToComment`, `setCommentResolved` and `transitionReview` return the new sidecar. Each adds an audit entry, except a review move to the current state. Comment and suggestion anchors are checked against the Markdown length, and move with later edits. `decideSuggestion({ controller, suggestionId, decision, actor })` returns nothing: it dispatches its own transaction that records the decision and, for an accepted suggestion, also applies it to the source as an undoable change.
 
 Review state moves `draft` → `in-review` → `changes-requested` or `approved`. `in-review`, `changes-requested` and `approved` can all go back to `draft`, and the last two back to `in-review`. Moving to the current state returns the sidecar unchanged, with no audit entry. Other moves throw `MDFN_REVIEW_TRANSITION_INVALID`.
 

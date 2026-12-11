@@ -6,7 +6,7 @@ description: Mount @authfn/admin behind your corporate IAM and ship a UI for sup
 # Building an admin tool
 
 > This recipe describes the legacy low-level AuthFn router. For new operator
-> tooling, use an `@superfunctions/admin` console with `createAuthFnAdminAdapter`; it shares bound
+> tooling, build a console on `@superfunctions/admin` with `createAuthFnAdminAdapter`; it shares bound
 > confirmation, idempotency, attempted/terminal audit, REST/OpenAPI, and McpFn
 > semantics with every enabled Superfunction. Idempotency is durable and shared
 > across replicas only when the host injects a durable atomic idempotency store;

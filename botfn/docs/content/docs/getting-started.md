@@ -7,6 +7,8 @@ description: Use the BotFn libraries in your own bot, or deploy the Discord and 
 
 The helper packages install from npm and work in any Worker, or in Node 20 or later: they verify signatures with the global Web Crypto API (`crypto.subtle`), which older Node versions don't expose by default.
 
+Install the ones you use. For example, for Discord and Slack signature verification:
+
 ```sh
 npm install @superfunctions/botfn-discord-core @superfunctions/botfn-slack-core
 ```
@@ -25,11 +27,12 @@ The [package map](/docs/reference/packages) lists their entry points.
 The bots are Cloudflare Workers that you deploy from a clone of the repository. Clone
 [21nCo/superfunctions](https://github.com/21nCo/superfunctions), install dependencies at the root
 and build the BotFn packages as the [BotFn README](https://github.com/21nCo/superfunctions/tree/dev/botfn#development)
-describes. Then run each Worker's scripts from its own folder:
+describes. Then run each Worker's scripts from its own folder. `npm run dev` runs the Worker
+locally until you stop it; run `npm run deploy` when you're ready to deploy to Cloudflare:
 
 ```sh
 cd botfn/bot-discord
-npm run dev        # local Worker
+npm run dev        # local Worker; stop it with Ctrl+C
 npm run deploy     # deploy to Cloudflare
 ```
 

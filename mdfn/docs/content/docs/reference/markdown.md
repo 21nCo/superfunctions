@@ -40,4 +40,4 @@ console.log(markdown === source); // true
 | `maxTokenLength` | 262,144 UTF-16 code units | Longest line, measured as JavaScript string `length` (UTF-16 code units). |
 | `schemaVersion` | `1` | Stored on the document. |
 
-Line endings (`lf`, `crlf` or `cr`) are detected and kept.
+Line endings (`lf`, `crlf` or `cr`) are detected and reported as `lineEnding`. Untouched regions keep theirs; rewritten blocks use `\n`.

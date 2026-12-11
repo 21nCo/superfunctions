@@ -1,12 +1,12 @@
 ---
 title: Reference
-description: The full DevFn contracts and a guide for each package.
+description: The full DevFn contracts and guides for the CLI, core, ports, processes, Compose and proxy packages.
 ---
 
 - [Configuration contract](/docs/reference/configuration): every manifest field, port, process, service, profile and policy.
 - [Security contract](/docs/reference/security): manifest trust, secrets, local exposure and ownership.
 - [Migration guide](/docs/reference/migration): adopt DevFn without losing existing scripts, outputs or Compose data.
-- [CLI](/docs/reference/cli): every `devfn` command and its flags.
+- [CLI](/docs/reference/cli): the main `devfn` commands and flags; `npx @devfn/cli --help` lists them all.
 - [Core](/docs/reference/core): lifecycle plans, receipts and rollback.
 - [Ports](/docs/reference/ports): machine-local port leases.
 - [Processes](/docs/reference/processes): native process supervision, logs and readiness.

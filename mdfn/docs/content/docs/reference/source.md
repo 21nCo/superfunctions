@@ -14,7 +14,9 @@ import { createMdfn } from "@mdfn/facade";
 import { createSourceEditor, createPreview } from "@mdfn/source";
 
 const controller = createMdfn({ markdown: "# Draft\n" });
-const source = createSourceEditor({ target: document.querySelector("#editor")!, controller });
+const target = document.querySelector<HTMLElement>("#editor");
+if (!target) throw new Error("Missing #editor element");
+const source = createSourceEditor({ target, controller });
 const { html } = createPreview(controller);
 // later
 source.destroy();
@@ -29,7 +31,7 @@ controller.destroy();
 | `controller` | required | An `EditorController`. |
 | `readOnly` | `false` | |
 | `lineNumbers` | `true` | Pass `false` to hide them. |
-| `ariaLabel` | | Accessible name for the editor. |
+| `ariaLabel` | `"Markdown source"` | Accessible name for the editor. |
 | `onFocus`, `onBlur` | | Callbacks. |
 
 Returns `{ view, focus(), setReadOnly(readOnly), destroy() }`. `view` is the CodeMirror `EditorView`. Diagnostics from the controller show as lint markers. `Mod-z` and `Mod-Shift-z` run the controller's undo and redo, and extension keymaps are bound too.

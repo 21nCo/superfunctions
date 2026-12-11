@@ -11,6 +11,7 @@ npm install @mdfn/searchfn @mdfn/markdown
 import { parseMarkdown } from "@mdfn/markdown";
 import { createSearchRecords } from "@mdfn/searchfn";
 
+const markdown = "# Handbook\n\n## Leave\n\nAsk your manager before booking leave.\n";
 const { document } = parseMarkdown(markdown);
 const records = createSearchRecords("doc-42", document, 1200);
 // send records to your search index, for example SearchFn
@@ -18,7 +19,7 @@ const records = createSearchRecords("doc-42", document, 1200);
 
 ## `createSearchRecords(documentId, document, maxChunkLength = 1600)`
 
-Returns an array of `MdfnSearchRecord`. The first record has `kind: "document"` and the full plain text; the rest have `kind: "chunk"`, split at roughly `maxChunkLength` characters along headings.
+Returns an array of `MdfnSearchRecord`. The first record has `kind: "document"` and the full plain text; the rest have `kind: "chunk"`, split at roughly `maxChunkLength` characters along headings. Values below 64 are treated as 64.
 
 | Field | Notes |
 | --- | --- |

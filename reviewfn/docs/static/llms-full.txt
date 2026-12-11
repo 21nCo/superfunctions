@@ -52,7 +52,7 @@ The detailed [configuration](https://github.com/21nCo/superfunctions/blob/dev/re
 > What a deployment needs, how long ReviewFn keeps data, and what its results do and don't prove.
 
 
-A deployment needs its own setup for Docker images, Composio access to Linear (if you use it), GitHub publication credentials and the model's inference access. Run `reviewfn preflight` in the environment that runs reviews to check the review side. It doesn't check GitHub publication credentials; see [publication](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/publication.md) for what the publisher needs.
+A deployment needs its own setup for Docker images, Composio access to Linear (if you use it), GitHub publication credentials and the model's inference access. Run `reviewfn preflight --base <base-ref> --head <head-ref>` (for example `--base origin/main --head HEAD`) in the environment that runs reviews to check the review side. It doesn't check GitHub publication credentials; see [publication](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/publication.md) for what the publisher needs.
 
 The output is advisory. A `ready` verdict requires complete coverage and validated evidence; it is not a merge authorization. Required GitHub checks need a later calibrated policy and release. The publisher uses a neutral check and one profile summary for the exact reviewed head.
 
@@ -378,7 +378,7 @@ The exit codes form a closed set. The verdict never changes the exit code, becau
 
 ## Harness adapters
 
-A slot's `harness.adapter` is resolved through a fixed table to an installed package, and adapters are never loaded from arbitrary module paths. The intended model is that adapters are optional peer installs. In this release the Codex adapter, `@superfunctions/reviewfn-harness-codex`, ships as a direct dependency of the CLI. The `claude-code` and `cli` packages are not published yet; once they are, each resolves when it is installed next to the CLI, and until then a slot naming them fails with `REVIEWFN_HARNESS_NOT_INSTALLED`:
+A slot's `harness.adapter` is resolved through a fixed table to an installed package, and adapters are never loaded from arbitrary module paths. The intended model is that adapters are optional peer installs. In this release the Codex adapter, `@superfunctions/reviewfn-harness-codex`, ships as a direct dependency of the CLI. The `claude-code` and `cli` adapters, `@superfunctions/reviewfn-harness-claude-code` and `@superfunctions/reviewfn-harness-cli`, are published separately: each resolves when it is installed next to the CLI, and a slot naming one that is not installed fails with `REVIEWFN_HARNESS_NOT_INSTALLED`:
 
 | `harness.adapter` | Package | Export |
 | --- | --- | --- |

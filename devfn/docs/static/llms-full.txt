@@ -58,7 +58,7 @@ Runtime files default to `.devfn/` with owner-only permissions. If the manifest 
 > One worktree, its own running stack.
 
 
-DevFn runs each worktree's local stack on its own ports and URLs. One command starts your native app processes and Docker Compose services, waits until they're ready, and gives each a stable `.localhost` URL, so several worktrees can run side by side without sharing ports or data.
+DevFn runs each worktree's local stack on its own ports and URLs. One command starts your native app processes and Docker Compose services, waits until they're ready, and gives each a stable URL (`.localhost` by default), so several worktrees can run side by side on their own ports and, unless you configure sharing, their own data.
 
 **Status:** early release, version 0.1. All eight `@devfn/*` packages are on npm (`@devfn/cli` 0.1.1). macOS and Linux are the tested hosts. Version 0.1 keeps its state in the CLI rather than a background daemon, and minor releases can change the manifest and commands.
 
@@ -370,13 +370,13 @@ Structured argv checks inspect XML element and attribute names outside quoted at
 <!-- page:docs:reference/index.md path:/docs/reference -->
 # Reference
 
-> The full DevFn contracts and a guide for each package.
+> The full DevFn contracts and guides for the CLI, core, ports, processes, Compose and proxy packages.
 
 
 - [Configuration contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/configuration.md): every manifest field, port, process, service, profile and policy.
 - [Security contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/security.md): manifest trust, secrets, local exposure and ownership.
 - [Migration guide](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/migration.md): adopt DevFn without losing existing scripts, outputs or Compose data.
-- [CLI](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/cli.md): every `devfn` command and its flags.
+- [CLI](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/cli.md): the main `devfn` commands and flags; `npx @devfn/cli --help` lists them all.
 - [Core](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/core.md): lifecycle plans, receipts and rollback.
 - [Ports](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/ports.md): machine-local port leases.
 - [Processes](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/processes.md): native process supervision, logs and readiness.

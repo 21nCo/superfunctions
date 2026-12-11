@@ -9,7 +9,7 @@ description: The two FileFn documentation context files for coding assistants.
 
 | URL | Content |
 | --- | --- |
-| `https://filefn.com/docs/llms.txt` | A short index of every page, with links. |
+| `https://filefn.com/docs/llms.txt` | A short index of every documentation page, with links. |
 | `https://filefn.com/docs/llms-full.txt` | The full documentation text. |
 
 ## Use as context

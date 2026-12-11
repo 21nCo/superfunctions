@@ -14,7 +14,7 @@ import { runPreservationCorpus, deterministicFuzzCorpus } from "@mdfn/testing";
 
 const result = runPreservationCorpus([
   ...fixtures.map(([id, source]) => ({ id, source, options: { extensions } })),
-  ...deterministicFuzzCorpus(7, 200),
+  ...deterministicFuzzCorpus(7, 200).map((fixture) => ({ ...fixture, options: { extensions } })),
 ]);
 expect(result.findings).toEqual([]);
 ```
@@ -35,7 +35,7 @@ These are yours to test, because MdFn can't know your rules:
 
 - Your `authorize` callback denies a user who shouldn't read or write a document, for each route you mount.
 - Two saves with the same `expectedVersion` give one success and one `409` (`MDFN_VERSION_CONFLICT`).
-- A retried request with the same idempotency key doesn't apply twice.
+- A retried update, restore or editorial request with the same idempotency key doesn't apply twice. Creating a document takes no idempotency key.
 - Your database adapter survives a restart: create, update, list versions, restore.
 - Collaboration updates from a user without write access are rejected.
 

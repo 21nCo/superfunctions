@@ -58,6 +58,54 @@ explicit `filterFields`.
 
 This adapter is appropriate for bounded data operations. Domain workflows with additional authorization, auditing, asset grants, or version-resolution semantics should remain explicit McpFn tools.
 
+## Scope-aware tools
+
+`createDatafnMcpAdapter` takes the same options plus `sessionScopes`, and gates tools by the scopes the session was granted. Declare on each exposed resource the scopes its read tools (list, get) and write tools (create, update, delete) need. Your own authentication supplies the scope strings. A needed `<owner>:<action>` scope is granted by the same string, by `<owner>:*` or by `*`.
+
+```ts
+import { createMcpFnServer, structuredResult } from "@mcpfn/core";
+import { createDatafnMcpAdapter } from "@mcpfn/datafn";
+
+const adapter = createDatafnMcpAdapter({
+  executor: datafnServer.executor,
+  context: (session) => ({ actorId: session.actorId }),
+  clientId: (session) => `mcp:${session.credentialId}`,
+  sessionScopes: (session) => session.scopes,
+  expose: {
+    notes: {
+      fields: ["id", "title", "updatedAt"],
+      scopes: { read: ["notes:read"], write: ["notes:write"] },
+      create: { fields: ["title"] },
+      update: { fields: ["title"] },
+    },
+  },
+});
+
+// Domain tools sit beside the generated ones; `scopes` gates them the same way.
+adapter.registerTool({
+  name: "notes_summarize",
+  description: "Summarize the session's notes.",
+  inputSchema: { type: "object" },
+  handler: async (_args, session) => structuredResult(await summarize(session)),
+}, { scopes: ["notes:read"] });
+
+const server = createMcpFnServer({
+  info: { name: "notes", version: "1.0.0" },
+  registry: adapter.registry,
+  toolVisibility: adapter.toolVisibility,
+  context: async (extra) => authenticateMcpRequest(extra),
+});
+```
+
+The adapter returns `registry`, `toolVisibility`, `registerTool(definition, { scopes })` and `requiredScopes(toolName)`.
+
+- `tools/list` omits a gated tool the session's scopes do not allow.
+- A call to such a tool, listed or not, returns a tool error with code `insufficient_scope` (`DATAFN_INSUFFICIENT_SCOPE`) and `details: { requiredScopes, missingScopes }` before any DataFn operation runs. The error is a plain `{ code, message, details }` object (`DatafnInsufficientScopeError`), not an `McpFnError`.
+- The session's scopes are resolved once per `tools/list` and afresh for every call. A resolver result that is not an array grants nothing.
+- The handlers check scopes even without the visibility hook, so a server that omits `toolVisibility` (or uses `createDatafnMcpRegistry`) still refuses the calls but lists every tool. Tools the adapter does not gate are always visible to its hook; combine it with your own as `toolVisibility: async (input) => (await adapter.toolVisibility(input)) && mine(input)`.
+- A tool with `scopes` cannot support task execution: registering one with a `taskHandler`, or a `taskSupport` other than `"forbidden"`, fails.
+- With `sessionScopes`, every enabled operation needs a non-empty, unique list of concrete `<owner>:<action>` scopes, each part lowercase letters, digits, `_`, `.` or `-` (no `*` or `<owner>:*`). Without `sessionScopes`, declaring scopes fails.
+
 ## Exposure reference
 
 - `fields` is the fixed list/get projection and must be non-empty, unique, and allowed by DataFn read policy.
@@ -65,5 +113,6 @@ This adapter is appropriate for bounded data operations. Domain workflows with a
 - `list.filterFields` defaults to `fields`; `sortFields` defaults to `id`; `defaultLimit` defaults to `min(50, maxLimit)`; `maxLimit` defaults to `100`.
 - `create`, `update`, and `delete` default off. Create/update require a writable `fields` allowlist. All writes require `mutationId` and use the trusted `clientId` resolver.
 - Default names are `datafn_<resource>_<operation>`; `toolPrefix`, per-operation `name`, and descriptions can be overridden.
+- `scopes.read` covers list and get; `scopes.write` covers create, update and delete.
 
 Adapter construction fails before serving if a resource is unknown, a read field is unknown or unreadable, or a mutation field is unknown, read-only, or not writable under the resolved DataFn capabilities.

@@ -8401,7 +8401,7 @@ The kernel rejects with `AUTHFN_CONFLICT`. To change an existing password, use t
 # Building an admin tool
 
 > This recipe describes the legacy low-level AuthFn router. For new operator
-> tooling, use an `@superfunctions/admin` console with `createAuthFnAdminAdapter`; it shares bound
+> tooling, build a console on `@superfunctions/admin` with `createAuthFnAdminAdapter`; it shares bound
 > confirmation, idempotency, attempted/terminal audit, REST/OpenAPI, and McpFn
 > semantics with every enabled Superfunction. Idempotency is durable and shared
 > across replicas only when the host injects a durable atomic idempotency store;

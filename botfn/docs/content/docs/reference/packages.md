@@ -26,4 +26,5 @@ Slack core provides compiled ESM and CommonJS. In a clone of the repository, bui
 the packages before using these exports; don't import from `src`.
 
 The Discord bot depends on the shared-types, discord-core, GitHub, Linear, and
-persistence-service foundations at their declared versions. The library packages are at 0.0.2 on npm.
+persistence-service foundations at their declared versions. The Discord bot, persistence
+service, and library packages are at 0.0.2 on npm; `@superfunctions/botfn-admin` is at 0.1.1.

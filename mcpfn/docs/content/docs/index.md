@@ -5,7 +5,7 @@ description: "Build MCP servers, connect to them, protect them with OAuth, and t
 
 McpFn provides a validated Model Context Protocol server runtime, a production client, OAuth integration, contract testing, inspection, and a command-line workflow. It delegates the wire protocol and transports to the official MCP SDK. You can adopt its testing and client packages against an existing MCP server without migrating that server to McpFn.
 
-**Status:** pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.3.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.2.0, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. TypeScript only. Use the scoped names: the unscoped `mcpfn` isn't published.
+**Status:** pre-1.0. All seven packages are on npm: `@mcpfn/core` 0.3.1, `@mcpfn/auth` 0.2.0, `@mcpfn/datafn` 0.2.0, `@mcpfn/client` 0.1.4, `@mcpfn/testing` 0.1.0, `@mcpfn/cli` 0.0.13 and `@mcpfn/inspector` 0.0.11. APIs can change between minor versions; [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) lists breaking changes. Written in TypeScript; every package ships ESM and CommonJS builds with type declarations. Use the scoped names: the unscoped `mcpfn` isn't published.
 
 ## Choose a path
 

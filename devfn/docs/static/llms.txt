@@ -16,7 +16,7 @@
 - [@devfn/compose](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/compose.md) — Worktree-scoped Docker Compose services.
 - [Configuration contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/configuration.md) — Manifest fields, ports, processes, services, profiles, and policy.
 - [@devfn/core](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/core.md) — Lifecycle plans, port reservation, readiness, receipts and rollback.
-- [Reference](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/index.md) — The full DevFn contracts and a guide for each package.
+- [Reference](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/index.md) — The full DevFn contracts and guides for the CLI, core, ports, processes, Compose and proxy packages.
 - [Migration guide](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/migration.md) — Adopt DevFn without losing existing scripts, outputs, or Compose data.
 - [@devfn/ports](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/ports.md) — Machine-local, lock-protected port leases for each worktree.
 - [@devfn/processes](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/processes.md) — Native process groups, logs, readiness checks and graceful shutdown.

@@ -7,7 +7,7 @@ description: "Toolbar, slash-command and authoring models shared by the React, S
 npm install @mdfn/components
 ```
 
-This package has no UI of its own. It builds the data the editor shells render: toolbar groups, slash commands, outline, diagnostics and review state. You use it directly when you customize the toolbar or slash menu, or build your own shell. The styled shells are [`@mdfn/components-react`](/docs/reference/components-react), [`-svelte`](/docs/reference/components-svelte) and [`-solid`](/docs/reference/components-solid).
+This package has no UI of its own. It builds the data the editor shells render: toolbar groups, slash commands, outline, diagnostics and review state. You use it directly when you customize the toolbar or slash menu, or build your own shell. The styled shells are [`@mdfn/components-react`](/docs/reference/components-react), [`@mdfn/components-svelte`](/docs/reference/components-svelte) and [`@mdfn/components-solid`](/docs/reference/components-solid).
 
 Apps that use a styled shell import the stylesheets once, at the app root:
 

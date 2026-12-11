@@ -141,7 +141,7 @@ They work on the same Markdown the editor holds. `@mdfn/ai` applies its changes 
 npm install @mdfn/adapter-kit
 ```
 
-The React, Svelte and Solid packages are built on this bridge. Use it directly to bind MdFn to another framework or a plain store. It gives you a cached snapshot and a change signal, which is the shape most framework stores expect.
+The Svelte and Solid packages are built on this bridge; the React package subscribes to the controller directly and returns the same snapshot shape. Use it directly to bind MdFn to another framework or a plain store. It gives you a cached snapshot and a change signal, which is the shape most framework stores expect.
 
 ```ts
 import { createAdapterBridge } from "@mdfn/adapter-kit";
@@ -164,7 +164,7 @@ bridge.destroy();
 | `subscribe(listener)` | `listener()` runs after each change. Returns an unsubscribe function. |
 | `replaceSource(markdown, source = "adapter")` | Replaces the whole source in one transaction. |
 | `markSaved()`, `undo()`, `redo()` | Pass through to the controller. |
-| `destroy()` | Stops listening to the controller. The controller itself stays alive. Calls after `destroy()` throw. |
+| `destroy()` | Stops listening to the controller. The controller itself stays alive. Calling `destroy()` again does nothing; any other call after `destroy()` throws. |
 
 ## Comparing adapters
 
@@ -307,7 +307,7 @@ keeps the original incremental rows and flushes them independently.
 npm install @mdfn/facade @mdfn/components @mdfn/components-react @uifn/components
 ```
 
-Peer dependencies: `react` and `react-dom` 18.2 or later, below 20. The controls are [UIFn](https://uifn.dev) components.
+Peer dependencies: `react` and `react-dom` 18.3 or later, below 20 (the UIFn controls need 18.3). The controls are [UIFn](https://uifn.dev) components.
 
 ```tsx
 "use client";
@@ -317,7 +317,8 @@ import { useEffect, useState } from "react";
 import { createMdfn, type EditorController } from "@mdfn/facade";
 import { MdfnEditorShell } from "@mdfn/components-react";
 
-export default function DocumentEditor({ userId }: { userId: string }) {
+// upload() is your own function that stores the file and returns its URL.
+export default function DocumentEditor({ userId, upload }: { userId: string; upload: (file: File) => Promise<string> }) {
   const [controller, setController] = useState<EditorController | null>(null);
   const [mode, setMode] = useState<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   useEffect(() => {
@@ -326,7 +327,6 @@ export default function DocumentEditor({ userId }: { userId: string }) {
     return () => editor.destroy();
   }, []);
   if (!controller) return null;
-  // upload() is your own function that stores the file and returns its URL.
   return (
     <MdfnEditorShell
       controller={controller}
@@ -367,7 +367,7 @@ Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, `MdfnOutline`, `MdfnDiagnos
 npm install @mdfn/facade @mdfn/components @mdfn/components-solid @uifn/components
 ```
 
-Peer dependency: `solid-js` 1.8 or later, below 2. The controls are [UIFn](https://uifn.dev) components. ESM and CommonJS builds are published for the browser and for SSR.
+Peer dependency: `solid-js` 1.9 or later, below 2 (the UIFn controls need 1.9). The controls are [UIFn](https://uifn.dev) components. ESM and CommonJS builds are published for the browser and for SSR.
 
 ```tsx
 import "@uifn/components/styles.css";
@@ -387,7 +387,7 @@ export function DocumentEditor(props: { userId: string }) {
 
 ## `MdfnEditorShell`
 
-Takes every [`MdfnEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/solid.md) prop (`controller`, `mode`, `readOnly`, `ariaLabel`, `onLoadError`, `onFiles`, `editorRef`), plus `toolbarGroups`, `hideToolbar`, `hideAuthoringChrome`, `actor`, `onSelectFiles`, `onModeChange`, `versions` and `onRestoreVersion`. They work as on the [React shell](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md#mdfneditorshell).
+Takes these [`MdfnEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/solid.md) props: `controller`, `mode`, `readOnly`, `ariaLabel`, `class`, `onLoadError`, `onFiles` and `editorRef`. Other div attributes aren't passed through. It also takes `toolbarGroups`, `hideToolbar`, `hideAuthoringChrome`, `actor`, `onSelectFiles`, `onModeChange`, `versions` and `onRestoreVersion`. They work as on the [React shell](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md#mdfneditorshell).
 
 Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, and `MdfnEditor` re-exported from `@mdfn/solid`.
 
@@ -403,7 +403,7 @@ Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, and `MdfnEditor` re-exporte
 npm install @mdfn/facade @mdfn/components @mdfn/components-svelte @uifn/components
 ```
 
-Peer dependency: `svelte` 5. The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.
+Peer dependency: `svelte` 5.20 or later, below 6 (the UIFn controls need 5.20). The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.
 
 ```svelte
 <script lang="ts">
@@ -413,14 +413,16 @@ Peer dependency: `svelte` 5. The controls are [UIFn](https://uifn.dev) component
   import { createMdfn } from "@mdfn/facade";
   import { MdfnEditorShell } from "@mdfn/components-svelte";
 
-  let { userId } = $props();
+  // upload() is your own function that stores the file and returns its URL.
+  let { userId, upload }: { userId: string; upload: (file: File) => Promise<string> } = $props();
   let mode = $state<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   const controller = createMdfn({ markdown: "# New document\n" });
   onDestroy(() => controller.destroy());
 </script>
 
 <MdfnEditorShell {controller} {mode} ariaLabel="Document editor" actor={{ id: userId }}
-  onModeChange={(next) => (mode = next)} />
+  onModeChange={(next) => (mode = next)}
+  onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`} />
 ```
 
 ## `MdfnEditorShell`
@@ -441,7 +443,7 @@ Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, and `MdfnEditor` re-exporte
 npm install @mdfn/components
 ```
 
-This package has no UI of its own. It builds the data the editor shells render: toolbar groups, slash commands, outline, diagnostics and review state. You use it directly when you customize the toolbar or slash menu, or build your own shell. The styled shells are [`@mdfn/components-react`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md), [`-svelte`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-svelte.md) and [`-solid`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-solid.md).
+This package has no UI of its own. It builds the data the editor shells render: toolbar groups, slash commands, outline, diagnostics and review state. You use it directly when you customize the toolbar or slash menu, or build your own shell. The styled shells are [`@mdfn/components-react`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md), [`@mdfn/components-svelte`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-svelte.md) and [`@mdfn/components-solid`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-solid.md).
 
 Apps that use a styled shell import the stylesheets once, at the app root:
 
@@ -763,7 +765,7 @@ import { createFileFnClient } from "@filefn/client";
 import { createFileFnAssetProvider, createAuthoringAssetHandler } from "@mdfn/filefn";
 
 const provider = createFileFnAssetProvider({
-  client: createFileFnClient({ /* your FileFn config */ }),
+  client: createFileFnClient({ baseUrl: "/api/files" /* plus the rest of your FileFn config */ }),
   uploadPolicy: "document-images",
   resolveDocumentId: (fileId) => lookUpDocumentForFile(fileId), // from your FileFn upload metadata
   authorize: async (operation, reference, context) => {
@@ -802,7 +804,7 @@ All packages are at 0.1.1. Start with the [overview](https://github.com/21nCo/su
 | --- | --- |
 | Headless | [facade](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/facade.md), [core](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md), [markdown](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/markdown.md), [render](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/render.md), [extensions](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/extensions.md), [registry](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/registry.md) |
 | Editors | [DOM](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/dom.md), [React](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/svelte.md), [Solid](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/solid.md), [source editor](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/source.md), [adapter kit](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/adapter-kit.md) |
-| Styled shells | [components](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components.md), [React](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-svelte.md), [Solid](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-solid.md) |
+| Styled shells | [React](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-svelte.md), [Solid](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-solid.md), and the [toolbar and authoring models](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components.md) they share |
 | Server | [server](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/server.md), [client](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/client.md), [collaboration](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/collab.md) |
 | Bridges | [FileFn](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/filefn.md), [search](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/searchfn.md), [CMS content](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/contentfn.md), [AI edits](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/ai.md) |
 | Testing | [testing](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/testing.md), [example apps](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/examples.md) |
@@ -852,7 +854,7 @@ console.log(markdown === source); // true
 | `maxTokenLength` | 262,144 UTF-16 code units | Longest line, measured as JavaScript string `length` (UTF-16 code units). |
 | `schemaVersion` | `1` | Stored on the document. |
 
-Line endings (`lf`, `crlf` or `cr`) are detected and kept.
+Line endings (`lf`, `crlf` or `cr`) are detected and reported as `lineEnding`. Untouched regions keep theirs; rewritten blocks use `\n`.
 
 ---
 
@@ -862,7 +864,7 @@ Line endings (`lf`, `crlf` or `cr`) are detected and kept.
 > What MdFn guarantees about your Markdown, and how the packages fit together.
 
 
-MdFn edits Markdown and keeps the Markdown as the thing you store. The editor state is derived from it and can be rebuilt at any time.
+MdFn edits Markdown and keeps the Markdown as the thing you store. The parsed document is derived from it and can be rebuilt at any time. Comments, suggestions and review state live in a sidecar that you store alongside it.
 
 The packages come in layers. Parsing, transactions, rendering and extensions run anywhere. Browser editing, framework bindings and the styled UIFn controls sit on top. Persistence, collaboration and the search, asset and content bridges are separate packages you add when you need them.
 
@@ -1060,6 +1062,7 @@ npm install @mdfn/searchfn @mdfn/markdown
 import { parseMarkdown } from "@mdfn/markdown";
 import { createSearchRecords } from "@mdfn/searchfn";
 
+const markdown = "# Handbook\n\n## Leave\n\nAsk your manager before booking leave.\n";
 const { document } = parseMarkdown(markdown);
 const records = createSearchRecords("doc-42", document, 1200);
 // send records to your search index, for example SearchFn
@@ -1067,7 +1070,7 @@ const records = createSearchRecords("doc-42", document, 1200);
 
 ## `createSearchRecords(documentId, document, maxChunkLength = 1600)`
 
-Returns an array of `MdfnSearchRecord`. The first record has `kind: "document"` and the full plain text; the rest have `kind: "chunk"`, split at roughly `maxChunkLength` characters along headings.
+Returns an array of `MdfnSearchRecord`. The first record has `kind: "document"` and the full plain text; the rest have `kind: "chunk"`, split at roughly `maxChunkLength` characters along headings. Values below 64 are treated as 64.
 
 | Field | Notes |
 | --- | --- |
@@ -1166,7 +1169,9 @@ import { createMdfn } from "@mdfn/facade";
 import { createSourceEditor, createPreview } from "@mdfn/source";
 
 const controller = createMdfn({ markdown: "# Draft\n" });
-const source = createSourceEditor({ target: document.querySelector("#editor")!, controller });
+const target = document.querySelector<HTMLElement>("#editor");
+if (!target) throw new Error("Missing #editor element");
+const source = createSourceEditor({ target, controller });
 const { html } = createPreview(controller);
 // later
 source.destroy();
@@ -1181,7 +1186,7 @@ controller.destroy();
 | `controller` | required | An `EditorController`. |
 | `readOnly` | `false` | |
 | `lineNumbers` | `true` | Pass `false` to hide them. |
-| `ariaLabel` | | Accessible name for the editor. |
+| `ariaLabel` | `"Markdown source"` | Accessible name for the editor. |
 | `onFocus`, `onBlur` | | Callbacks. |
 
 Returns `{ view, focus(), setReadOnly(readOnly), destroy() }`. `view` is the CodeMirror `EditorView`. Diagnostics from the controller show as lint markers. `Mod-z` and `Mod-Shift-z` run the controller's undo and redo, and extension keymaps are bound too.
@@ -1232,15 +1237,18 @@ Create a controller per document/view. In SvelteKit, browser editor dependencies
 
 
 ```sh
-npm install --save-dev @mdfn/testing @mdfn/extensions
+npm install --save-dev @mdfn/testing @mdfn/extensions vitest
 ```
 
-Use these in your own test runner to check that your documents, extensions and render policy behave. Each check returns a `ConformanceResult`: `{ ok, passed, failed, findings }`, where each finding has a `code`, the `fixture` id and a `message`.
+Use these in your own test runner to check that your documents, extensions and render policy behave. The example uses Vitest; any runner works. Each check returns a `ConformanceResult`: `{ ok, passed, failed, findings }`, where each finding has a `code`, the `fixture` id and a `message`.
 
 ```ts
 import { runPreservationCorpus, representativeCorpus, deterministicFuzzCorpus, certifyExtension } from "@mdfn/testing";
 import { commonmarkExtension, createDirectiveExtension } from "@mdfn/extensions";
 import { expect, test } from "vitest";
+
+// One of your own documents.
+const handbookMarkdown = "# Handbook\n\nAsk *your* manager before booking leave.\n";
 
 test("our documents round-trip unchanged", () => {
   const fixtures = [...representativeCorpus, ...deterministicFuzzCorpus(1, 200), { id: "handbook", source: handbookMarkdown }];
@@ -1261,7 +1269,7 @@ test("the warning directive keeps its source", () => {
 | Function | Checks |
 | --- | --- |
 | `runPreservationCorpus(fixtures)` | Parsing and serializing each `{ id, source, options? }` without edits returns the same bytes. |
-| `certifyExtension(extension, fixture)` | With the extension added, the fixture round-trips, the extension claims at least one node, its edited nodes serialize to non-empty source, and render, visual, diagnostics and migration hooks run without throwing. A `certification` manifest must list the fixture id. |
+| `certifyExtension(extension, fixture)` | With the extension added, the fixture round-trips, the extension claims at least one node, the document serializes to non-empty source after its nodes are marked edited, and rendering, diagnostics and any `visual` or migration hooks run without throwing. If the extension has a `certification` manifest, it must list the fixture id and have a hook for each capability it names. |
 | `runSemanticCorpus(fixtures)` | Each fixture renders to its `expectedHtml` (HTML is normalized before comparing). |
 | `runSecurityCorpus(document, policy?)` | Rendered output has no `<script>`, inline event handler or `javascript:` URL. |
 | `traceState(framework, fixture, states)`, `compareSemanticTraces(reference, traces)` | Different adapters produced the same sequence of states. |
@@ -1299,8 +1307,9 @@ Comments, replies, suggestions, review transitions, history references, audit da
 ## Example
 
 ```ts
-import { createCommentThread, transitionReview, Transaction } from "@mdfn/facade";
+import { createMdfn, createCommentThread, transitionReview, Transaction } from "@mdfn/facade";
 
+const controller = createMdfn({ markdown: "# Release notes\n\nFirst draft.\n" });
 const actor = { id: "user-7" };
 const { markdown, sidecar } = controller.getState();
 const { sidecar: withComment } = createCommentThread({
@@ -1310,7 +1319,7 @@ const inReview = transitionReview({ sidecar: withComment, to: "in-review", actor
 controller.dispatch(new Transaction().setSidecar(inReview).withSource("review"));
 ```
 
-Each helper returns a new sidecar and adds an audit entry (except a review move to the current state). Comment and suggestion anchors are checked against the Markdown length, and move with later edits. `decideSuggestion({ controller, suggestionId, decision, actor })` records the decision, and for an accepted suggestion also applies it to the source as an undoable change.
+`createCommentThread` returns `{ sidecar, thread }` and `createSuggestion` returns `{ sidecar, suggestion }`; `replyToComment`, `setCommentResolved` and `transitionReview` return the new sidecar. Each adds an audit entry, except a review move to the current state. Comment and suggestion anchors are checked against the Markdown length, and move with later edits. `decideSuggestion({ controller, suggestionId, decision, actor })` returns nothing: it dispatches its own transaction that records the decision and, for an accepted suggestion, also applies it to the source as an undoable change.
 
 Review state moves `draft` → `in-review` → `changes-requested` or `approved`. `in-review`, `changes-requested` and `approved` can all go back to `draft`, and the last two back to `in-review`. Moving to the current state returns the sidecar unchanged, with no audit entry. Other moves throw `MDFN_REVIEW_TRANSITION_INVALID`.
 
@@ -1451,7 +1460,7 @@ import { runPreservationCorpus, deterministicFuzzCorpus } from "@mdfn/testing";
 
 const result = runPreservationCorpus([
   ...fixtures.map(([id, source]) => ({ id, source, options: { extensions } })),
-  ...deterministicFuzzCorpus(7, 200),
+  ...deterministicFuzzCorpus(7, 200).map((fixture) => ({ ...fixture, options: { extensions } })),
 ]);
 expect(result.findings).toEqual([]);
 ```
@@ -1472,7 +1481,7 @@ These are yours to test, because MdFn can't know your rules:
 
 - Your `authorize` callback denies a user who shouldn't read or write a document, for each route you mount.
 - Two saves with the same `expectedVersion` give one success and one `409` (`MDFN_VERSION_CONFLICT`).
-- A retried request with the same idempotency key doesn't apply twice.
+- A retried update, restore or editorial request with the same idempotency key doesn't apply twice. Creating a document takes no idempotency key.
 - Your database adapter survives a restart: create, update, list versions, restore.
 - Collaboration updates from a user without write access are rejected.
 

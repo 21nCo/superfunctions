@@ -7,7 +7,7 @@ description: "A styled Svelte 5 editor shell: the editor plus toolbar, mode swit
 npm install @mdfn/facade @mdfn/components @mdfn/components-svelte @uifn/components
 ```
 
-Peer dependency: `svelte` 5. The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.
+Peer dependency: `svelte` 5.20 or later, below 6 (the UIFn controls need 5.20). The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.
 
 ```svelte
 <script lang="ts">
@@ -17,14 +17,16 @@ Peer dependency: `svelte` 5. The controls are [UIFn](https://uifn.dev) component
   import { createMdfn } from "@mdfn/facade";
   import { MdfnEditorShell } from "@mdfn/components-svelte";
 
-  let { userId } = $props();
+  // upload() is your own function that stores the file and returns its URL.
+  let { userId, upload }: { userId: string; upload: (file: File) => Promise<string> } = $props();
   let mode = $state<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   const controller = createMdfn({ markdown: "# New document\n" });
   onDestroy(() => controller.destroy());
 </script>
 
 <MdfnEditorShell {controller} {mode} ariaLabel="Document editor" actor={{ id: userId }}
-  onModeChange={(next) => (mode = next)} />
+  onModeChange={(next) => (mode = next)}
+  onSelectFiles={async (files) => `![${files[0].name}](${await upload(files[0])})`} />
 ```
 
 ## `MdfnEditorShell`

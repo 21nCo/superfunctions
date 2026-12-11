@@ -7,7 +7,7 @@ description: "A styled React editor shell: the editor plus toolbar, mode switch,
 npm install @mdfn/facade @mdfn/components @mdfn/components-react @uifn/components
 ```
 
-Peer dependencies: `react` and `react-dom` 18.2 or later, below 20. The controls are [UIFn](https://uifn.dev) components.
+Peer dependencies: `react` and `react-dom` 18.3 or later, below 20 (the UIFn controls need 18.3). The controls are [UIFn](https://uifn.dev) components.
 
 ```tsx
 "use client";
@@ -17,7 +17,8 @@ import { useEffect, useState } from "react";
 import { createMdfn, type EditorController } from "@mdfn/facade";
 import { MdfnEditorShell } from "@mdfn/components-react";
 
-export default function DocumentEditor({ userId }: { userId: string }) {
+// upload() is your own function that stores the file and returns its URL.
+export default function DocumentEditor({ userId, upload }: { userId: string; upload: (file: File) => Promise<string> }) {
   const [controller, setController] = useState<EditorController | null>(null);
   const [mode, setMode] = useState<"visual" | "source" | "split" | "preview" | "read-only">("visual");
   useEffect(() => {
@@ -26,7 +27,6 @@ export default function DocumentEditor({ userId }: { userId: string }) {
     return () => editor.destroy();
   }, []);
   if (!controller) return null;
-  // upload() is your own function that stores the file and returns its URL.
   return (
     <MdfnEditorShell
       controller={controller}
