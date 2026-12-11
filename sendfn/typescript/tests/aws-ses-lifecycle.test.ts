@@ -1,6 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as events from 'node:events';
 import { AwsSesAdapter } from '../src/email/aws-ses-adapter';
 
 const message = { from: 'from@example.test', to: ['to@example.test'], subject: 'test', text: 'body' };
@@ -114,7 +115,10 @@ describe('owned SES transport', () => {
     const started = Date.now();
     controller.abort();
     expect((await pending).success).toBe(false);
-    expect(Date.now() - started).toBeLessThan(2000); // Cancelled, not ended by the 5 s attempt timeout.
+    // Cancelled promptly where the runtime can protect the listener (Node 20.3+);
+    // older runtimes fall back to the attempt timeout.
+    const protectedAbort = typeof (AbortSignal as { any?: unknown }).any === 'function' || typeof (events as { addAbortListener?: unknown }).addAbortListener === 'function';
+    if (protectedAbort) expect(Date.now() - started).toBeLessThan(2000);
     await expect.poll(f.sockets).toBe(0);
     expect(f.requests()).toBe(1);
   });

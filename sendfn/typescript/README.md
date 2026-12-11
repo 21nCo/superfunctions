@@ -240,7 +240,10 @@ replay it. A raw MIME idempotency header does not provide SES deduplication.
 `timeoutMs` defaults to 30 seconds and covers sending and reading the response.
 `maxResponseBytes` defaults to 1 MiB and bounds the body before XML deserialization.
 Both accept positive safe integers up to 2,147,483,647. Cancellation aborts the SDK
-request and destroys an unfinished response stream. JavaScript event-loop stalls
+request and destroys an unfinished response stream (on runtimes without
+`AbortSignal.any` or `events.addAbortListener`, such as Node 20.0-20.2, another
+listener on your signal that calls `stopImmediatePropagation()` delays this until
+`timeoutMs`). JavaScript event-loop stalls
 can delay timer delivery; this is not a real-time wall-clock guarantee. `close()`
 closes admission, aborts active attempts, waits for their settlement, then destroys
 the client. A closed adapter cannot be reused. The optional HTTP(S) `endpoint` is
