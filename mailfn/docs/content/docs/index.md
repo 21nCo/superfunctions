@@ -1,10 +1,21 @@
 ---
 title: MailFn
-description: Programmable inboxes with durable MIME evidence and scoped APIs.
+description: "Give your software an inbox: receive real email, keep the original message, and read codes and links from it."
 ---
 
-MailFn accepts real email, stores original MIME as evidence, parses normalized messages and attachments, and exposes inbox operations through a provider-neutral core, a Cloudflare runtime, a typed client, a CLI, an MCP server, and test helpers. It composes outbound delivery through SendFn.
+MailFn gives apps, agents and tests real inboxes. It receives mail on a domain you control, stores
+each original message and its attachments, parses them, and lets you wait for a message and pull
+a one-time code or verification link out of it. You run the service in your own Cloudflare
+account; your code talks to it with the `mailfn` client, the CLI or the MCP server. Sending mail
+is optional; you add it with a send adapter such as [SendFn](https://sendfn.com).
 
-Begin with [getting started](/docs/getting-started). Deployment operators should read the [Cloudflare runtime](/docs/cloudflare-runtime), [security boundary](/docs/credentials-and-scope), [threat model](/docs/reference/threat-model), and [operations guide](/docs/reference/operations) before receiving live mail.
+**Status:** 0.1 (`mailfn` 0.1.2, the `@mailfn/*` packages 0.1.1). Self-hosted on Cloudflare
+Workers with D1, R2 and Queues. The API is versioned as `v1`; the packages are pre-1.0 and can
+change between minor releases.
 
-The package family targets `0.1.0` and API/event version `v1`. Public-platform mode, billing, support, future IMAP/SMTP/JMAP services, and production-security approval are separate gates that default off. Local build and release-gate results do not prove live DNS or Email Routing behavior.
+## Start here
+
+- [Getting started](/docs/getting-started): deploy the service, create a project and an inbox, and read a code.
+- [Cloudflare runtime](/docs/cloudflare-runtime): every setting the Worker reads.
+- [Credentials and scope](/docs/credentials-and-scope): project and inbox tokens and what each may do.
+- [Operations and limits](/docs/operations-and-limits): what to monitor, retention and recovery.

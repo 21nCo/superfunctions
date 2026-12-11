@@ -1,10 +1,4 @@
 {
   "title": "UIFn",
-  "pages": [
-    "index",
-    "stable-package-graph",
-    "experimental-products",
-    "verification",
-    "versioning"
-  ]
+  "pages": ["index", "getting-started", "components", "theming", "packages", "versioning"]
 }

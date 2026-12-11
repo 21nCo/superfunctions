@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/sendfn"
-description: Source package guide for MailFn sendfn.
+description: Send replies and outbound mail through SendFn.
 ---
 
 Outbound composition adapter between MailFn and SendFn.

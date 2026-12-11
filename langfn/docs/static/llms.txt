@@ -4,19 +4,18 @@
 
 ## Documentation
 
-- [Getting started](https://langfn.com/docs/getting-started) — Create a TypeScript client and run a deterministic model call.
+- [Getting started](https://langfn.com/docs/getting-started) — Install LangFn, run a call with the mock model, then call a real model.
 - [HTTP routes](https://langfn.com/docs/http) — Mount model and trace endpoints with trusted authentication.
-- [LangFn](https://langfn.com/docs) — TypeScript SDK for model, tool, graph, retrieval, and evaluation workflows.
+- [LangFn](https://langfn.com/docs) — A TypeScript SDK for model calls, tools, workflows, retrieval and evaluation that runs inside your own code.
 - [MCP integration](https://langfn.com/docs/mcp) — Expose selected LangFn tools through McpFn.
 - [Memory and RAG](https://langfn.com/docs/memory-and-rag) — Choose in-process memory or injected retrieval adapters.
 - [Models and providers](https://langfn.com/docs/models-and-providers) — Select first-party capabilities and preserve provider messages.
 - [Observability and evaluation](https://langfn.com/docs/observability-and-evaluation) — Capture scoped traces, usage, feedback, and measured outcomes.
-- [Operations and limits](https://langfn.com/docs/operations-and-limits) — Source availability, release checks, and external proof boundaries.
+- [Operations and limits](https://langfn.com/docs/operations-and-limits) — What to set up before running LangFn in production, and the limits to plan around.
 - [Prompts and structured output](https://langfn.com/docs/prompts-and-structured) — Format prompt templates and validate model output.
 - [Provider compatibility](https://langfn.com/docs/reference/compatibility) — First-party TypeScript provider capability matrix.
-- [Reference](https://langfn.com/docs/reference) — TypeScript package exports, provider matrix, and source release contract.
+- [Reference](https://langfn.com/docs/reference) — Package exports, the TypeScript package overview and the provider matrix.
 - [Package exports](https://langfn.com/docs/reference/package-exports) — Public TypeScript subpaths in the current langfn manifest.
-- [Release gate](https://langfn.com/docs/reference/release-gate) — TypeScript build, test, package, and live-qualification boundaries.
-- [TypeScript package](https://langfn.com/docs/reference/typescript) — Current langfn TypeScript package guide.
+- [TypeScript package](https://langfn.com/docs/reference/typescript) — Install the langfn package and the imports most apps use.
 - [Streaming and tools](https://langfn.com/docs/streaming-and-tools) — Handle cancellation, tool policy, and network boundaries.
 - [Workflows and agents](https://langfn.com/docs/workflows) — Compose chains, parallel work, routers, state graphs, and agents.

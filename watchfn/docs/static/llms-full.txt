@@ -90,7 +90,7 @@ const router = createWatchRouter(watch, {
 <!-- page:docs:entry-points.md path:/docs/entry-points -->
 # Entry points
 
-> The main entry imports no HTTP framework, database driver or ORM.
+> What each WatchFn import contains, and which ones need a database driver or HTTP framework.
 
 
 | Import | Formats | Contents | Runtime dependencies |
@@ -114,46 +114,15 @@ A small event runtime for development telemetry. You ingest events explicitly, t
 
 This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics or alerting.
 
-> These pages describe `@watchfn/core` on the `dev` branch. The version on npm (0.0.4) has a different API and no `./sqlite` or `./http` entry points. Use the source until the next release.
+**Status: not published yet.** The API on these pages is not on npm yet. `@watchfn/core` 0.0.4 on npm is an older monitoring API with alerts and anomaly detectors, and it has no `createWatch` and no `./sqlite` or `./http` entry points, so the examples here won't run against it. Once the new version is released, install it with `npm install @watchfn/core`. The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/watchfn/typescript).
 
-## Install
-
-Until the next npm release, build `@watchfn/core` and the workspace packages it depends on from source, then pack and install them together, as the package's own packed-install check does, so every package comes from the same `dev` checkout:
-
-```sh
-git clone https://github.com/21nCo/superfunctions.git
-cd superfunctions
-npm ci
-npx turbo run build --filter=@watchfn/core...
-npm pack --workspace @watchfn/core --workspace @superfunctions/http --workspace @superfunctions/observability --workspace @superfunctions/db
-# then, in your project:
-npm install /path/to/superfunctions/watchfn-core-*.tgz /path/to/superfunctions/superfunctions-http-*.tgz /path/to/superfunctions/superfunctions-observability-*.tgz
-# for the SQLite storage, also:
-npm install /path/to/superfunctions/superfunctions-db-*.tgz drizzle-orm better-sqlite3
-```
+Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0`) and a SQLite adapter; the [quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md) uses `drizzle-orm` and `better-sqlite3`.
 
 ## Pages
 
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md)
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md)
-- [Behaviour](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/behaviour.md)
-- [Provenance and versions](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/provenance-and-versions.md)
-
-Source: [watchfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/watchfn).
-
----
-
-<!-- page:docs:provenance-and-versions.md path:/docs/provenance-and-versions -->
-# Provenance and versions
-
-> Ported from watchfn/typescript in 21nCo/super-functions.next at 523c66ae8cf981ff8331d56386cec1f81c704182.
-
-
-Ported from `watchfn/typescript` in `21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`. The port keeps the event runtime, storage, query, HTTP and process-metrics concepts and reimplements them against the contract above. In particular, the `next` query handler always returned an empty result. This version's `/query` returns persisted events.
-
-The package version stays at `0.0.3`, the `next` version, because `@memoryfn/core` in this workspace declares an optional peer on `@watchfn/core@0.0.3`. Version `0.0.3` on the npm registry is the old `next` build with a different API. Before publishing this package, bump its version and update that peer range together.
-
-`@superfunctions/db` is an optional peer at `^0.3.2 || ^0.4.0`. Its SQL adapters expose `rawSql` starting in 0.3.2. You need it only for `@watchfn/core/sqlite`.
+- [Quick start](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/quick-start.md): ingest and query events in memory, then switch to SQLite.
+- [Entry points](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/entry-points.md): what each import contains.
+- [Behaviour](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/behaviour.md): validation, storage, queries, lifecycle and HTTP routes.
 
 ---
 
@@ -186,13 +155,12 @@ await watch.stop();
 
 ## Durable SQLite storage
 
-`@watchfn/core/sqlite` is on the `dev` branch and not yet in an npm release; see
-the install steps on the [docs home](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md).
+`@watchfn/core/sqlite` is part of the [unreleased version](https://github.com/21nCo/super-functions/blob/dev/watchfn/docs/content/docs/index.md).
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
 
 ```sh
-npm install /path/to/superfunctions/superfunctions-db-*.tgz drizzle-orm better-sqlite3
+npm install @superfunctions/db drizzle-orm better-sqlite3
 ```
 
 ```ts

@@ -1,14 +1,20 @@
 ---
 title: Operations
-description: Run the release gate and consult incident runbooks.
+description: What to watch in production and where the incident runbooks are.
 ---
 
-Run the authoritative repo-root gate on the exact commit you plan to use:
+Before going live:
 
-```sh
-npm run gate:plugfn-release
-```
+- Use a provider marked `supported` on [Provider status](/docs/provider-readiness) for anything
+  users depend on. Treat `beta` and `experimental` providers as such.
+- Pin exact versions of `plugfn`, `@plugfn/providers` and `@plugfn/client`, and upgrade them
+  together.
+- Store connection tokens in a durable database and keep the encryption key out of source control.
+- Mount the webhook routes with the raw request body so signatures can be checked (see
+  [Webhooks](/docs/webhooks)).
 
-The gate covers the runtime, browser helper, providers, CLI, Python baseline, provider-specific checks, and docs inventory. A green result is still subject to each provider's matrix row. Production claims apply only to surfaces marked `production` on that same commit.
+Runbooks for common incidents:
 
-The [release guide](/docs/reference/release-gates) gives the gate steps. Source runbooks cover [OAuth](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/oauth-incident.md), [provider throttling](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md), and [webhook security](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/webhook-security-incident.md).
+- [OAuth failures](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/oauth-incident.md)
+- [Provider rate limits](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/provider-throttle-incident.md)
+- [Webhook security](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/webhook-security-incident.md)

@@ -26,13 +26,12 @@ await watch.stop();
 
 ## Durable SQLite storage
 
-`@watchfn/core/sqlite` is on the `dev` branch and not yet in an npm release; see
-the install steps on the [docs home](/docs).
+`@watchfn/core/sqlite` is part of the [unreleased version](/docs).
 
 `createSqliteStorage` writes through the `rawSql` executor of a `@superfunctions/db` SQL adapter on SQLite. It is tested with the Drizzle adapter on better-sqlite3. Other SQLite drivers (libSQL, or Kysely as the adapter) are untested. Cloudflare D1 is not supported, because D1 rejects `BEGIN`. The SQLite build must include JSON support.
 
 ```sh
-npm install /path/to/superfunctions/superfunctions-db-*.tgz drizzle-orm better-sqlite3
+npm install @superfunctions/db drizzle-orm better-sqlite3
 ```
 
 ```ts

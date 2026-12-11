@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/testing"
-description: Source package guide for MailFn testing.
+description: Inbox fixtures, OTP and link waits, and message assertions for tests that run against a MailFn client.
 ---
 
 Deterministic test primitives for MailFn.
