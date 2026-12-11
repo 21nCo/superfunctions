@@ -244,7 +244,8 @@ async function executeStep(
       const result = await helper.request({ type: 'read', identifier: step.identifier });
       if (!('value' in result)) throw malformedResult('read', 'value');
       const value = result.value;
-      return { value: typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null };
+      if (value !== null && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') throw malformedResult('read', 'value');
+      return { value };
     }
     case 'app.wait':
       await helper.request({
@@ -269,7 +270,8 @@ async function executeStep(
         ...(step.identifier ? { identifier: step.identifier } : {}),
         ...(step.maxDepth !== undefined ? { maxDepth: step.maxDepth } : {}),
       });
-      if (typeof result.tree !== 'object' || result.tree === null || Array.isArray(result.tree)) throw malformedResult('tree', 'tree');
+      const node = result.tree as { role?: unknown; enabled?: unknown; children?: unknown } | null;
+      if (typeof node !== 'object' || node === null || Array.isArray(node) || typeof node.role !== 'string' || typeof node.enabled !== 'boolean' || !Array.isArray(node.children)) throw malformedResult('tree', 'tree');
       const artifactPath = path.posix.join(runRoot, 'trees', `${step.name}.json`);
       await store.writeArtifact(artifactPath, `${JSON.stringify(result.tree, null, 2)}\n`, { runId });
       return { artifactPath };
