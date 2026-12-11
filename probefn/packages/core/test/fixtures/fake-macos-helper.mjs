@@ -8,7 +8,7 @@ const crashOn = option('--crash-on');
 const hangOn = option('--hang-on');
 const garbageOn = option('--garbage-on');
 const protocol = Number(option('--protocol') ?? 1);
-const png = Buffer.from('fake-png-bytes').toString('base64');
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake-png-bytes')]).toString('base64');
 const known = new Set(['greet-button', 'name-field', 'greeting-label']);
 let session;
 let value = '';

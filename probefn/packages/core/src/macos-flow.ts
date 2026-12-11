@@ -52,6 +52,8 @@ export interface MacosFlowFailureDetails {
 /** Manifests carry a browser engine; a macOS run records the default one and names its application in `target`. */
 const DEFAULT_ENGINE = 'chromium' as const;
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 const DETERMINISTIC_PLACEHOLDER: DeterministicSettings = {
   enabled: false,
   viewport: { width: 1, height: 1 },
@@ -103,7 +105,9 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     await sessions.markRunning(sessionId);
   } catch (error) {
     // Do not leave a session pointing at a run that never started.
-    await sessions.markFailed(sessionId, { endedAt: now() }).catch(() => undefined);
+    const endedAt = now();
+    await sessions.markFailed(sessionId, { endedAt }).catch(() => undefined);
+    await artifactStore.writeRunManifest(runId, { ...manifest, status: 'failed', endedAt }).catch(() => undefined);
     throw error;
   }
 
@@ -221,7 +225,9 @@ async function executeStep(
       const result = await helper.request({ type: 'screenshot' });
       if (typeof result.png !== 'string') throw malformedResult('screenshot', 'png');
       const artifactPath = path.posix.join(runRoot, 'screenshots', `${step.name}.png`);
-      await store.writeArtifact(artifactPath, Buffer.from(result.png, 'base64'), { runId });
+      const bytes = Buffer.from(result.png, 'base64');
+      if (!bytes.subarray(0, 8).equals(PNG_SIGNATURE)) throw malformedResult('screenshot', 'png data');
+      await store.writeArtifact(artifactPath, bytes, { runId });
       return { artifactPath };
     }
     case 'app.tree': {

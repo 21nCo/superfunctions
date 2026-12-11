@@ -61,7 +61,7 @@ describe('macOS flow adapter', () => {
       'app.type', 'app.click', 'app.press', 'app.read', 'app.wait', 'app.screenshot', 'app.tree', 'app.quit', 'report.export',
     ]);
     expect(result.steps[3]?.value).toBe('Hello, Ada!');
-    expect(await readFile(path.resolve(projectRoot, result.steps[5]!.artifactPath!), 'utf8')).toBe('fake-png-bytes');
+    expect(await readFile(path.resolve(projectRoot, result.steps[5]!.artifactPath!), 'utf8')).toContain('fake-png-bytes');
     expect((await readJson(result.steps[6]!.artifactPath!)).role).toBe('AXApplication');
 
     const report = await readJson(result.reportPath!);
