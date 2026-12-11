@@ -11,9 +11,6 @@ on:
       - dev
       - next
       - main
-    # Adding the ci-runner-depot label re-runs CI (see the JavaScript job's runner). Adding any other label also starts a run, but every job
-    # skips itself (the label filter below) and the run does not cancel the pull request's real run.
-    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
   # Nightly full run of dev (the default branch).
   schedule:
@@ -23,16 +20,16 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels its older run. Every other run (a push to dev/next/main, the nightly run, a
-# manual run, or a pull request run started only by adding an unrelated label) gets a group of its own and always
-# finishes: the release CI gate needs a successful full push run on the exact release commit.
+# manual run) gets a group of its own and always finishes: the release CI gate needs a successful full push run on the
+# exact release commit.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci-runner-depot') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci-runner-depot') }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
     name: Plan
-    if: github.repository == '21nCo/superfunctions' && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-runner-depot')
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     outputs:
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
@@ -148,7 +145,7 @@ jobs:
   # uifn-version-bump-retarget.yml reruns this job when a PR is edited, which is how a PR retargeted to dev gets it.
   uifn-version-bump:
     name: UIFn version bump
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev') && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-runner-depot')
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')
     runs-on: ubuntu-latest
     steps:
       # The PR merge ref, which holds the checker even for a branch made before it, with every branch's history.
@@ -193,7 +190,8 @@ jobs:
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     # The Blacksmith monthly quota is exhausted. Pull requests from this repository run on Jog (8 vCPU) as a December pilot (Jog refuses fork pull requests, which stay on Depot). Switch them back to Blacksmith on January 1, 2027,
     # and remove the temporary pull request cache restrictions below when switching back.
-    # A pull request from this repository that carries the ci-runner-depot label runs on Depot instead of Jog (for a job stuck waiting for a Jog runner). Adding the label re-runs CI.
+    # A pull request from this repository that carries the ci-runner-depot label runs this job on Depot instead of Jog (for a job stuck waiting for a Jog runner). The label is read when a run starts,
+    # so after adding it, push or close and reopen the pull request. Adding a label does not start a run: a run that skipped every job would hide a failed one behind skipped checks.
     # Nightly runs use Latchkey (8 vCPU). Pushes and manual runs use GitHub-hosted Ubuntu 24.04 (4 vCPU).
     runs-on: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.pull_request.labels.*.name, 'ci-runner-depot') && 'jog-8vcpu' || 'depot-ubuntu-24.04-8') || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
@@ -561,7 +559,7 @@ jobs:
   # public workspace package nor pinned in scripts/public-boundary.allow.json. Guarded, so it never runs on next.
   public-boundary:
     name: Public boundary
-    if: github.repository == '21nCo/superfunctions' && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-runner-depot')
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -595,7 +593,7 @@ jobs:
   # script's temp-repository tests need git-filter-repo; PROMOTE_REQUIRE_FILTER_REPO turns their skip into a failure.
   release-scripts:
     name: Release scripts
-    if: github.repository == '21nCo/superfunctions' && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-runner-depot')
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -675,7 +673,7 @@ jobs:
   python-result:
     name: Python
     needs: [plan, python]
-    if: github.repository == '21nCo/superfunctions' && (always()) && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-runner-depot')
+    if: github.repository == '21nCo/superfunctions' && (always())
     runs-on: ubuntu-latest
     steps:
       - name: Require every planned Python package check to pass
