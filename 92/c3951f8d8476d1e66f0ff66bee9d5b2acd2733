@@ -1,0 +1,27 @@
+filefn/client/src/download-descriptor.ts
+  s_b88d2bd285e3f7::t_bf7c2f986b09cd 104-118
+  s_b88d2bd285e3f7::t_899d0d3e7941ec 122
+  s_b88d2bd285e3f7::t_7afff6c4b00391 29-30,37-40
+filefn/client/README.md
+  s_b88d2bd285e3f7::t_b99644fdb26950 91,96,100
+filefn/client/src/client.ts
+  s_b88d2bd285e3f7::t_cd6a365c470a40 674-680,693,700-702,706,734-735
+filefn/client/tests/download-descriptor.test.ts
+  s_b88d2bd285e3f7::t_4365631e2fa31e 29-30,152-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "92c3951f8d8476d1e66f0ff66bee9d5b2acd2733",
+  "prompts": {},
+  "sessions": {
+    "s_b88d2bd285e3f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f2e9145e-d6f2-4f6e-b569-411e98c2b6d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
