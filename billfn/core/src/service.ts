@@ -1041,7 +1041,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
 
   async function retainContendedWebhookRetry(jobId: string) {
     const job = await getReconciliationJobRecord(deps, jobId);
-    if (job && (job.deferredHistoryRetry == null || job.deferredHistoryRetry === 'unqueued')) {
+    // A delivery that lost its queue lease can resume after the cap returned this job to backfill.
+    // Only backfill dispatch may move an unqueued retry back to queued.
+    if (job && job.deferredHistoryRetry == null) {
       await moveWebhookRetry(job, 'queued');
     }
   }

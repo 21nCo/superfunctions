@@ -453,9 +453,11 @@ can mark the job `exhausted` only using the failure that delivery recorded.
 If another run holds the job or the delivery recorded no failure, BillFn
 marks the remaining job `unqueued` so the next backfill can queue it again,
 preserving the other run's lease and status. Once a delivery starts a run, a
-backfill's earlier handoff can no longer mark its retry as queued. BillFn
-discards the capped message after success, exhaustion, or return to backfill. If
-BillFn cannot confirm one of those states, it emits
+backfill's earlier handoff can no longer mark its retry as queued. A contended
+delivery leaves an `unqueued` retry visible to backfill, even if that delivery
+resumes after its queue lease expired. BillFn discards the capped message after
+success, exhaustion, or return to backfill. If BillFn cannot confirm one of
+those states, it emits
 `billfn.reconciliation.job.cleanup_failed` and retries the message.
 A job's retry budget and that mark are kept by BillFn: the payload of a job
 enqueued through the API cannot set them. After that window an event matching one refund settles it, and

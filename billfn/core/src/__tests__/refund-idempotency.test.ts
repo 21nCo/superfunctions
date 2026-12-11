@@ -4976,6 +4976,40 @@ describe('queued refund events that meet a conflict', () => {
     }
   );
 
+  it('keeps a retry visible to backfill after an expired delivery resumes', async () => {
+    const fixture = await queuedSettledPartial();
+    const { env, queue, worker, contend, advance } = fixture;
+    await spendDeliveriesBeforeCap(queue, 38);
+    contend();
+    const recording = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    env.hooks.beforeUpdateMany = async (args) => {
+      if (!failsRunRecord(args)) return;
+      recording.resolve();
+      await resume.promise;
+    };
+    const staleRun = worker.runNext().catch((error: unknown) => error);
+    await Promise.race([recording.promise, staleRun]);
+
+    let jobId: string;
+    try {
+      expect(await queue.peek(queueName, 1)).toMatchObject([{ state: 'leased', attempt: 39 }]);
+      advance(jobLease);
+      rejectJobWrite(env, failsRunRecord);
+      await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+      const [job] = await deferredRetries(env);
+      expect(job).toMatchObject({ status: 'running', attempts: 2, deferredHistoryRetry: 'unqueued' });
+      jobId = job!.id;
+      expect(await queue.peek(queueName, 1)).toEqual([]);
+    } finally {
+      resume.resolve();
+      await expect(staleRun).resolves.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+    }
+
+    expect((await deferredRetries(env))[0]).toMatchObject({ id: jobId, deferredHistoryRetry: 'unqueued' });
+    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId });
+  });
+
   it.each(['new', 'redispatched'] as const)('keeps a %s history retry visible after a delayed queue mark', async (source) => {
     const fixture = await queuedSettledPartial('history');
     const { env, event, worker, queue, contend, advance } = fixture;
@@ -5011,7 +5045,7 @@ describe('queued refund events that meet a conflict', () => {
       advance(settlementDelay);
       if (source === 'redispatched') {
         await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
-        expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued', attempts: 1 });
+        expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'unqueued', attempts: 1 });
         advance(settlementDelay);
       }
       await spendDeliveriesBeforeCap(queue);
