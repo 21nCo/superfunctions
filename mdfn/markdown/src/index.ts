@@ -520,7 +520,10 @@ function patchSource(
     if (!insertion) seenSourced = true;
     if (!span.dirty && !node.content?.some(isDirty)) return;
     if (insertion) {
-      const body = (node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "")).replace(/[\r\n]+$/, "");
+      const rendered = node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "");
+      let end = rendered.length;
+      while (end > 0 && isBreak(rendered[end - 1])) end -= 1;
+      const body = rendered.slice(0, end);
       if (seenSourced) {
         const text = `${eol}${eol}${body}`;
         edits.push({ from: span.from, to: span.to, text: text + separatorBefore(text, original.slice(span.to), eol) });

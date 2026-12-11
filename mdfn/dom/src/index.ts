@@ -470,7 +470,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
           const lineStart = Math.max(state.markdown.lastIndexOf("\n", following.from - 1), state.markdown.lastIndexOf("\r", following.from - 1)) + 1;
           from = to = lineStart;
           text = `${markdown}${eol}${eol}`;
-        } else { from = 0; to = state.markdown.length; }
+        } else { from = to = state.markdown.length; }
       }
       const caretAt = from + text.indexOf(markdown) + markdown.length;
       options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));

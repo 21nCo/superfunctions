@@ -105,7 +105,15 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
   const oldSourced: number[] = [];
   for (let index = prefix; index < oldEnd; index += 1) if (table.spans[index]) oldSourced.push(index);
   const newSourced: number[] = [];
-  for (let index = prefix; index < newEnd; index += 1) if (!isUnsourcedBlock(after.child(index))) newSourced.push(index);
+  // An empty-looking block that existed in the source (a link with no text, say) stays sourced.
+  const sourcedEmpties = oldSourced.filter((index) => isUnsourcedBlock(before.child(index))).length;
+  let usedEmpties = 0;
+  for (let index = prefix; index < newEnd; index += 1) {
+    if (!isUnsourcedBlock(after.child(index)) || usedEmpties < sourcedEmpties) {
+      if (isUnsourcedBlock(after.child(index))) usedEmpties += 1;
+      newSourced.push(index);
+    }
+  }
 
   const previousIndex = (): number => {
     for (let index = prefix - 1; index >= 0; index -= 1) if (table.spans[index]) return index;

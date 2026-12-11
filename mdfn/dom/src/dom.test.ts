@@ -523,6 +523,21 @@ describe("@mdfn/dom", () => {
       retyped.editor.destroy();
     });
 
+    it("keeps an untouched empty-projecting paragraph when neighbours change together", () => {
+      const m = mount("A\n\n[](https://x.example)\n\nB\n");
+      m.select(1);
+      m.type("X");
+      m.selectEnd();
+      m.type("Y");
+      expect(m.markdown()).toBe("XA\n\n[](https://x.example)\n\nBY\n");
+      const all = mount("A\n\n[](https://x.example)\n\nB\n");
+      const tr = all.view.state.tr.insertText("Q", 1);
+      all.view.dispatch(tr.insertText("R", tr.mapping.map(all.view.state.doc.content.size - 1)));
+      expect(all.markdown()).toBe("QA\n\n[](https://x.example)\n\nBR\n");
+      m.editor.destroy();
+      all.editor.destroy();
+    });
+
     it("keeps a pending paragraph next to an empty-projecting link paragraph, and leaves a read-only view alone", () => {
       const m = mount("A\n\n[](https://x.example)\n\nB\n");
       m.selectEnd();
