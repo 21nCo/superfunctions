@@ -401,13 +401,7 @@ async def test_uses_stored_authentication_time_for_cookie_and_bearer() -> None:
         namespace="authfn",
     )
     cookie_context = await setup.issuer.derive(setup.request)
-    bearer_context = await setup.issuer.derive(
-        TestRequest(
-            "GET",
-            "https://account.example.com/auth/session",
-            headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
-        )
-    )
+    bearer_context = await setup.issuer.derive(_bearer_session_request(setup))
     again = await setup.issuer.derive(setup.request)
     expected = "2026-09-01T00:00:00.000Z"
     assert cookie_context.authenticated_at == expected
@@ -605,6 +599,14 @@ async def _add_api_key(
     )
 
 
+def _bearer_session_request(setup: _Setup) -> TestRequest:
+    return TestRequest(
+        "GET",
+        "https://account.example.com/auth/session",
+        headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
+    )
+
+
 async def _set_owner_metadata(setup: _Setup, metadata: Dict[str, Any]) -> None:
     await setup.config.database.update(
         model="users",
@@ -620,11 +622,7 @@ async def test_refuses_sessions_while_user_is_disabled(credential: str) -> None:
     setup = await _setup()
     request = setup.request
     if credential == "bearer":
-        request = TestRequest(
-            "GET",
-            "https://account.example.com/auth/session",
-            headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
-        )
+        request = _bearer_session_request(setup)
 
     original = await setup.issuer.derive(request)
     await _set_owner_metadata(setup, {"disabled": True})
@@ -1016,13 +1014,7 @@ async def test_evaluates_cookie_and_bearer_expiry_against_issuer_clock() -> None
         namespace="authfn",
     )
     cookie_context = await setup.issuer.derive(setup.request)
-    bearer_context = await setup.issuer.derive(
-        TestRequest(
-            "GET",
-            "https://account.example.com/auth/session",
-            headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
-        )
-    )
+    bearer_context = await setup.issuer.derive(_bearer_session_request(setup))
     assert cookie_context.home_region == "us-east-1"
     assert bearer_context.session_binding == cookie_context.session_binding
 
