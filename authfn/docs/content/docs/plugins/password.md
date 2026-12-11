@@ -79,7 +79,7 @@ New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Every
 
 ### Rolling deployments
 
-Deploy the updated servers with `authFnPasswordPlugin({ passwordHashCost: 'legacy' })` first. This keeps sign-ups and password resets compatible with earlier TypeScript servers and disables upgrades on sign-in during the rollout. Once every server that reads or writes those credentials runs the updated version, switch the option to `'current'` or remove it to begin upgrading hashes. Updated servers can verify both costs in either mode. Once a current-cost hash is written, keep a version that can verify it available if you need to roll back.
+Deploy the updated servers with `authFnPasswordPlugin({ passwordHashCost: 'legacy' })` first. This keeps sign-ups and password resets compatible with earlier TypeScript servers and disables upgrades on sign-in during the rollout. Once every server that reads or writes those credentials runs the updated version, switch the option to `'current'` or remove it to begin upgrading hashes. Updated servers can verify both costs in either mode. Once a current-cost hash is written, keep a version that can verify it available if you need to roll back. If you store `password_credentials.password_hash` in a column with a length limit instead of the schema's unbounded string, widen it to at least 160 characters (or use `TEXT`) before enabling upgrades: a legacy hash is 126 characters, and an upgraded one, which also records the salt it replaced, is 149.
 
 ## Sign-up flow
 
