@@ -11,7 +11,7 @@ import { authFnPasswordPlugin } from '@authfn/password';
 import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
 import type { AuthFnDeliveryRequest, AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
 import { findUserByPrimaryEmail } from '../core/users.js';
-import { lookupRegionByIdentifier, registerUserRegion } from '../core/regions.js';
+import { buildLookupResult, lookupRegionByIdentifier, registerUserRegion } from '../core/regions.js';
 import { getLatestOtpChallenge } from '../core/verifications.js';
 
 function createLookupStore(
@@ -374,11 +374,11 @@ describe('authfn multi-region plugin', () => {
       ok: true,
       data: {
         identifier: 'ada@example.com',
-        userId: expect.any(String),
         regionId: 'eu-west-1',
         authority: 'https://eu.account.example.com',
         domain: '.example.com',
         continueLocally: false,
+        ownedElsewhere: true,
         redirectTo: 'https://eu.account.example.com'
       },
       requestId: expect.any(String)
@@ -405,7 +405,6 @@ describe('authfn multi-region plugin', () => {
         retryable: false,
         details: {
           identifier: 'ada@example.com',
-          userId: expect.any(String),
           regionId: 'eu-west-1',
           authority: 'https://eu.account.example.com',
           redirectTo: 'https://eu.account.example.com',
@@ -452,7 +451,6 @@ describe('authfn multi-region plugin', () => {
         retryable: false,
         details: {
           identifier: 'ada@example.com',
-          userId: expect.any(String),
           regionId: 'eu-west-1',
           authority: 'https://eu.account.example.com',
           redirectTo: 'https://eu.account.example.com',
@@ -484,7 +482,6 @@ describe('authfn multi-region plugin', () => {
         message: 'Request must continue on a different region authority',
         retryable: false,
         details: {
-          userId: expect.any(String),
           regionId: 'eu-west-1',
           authority: 'https://eu.account.example.com',
           redirectTo: 'https://eu.account.example.com',
@@ -723,7 +720,6 @@ describe('authfn multi-region plugin', () => {
       code: 'AUTHFN_REGION_MISMATCH',
       details: {
         identifier: 'race@example.com',
-        userId: 'user_external',
         regionId: 'eu-west-1',
         authority: 'https://eu.account.example.com'
       }
@@ -1084,5 +1080,76 @@ describe('authfn multi-region plugin', () => {
       namespace: 'authfn'
     });
     expect(regionProfile?.regionId).toBe('us-east-1');
+  });
+});
+
+describe('region lookup answers name no user (AF-10)', () => {
+  const environment = { issuer: 'https://us.account.example.com', baseUrl: 'https://us.account.example.com', regionId: 'us-east-1' };
+  const lookupConfig = (): AuthFnRuntimeConfig => ({
+    database: memoryAdapter({ debug: false }),
+    namespace: 'authfn',
+    plugins: [authFnPasswordPlugin()]
+  });
+  const record = (identifier: string, userId: string, regionId: string): AuthFnRegionLookupRecord => ({
+    identifier,
+    userId,
+    regionId,
+    authority: 'https://us.account.example.com',
+    domain: '.example.com',
+    createdAt: '2026-11-21T00:00:00.000Z',
+    updatedAt: '2026-11-21T00:00:00.000Z'
+  });
+
+  it('answers a region lookup for a local account like one for an unknown identifier', async () => {
+    const config = lookupConfig();
+    const lookupStore = createLookupStore(new Map([['ada@example.com', record('ada@example.com', 'user_test_local', 'us-east-1')]]));
+    const pluginConfig = { lookupStore } as never;
+    const known = await buildLookupResult(config, pluginConfig, { identifier: 'ada@example.com', environment });
+    const unknown = await buildLookupResult(config, pluginConfig, { identifier: 'nobody@example.com', environment });
+    // The user id is kept for the lookup event only; the route drops it.
+    expect({ ...known, identifier: undefined, userId: undefined }).toEqual({ ...unknown, identifier: undefined, userId: undefined });
+  });
+
+  it('flags an account owned by another region, and only that one', async () => {
+    const config = lookupConfig();
+    const lookupStore = createLookupStore(new Map([
+      ['ada@example.com', record('ada@example.com', 'user_test_local', 'us-east-1')],
+      ['eve@example.com', record('eve@example.com', 'user_test_remote', 'eu-west-1')]
+    ]));
+    const pluginConfig = { lookupStore } as never;
+    const lookup = (identifier: string) => buildLookupResult(config, pluginConfig, { identifier, environment });
+    // Same authority, other region: still reported, so the client can refuse
+    // a duplicate sign-up.
+    expect(await lookup('eve@example.com')).toMatchObject({ regionId: 'eu-west-1', continueLocally: true, ownedElsewhere: true });
+    expect((await lookup('ada@example.com')).ownedElsewhere).toBeUndefined();
+    expect((await lookup('nobody@example.com')).ownedElsewhere).toBeUndefined();
+  });
+
+  it('flags a same-authority account as owned elsewhere when no region is configured', async () => {
+    // The account exists, so the client must refuse a duplicate sign-up.
+    const config = lookupConfig();
+    const lookupStore = createLookupStore(new Map([['eve@example.com', record('eve@example.com', 'user_test_remote', 'eu-west-1')]]));
+    const noRegion = { issuer: environment.issuer, baseUrl: environment.baseUrl };
+    const answer = await buildLookupResult(config, { lookupStore } as never, { identifier: 'eve@example.com', environment: noRegion });
+    expect(answer).toMatchObject({ regionId: 'eu-west-1', continueLocally: true, ownedElsewhere: true });
+  });
+
+  it('keeps the redirect for a default-region account on another authority', async () => {
+    // Only a default region is configured, so alignment matches by authority
+    // and would refuse this account here: the lookup must not mask it.
+    const config = lookupConfig();
+    const lookupStore = createLookupStore(new Map([['eve@example.com', {
+      ...record('eve@example.com', 'user_test_remote', 'eu-west-1'),
+      authority: 'https://eu.account.example.com'
+    }]]));
+    const noRegion = { issuer: environment.issuer, baseUrl: environment.baseUrl };
+    const answer = await buildLookupResult(config, { lookupStore, defaultRegionId: 'eu-west-1' } as never, { identifier: 'eve@example.com', environment: noRegion });
+    expect(answer).toMatchObject({
+      regionId: 'eu-west-1',
+      authority: 'https://eu.account.example.com',
+      continueLocally: false,
+      ownedElsewhere: true,
+      redirectTo: 'https://eu.account.example.com'
+    });
   });
 });
