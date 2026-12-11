@@ -1,0 +1,23 @@
+packages/docs-theme/src/mermaid.tsx
+  s_359c3ff55da2d5::t_c3e3279ad4f343 75-76
+packages/docs-theme/tests/theme.test.mjs
+  s_359c3ff55da2d5::t_183a53ee15e909 147
+searchfn/docs/content/docs/documentation/core-wasm/when-to-use.mdx
+  s_359c3ff55da2d5::t_957d38ef205c9a 10-11,14-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b147eec2c9c172343781b6eba8a7c9004811d1f",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
