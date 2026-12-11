@@ -1,0 +1,21 @@
+authfn/core/src/__tests__/multi-region.test.ts
+  s_2573c5cebc809d::t_0ce61c91632e50 1147-1153
+authfn/core/src/core/regions.ts
+  s_2573c5cebc809d::t_c90512d0e9a674 276-280
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da9735a1a77c2035b2d8415ccb34f56fa5ca0511",
+  "prompts": {},
+  "sessions": {
+    "s_2573c5cebc809d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "452fe873-5db0-4d86-90df-e65597985acf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
