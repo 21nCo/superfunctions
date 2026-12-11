@@ -1,6 +1,6 @@
 {
   "name": "@mcpfn/cli",
-  "version": "0.0.6",
+  "version": "0.0.13",
   "description": "McpFn manifest, compatibility, regression, and official conformance CLI",
   "type": "module",
   "main": "dist/index.cjs",
@@ -22,16 +22,17 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
-    "@mcpfn/auth": "0.0.5",
-    "@mcpfn/client": "0.0.4",
-    "@mcpfn/core": "0.0.5",
-    "@mcpfn/inspector": "0.0.4",
-    "@mcpfn/testing": "0.0.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@mcpfn/auth": "0.2.0",
+    "@mcpfn/client": "0.1.4",
+    "@mcpfn/core": "0.3.1",
+    "@mcpfn/inspector": "0.0.11",
+    "@mcpfn/testing": "0.1.0",
     "cac": "^6.7.14",
     "jiti": "^2.4.2"
   },
   "devDependencies": {
+    "@hono/node-server": "2.1.11",
     "@types/node": "^20.0.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",
@@ -41,7 +42,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "mcpfn/cli"
   },
   "publishConfig": { "access": "public" },

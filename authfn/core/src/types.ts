@@ -4,6 +4,7 @@ import type { Adapter, RuntimeStores, TableSchema } from '@superfunctions/db';
 import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
 import type { AuthFnErrorCode } from './core/errors.js';
+import type { AuthFnScopeRegistry } from './core/scopes.js';
 export {
   AuthFnAdminAmbiguousUserError,
   AuthFnAdminConfigError,
@@ -15,6 +16,7 @@ export {
   AuthFnDeliveryFailedError,
   AuthFnEmailNotVerifiedError,
   AuthFnError,
+  AuthFnInsufficientScopeError,
   AuthFnInternalError,
   AuthFnInvalidCredentialsError,
   AuthFnNotFoundError,
@@ -30,6 +32,7 @@ export {
   AuthFnPlacementMovingError,
   AuthFnPluginAbortedError,
   AuthFnRateLimitedError,
+  AuthFnReauthenticationRequiredError,
   AuthFnRedirectUriDisallowedError,
   AuthFnRegionMismatchError,
   AuthFnRegionNotFoundError,
@@ -62,9 +65,24 @@ export type AuthFnAuthMethod =
 export type AuthFnOtpPurpose = 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
 export type AuthFnSocialProviderId = 'google' | 'apple' | 'github';
 
-export interface AuthFnSession extends AuthSession {
+/**
+ * The credential that authenticated a non-interactive session. An API key owned
+ * by a user acts as that user (`actorType: 'user'`, `actorId` = owner), so hosts
+ * that must tell a key apart from an interactive sign-in check `type` or
+ * `credential` rather than `actorType`.
+ */
+export interface AuthFnSessionCredential {
+  type: 'api-key';
+  /** The API key ID; never the secret. */
   id: string;
-  type: 'session' | 'api-key';
+}
+
+/**
+ * Fields every AuthFn session carries. `AuthFnSession` narrows on `type` to
+ * one of its two variants.
+ */
+interface AuthFnSessionBase extends AuthSession {
+  id: string;
   subject: {
     actorId: string;
     actorType: AuthFnActorType;
@@ -78,10 +96,41 @@ export interface AuthFnSession extends AuthSession {
   tenantId?: string;
   regionId?: string;
   methods: AuthFnAuthMethod[];
+  /**
+   * Scopes this session grants, checked with `requireScopes`. Cookie and
+   * bearer user sessions carry `['*']`; API-key sessions carry the key's
+   * stored scopes that the host registry can grant (`[]` when none).
+   */
+  scopes: string[];
   primaryEmail?: string;
   expiresAt?: Date;
   metadata?: Record<string, unknown>;
 }
+
+/** An interactive session: a cookie or bearer session token for a user. */
+export interface AuthFnUserSession extends AuthFnSessionBase {
+  type: 'session';
+  /** Never set: only an API-key session carries a credential. */
+  credential?: undefined;
+}
+
+/**
+ * A session authenticated by an API key. A user-owned key acts as its owner
+ * (`actorType: 'user'`, `actorId` = owner); an unowned service key keeps
+ * `actorType: 'api-key'` with the key ID as `actorId`.
+ */
+export interface AuthFnApiKeySession extends AuthFnSessionBase {
+  type: 'api-key';
+  /** The API key that authenticated the request. */
+  credential: AuthFnSessionCredential;
+}
+
+/**
+ * The session AuthFn authenticates. Checking `session.type === 'api-key'`
+ * narrows `credential` to a required `AuthFnSessionCredential`, and
+ * `session.type === 'session'` narrows it to `undefined`.
+ */
+export type AuthFnSession = AuthFnUserSession | AuthFnApiKeySession;
 
 export interface AuthFnUserRecord {
   id: string;
@@ -125,6 +174,14 @@ export interface AuthFnTwoFactorEnrollmentRecord {
   userId: string;
   secretEncrypted: string;
   lastUsedCounter?: number | null;
+  /**
+   * TOTP checks counted against the failed-attempt limit. Only ever increases:
+   * every `maxFailedAttempts`-th check locks TOTP, and an accepted code moves
+   * it to the end of the current run.
+   */
+  failedAttemptCount?: number | null;
+  /** While in the future, TOTP codes are refused; recovery codes still work. */
+  lockedUntil?: Date | null;
   confirmedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -147,6 +204,8 @@ export interface AuthFnTwoFactorChallengeRecord {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export type AuthFnPasswordHashCost = 'current' | 'legacy';
 
 export interface AuthFnPasswordCredentialRecord {
   id: string;
@@ -224,6 +283,8 @@ export type AuthFnEventType =
   | 'authfn.account_linking.conflict'
   | 'authfn.account.deleted'
   | 'authfn.password.signup.rollback_failed'
+  | 'authfn.password.hash_invalid'
+  | 'authfn.password.hash_upgrade_failed'
   | 'authfn.session.issued'
   | 'authfn.session.revoked'
   | 'authfn.otp.sent'
@@ -401,6 +462,14 @@ export interface AuthFnRegionLookup {
 export interface AuthFnRegionLookupResult extends AuthFnRegionLookup {
   identifier: string;
   continueLocally: boolean;
+  /**
+   * True when the identifier belongs to an account owned by another region
+   * than the one answering. On a server with a configured region, an account
+   * it serves gets the same answer as an unknown identifier, so this is not
+   * set for one (the Python SDK also sets it for an account of its own region
+   * stored under another authority, which it cannot sign in).
+   */
+  ownedElsewhere?: boolean;
   redirectTo?: string;
 }
 
@@ -562,6 +631,13 @@ export interface AuthFnConfig<TPlugins extends AuthFnPluginList = AuthFnPluginLi
   accountLinking?: AuthFnAccountLinkingConfig;
   plugins: TPlugins;
   openApi?: boolean | { title: string; version: string };
+  /**
+   * Scope registry: each owner maps to its actions, so `{ memotron: ['read', 'write'] }`
+   * registers `memotron:read` and `memotron:write`. API-key creation rejects any
+   * scope outside it other than `*` and `<owner>:*` for a registered owner.
+   * Omit to allow only `*`.
+   */
+  scopes?: AuthFnScopeRegistry;
 }
 
 export type AuthFnRateLimitMode = 'strict' | 'best-effort' | 'local';
@@ -585,7 +661,10 @@ export interface AuthFnRateLimitConfig {
    * Use strict with an atomic store, best-effort with a shared cache, or local for process-local protection.
    */
   mode?: AuthFnRateLimitMode;
-  /** Per-category limits for password, OTP, OAuth, handoff, region lookup, and account routes. */
+  /**
+   * Per-category limits for password, OTP, OAuth, handoff, two-factor, region lookup, and account routes.
+   * The two-factor identifier limit counts attempts per sign-in challenge.
+   */
   policies?: Partial<Record<
     | 'password'
     | 'otp-send'
@@ -593,6 +672,7 @@ export interface AuthFnRateLimitConfig {
     | 'password-reset'
     | 'social-start'
     | 'handoff'
+    | 'two-factor'
     | 'region-lookup'
     | 'account',
     AuthFnRateLimitCategory

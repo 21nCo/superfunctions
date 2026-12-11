@@ -1,12 +1,17 @@
+import { readFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilePortRegistry, isPortAvailable } from "@devfn/ports";
-import { processBirthSignature, validateDevFnConfig } from "@devfn/config";
+import { processBirthSignature, processExists, validateDevFnConfig } from "@devfn/config";
 import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt } from "@devfn/core";
 import { runCli } from "../src/index.js";
+import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
+
+// Removed after each test, whether it passes, fails or times out.
+const tempDir = temporaryDirectories(afterEach);
 
 async function withListenerTools<T>(action: () => Promise<T>): Promise<T> {
   const toolsDir = await mkdtemp(path.join(tmpdir(), "devfn-tools-"));
@@ -79,6 +84,85 @@ describe("devfn CLI", () => {
     } finally { await rm(cwd, { recursive: true, force: true }); await rm(stateDir, { recursive: true, force: true }); }
   });
 
+  it("accepts --rerun-task only for starts and rejects an unknown task before any state exists", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-rerun-cli-"));
+    const stateDir = path.join(cwd, "state");
+    try {
+      await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "fixture" },
+        processes: { setup: { adapter: "command", command: ["node", "-e", "0"], task: {} } }, profiles: { default: { processes: ["setup"] } } }));
+      const run = async (args: string[]) => {
+        let stdout = "";
+        const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+        return { code, value: JSON.parse(stdout) as { error?: { code: string; message: string } } };
+      };
+      // Commands dispatched before the manifest loads reject it as well.
+      for (const command of [["status"], ["help"], ["init"], ["domains", "list"], ["oauth-relay", "status"]]) {
+        expect(await run([...command, "--rerun-task", "setup"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: "--rerun-task applies only to up and restart." } } });
+      }
+      expect(await run(["up", "--rerun-task"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: "--rerun-task requires a value." } } });
+      expect(await run(["up", "--rerun-task", "other"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("names no task") } } });
+      // Trust is recorded, but no lifecycle, lease or task state.
+      for (const created of ["registry.json", "tasks", "runtime-id"]) await expect(access(path.join(stateDir, created))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(access(path.join(cwd, ".devfn"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+  });
+
+  it("intercepts SIGINT and SIGTERM only while a task runs and keeps their default behavior in every other start phase", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-signal-cli-"));
+    const stateDir = path.join(cwd, "state");
+    const baseline = { SIGINT: process.listeners("SIGINT"), SIGTERM: process.listeners("SIGTERM") };
+    const added = (signal: "SIGINT" | "SIGTERM") => process.listeners(signal).filter((listener) => !baseline[signal].includes(listener));
+    // Samples the listeners DevFn added while a start runs.
+    const watch = () => {
+      const seen = { max: 0 };
+      const timer = setInterval(() => { seen.max = Math.max(seen.max, added("SIGINT").length + added("SIGTERM").length); }, 5);
+      return { seen, stop: () => clearInterval(timer) };
+    };
+    const run = async (args: string[]) => {
+      let stdout = "";
+      const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+      return { code, value: JSON.parse(stdout) as { state?: string; error?: { code: string; details?: { causeCode?: string } } } };
+    };
+    try {
+      // The daemon becomes ready only after a delay, so readiness is a long start phase.
+      const server = "setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen(Number(process.env.DEVFN_PORT_WEB), '127.0.0.1'), 1500)";
+      const task = "require('fs').writeFileSync('task.pid', String(process.pid)); setTimeout(() => {}, 60000)";
+      await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "signal-fixture" }, ports: { web: {} },
+        processes: {
+          setup: { adapter: "command", command: [process.execPath, "-e", task], task: {} },
+          web: { adapter: "command", command: [process.execPath, "-e", server], ports: ["web"], health: { type: "http", port: "web", timeoutMs: 10_000 } },
+          gated: { adapter: "command", command: [process.execPath, "-e", "setTimeout(() => {}, 60000)"], dependsOn: ["setup"] },
+        },
+        profiles: { default: { processes: ["web"] }, tasks: { processes: ["gated"] } } }));
+      const plain = watch();
+      try { expect(await run(["up"])).toMatchObject({ code: 0, value: { state: "ready" } }); }
+      finally { plain.stop(); }
+      expect(plain.seen.max).toBe(0);
+      expect(await run(["down"])).toMatchObject({ code: 0 });
+
+      const tasked = watch();
+      const started = run(["up", "--profile", "tasks"]);
+      while (!await access(path.join(cwd, "task.pid")).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, 20));
+      // While the task runs, one listener per signal routes it to cancellation.
+      expect(added("SIGINT")).toHaveLength(1);
+      expect(added("SIGTERM")).toHaveLength(1);
+      for (const listener of added("SIGINT")) (listener as (signal: NodeJS.Signals) => void)("SIGINT");
+      // The first signal releases both, so a following SIGTERM ends DevFn at once while the task is being stopped.
+      expect(added("SIGINT")).toHaveLength(0);
+      expect(added("SIGTERM")).toHaveLength(0);
+      const cancelled = await started;
+      tasked.stop();
+      expect(cancelled).toMatchObject({ code: 1, value: { error: { code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED" } } } });
+      expect(added("SIGINT")).toHaveLength(0);
+      expect(added("SIGTERM")).toHaveLength(0);
+      // A cancelled child that exited but is not reaped yet (a zombie) runs nothing.
+      expect(processExists(Number(readFileSync(path.join(cwd, "task.pid"), "utf8")))).toBe(false);
+    } finally {
+      await runCli(["down", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: () => undefined, stderr: () => undefined }).catch(() => undefined);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("rejects invalid tail counts before command dispatch", async () => {
     for (const value of ["nope", "-1", "1.5", "9007199254740992"]) {
       let stdout = "";
@@ -88,7 +172,7 @@ describe("devfn CLI", () => {
   });
 
   it("previews detection before init writes", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-init-"));
+    const cwd = tempDir("devfn-init-");
     await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample", scripts: { dev: "node server.js" } }), "utf8");
     let stdout = "";
     expect(await runCli(["init", "--json"], { cwd, stdout: (text) => { stdout += text; } })).toBe(0);
@@ -98,8 +182,8 @@ describe("devfn CLI", () => {
   });
 
   it("writes a manifest only with explicit confirmation and adds the runtime ignore", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-init-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-init-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample", scripts: { dev: "node server.js" } }), "utf8");
     expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: () => undefined })).toBe(0);
     expect(await readFile(path.join(cwd, "devfn.config.ts"), "utf8")).toContain("sample");
@@ -110,7 +194,7 @@ describe("devfn CLI", () => {
   });
 
   it("rejects non-TypeScript init targets", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-init-"));
+    const cwd = tempDir("devfn-init-");
     await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
     let stdout = "";
     expect(await runCli(["init", "--yes", "--config", "devfn.config.json", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
@@ -122,7 +206,7 @@ describe("devfn CLI", () => {
   });
 
   it("restricts init manifests to the repository root", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-init-"));
+    const cwd = tempDir("devfn-init-");
     await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
     let stdout = "";
     expect(await runCli(["init", "--yes", "--config", "config/devfn.config.ts", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
@@ -131,7 +215,7 @@ describe("devfn CLI", () => {
   });
 
   it("rolls back the generated manifest when the runtime ignore cannot be written", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-init-"));
+    const cwd = tempDir("devfn-init-");
     await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
     await mkdir(path.join(cwd, ".gitignore"));
     expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: () => undefined, stderr: () => undefined })).toBe(1);
@@ -139,8 +223,8 @@ describe("devfn CLI", () => {
   });
 
   it("refuses to update a runtime ignore symlink outside the repository", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-init-"));
-    const outside = path.join(await mkdtemp(path.join(tmpdir(), "devfn-outside-")), "gitignore");
+    const cwd = tempDir("devfn-init-");
+    const outside = path.join(tempDir("devfn-outside-"), "gitignore");
     await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
     await writeFile(outside, "outside\n", "utf8");
     await symlink(outside, path.join(cwd, ".gitignore"));
@@ -150,8 +234,8 @@ describe("devfn CLI", () => {
   });
 
   it("runs the local up, status, url, and down lifecycle with JSON receipts", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-lifecycle-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-lifecycle-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import http from 'node:http'; const server = http.createServer((_request, response) => { response.writeHead(200); response.end('ok'); }); server.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'));\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1,
@@ -177,7 +261,7 @@ describe("devfn CLI", () => {
       expect((url.value.urls as Record<string, string>).app).toMatch(/^http:\/\/127\.0\.0\.1:/);
       expect((await invoke(["logs"])).value.app).toContain("ready");
       expect((await invoke(["logs", "--tail", "0"])).value.app).toBe("");
-      const wrongStateDir = await mkdtemp(path.join(tmpdir(), "devfn-wrong-state-"));
+      const wrongStateDir = tempDir("devfn-wrong-state-");
       let wrongOutput = "";
       expect(await runCli(["down", "--trust", "--json", "--state-dir", wrongStateDir], { cwd, stdout: (text) => { wrongOutput += text; }, stderr: () => undefined })).toBe(1);
       expect(JSON.parse(wrongOutput).error.message).toContain("same --state-dir");
@@ -232,8 +316,8 @@ describe("devfn CLI", () => {
   }, 25_000);
 
   it("restarts a live process whose configured readiness has degraded", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-readiness-recovery-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-readiness-recovery-");
+    const stateDir = tempDir("devfn-state-");
     const closeMarker = path.join(cwd, "close-listener");
     await writeFile(path.join(cwd, "server.mjs"), "import { existsSync, unlinkSync } from 'node:fs'; import http from 'node:http'; const server = http.createServer((_request, response) => { response.writeHead(200); response.end('ok'); }); server.listen(Number(process.env.PORT), '127.0.0.1'); setInterval(() => { if (existsSync(process.env.CLOSE_FILE)) { unlinkSync(process.env.CLOSE_FILE); server.close(); } }, 25);\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
@@ -263,8 +347,8 @@ describe("devfn CLI", () => {
   }, 20_000);
 
   it("recovers a stale receipt without stopping a reused PID", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-reused-receipt-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-reused-receipt-");
+    const stateDir = tempDir("devfn-state-");
     const config = { version: 1 as const, project: { id: "reused-receipt" }, profiles: { default: {} } };
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify(config), "utf8");
     const identity = await resolveInstanceIdentity(config.project.id, cwd);
@@ -283,8 +367,8 @@ describe("devfn CLI", () => {
   });
 
   it("keeps port leases when unjournaled proxy cleanup fails", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-proxy-cleanup-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-proxy-cleanup-");
+    const stateDir = tempDir("devfn-state-");
     const config = { version: 1 as const, project: { id: "proxy-cleanup" }, profiles: { default: {} } };
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify(config), "utf8");
     const identity = await resolveInstanceIdentity(config.project.id, cwd);
@@ -428,9 +512,60 @@ describe("devfn CLI", () => {
     }
   }, 15_000);
 
+  it("shows resource plan provenance in up and restart JSON without secret values", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-resource-receipt-"));
+    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-resource-receipt-state-"));
+    await writeFile(path.join(cwd, "server.mjs"), "import { createServer } from 'node:http'; createServer((_request, response) => response.end('ready')).listen(Number(process.env.PORT), '127.0.0.1');\n");
+    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "resource-receipt" }, ports: { web: { env: "PORT" } },
+      processes: { web: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["web"], resources: ["auth-token", "login"],
+        envAllowlist: ["AUTH_TOKEN_PASSWORD"], secretEnv: ["AUTH_TOKEN_PASSWORD"], health: { type: "http", port: "web", timeoutMs: 5000 } } },
+      resources: {
+        "auth-token": { kind: "cache", defaultTarget: "remote", targets: { remote: { url: "redis://cache.example.test:6379", secrets: { password: "AUTH_TOKEN_PASSWORD" } } } },
+        login: { kind: "browser", cookies: ["session"] },
+      },
+      profiles: { default: { processes: ["web"] } } }));
+    const secret = `cache-${Date.now()}-password`;
+    const original = process.env.AUTH_TOKEN_PASSWORD;
+    process.env.AUTH_TOKEN_PASSWORD = secret;
+    const invoke = async (command: string) => {
+      let stdout = "";
+      const code = await runCli([command, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+      return { code, stdout, value: JSON.parse(stdout) as Record<string, any> };
+    };
+    // A secret-named field outside the plan still goes through the shared redaction.
+    const up = DevFnOrchestrator.prototype.up;
+    const spy = vi.spyOn(DevFnOrchestrator.prototype, "up").mockImplementation(async function (this: DevFnOrchestrator, input) {
+      return { ...await up.call(this, input), sessionToken: "fixture-secret" } as never;
+    });
+    try {
+      for (const command of ["up", "restart"]) {
+        // Each command waits for the fixture's HTTP health check before returning its JSON.
+        const result = await invoke(command);
+        expect(result.code, `${command}: ${result.stdout}`).toBe(0);
+        expect(result.stdout).not.toContain(secret);
+        expect(result.value.sessionToken).toBe("[REDACTED]");
+        const plan = result.value.resources;
+        expect(plan.ownerToken).toMatch(/^o[0-9a-f]+$/);
+        const cache = plan.resources["auth-token"];
+        expect(cache).toMatchObject({ kind: "cache", consumers: ["web"], remote: { url: "redis://cache.example.test:6379" },
+          target: { name: "remote", location: "remote", selectedBy: "defaultTarget", field: "resources.auth-token.defaultTarget" },
+          secrets: [{ name: "password", env: "AUTH_TOKEN_PASSWORD", field: "resources.auth-token.targets.remote.secrets.password", present: true }] });
+        expect(cache.values.DEVFN_RESOURCE_AUTH_TOKEN_URL).toEqual({ value: "redis://cache.example.test:6379", source: "manifest", field: "resources.auth-token.targets.remote.url" });
+        expect(plan.resources.login.values.DEVFN_RESOURCE_LOGIN_COOKIE_SESSION).toEqual({ value: `login_${plan.ownerToken}_session`, source: "namespace", field: "resources.login" });
+      }
+    } finally {
+      spy.mockRestore();
+      if (original === undefined) delete process.env.AUTH_TOKEN_PASSWORD;
+      else process.env.AUTH_TOKEN_PASSWORD = original;
+      await invoke("down").catch(() => undefined);
+      await rm(cwd, { recursive: true, force: true });
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("requires a separate confirmation for public exposure", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-public-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-public-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1,
       project: { id: "public-fixture" },
@@ -445,8 +580,8 @@ describe("devfn CLI", () => {
   });
 
   it("does not infer HTTP URLs from inactive profile nodes", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-profile-url-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-profile-url-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; const server = net.createServer(); server.listen(Number(process.env.PORT), '127.0.0.1');\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1, project: { id: "profile-url" }, ports: { app: { range: [44600, 44700], env: "PORT" } },
@@ -468,8 +603,8 @@ describe("devfn CLI", () => {
   }, 15_000);
 
   it("does not infer an HTTP URL from a hostname when proxying is disabled", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-nonproxy-url-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-nonproxy-url-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; const server = net.createServer(); server.listen(Number(process.env.PORT), '127.0.0.1');\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1, project: { id: "nonproxy-url" }, ports: { app: { range: [44810, 44900], env: "PORT" } },
@@ -488,8 +623,8 @@ describe("devfn CLI", () => {
   }, 15_000);
 
   it("matches exact-port diagnostics by protocol", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-doctor-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-doctor-");
+    const stateDir = tempDir("devfn-state-");
     const server = createServer();
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     const address = server.address();
@@ -507,8 +642,8 @@ describe("devfn CLI", () => {
   });
 
   it("does not report the running instance's exact port as a doctor conflict", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-doctor-owned-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-doctor-owned-");
+    const stateDir = tempDir("devfn-state-");
     const probe = createServer();
     await new Promise<void>((resolve, reject) => { probe.once("error", reject); probe.listen(0, "127.0.0.1", resolve); });
     const address = probe.address();
@@ -544,8 +679,8 @@ describe("devfn CLI", () => {
 
   it("fails closed when local TCP listener ownership cannot be inspected", async () => {
     if (process.platform === "win32") return;
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-listener-tools-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-listener-tools-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; net.createServer().listen(Number(process.env.PORT), '127.0.0.1');\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1, project: { id: "listener-tools" }, ports: { app: { range: [45300, 45400], env: "PORT" } },
@@ -564,8 +699,8 @@ describe("devfn CLI", () => {
 
   it("preflights both listener protocols for portless local processes", async () => {
     if (process.platform === "win32") return;
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-portless-listener-tools-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-portless-listener-tools-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1, project: { id: "portless-listener-tools" },
       processes: { app: { adapter: "command", command: [process.execPath, "-e", "setInterval(() => {}, 1000)"] } },
@@ -581,8 +716,8 @@ describe("devfn CLI", () => {
   }, 15_000);
 
   it("waits for an unprobed process to bind its declared port", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-slow-listener-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-slow-listener-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; setTimeout(() => net.createServer().listen(Number(process.env.PORT), '127.0.0.1'), 900);\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1, project: { id: "slow-listener" }, ports: { app: { range: [45410, 45500], env: "PORT" } },
@@ -605,8 +740,8 @@ describe("devfn CLI", () => {
   }, 15_000);
 
   it("reports an unrelated listener that replaces a recorded exact-port owner", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-doctor-replaced-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-doctor-replaced-");
+    const stateDir = tempDir("devfn-state-");
     const probe = createServer();
     await new Promise<void>((resolve, reject) => { probe.once("error", reject); probe.listen(0, "127.0.0.1", resolve); });
     const address = probe.address();
@@ -641,8 +776,8 @@ describe("devfn CLI", () => {
   }, 15_000);
 
   it("does not execute an untrusted TypeScript manifest", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-trust-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-trust-");
+    const stateDir = tempDir("devfn-state-");
     const marker = path.join(cwd, "executed.txt");
     await writeFile(path.join(cwd, "devfn.config.ts"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "executed"); export default { version: 1, project: { id: "unsafe" }, profiles: { default: {} } };\n`, "utf8");
     let stdout = "";
@@ -696,8 +831,8 @@ describe("devfn CLI", () => {
   });
 
   it("does not load an untrusted JSON manifest", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-json-trust-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-json-trust-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "unsafe-json" }, profiles: { default: {} } }), "utf8");
     let stdout = "";
     const code = await runCli(["status", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
@@ -706,8 +841,8 @@ describe("devfn CLI", () => {
   });
 
   it("rejects unsupported ports actions", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-ports-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-ports-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "ports" }, profiles: { default: {} } }), "utf8");
     let stdout = "";
     const code = await runCli(["ports", "wat", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
@@ -716,8 +851,8 @@ describe("devfn CLI", () => {
   });
 
   it("rolls back a ready dependency when a later process fails", async () => {
-    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-rollback-"));
-    const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-state-"));
+    const cwd = tempDir("devfn-rollback-");
+    const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; const server = net.createServer(); server.listen(Number(process.env.PORT), '127.0.0.1');\n", "utf8");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
       version: 1,

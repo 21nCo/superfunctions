@@ -41,6 +41,7 @@ export type {
   DatafnServer,
 } from "./server.js";
 export type { RateLimitConfig } from "./core-types.js";
+export type { DatafnRevisionsConfig } from "./execution/revisions.js";
 export type {
   DataFnAction,
   DataFnAuthorizationDeniedEvent,
@@ -160,8 +161,14 @@ export type {
 } from "./namespace-storage.js";
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
-// Re-export SearchProvider for consumer use
-export type { SearchProvider } from "./search-provider.js";
+export type {
+  PolicySearchCandidate,
+  PolicySearchRequest,
+  SearchMode,
+  SearchPolicyCapabilities,
+  SearchProvider,
+} from "./search-provider.js";
+export type { SearchPolicy, SearchSourcePolicy } from "./execution/search/search-policy.js";
 
 // Re-export status types
 export type { StatusResult } from "./routes/status.js";

@@ -2,6 +2,7 @@ import io
 from pathlib import PurePosixPath
 from typing import Any, Optional
 
+from ..limits import INPUT_TOO_LARGE_ERROR, ProcessingLimitError, open_image_within_limits
 from ..types import (
     CropOptions,
     ImageTransformConfig,
@@ -32,7 +33,8 @@ class ImageTransformProcessor:
             from PIL import Image
 
             source_data = await get_data()
-            with Image.open(io.BytesIO(source_data)) as img:
+            # The header's dimensions are checked before any frame is decoded.
+            with open_image_within_limits(io.BytesIO(source_data)) as img:
                 if getattr(img, "n_frames", 1) > 1:
                     return ProcessorResult(success=False, artifacts=[], error=IMAGE_TRANSFORM_FAILED_ERROR)
                 source_format = img.format
@@ -143,6 +145,8 @@ class ImageTransformProcessor:
                         )
                     ],
                 )
+        except ProcessingLimitError:
+            return ProcessorResult(success=False, artifacts=[], error=INPUT_TOO_LARGE_ERROR)
         except Exception:
             return ProcessorResult(success=False, artifacts=[], error=IMAGE_TRANSFORM_FAILED_ERROR)
 

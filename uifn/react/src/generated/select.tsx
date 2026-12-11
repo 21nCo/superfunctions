@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { createSelectController, type SelectProps, type SelectController } from '@uifn/core/primitives/select';
+import { createUIFnPopupAdapterBinding } from '@uifn/dom';
 import {
   ReactPrimitivePart,
   ReactPrimitiveRoot,
@@ -12,6 +13,7 @@ import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
+import { reactNativeSelectBehavior } from '../internal/native-select';
 
 const SelectContext = React.createContext<ReactPrimitiveBridge<SelectProps> | null>(null);
 const SelectDefinition: ReactPrimitiveDefinition<SelectProps> = {
@@ -22,6 +24,7 @@ const SelectDefinition: ReactPrimitiveDefinition<SelectProps> = {
   inputNames: ["value","defaultValue","items","multiple","name","disabled","readOnly","required"],
   context: SelectContext,
   createController: createSelectController as never,
+  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","reference":["control","input","trigger"],"matchReferenceWidth":true})],
 };
 
 export type SelectRootProps = ReactPrimitiveRootProps<SelectProps, 'div'>;
@@ -108,8 +111,14 @@ export const SelectHiddenInput = React.forwardRef<React.ElementRef<'input'>, Sel
 ));
 SelectHiddenInput.displayName = 'SelectHiddenInput';
 
+export type SelectNativeProps = ReactPrimitivePartProps<SelectController['parts']['native'], 'select', false>;
+export const SelectNative = React.forwardRef<React.ElementRef<'select'>, SelectNativeProps>((props, ref) => (
+  <ReactPrimitivePart definition={SelectDefinition as never} part="native" element="select" many={false} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} behavior={reactNativeSelectBehavior} />
+));
+SelectNative.displayName = 'SelectNative';
+
 export const SelectProvider = SelectRoot;
 export function useSelect(inputs: SelectProps): ReactPrimitiveHookResult<SelectController['state'], SelectController['actions']> {
   return useReactPrimitive(SelectDefinition, inputs) as ReactPrimitiveHookResult<SelectController['state'], SelectController['actions']>;
 }
-export const Select = Object.assign(SelectRoot, { Provider: SelectProvider, Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput });
+export const Select = Object.assign(SelectRoot, { Provider: SelectProvider, Root: SelectRoot, Label: SelectLabel, Control: SelectControl, Trigger: SelectTrigger, ValueText: SelectValueText, Clear: SelectClear, Positioner: SelectPositioner, Content: SelectContent, Item: SelectItem, ItemText: SelectItemText, ItemIndicator: SelectItemIndicator, Group: SelectGroup, GroupLabel: SelectGroupLabel, HiddenInput: SelectHiddenInput, Native: SelectNative });

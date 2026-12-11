@@ -7,8 +7,11 @@
  */
 
 import * as drizzleOrm from 'drizzle-orm';
+import { DrizzleD1Database } from 'drizzle-orm/d1';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
+  AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
   AdapterFactoryOptions,
@@ -27,11 +30,18 @@ import type {
 } from '../../adapter/types.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { createDrizzleInternalCrud } from './internal.js';
-import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
+import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
+import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
+import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { createSqliteModelInspector, isIdentifier } from '../sqlite-inspection.js';
 
 export type DrizzleDialect = 'postgres' | 'mysql' | 'sqlite';
+
+function isRenderableSqliteIdentifier(value: unknown): boolean {
+  // Drizzle wraps identifiers in quotes without escaping embedded quotes.
+  return isIdentifier(value) && !value.includes('"');
+}
 
 export interface DrizzleAdapterConfig {
   db: any; // Drizzle database instance
@@ -61,6 +71,19 @@ function escapeLikeWildcards(value: string): string {
 
 function loadDrizzleOps(): typeof import('drizzle-orm') {
   return drizzleOrm;
+}
+
+function unwrapQueryError(error: unknown): unknown {
+  // DrizzleQueryError can come from a different or minified copy of Drizzle.
+  if (typeof error === 'object' && error !== null
+    && 'query' in error && typeof error.query === 'string'
+    && 'params' in error && Array.isArray(error.params)
+    && 'message' in error && typeof error.message === 'string'
+    && error.message.startsWith(`Failed query: ${error.query}\nparams: `)
+    && 'cause' in error) {
+    return error.cause;
+  }
+  return error;
 }
 
 function buildWhere(
@@ -136,9 +159,13 @@ function buildOrder(
 export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
   if (!config?.db) throw new Error('drizzleAdapter: config.db is required');
   const drizzleOps = loadDrizzleOps();
+  const rawSql = createDrizzleRawSql(config.db, config.dialect, drizzleOps.sql);
 
-  const createImpl = (ctx: any): AdapterImplementation => {
+  const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, dialect, schemaVersionsTable } = config;
+    // withReplicas routes reads and writes to different SQLite connections.
+    const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
+    const sqlitePlatform = drizzleOps.is(db, DrizzleD1Database) ? 'd1' : 'sqlite';
 
     const resolveTable = (model: string) => {
       // Read schema from Drizzle's internal registry
@@ -167,6 +194,26 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     };
 
     return {
+      inspectSqliteModel: canInspectSqlite ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
+        const table = resolveTable(model);
+        if (!drizzleOps.is(table, SQLiteTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
+          throw new Error('SQLite inspection requires a Drizzle SQLite table');
+        }
+        const columnNames = Object.fromEntries(Object.entries(drizzleOps.getTableColumns(table)).map(([field, column]) =>
+          [field, db.dialect?.casing?.getColumnCasing(column) ?? column.name]));
+        const tableName = drizzleOps.getTableName(table);
+        const schema = Reflect.get(table, Symbol.for('drizzle:Schema'));
+        if (!isRenderableSqliteIdentifier(tableName) || (schema !== undefined && !isRenderableSqliteIdentifier(schema)) ||
+          !Object.values(columnNames).every(isRenderableSqliteIdentifier)) {
+          throw new Error('Drizzle SQLite cannot render an empty identifier or one containing a NUL or double quote');
+        }
+        const columns = Object.fromEntries(fields.map((field) => {
+          if (!Object.hasOwn(columnNames, field)) throw new Error(`No Drizzle column for field "${field}"`);
+          return [field, columnNames[field]];
+        }));
+        return { table: tableName, schema, columns };
+      }, sqlitePlatform) : undefined,
+
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const tbl = resolveTable(model);
         const q = db.insert(tbl).values(data as any);
@@ -372,7 +419,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           );
         }
 
-        return await db.transaction(async (trx: any) => {
+        const execute = (): Promise<R> => db.transaction(async (trx: any) => {
           const child = drizzleAdapter({ ...config, db: trx });
           const txAdapter: any = {
             ...child,
@@ -383,8 +430,11 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
             commit: async () => { },
             rollback: async () => { },
           };
-          return await fn(txAdapter);
-        }, options ? { isolationLevel: options.isolationLevel.replaceAll("_", " ") } : undefined);
+          return await fn(inheritAdapterCodecs(child, txAdapter));
+        }, options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
+        return dialect === 'postgres'
+          ? runPostgresTransaction(execute, unwrapQueryError)
+          : execute();
       },
 
       async initialize(): Promise<void> { return; },
@@ -448,7 +498,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
         operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true },
-        transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? ['read_uncommitted', 'read_committed', 'repeatable_read', 'serializable'] : undefined },
+        transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },
         advanced: { customIdGeneration: false, numericIds: true, schemaNamespaces: true, customTypes: true },
@@ -461,5 +511,5 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createDrizzleInternalCrud(config.db, config.dialect, drizzleOps.sql);
-  return Object.assign(adapter, { internal: internalCrud });
+  return Object.assign(adapter, { internal: internalCrud, rawSql });
 }

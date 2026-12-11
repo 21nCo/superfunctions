@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import type { ObservationEvent, SuperfunctionObservability } from '@superfunctions/observability';
+import type { BackgroundScheduler } from './runtime.js';
 
 export interface FileFnEvent {
   type: string;
@@ -139,13 +140,58 @@ export type FileFnObservationEventMap = {
 export type FileFnObservationEvent = FileFnObservationEventMap[FileFnEventType];
 
 export class FileFnEventEmitter extends EventEmitter {
-  constructor(private readonly observability?: SuperfunctionObservability<FileFnObservationEvent>) {
+  constructor(
+    private readonly observability?: SuperfunctionObservability<FileFnObservationEvent>,
+    private readonly background?: BackgroundScheduler,
+  ) {
     super();
   }
 
   emit<K extends keyof FileFnEventTypes>(event: K, payload: FileFnEventTypes[K]): boolean {
-    void this.observability?.events.emit(fileObservationEvent(event, payload));
+    this.fanOut(event, payload);
     return super.emit(event, payload);
+  }
+
+  /**
+   * Emits like `emit`, but calls every listener even when an earlier one
+   * throws: each listener's error, or the rejection of the promise or
+   * thenable it returns, goes to `onListenerError` instead of the caller. An
+   * error `onListenerError` throws is dropped.
+   */
+  emitToEachListener<K extends keyof FileFnEventTypes>(
+    event: K,
+    payload: FileFnEventTypes[K],
+    onListenerError: (error: unknown) => void,
+  ): boolean {
+    const report = (error: unknown) => {
+      try {
+        onListenerError(error);
+      } catch {
+        // Reporting must not stop the delivery to the other listeners.
+      }
+    };
+    this.fanOut(event, payload);
+    // A copy, as `emit` uses: `once` wrappers remove themselves when called.
+    const listeners = this.rawListeners(event) as ((payload: FileFnEventTypes[K]) => unknown)[];
+    for (const listener of listeners) {
+      try {
+        const result = listener.call(this, payload);
+        // Promise.resolve adopts thenables and promises from other realms.
+        if (result !== null && (typeof result === 'object' || typeof result === 'function') && 'then' in result) {
+          Promise.resolve(result).then(undefined, report);
+        }
+      } catch (error) {
+        report(error);
+      }
+    }
+    return listeners.length > 0;
+  }
+
+  private fanOut<K extends keyof FileFnEventTypes>(event: K, payload: FileFnEventTypes[K]): void {
+    const fanOut = this.observability?.events.emit(fileObservationEvent(event, payload));
+    if (fanOut && this.background) {
+      this.background.track(fanOut);
+    }
   }
 
   on<K extends keyof FileFnEventTypes>(event: K, listener: (payload: FileFnEventTypes[K]) => void): this {
@@ -210,9 +256,10 @@ export function createFileDeletedEvent(
 }
 
 export function createEventEmitter(
-  observability?: SuperfunctionObservability<FileFnObservationEvent>
+  observability?: SuperfunctionObservability<FileFnObservationEvent>,
+  background?: BackgroundScheduler,
 ): FileFnEventEmitter {
-  return new FileFnEventEmitter(observability);
+  return new FileFnEventEmitter(observability, background);
 }
 
 function fileObservationEvent<K extends FileFnEventType>(

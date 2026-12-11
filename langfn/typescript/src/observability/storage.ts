@@ -136,6 +136,14 @@ export class TraceStorage {
     provider?: string;
     tenantId?: string;
     userId?: string;
+    /**
+     * Keyset boundary: return only traces that sort after this one (older, or
+     * equal `createdAt` with a smaller storage `id`, which defaults to the
+     * traceId). Inserts newer than the boundary do not shift the page. Cannot
+     * be combined with `offset`. `createdAt` must be a number within
+     * +/-Number.MAX_SAFE_INTEGER, so every driver binds it exactly.
+     */
+    before?: { createdAt: number; id: string };
   } = {}): Promise<TraceRecord[]> {
     const where: WhereClause[] = scopeWhere(options);
     if (options.model) {
@@ -144,14 +152,33 @@ export class TraceStorage {
     if (options.provider) {
       where.push({ field: "provider", operator: "eq", value: options.provider });
     }
-
-    return this.db.findMany<TraceRecord>({
+    // The unique storage id breaks createdAt ties so pages are stable.
+    const orderBy = [{ field: "createdAt", direction: "desc" as const }, { field: "id", direction: "desc" as const }];
+    const { before, limit } = options;
+    if (!before) {
+      return this.db.findMany<TraceRecord>({ model: this.traceTableName, where, limit, offset: options.offset, orderBy });
+    }
+    if (options.offset) throw new TypeError("TraceStorage.findMany: before cannot be combined with offset.");
+    // Only epochs within +/-MAX_SAFE_INTEGER bind exactly in every driver (shortest-form text equals the value).
+    const { createdAt } = before;
+    if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || Math.abs(createdAt) > Number.MAX_SAFE_INTEGER || typeof before.id !== "string") {
+      throw new TypeError("TraceStorage.findMany: before needs a createdAt number within +/-Number.MAX_SAFE_INTEGER and a string id.");
+    }
+    // WhereClause has no grouping, so (createdAt = c AND id < i) OR (createdAt < c) is read as two bounded queries.
+    const ties = await this.db.findMany<TraceRecord>({
       model: this.traceTableName,
-      where,
-      limit: options.limit,
-      offset: options.offset,
-      orderBy: [{ field: "createdAt", direction: "desc" }]
+      where: [...where, { field: "createdAt", operator: "eq", value: before.createdAt }, { field: "id", operator: "lt", value: before.id }],
+      limit,
+      orderBy: [orderBy[1]]
     });
+    if (limit !== undefined && ties.length >= limit) return ties.slice(0, limit);
+    const older = await this.db.findMany<TraceRecord>({
+      model: this.traceTableName,
+      where: [...where, { field: "createdAt", operator: "lt", value: before.createdAt }],
+      limit: limit === undefined ? undefined : limit - ties.length,
+      orderBy
+    });
+    return [...ties, ...older];
   }
 
   async findOne(traceId: string, scope?: TraceScope): Promise<TraceRecord | null> {

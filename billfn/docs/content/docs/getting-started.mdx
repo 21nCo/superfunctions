@@ -15,19 +15,19 @@ BillFn needs three things to start:
 npm install @billfn/core @billfn/provider-dodo @superfunctions/db
 ```
 
+`@superfunctions/db` is a peer dependency: `@billfn/core` accepts `^0.2.0`, `^0.3.0` or `^0.4.0`.
+If you drive reconciliation from a queue, also install `@superfunctions/queue` (`^0.2.0`), and install
+`@superfunctions/db@^0.3.1` rather than the latest DB, because the queue package accepts only DB 0.3.x:
+
+```bash
+npm install @billfn/core @billfn/provider-dodo @superfunctions/db@^0.3.1 @superfunctions/queue@^0.2.0
+```
+
 Add the client surfaces as needed:
 
 ```bash
 npm install @billfn/client @billfn/svelte
 ```
-
-BillFn packages resolve their contracts from the registry release of `@billfn/core`;
-they do not require adjacent source checkouts. For an isolated package checkout,
-install its declared dependencies before running `npm run build` and `npm test`.
-The core test suite uses the public `@superfunctions/db/testing` and
-`@superfunctions/queue` entrypoints. The Svelte store suite exercises subject query
-serialization and delivery of both successful and failed entitlement responses
-through the HTTP client.
 
 Python consumers use the separate SDK documented in [Python](/docs/clients/python).
 
@@ -40,7 +40,7 @@ import { createDodoProvider } from "@billfn/provider-dodo";
 const catalog: BillFnCatalog = {
   plans: [
     {
-      productKey: "nucleus",
+      productKey: "acme",
       planKey: "pro",
       displayName: "Pro",
       features: {
@@ -80,6 +80,10 @@ const billfn = createBillFn({
   },
 });
 ```
+
+This example targets Dodo's test mode, the adapter's default: use a test mode
+key (`dodo_test_...`). Production sets `environment: "live_mode"` with a live
+key; see [Setup](/docs/server/setup#recommended-production-wiring).
 
 `createBillFn()` returns a service instance with:
 
@@ -143,7 +147,7 @@ The cleanest production setup is:
 - `billingAccountResolver` turns that subject into a stable billing account
 - consumers use entitlement and quota providers rather than inventing their own account mapping
 
-If you configure `auth.resolveSubject`, that auth-resolved subject takes precedence over any `subject` passed in the request body.
+The router needs `auth.resolveSubject` to know who a request acts for; a `subject` in the request body or query string is ignored when it is set. Without a resolver the account routes answer 401, unless you set `auth.allowClientSubject: true` for trusted server-to-server callers. See [Server setup](/docs/server/setup#who-the-router-acts-for).
 
 ## Next Steps
 

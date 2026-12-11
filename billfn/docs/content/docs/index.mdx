@@ -5,19 +5,22 @@ description: A self-hostable billing and entitlement infrastructure layer for pr
 
 BillFn is a self-hostable billing infrastructure layer for product builders. It gives you billing accounts, checkout flows, subscription state, entitlement snapshots, usage metering, and webhook ingestion behind one normalized interface so your product can ask a simpler question: **what is this account allowed to do right now?**
 
-Phase 2 currently ships:
+**Status:** pre-1.0. `billfn` and `@billfn/core` are 0.9.3 on npm, and the API can still change between minor releases. The Swift products install by pinning a repository commit, and the Python SDK is not on PyPI yet (install it from the repository). Google Play, Microsoft Store and Stripe adapters are not included.
+
+The packages:
 
 | Package | Purpose |
 | --- | --- |
 | `@billfn/core` | Core billing domain, service, router, schema helpers, entitlement and quota providers |
 | `@billfn/client` | Typed HTTP client for browser or server consumers |
 | `@billfn/svelte` | Svelte context and entitlement store helpers |
-| `@billfn/admin` | Scoped Super Console capability backed by the configured BillFn instance |
+| `@billfn/admin` | Admin operations (grants, imports, refunds, reconciliation) for your own operator console |
 | `@billfn/provider-dodo` | Dodo adapter for checkout, verification, sync, restore, refunds, change fallback, and webhooks |
 | `@billfn/provider-apple` | Apple adapter for StoreKit verification, sync, restore, ASSN v2, notification history, and client-side purchase handoff |
 | `@billfn/swift-bridge` | JavaScript bridge protocol for native-backed embedded web apps |
 | `BillFnSwift` | Native Apple client, StoreKit helpers, and webview bridge host |
-| `billfn` | Python SDK for sync and async HTTP access plus schema helpers |
+| `billfn` (npm) | The same as `@billfn/core`, under a shorter name |
+| `billfn` (Python, not on PyPI yet) | Python SDK for sync and async HTTP access plus schema helpers |
 
 ## Entitlement-First Architecture
 
@@ -70,6 +73,8 @@ BillFn’s schema is intentionally split between provider-facing facts and norma
 - `usageMeters`
 - `usageLedger`
 - `webhookReceipts`
+- `unlinkedWebhookEvents`
+- `replacedProviderReferences`
 - `billingEvents`
 - `refunds`
 - `subscriptionChangeRequests`
@@ -101,5 +106,3 @@ Current provider scope:
 - [Providers](/docs/providers/overview)
 - [Schema reference](/docs/reference/schema)
 
-----
-Built with care at [21n](https://21n.co).

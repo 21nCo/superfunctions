@@ -1,32 +1,42 @@
-import {
-  type UIFnController,
-  type UIFnEnvironment,
-  type UIFnPartProps,
-  type UIFnSnapshot,
-  type UIFnStaticPrimitiveContract,
-} from '@uifn/core';
-import { mergePartProps } from '@uifn/core/parts';
+import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
+import type { UIFnEnvironment } from '@uifn/core/environment';
+import { mergePartProps, type UIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
+import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import {
   acquireUIFnDomPlatform,
-  createUIFnMenuDomBinding,
   createUIFnNativeFormResetBinding,
-  createUIFnNavigationMenuDomBinding,
-  createUIFnOverlayDomBinding,
-  createUIFnPopupDomBinding,
   createUIFnPortal,
-  createUIFnRangeGestureDomBinding,
-  createUIFnRovingFocusDomBinding,
-  focusUIFnElement,
+  type UIFnAdapterDomBindingContext,
+  type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
+  type UIFnPortalHandle,
   type UIFnPortalTarget,
 } from '@uifn/dom';
-import type { Snippet } from 'svelte';
+import type { Component, Snippet } from 'svelte';
 import type { SvelteHTMLElements } from 'svelte/elements';
 
 export type AnyRecord = Record<string, unknown>;
 type AnyController = UIFnController<AnyRecord, AnyRecord, AnyRecord, AnyRecord>;
 type AnyStaticContract = UIFnStaticPrimitiveContract<AnyRecord, AnyRecord, AnyRecord>;
 export type SvelteElementName = Extract<keyof SvelteHTMLElements, string>;
+
+/** What a DOM binding installer receives when the bridge mounts: the bridge, its controller and DOM platform. */
+export type SvelteDomBindingContext = UIFnAdapterDomBindingContext<SveltePrimitiveBridge<any>>;
+export type SvelteDomBindingHandle = UIFnAdapterDomBindingHandle;
+/** Wires one kind of @uifn/dom behavior for a mounted primitive; the @uifn/dom adapter installers fit here. */
+export type SvelteDomBindingInstaller = (context: SvelteDomBindingContext) => void;
+
+/** Focus work a primitive must run after Svelte commits controller-driven attributes to the DOM. */
+export interface SvelteCommitFocusHandle {
+  /** The live controller's state changed; Svelte has not yet committed the matching action parameters. */
+  changed(): void;
+  /** A DOM commit for the live controller has landed. */
+  committed(): void;
+  destroy(): void;
+}
+
+/** Created for each live controller of a definition that lists it. */
+export type SvelteCommitFocus = (bridge: SveltePrimitiveBridge<any>, controller: AnyController) => SvelteCommitFocusHandle;
 
 export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly name: string;
@@ -37,7 +47,20 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly contextKey: symbol;
   readonly createController?: (inputs: TInputs, environment: UIFnEnvironment) => AnyController;
   readonly contract?: AnyStaticContract;
+  /** The @uifn/dom behaviors this primitive wires, in installation order; none when absent. */
+  readonly domBindings?: readonly SvelteDomBindingInstaller[];
+  /** Focus work that waits for Svelte's DOM commit; none when absent. */
+  readonly commitFocus?: SvelteCommitFocus;
+  /**
+   * `field`: the primitive is a field whose `label` part names one control and
+   * whose `control` part carries that control's props. `control`: rendered
+   * inside a field, the primitive becomes that field's control.
+   */
+  readonly fieldRole?: 'field' | 'control';
 }
+
+/** Svelte context through which a field's bridge reaches the controls rendered inside it. */
+export const SVELTE_FIELD_CONTEXT = Symbol('uifn.field');
 
 export interface SveltePrimitiveRenderPayload {
   readonly props: Record<string, unknown>;
@@ -72,6 +95,20 @@ type PartArgument<TPart> = TPart extends { getProps(value: infer TValue, ...rest
     ? TValue
     : unknown;
 
+/**
+ * Extra element behaviour for one part (the native select's option sync),
+ * kept in its own module so other parts don't bundle it.
+ */
+export interface SveltePartBehavior {
+  /** Called with each node the part mounts; returns its cleanup. */
+  attach(node: HTMLElement | SVGElement, bridge: SveltePrimitiveBridge<any>): (() => void) | undefined;
+  /** Called after every state or default-content change while mounted. */
+  update(node: HTMLElement | SVGElement, bridge: SveltePrimitiveBridge<any>): void;
+  /** The default-content kind `Content` renders. */
+  readonly contentKind: string;
+  readonly Content: Component<{ content: any }>;
+}
+
 export type SveltePrimitivePartProps<
   TPart,
   TElement extends SvelteElementName,
@@ -101,6 +138,43 @@ interface SvelteDomBinding {
 
 const ROOT_DOM_PROP = /^(?:aria-|data-)|^(?:id|class|className|style|title|role|tabindex|tabIndex|hidden|dir|lang|slot|inert|draggable|spellcheck|spellCheck|translate|name|type|value|checked|required|readonly|readOnly|multiple|placeholder|autocomplete|autofocus|min|max|step|accept|rows|cols|for|href|target|rel|src|alt|width|height|viewBox|action|method|enctype|encType)$/;
 const ROOT_EVENT_PROP = /^on(?::)?[a-z]/;
+/** Generated ARIA attributes whose value is a list of ids of other parts. */
+const GENERATED_ID_REFERENCES = ['labelledby', 'describedby', 'errormessage', 'controls'] as const;
+/** Root inputs through which the app supplies ids it renders itself, per ARIA reference. */
+const APP_ID_INPUTS: Readonly<Record<string, readonly string[]>> = {
+  describedby: ['descriptionId', 'errorId'],
+  errormessage: ['errorId'],
+};
+const LABELLEDBY_PROBE = '\u0000uifn-labelledby-probe';
+
+function elementKey(part: string, value: unknown): string {
+  return `${part}:${value === undefined ? '' : String(value)}`;
+}
+
+/**
+ * Where a primitive's reference targets can be rendered: the document or a
+ * shadow root holding a connected part, or the ids of a detached tree that
+ * holds one of its portals (a container the app has not attached yet),
+ * indexed once each time the roots are rebuilt.
+ */
+type IdReferenceRoot = Document | ShadowRoot | ReadonlySet<string>;
+
+function isRendered(id: string, roots: ReadonlyArray<IdReferenceRoot>): boolean {
+  return roots.some((root) => (root instanceof Set
+    ? root.has(id)
+    : (root as Document | ShadowRoot).getElementById(id)?.isConnected === true));
+}
+
+/** Every id in a detached tree, including its top node's. */
+function indexDetachedIds(top: Node): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (top instanceof Element && top.id) ids.add(top.id);
+  const scope = top as ParentNode;
+  if (typeof scope.querySelectorAll === 'function') {
+    for (const element of Array.from(scope.querySelectorAll('[id]'))) ids.add(element.id);
+  }
+  return ids;
+}
 
 const EMPTY_DOM_RESOURCES: UIFnDomResourceSnapshot = Object.freeze({
   listener: 0,
@@ -209,6 +283,8 @@ function inputChanged(key: string, previous: unknown, next: unknown): boolean {
 export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly listeners = new Set<() => void>();
   private readonly elements = new Map<string, RegisteredElement>();
+  /** The live portal handles of the current DOM ownership, by portal node. */
+  private portalHandles: ReadonlyMap<HTMLElement, UIFnPortalHandle> = new Map();
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
   private current: AnyController | null = null;
@@ -226,8 +302,26 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private domRefreshEpoch = 0;
   private domCommitQueued = false;
   private domBindings: readonly SvelteDomBinding[] = [];
-  private cancelDeferredRovingFocus: (() => void) | null = null;
-  private menubarWasOpen = false;
+  private commitFocus: SvelteCommitFocusHandle | null = null;
+  private idReferencesConsulted = false;
+  private idReferenceRefreshQueued = false;
+  private idReferenceRoots: ReadonlyArray<IdReferenceRoot> | null | undefined = undefined;
+  /**
+   * Per part (keyed like registered elements), whether each target id its last
+   * projection looked up was rendered; the refresh emits only on a change.
+   */
+  private readonly idReferenceSources = new Map<object | string, Map<string, boolean>>();
+  private projectedWithRoots = false;
+  /**
+   * The controls mounted in this field (Field.Control or an Input inside it),
+   * in claim order; the first is the field's control.
+   */
+  private readonly fieldClaimants: Array<{ readonly owner: object; readonly name: string }> = [];
+  private readonly fieldClaimantsWarned = new WeakSet<object>();
+  private fieldDuplicateCheckQueued = false;
+  /** The field control's own id when it differs from the generated control id. */
+  private fieldControlId: string | null = null;
+  private idReferenceChangePending = false;
 
   constructor(
     readonly definition: SveltePrimitiveDefinition<TInputs>,
@@ -291,12 +385,13 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.releaseController = null;
     this.destroyCurrent();
     this.current = this.create(true);
+    this.releaseCommitFocus();
+    this.commitFocus = this.definition.commitFocus?.(this, this.current) ?? null;
     this.releaseController = this.current.subscribe(() => {
       this.emit();
-      this.scheduleDeferredRovingFocus();
+      this.commitFocus?.changed();
     }, { emitInitial: false });
     this.live = true;
-    this.menubarWasOpen = Boolean(this.current.getState().value);
     this.refreshDomOwnership();
   }
 
@@ -318,10 +413,14 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.releaseDom = null;
     this.releaseController?.();
     this.releaseController = null;
-    this.cancelDeferredRovingFocus?.();
-    this.cancelDeferredRovingFocus = null;
+    this.releaseCommitFocus();
     this.destroyCurrent();
     this.live = false;
+  }
+
+  private releaseCommitFocus(): void {
+    this.commitFocus?.destroy();
+    this.commitFocus = null;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -345,56 +444,6 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
 
   private emit(): void {
     this.listeners.forEach((listener) => listener());
-  }
-
-  /**
-   * Svelte commits action parameters after controller subscribers run. Defer
-   * Menubar's focus transfer until the next frame so the new active item and
-   * its roving tabindex have both reached the DOM.
-   */
-  private scheduleDeferredRovingFocus(): void {
-    if (this.definition.name !== 'Menubar' || this.destroyed) return;
-    const controller = this.current;
-    const root = this.getElement(this.definition.rootPart);
-    if (!controller || !root) return;
-    const state = controller.getState();
-    const open = Boolean(state.value);
-    const shouldRestore = this.menubarWasOpen && !open;
-    this.menubarWasOpen = open;
-    if (!open && !shouldRestore) return;
-
-    this.cancelDeferredRovingFocus?.();
-    const ownerWindow = root.ownerDocument.defaultView;
-    if (!ownerWindow) return;
-    const focusAfterCommit = () => {
-      this.cancelDeferredRovingFocus = null;
-      if (this.destroyed || this.current !== controller) return;
-      const current = controller.getState();
-      const currentOpen = Boolean(current.value);
-      const activeKey = String(
-        currentOpen
-          ? current.activeItem ?? ''
-          : current.focusReturn ?? current.focusedMenu ?? '',
-      );
-      if (!activeKey) return;
-      const parts = currentOpen ? ['item', 'submenuTrigger'] : ['trigger'];
-      const target = parts
-        .map((part) => this.getElement(part, activeKey))
-        .find((element): element is HTMLElement => Boolean(element))
-        ?? (currentOpen
-          ? this.getElementEntries('item').find(({ element }) => element.tabIndex === 0)?.element
-          : null);
-      if (target?.isConnected && root.ownerDocument.activeElement !== target) {
-        target.focus({ preventScroll: true });
-      }
-    };
-    if (typeof ownerWindow.requestAnimationFrame === 'function') {
-      const frame = ownerWindow.requestAnimationFrame(focusAfterCommit);
-      this.cancelDeferredRovingFocus = () => ownerWindow.cancelAnimationFrame(frame);
-    } else {
-      const timer = ownerWindow.setTimeout(focusAfterCommit, 0);
-      this.cancelDeferredRovingFocus = () => ownerWindow.clearTimeout(timer);
-    }
   }
 
   readonly getSnapshot = (): Readonly<UIFnSnapshot<AnyRecord>> => {
@@ -456,18 +505,277 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (this.current?.getSnapshot().version === previousVersion) this.emit();
   }
 
-  getPartProps(part: string, value: unknown, userProps: UIFnPartProps): UIFnPartProps {
+  /**
+   * Project a part's props. `source` identifies the rendering part instance
+   * (a Svelte part passes a token it releases on destroy) so its tracked
+   * reference targets follow the instance across node replacements and value
+   * changes; without one the part and value identify it, and its entry goes
+   * when that element unregisters.
+   */
+  getPartProps(part: string, value: unknown, userProps: UIFnPartProps, source?: object): UIFnPartProps {
+    let project: (props: UIFnPartProps) => UIFnPartProps;
     if (this.staticProjection) {
       const projected = this.staticProjection.parts[part];
       const generated = typeof projected === 'function'
         ? projected(value)
         : projected;
       if (!generated) throw new TypeError(`${this.definition.name}.${part} is absent from the public static contract.`);
-      return mergePartProps(generated as UIFnPartProps, userProps);
+      project = (props) => mergePartProps(generated as UIFnPartProps, props);
+    } else {
+      const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
+      if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
+      project = (props) => (value === undefined ? controllerPart.getProps(props) : controllerPart.getProps(value, props));
     }
-    const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
-    if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
-    return value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
+    let projected = project(userProps);
+    if (this.definition.fieldRole === 'field') projected = this.projectFieldControlClaim(part, projected, userProps, source);
+    return this.reconcileIdReferences(projected, userProps, project, source ?? elementKey(part, value));
+  }
+
+  /**
+   * Claim this field for a control. The first mounted claimant (in render
+   * order, so the same on the server and the client) is the field's control;
+   * when it is released the next one takes over. A claimant that still shares
+   * the field once the current render settles is reported through the
+   * environment's `warn`, and on the console in development mode, so a control
+   * replaced by another (a keyed remount or an `{#if}` swap) is not reported.
+   */
+  claimFieldControl(owner: object, name: string): void {
+    if (this.fieldClaimants.some((claimant) => claimant.owner === owner)) return;
+    this.fieldClaimants.push({ owner, name });
+    if (this.fieldClaimants.length < 2) return;
+    // A server render never replaces a control, and tears down before a microtask runs: report now.
+    if (typeof globalThis.document === 'undefined') this.reportFieldDuplicates();
+    else this.scheduleFieldDuplicateCheck();
+  }
+
+  isFieldControlOwner(owner: object): boolean {
+    return this.fieldClaimants[0]?.owner === owner;
+  }
+
+  /** The field control's element id; the field's label follows it when it is not the generated control id. */
+  setFieldControlId(owner: object, id: string | null): void {
+    if (!this.isFieldControlOwner(owner) || id === this.fieldControlId) return;
+    this.fieldControlId = id;
+    this.emit();
+  }
+
+  releaseFieldControl(owner: object): void {
+    this.releaseIdReferenceSource(owner);
+    const index = this.fieldClaimants.findIndex((claimant) => claimant.owner === owner);
+    if (index < 0) return;
+    this.fieldClaimants.splice(index, 1);
+    if (index !== 0) return;
+    // The next claimant becomes the control and re-projects with the field's binding.
+    this.fieldControlId = null;
+    if (!this.destroyed) this.emit();
+  }
+
+  private scheduleFieldDuplicateCheck(): void {
+    if (this.fieldDuplicateCheckQueued) return;
+    this.fieldDuplicateCheckQueued = true;
+    globalThis.queueMicrotask(() => {
+      this.fieldDuplicateCheckQueued = false;
+      this.reportFieldDuplicates();
+    });
+  }
+
+  private reportFieldDuplicates(): void {
+    const [control, ...refused] = this.fieldClaimants;
+    for (const claimant of refused) {
+      if (this.fieldClaimantsWarned.has(claimant.owner)) continue;
+      this.fieldClaimantsWarned.add(claimant.owner);
+      this.warnFieldControlDuplicate(control!.name, claimant.name);
+    }
+  }
+
+  private warnFieldControlDuplicate(control: string, refused: string): void {
+    const message = `${refused} is not used as the ${this.definition.name}'s control: ${control} was rendered first. Render one control per ${this.definition.name}.`;
+    this.environment.warn?.({
+      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
+      component: this.definition.name,
+      part: 'control',
+      message,
+      details: { control, refused },
+    });
+    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
+  }
+
+  /**
+   * The label names the claimed control's own id. The control part's id and
+   * describing references belong to the claimed control: a Field.Control that
+   * lost the claim renders without them, so no id is duplicated.
+   */
+  private projectFieldControlClaim(part: string, props: UIFnPartProps, userProps: UIFnPartProps, source: object | undefined): UIFnPartProps {
+    // An app's own `for` on the label wins; only the generated target follows the control.
+    const ownFor = (userProps.attributes as Record<string, unknown> | undefined)?.for;
+    if (part === 'label' && this.fieldControlId !== null && (ownFor === undefined || ownFor === null)) {
+      return { ...props, attributes: { ...props.attributes, for: this.fieldControlId } };
+    }
+    const owner = this.fieldClaimants[0]?.owner;
+    if (part === 'control' && owner !== undefined && source !== undefined && source !== owner) {
+      const aria = { ...(props.aria as Record<string, unknown> | undefined) };
+      delete aria.describedby;
+      delete aria.errormessage;
+      const next = { ...props, aria: aria as UIFnPartProps['aria'] };
+      delete next.id;
+      return next;
+    }
+    return props;
+  }
+
+  /**
+   * Keep generated ARIA id references pointed only at rendered elements.
+   *
+   * An app's own value for one of these attributes is never pruned when the
+   * part accepted it (core keeps the generated value of a protected key). An
+   * app's own `aria-label` without `aria-labelledby` removes the generated
+   * `aria-labelledby` unless the part protects that key. Ids the app passes
+   * as root inputs (for example a description id) are the app's to render
+   * and are kept. Once any part of this primitive is mounted, the remaining
+   * generated `aria-labelledby`, `aria-describedby`, `aria-errormessage` and
+   * `aria-controls` tokens whose target is not rendered are dropped; a
+   * registration change re-projects the parts so a target that mounts later
+   * is referenced again. Before mount (including SSR) references are kept.
+   */
+  private reconcileIdReferences(
+    props: UIFnPartProps,
+    userProps: UIFnPartProps,
+    project: (props: UIFnPartProps) => UIFnPartProps,
+    source: object | string,
+  ): UIFnPartProps {
+    const aria = props.aria as Record<string, unknown> | undefined;
+    if (!aria) {
+      this.idReferenceSources.delete(source);
+      return props;
+    }
+    const userAria = (userProps.aria ?? {}) as Record<string, unknown>;
+    const supplied = (key: string) => userAria[key] !== undefined && userAria[key] !== null;
+    const accepted = (key: string) => supplied(key) && String(aria[key]) === String(userAria[key]);
+    let next: Record<string, unknown> | null = null;
+    const set = (key: string, value: unknown) => {
+      next ??= { ...aria };
+      if (value === undefined || value === null) delete next[key];
+      else next[key] = value;
+    };
+    // A blank aria-label names nothing, so it leaves the generated reference alone.
+    const labelText = userAria.label;
+    const named = typeof labelText === 'string' ? labelText.trim() !== '' : supplied('label');
+    if (named && !supplied('labelledby') && aria.labelledby !== undefined) {
+      const probe = project({ ...userProps, aria: { ...userProps.aria, labelledby: LABELLEDBY_PROBE } });
+      if ((probe.aria as Record<string, unknown> | undefined)?.labelledby === LABELLEDBY_PROBE) set('labelledby', undefined);
+    }
+    const roots = this.mountedRoots();
+    const targets = new Map<string, boolean>();
+    for (const key of GENERATED_ID_REFERENCES) {
+      if (accepted(key)) continue;
+      const current = ((next ?? aria) as Record<string, unknown>)[key];
+      if (typeof current !== 'string') continue;
+      this.idReferencesConsulted = true;
+      if (!roots) continue;
+      this.projectedWithRoots = true;
+      const tokens = current.split(/\s+/).filter(Boolean);
+      const kept = tokens.filter((id) => {
+        if (this.isAppSuppliedId(key, id)) return true;
+        const rendered = isRendered(id, roots);
+        targets.set(id, rendered);
+        return rendered;
+      });
+      if (kept.length !== tokens.length) set(key, kept.length > 0 ? kept.join(' ') : undefined);
+    }
+    // A read that sees a target change before the queued refresh must not hide
+    // it from the subscribers that rendered the old state: refresh once more.
+    const previous = this.idReferenceSources.get(source);
+    if (previous && [...targets].some(([id, rendered]) => previous.has(id) && previous.get(id) !== rendered)) {
+      this.idReferenceChangePending = true;
+      this.scheduleIdReferenceRefresh();
+    }
+    if (targets.size > 0) this.idReferenceSources.set(source, targets);
+    else this.idReferenceSources.delete(source);
+    return next ? { ...props, aria: next as UIFnPartProps['aria'] } : props;
+  }
+
+  /**
+   * The trees that hold this primitive's mounted parts; null before mount. A
+   * portal that sits, still inside the container its live handle moved it
+   * into, in a tree the app has not attached yet counts that tree, so references between parts inside it,
+   * and to it, are kept while it is detached and need no refresh when it is
+   * attached. Any other detached part (a node removed by hand while still
+   * registered) counts nothing, so references to it are pruned.
+   */
+  private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
+    if (this.idReferenceRoots === undefined) {
+      const roots = new Set<IdReferenceRoot>();
+      const detachedTops = new Set<Node>();
+      for (const [key, { element }] of this.elements) {
+        if (element.isConnected) {
+          roots.add(element.ownerDocument);
+          const root = element.getRootNode();
+          if (root !== element.ownerDocument && typeof (root as ShadowRoot).getElementById === 'function') {
+            roots.add(root as ShadowRoot);
+          }
+          continue;
+        }
+        if (!key.startsWith('portal:')) continue;
+        const handle = this.portalHandles.get(element);
+        const container = handle?.mounted ? handle.target : null;
+        if (container && container.contains(element)) detachedTops.add(element.getRootNode());
+      }
+      for (const top of detachedTops) roots.add(indexDetachedIds(top));
+      this.idReferenceRoots = roots.size > 0 ? [...roots] : null;
+    }
+    return this.idReferenceRoots;
+  }
+
+  /** An id the app supplies for this reference through an id input (`descriptionId`, `errorId`); the app renders it. */
+  private isAppSuppliedId(reference: string, id: string): boolean {
+    const inputs = this.latestInputs.current as AnyRecord;
+    return (APP_ID_INPUTS[reference] ?? []).some((name) => {
+      const value = inputs[name];
+      return typeof value === 'string' && value.split(/\s+/).includes(id);
+    });
+  }
+
+  /**
+   * Re-check the reference targets after a registration or DOM commit, and
+   * re-project the parts only when one of them was rendered or removed (or
+   * the primitive was first mounted), so the refresh never feeds itself.
+   */
+  /** A part instance that passed `source` to getPartProps was destroyed. */
+  releaseIdReferenceSource(source: object): void {
+    this.idReferenceSources.delete(source);
+  }
+
+  private scheduleIdReferenceRefresh(): void {
+    this.idReferenceRoots = undefined;
+    if (!this.idReferencesConsulted || this.idReferenceRefreshQueued || this.destroyed) return;
+    this.idReferenceRefreshQueued = true;
+    globalThis.queueMicrotask(() => {
+      this.idReferenceRefreshQueued = false;
+      // Portal moves land in the ownership refresh queued before this one.
+      this.idReferenceRoots = undefined;
+      if (this.destroyed) return;
+      const roots = this.mountedRoots();
+      if (!roots) return;
+      // A tokenless read is tracked only while that part is registered.
+      for (const source of this.idReferenceSources.keys()) {
+        if (typeof source === 'string' && !this.elements.has(source)) this.idReferenceSources.delete(source);
+      }
+      let changed = !this.projectedWithRoots || this.idReferenceChangePending;
+      this.projectedWithRoots = true;
+      this.idReferenceChangePending = false;
+      // Record what is observed now, so a part that does not re-project (an
+      // outgoing transition, for example) cannot trigger the same refresh again.
+      for (const targets of this.idReferenceSources.values()) {
+        for (const [id, rendered] of targets) {
+          const now = isRendered(id, roots);
+          if (now !== rendered) {
+            targets.set(id, now);
+            changed = true;
+          }
+        }
+      }
+      if (changed) this.emit();
+    });
   }
 
   registerElement(
@@ -477,12 +785,17 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     portalTarget?: UIFnPortalTarget,
   ): void {
     if (this.destroyed) return;
-    const key = `${part}:${value === undefined ? '' : String(value)}`;
+    const key = elementKey(part, value);
     const previous = this.elements.get(key);
     if (element && previous?.element === element && Object.is(previous.portalTarget, portalTarget)) return;
     if (element) this.elements.set(key, { element, portalTarget });
-    else this.elements.delete(key);
+    else {
+      this.elements.delete(key);
+      // A caller without a source token is tracked by part and value.
+      this.idReferenceSources.delete(key);
+    }
     this.scheduleDomOwnershipRefresh();
+    this.scheduleIdReferenceRefresh();
   }
 
   private scheduleDomOwnershipRefresh(): void {
@@ -512,15 +825,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
         // subscribed focus, overlay, and navigation bindings expose update().
         if (binding.update?.length === 0) binding.update();
       });
-      const controller = this.current;
-      if (this.definition.name === 'Menubar' && controller) {
-        const state = controller.getState();
-        const activeItem = state.value ? String(state.activeItem ?? '') : '';
-        const target = activeItem
-          ? this.getElement('item', activeItem) ?? this.getElement('submenuTrigger', activeItem)
-          : null;
-        if (target?.isConnected) focusUIFnElement(target);
-      }
+      this.commitFocus?.committed();
+      // A committed id change registers nothing; re-check the targets.
+      this.scheduleIdReferenceRefresh();
     });
   }
 
@@ -545,6 +852,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     if (!root) return;
     const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
     const bindings: SvelteDomBinding[] = [];
+    const portals = new Map<HTMLElement, UIFnPortalHandle>();
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
@@ -553,125 +861,26 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;
-        bindings.push(createUIFnPortal(lease.platform.scope, {
+        const portal = createUIFnPortal(lease.platform.scope, {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
           restoreOnDestroy: true,
-        }));
+        });
+        portals.set(record.element, portal);
+        bindings.push(portal);
       }
-      if (this.definition.family === 'modal-overlay') {
-        const content = this.getElement('content');
-        if (content && controller) {
-          bindings.push(createUIFnOverlayDomBinding({
-            platform: lease.platform,
-            controller: controller as never,
-            content,
-            trigger: () => {
-              if (this.definition.name !== 'Tour') return this.getElement('trigger');
-              const target = (controller.getState().currentStep as { target?: unknown } | undefined)?.target;
-              return typeof target === 'string'
-                ? content.ownerDocument.querySelector<HTMLElement>(target)
-                : null;
-            },
-            positioner: () => this.getElement('positioner'),
-            arrow: () => this.getElement('arrow'),
-            portalNode: this.getElement('portal') ?? this.getElement('positioner') ?? content,
-            portalManagedExternally: this.getElement('portal') !== null,
-            validateAccessibleName: true,
-          }));
-        }
-      }
-      if ((this.definition.name === 'Menu' || this.definition.name === 'ContextMenu') && controller) {
-        const trigger = this.getElement('trigger');
-        const content = this.getElement('content');
-        if (trigger && content) {
-          bindings.push(createUIFnMenuDomBinding({
-            platform: lease.platform,
-            controller: controller as never,
-            id: content.id,
-            trigger,
-            content,
-            positioner: () => this.getElement('positioner'),
-            portalManagedExternally: this.getElement('portal') !== null,
-            getItemElement: (id) => this.getElement('item', id),
-          }));
-        }
-      }
-      if (
-        controller
-        && ['Autocomplete', 'Combobox', 'Select', 'ColorPicker', 'DatePicker'].includes(this.definition.name)
-      ) {
-        const content = this.getElement('content');
-        const trigger = this.definition.name === 'Autocomplete'
-          ? this.getElement('input')
-          : this.getElement('trigger');
-        const reference = ['Autocomplete', 'Combobox', 'Select', 'ColorPicker'].includes(this.definition.name)
-          ? this.getElement('control') ?? this.getElement('input') ?? trigger
-          : this.definition.name === 'DatePicker'
-            ? this.getElement('input') ?? trigger
-            : trigger;
-        const setOpen = controller.actions.setOpen;
-        if (content && trigger && reference && typeof setOpen === 'function') {
-          bindings.push(createUIFnPopupDomBinding({
-            platform: lease.platform,
-            controller: controller as never,
-            id: root.id || `${this.definition.name.toLowerCase()}-popup`,
-            trigger: () => (
-              this.definition.name === 'Autocomplete'
-                ? this.getElement('input')
-                : this.getElement('trigger')
-            ),
-            reference: () => (
-              ['Autocomplete', 'Combobox', 'Select', 'ColorPicker'].includes(this.definition.name)
-                ? this.getElement('control') ?? this.getElement('input') ?? this.getElement('trigger')
-                : this.definition.name === 'DatePicker'
-                  ? this.getElement('input') ?? this.getElement('trigger')
-                  : this.getElement('trigger')
-            ),
-            content: () => this.getElement('content'),
-            positioner: () => this.getElement('positioner'),
-            portalNode: this.getElement('portal') ?? this.getElement('positioner'),
-            portalManagedExternally: this.getElement('portal') !== null,
-            placement: 'bottom-start',
-            matchReferenceWidth: ['Autocomplete', 'Combobox', 'Select'].includes(this.definition.name),
-            getOpen: (state: Record<string, unknown>) => state.open === true,
-            setOpen: (next: boolean) => (setOpen as (value: boolean) => void)(next),
-          }));
-        }
-      }
-      if (this.definition.name === 'NavigationMenu' && controller) {
-        bindings.push(createUIFnNavigationMenuDomBinding({
-          platform: lease.platform,
-          controller: controller as never,
-          getTriggerElement: (id) => this.getElement('trigger', id),
-        }));
-      }
-      const roving = rovingTarget(this.definition.name, controller?.getState() ?? null);
-      if (controller && roving) {
-        bindings.push(createUIFnRovingFocusDomBinding({
-          platform: lease.platform,
+      const portalManagedExternally = this.getElement('portal') !== null;
+      for (const install of this.definition.domBindings ?? []) {
+        install({
+          bridge: this,
           controller,
-          getActiveKey: (state) => roving.getActiveKey(state as AnyRecord),
-          getElement: (key) => roving.getParts(controller.getState())
-            .map((part) => roving.valueScoped ? this.getElement(part, key) : this.getElement(part))
-            .find(Boolean) ?? null,
-          // Svelte can register late compound children after the controller is
-          // already open. In that case a newly acquired Menubar binding must
-          // honor the active item instead of dropping the original focus job.
-          focusInitial: this.definition.name === 'Menubar' && Boolean(controller.getState().value),
-        }));
-      }
-      if (controller) {
-        for (const target of gestureTargets(this)) {
-          bindings.push(createUIFnRangeGestureDomBinding({
-            scope: lease.platform.scope,
-            primitive: this.definition.name as never,
-            element: target.element,
-            value: target.value,
-            controller: controller as never,
-          }));
-        }
+          platform: lease.platform,
+          root,
+          portalManagedExternally,
+          lateChildRegistration: true,
+          add: (binding) => bindings.push(binding),
+        });
       }
     } catch (error) {
       bindings.reverse().forEach((binding) => binding.destroy());
@@ -681,11 +890,15 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     let active = true;
     this.domGeneration += 1;
     this.domBindings = bindings;
+    this.portalHandles = portals;
+    this.idReferenceRoots = undefined;
     this.releaseDom = () => {
       if (!active) return;
       active = false;
       this.domDestroyCount += 1;
       this.domBindings = [];
+      if (this.portalHandles === portals) this.portalHandles = new Map();
+      this.idReferenceRoots = undefined;
       bindings.reverse().forEach((binding) => binding.destroy());
       lease.release();
       this.lastDomResources = Object.freeze({ ...lease.platform.scope.resources() });
@@ -698,8 +911,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.domRefreshEpoch += 1;
     this.domRefreshQueued = false;
     this.domCommitQueued = false;
-    this.cancelDeferredRovingFocus?.();
-    this.cancelDeferredRovingFocus = null;
+    this.releaseCommitFocus();
     this.domBindings = [];
     this.releaseDom?.();
     this.releaseDom = null;
@@ -708,66 +920,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.destroyCurrent();
     this.listeners.clear();
     this.elements.clear();
+    this.idReferenceSources.clear();
     this.live = false;
   }
-}
-
-function gestureTargets(bridge: SveltePrimitiveBridge<any>): ReadonlyArray<{ value?: unknown; element: HTMLElement }> {
-  const single = (part: string) => {
-    const element = bridge.getElement(part);
-    return element ? [{ element }] : [];
-  };
-  if (bridge.definition.name === 'Slider') return single('control');
-  if (bridge.definition.name === 'AngleSlider') return single('track');
-  if (bridge.definition.name === 'Carousel') return single('viewport');
-  if (bridge.definition.name === 'SignaturePad') return single('canvas');
-  if (bridge.definition.name === 'ImageCropper') return [...single('cropArea'), ...bridge.getElementEntries('handle')];
-  if (bridge.definition.name === 'ColorPicker') return [...single('area'), ...bridge.getElementEntries('channelSlider')];
-  if (bridge.definition.name === 'Splitter') return bridge.getElementEntries('resizeHandle').map(({ value, element }) => ({ value: Number(value), element }));
-  if (bridge.definition.name === 'ScrollArea') return bridge.getElementEntries('thumb');
-  return [];
-}
-
-interface RovingTarget {
-  getActiveKey(state: AnyRecord): string | null;
-  getParts(state: AnyRecord): readonly string[];
-  readonly valueScoped: boolean;
-}
-
-function rovingTarget(name: string, state: AnyRecord | null): RovingTarget | null {
-  if (!state) return null;
-  if (name === 'Menubar') return {
-    getActiveKey: (current) => String(current.value ? current.activeItem ?? '' : current.focusedMenu ?? '') || null,
-    getParts: (current) => current.value ? ['item', 'submenuTrigger'] : ['trigger'],
-    valueScoped: true,
-  };
-  const fixed = (stateKey: string, parts: readonly string[]): RovingTarget => ({
-    getActiveKey: (current) => String(current[stateKey] ?? '') || null,
-    getParts: () => parts,
-    valueScoped: true,
-  });
-  if (name === 'ColorPicker') return {
-    getActiveKey: (current) => current.open ? null : 'trigger',
-    getParts: () => ['trigger'],
-    valueScoped: false,
-  };
-  if (name === 'Editable') return {
-    getActiveKey: (current) => current.editing ? 'input' : 'preview',
-    getParts: (current) => current.editing ? ['input'] : ['preview'],
-    valueScoped: false,
-  };
-  if (name === 'PinInput') return {
-    getActiveKey: (current) => String(Math.max(0, Number(current.valueLength ?? 0) - (current.completed ? 1 : 0))),
-    getParts: () => ['input'],
-    valueScoped: true,
-  };
-  if (name === 'NavigationMenu') return fixed('focusedItem', ['trigger']);
-  if (name === 'Tabs') return fixed('focusedItem', ['trigger']);
-  if (name === 'Toolbar') return fixed('focusedItem', ['button', 'link']);
-  if (name === 'Pagination') return fixed('focusedPage', ['pageTrigger']);
-  if (name === 'TreeView') return fixed('focusedItem', ['item']);
-  if (['CheckboxGroup', 'Listbox', 'RadioGroup', 'SegmentGroup', 'ToggleGroup'].includes(name)) {
-    return fixed('focusedItem', ['itemControl', 'item']);
-  }
-  return null;
 }

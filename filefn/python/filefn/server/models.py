@@ -22,6 +22,9 @@ class FileRecord(BaseModel):
     metadata: Optional[Dict[str, Any]] = None
     createdAt: str
     updatedAt: str
+    # Set when the row is created and never changed: a file deleted and
+    # recreated under the same id is a new generation. None on legacy rows.
+    generationId: Optional[str] = None
 
 class FileVersionRecord(BaseModel):
     versionId: str
@@ -32,6 +35,8 @@ class FileVersionRecord(BaseModel):
     checksumSha256Base64: Optional[str] = None
     tenantId: Optional[str] = None
     createdAt: str
+    # The generationId of the files row the version was published into.
+    generationId: Optional[str] = None
 
 class UploadSessionRecord(BaseModel):
     uploadSessionId: str

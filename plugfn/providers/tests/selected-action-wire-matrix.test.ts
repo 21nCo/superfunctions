@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import * as providers from "../src/index.js";
-import { resolveActionContract } from "plugfn";
+import { resolveActionContract } from "@plugfn/core";
 // Expected paths and fixtures are explicit API examples, independent of generated Discovery mappings.
 type Case = [
   string,

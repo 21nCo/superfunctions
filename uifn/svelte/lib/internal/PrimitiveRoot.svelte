@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onDestroy, setContext, untrack } from 'svelte';
-  import type { UIFnEnvironment } from '@uifn/core';
+  import { getContext, onDestroy, setContext, untrack } from 'svelte';
+  import { getFieldControlBinding, type FieldControlBinding } from '@uifn/core/primitives/field';
+  import type { UIFnEnvironment } from '@uifn/core/environment';
   import {
+    SVELTE_FIELD_CONTEXT,
     SveltePrimitiveBridge,
     splitSvelteRootProps,
     type AnyRecord,
@@ -35,10 +37,31 @@
 
   const instanceId = $props.id();
   const initialDefinition = untrack(() => definition);
-  const inputNames = initialDefinition.name === 'AngleSlider'
-    ? [...initialDefinition.inputNames, 'name']
-    : initialDefinition.inputNames;
-  const initial = splitSvelteRootProps(untrack(() => runtimeProps), inputNames);
+  const inputNames = initialDefinition.inputNames;
+
+  // A control rendered inside a field claims it and adopts the field's
+  // control binding (id, name, state, describing ids) as its `field` input.
+  const field = initialDefinition.fieldRole === 'control'
+    ? getContext<SveltePrimitiveBridge<any> | undefined>(SVELTE_FIELD_CONTEXT)
+    : undefined;
+  const fieldOwner = {};
+  const fieldControlName = `${initialDefinition.name}.Root`;
+  // A hidden input carries a value, not the field's visible control, so it does not claim the field.
+  const isHidden = (props: AnyRecord) => String(props.type ?? '').toLowerCase() === 'hidden';
+  if (!isHidden(untrack(() => runtimeProps))) field?.claimFieldControl(fieldOwner, fieldControlName);
+  // Ownership can move to this control later, when the control before it unmounts.
+  const readFieldBinding = (): FieldControlBinding | undefined => (field?.isFieldControlOwner(fieldOwner)
+    ? getFieldControlBinding(field.getPartProps('control', undefined, {}, fieldOwner))
+    : undefined);
+  const withField = (props: AnyRecord, binding: FieldControlBinding | undefined): AnyRecord => {
+    if (initialDefinition.fieldRole !== 'control') return props;
+    // The native `readonly` spelling shares the `readOnly` input, so a field's read-only state is not bypassed.
+    const { readonly, ...rest } = props;
+    const normalized = readonly === undefined ? props : { ...rest, readOnly: rest.readOnly ?? readonly };
+    return binding ? { ...normalized, field: binding } : normalized;
+  };
+
+  const initial = splitSvelteRootProps(withField(untrack(() => runtimeProps), readFieldBinding()), inputNames);
   const environment: UIFnEnvironment = {
     ...initial.environment,
     scopeId: initial.environment?.scopeId ?? `${initialDefinition.name}-${instanceId}`,
@@ -47,13 +70,22 @@
   const bridge = new SveltePrimitiveBridge(initialDefinition, initial.inputs, environment);
   if (typeof globalThis.document !== 'undefined') bridge.connect();
   setContext(initialDefinition.contextKey, bridge);
+  if (initialDefinition.fieldRole === 'field') setContext(SVELTE_FIELD_CONTEXT, bridge);
+  if (field) onDestroy(() => field.releaseFieldControl(fieldOwner));
+
+  const referenceSource = {};
 
   let epoch = $state(0);
-  const split = $derived(splitSvelteRootProps(runtimeProps, inputNames));
+  let fieldEpoch = $state(0);
+  const fieldBinding = $derived.by(() => {
+    fieldEpoch;
+    return readFieldBinding();
+  });
+  const split = $derived(splitSvelteRootProps(withField(runtimeProps, fieldBinding), inputNames));
   const userProps = $derived(toSvelteUserPartProps(split.dom));
   const partProps = $derived.by(() => {
     epoch;
-    return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps);
+    return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
   });
   const spreadProps = $derived(toSvelteSpreadProps(partProps));
   // Textareas carry their value through the native value property. Rendering
@@ -84,6 +116,34 @@
 
   $effect(() => {
     bridge.update(split.inputs);
+  });
+
+  // The field re-projects when its state or rendered description and error change.
+  $effect(() => (field
+    ? field.subscribe(() => {
+      untrack(() => {
+        fieldEpoch += 1;
+      });
+    })
+    : undefined));
+
+  // A type change to or from hidden releases or claims the field (a new claim joins the end of the line).
+  const hidden = $derived(isHidden(runtimeProps));
+  $effect(() => {
+    if (!field) return;
+    if (hidden) field.releaseFieldControl(fieldOwner);
+    else field.claimFieldControl(fieldOwner, fieldControlName);
+    untrack(() => {
+      fieldEpoch += 1;
+    });
+  });
+
+  // An app-supplied id wins over the field's control id; the label follows it.
+  $effect(() => {
+    if (!field) return;
+    fieldBinding;
+    const id = typeof partProps.id === 'string' ? partProps.id : null;
+    field.setFieldControlId(fieldOwner, id !== null && id !== fieldBinding?.id ? id : null);
   });
 
   onDestroy(() => bridge.destroy());

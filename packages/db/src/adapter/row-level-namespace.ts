@@ -11,6 +11,7 @@ import type {
   TransactionAdapter,
   WhereClause,
 } from './types.js';
+import { inheritAdapterCodecs } from './schema-codecs.js';
 
 // ---------------------------------------------------------------------------
 // Error
@@ -179,8 +180,12 @@ function createNamespaceWrappedBase(
     version: adapter.version,
     capabilities: adapter.capabilities,
 
-    // --- Pass-through internal (NOT wrapped) ---
+    // --- Pass-through internal and raw SQL (NOT wrapped) ---
     internal: adapter.internal,
+    rawSql: adapter.rawSql,
+    ...(adapter.inspectSqliteModel && {
+      inspectSqliteModel: adapter.inspectSqliteModel.bind(adapter),
+    }),
 
     // --- CRUD ---
     async create(params) {
@@ -311,11 +316,11 @@ function wrapTransactionAdapter(
 ): TransactionAdapter {
   const wrapped = createNamespaceWrappedBase(trx, config);
 
-  return {
+  return inheritAdapterCodecs(trx, {
     ...wrapped,
     commit: () => trx.commit(),
     rollback: () => trx.rollback(),
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -353,5 +358,5 @@ export function wrapWithRowLevelNamespace(
     close: () => adapter.close(),
   };
 
-  return wrapped;
+  return inheritAdapterCodecs(adapter, wrapped);
 }

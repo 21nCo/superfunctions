@@ -1,15 +1,86 @@
-# FileFn client
+# @filefn/client
 
-The public client uploads files and retrieves FileFn metadata and download instructions.
+Browser client for FileFn uploads, file reads and offline (OPFS) staging.
 
-### Bounded download descriptors
+```sh
+npm install @filefn/client
+```
 
-`downloadDescriptor` preserves the provider's URL and required download headers:
+```ts
+import { createFileFnClient } from '@filefn/client';
+
+const files = createFileFnClient({ baseUrl: 'https://api.example.com/files' });
+
+const upload = files.uploadFile({ policy: 'avatars', file });
+upload.onProgress((p) => console.log(p.bytesUploaded, '/', p.bytesTotal));
+const { fileId, versionId } = await upload.done();
+```
+
+## Transport options
+
+`createFileFnClient` takes the same transport options as `@datafn/client`:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `fetch` | global `fetch` | Fetch implementation used for every request: upload init, part sign, part upload, part and upload complete, status, file and artifact reads, delete, and offline sync replay. |
+| `credentials` | `'same-origin'` | `RequestCredentials` mode for requests sent to FileFn. |
+| `getAuthHeaders` | none | Headers added to every request sent to FileFn. Called for each request and each retry attempt. |
+
+When `fetch` and `getAuthHeaders` are both given, the headers from `getAuthHeaders` are merged onto every request that fetch sends to FileFn (storage part uploads never get them; see [Part uploads](#part-uploads)). Request-specific headers (the JSON `Content-Type`, signed part headers, `x-upload-session-token`) are applied after them and replace an auth header with the same name in any letter case. Leaving out every option keeps the previous behavior: the global `fetch` with `same-origin` credentials.
+
+The injected `fetch` is called without a `this` binding, so `window.fetch` can be passed directly. If no `fetch` is given, the global `fetch` is looked up when each request is sent.
+
+### Session cookies with a CSRF header
+
+```ts
+const files = createFileFnClient({
+  baseUrl: 'https://api.example.com/files',
+  credentials: 'include', // send the session cookie to a cross-origin API
+  getAuthHeaders: () => ({ 'x-csrf-token': readCsrfToken() }),
+});
+```
+
+A cross-origin API must answer CORS requests with `Access-Control-Allow-Credentials: true`, set `Access-Control-Allow-Origin` to your app's explicit origin (browsers reject `*` for credentialed requests), and allow the CSRF header.
+
+### Bearer token
+
+```ts
+const files = createFileFnClient({
+  baseUrl: 'https://api.example.com/files',
+  getAuthHeaders: async () => ({ Authorization: `Bearer ${await session.getAccessToken()}` }),
+});
+```
+
+### Custom fetch
+
+```ts
+const files = createFileFnClient({
+  baseUrl: '/api/files',
+  fetch: (input, init) => appFetch(input, init), // e.g. tracing, a test double, or a platform fetch
+});
+```
+
+### Part uploads
+
+A part URL returned by the sign endpoint is sent through the same `fetch`:
+
+- A proxy upload URL under `baseUrl` (a root-relative path, which is appended to `baseUrl`, or an absolute URL with the same origin and path prefix) is a FileFn request. Dot segments (`..`, including `%2e%2e`) are resolved before this check, so a path that climbs out of `baseUrl` is not a FileFn request. It gets the `getAuthHeaders` headers and the configured `credentials`. A `baseUrl` of `'/'` or `''` means the page origin root, so every same-origin path is under it.
+- Any other URL (for example an R2 bucket presigned URL, or a protocol-relative `//host/...` URL, which is sent to that host) gets only its signed headers and the upload session token, with `credentials: 'omit'`. Your auth headers and cookies are never sent to storage.
+
+In a browser, `baseUrl` and the part URL are resolved against the document base URL (which follows `<base href>`), or the location in a worker, the same way `fetch` resolves them. The part request is sent to that resolved absolute URL, so the URL that is checked is the URL that is requested. Outside a browser the part URL is sent as given.
+
+### Offline replay
+
+With `offline: { enabled: true }`, uploads staged while offline are replayed by the client that runs the sync, using that client's `fetch`, `credentials` and current `getAuthHeaders` result. Auth headers are never written to OPFS, so an upload staged before a page reload is sent with the fresh token of the client created after it.
+
+## Bounded download descriptors
+
+`downloadDescriptor` returns a file's download URL and the headers the download needs, without downloading the file:
 
 ```ts
 const controller = new AbortController();
-const descriptor = await client.downloadDescriptor('file_123', {
-  versionId: 'version_456',
+const descriptor = await files.downloadDescriptor('file_123', {
+  versionId: 'version_456', // optional; without it FileFn picks the current version
   signal: controller.signal,
   timeoutMs: 10_000,
   maxResponseBytes: 65_536,
@@ -17,26 +88,16 @@ const descriptor = await client.downloadDescriptor('file_123', {
 // descriptor: { url: string; headers?: Record<string, string> }
 ```
 
-The version option uses the existing version-specific server route. Without it,
-FileFn selects the current version. URLs may be relative proxy paths; this method
-only returns instructions and never fetches the destination. Resolve relative URLs
-against your trusted FileFn service and apply your own destination/credential
-policy before downloading bytes. Treat returned headers and signed URLs as secrets.
+The method only returns instructions and never fetches the destination. The URL is either an absolute URL starting with `http://` or `https://` (for example a presigned storage URL, used as it is) or a root-relative FileFn proxy path such as `/proxy/files/...`; any other form is refused. A proxy path is relative to where FileFn is mounted, not to the origin, so append it to your `baseUrl` the way part uploads do: with `baseUrl: 'https://api.example.com/files'`, `/proxy/files/f1/download` is fetched from `https://api.example.com/files/proxy/files/f1/download`. Apply your own destination and credential policy before downloading bytes, and treat returned headers and signed URLs as secrets.
 
-The new method makes one request, with a default 10-second deadline covering auth
-header resolution, response headers and body, and a 64-KiB limit on decoded response
-bytes. The options accept positive safe integers (timeout at most 2,147,483,647 ms;
-response limit at most 16 MiB). Redirects are rejected without following them.
-Descriptor headers are limited to 64 entries and 16 KiB total UTF-8 name/value bytes;
-URL strings are limited to 16,384 characters. IDs must be nonempty path segments of at most 4096 characters that the URL parser
-preserves unchanged. Existing custom IDs such as `report:2026+final` are preserved;
-separators, control characters and normalized dot segments are rejected. Current
-server routes do not percent-decode IDs, so IDs that require URL encoding are not
-silently rewritten. Invalid metadata,
-provider bodies and authentication errors do not appear in thrown error text.
-Timeout/abort cancels transport and the response reader is released before settlement.
-An arbitrary host `getAuthHeaders` callback cannot be forcibly cancelled; late completion
-is ignored and cannot start a request after the deadline. Runtime fetch implementations
-must honor AbortSignal; this API does not impose a hard process deadline on arbitrary
-custom fetch code. Existing `downloadUrl` and `downloadArtifact` string APIs retain
-their behavior and do not inherit these new bounds.
+Limits and behavior:
+
+- One request, no retries. Redirects are refused, not followed.
+- A deadline (default 10 seconds, at most 2,147,483,647 ms) covers `getAuthHeaders`, the response headers and the body. On timeout or abort the request is cancelled and the response reader is released before the promise settles, even when a custom `fetch`'s body stream ignores the signal. A `getAuthHeaders` callback cannot be forcibly stopped, but if it finishes after the deadline (synchronously or not) no request is sent. The promise settles at the deadline even if a custom `fetch` never answers; that request itself is cancelled only if the `fetch` honors `AbortSignal`, and a response that arrives late is discarded. A result or refusal completed after the deadline is reported as the timeout.
+- The response body is limited to 64 KiB by default (at most 16 MiB).
+- Descriptor headers are limited to 64 entries and 16 KiB of UTF-8 names and values; the URL to 16,384 characters.
+- File and version IDs are sent as one raw path segment, because server routes do not percent-decode IDs. They must be 1-1,024 visible ASCII characters, without `/`, `\`, `?`, `#`, the characters some URL parsers percent-encode (`"`, `<`, `>`, `` ` ``, `{`, `}`, `^`) or a dot segment. Custom IDs such as `report:2026+final` are sent as they are; any other ID is refused before a request is made.
+- A non-2xx answer throws `FileFnHttpError` with its status; its body is discarded unread. An error from `getAuthHeaders` becomes the generic error, even when it carries a status. Errors never include provider bodies, authentication errors or descriptor values.
+- A success envelope must follow the same rules as the client's other FileFn answers: an `ok` other than `true`, an `error` member, or a payload carrying either, is refused.
+
+`downloadUrl` and `downloadArtifact` keep their behavior and do not take these bounds.

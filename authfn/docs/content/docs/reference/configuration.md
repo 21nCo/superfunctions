@@ -18,6 +18,7 @@ const authApp = authfn({
   cookie: { /* ... */ },
   accountLinking: { /* ... */ },
   openApi: { title: "AuthFn API", version: "1.0.0" },
+  scopes: { notes: ["read", "write"] }, // scopes API keys may be granted
   plugins: authFnPlugins(
     authFnPasswordPlugin(),
     authFnEmailOtpPlugin(),
@@ -27,7 +28,7 @@ const authApp = authfn({
 const auth = authApp.createServer({
   database,                     // @superfunctions/db Adapter
   stores: { kv, atomicKv },     // optional shared stores
-  rateLimit: { enabled: true },
+  rateLimit: { enabled: true, resolveClientIp }, // off by default; see below
   environment: { resolve(request) { /* ... */ } },
   hooks: { /* ... */ },
   pluginRuntime: {
@@ -79,6 +80,17 @@ openApi: {
 
 When enabled, the server exposes `auth.openApi()`. The kernel composes the spec from your plugins; this just labels it. See [concepts → openapi](../core-concepts/openapi).
 
+### `scopes`
+
+```ts
+scopes: defineAuthFnScopes({
+  notes: ['read', 'write'],
+  analytics: ['read', 'write'],
+})
+```
+
+The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `notes:read`, `notes:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+
 ## `app.createServer(config)` — runtime
 
 These options live on `AuthFnServerConfig`. The server wraps the incoming database with authfn's combined schema before any service uses it.
@@ -98,7 +110,7 @@ Runtime dependencies keyed by plugin name. Schema and policy options stay on the
 
 | Plugin | Typical `pluginRuntime` keys |
 | --- | --- |
-| `emailOtp` | `delivery` (required), `message`, `codeGenerator`, `now`, `challengeTtlSeconds`, `maxAttempts` |
+| `emailOtp` | `delivery` (required), `message`, `codeGenerator`, `now`, `challengeTtlSeconds`, `maxAttempts`, `maxFailedAttemptsPerEmail`, `maxChallengesPerEmail`, `emailAttemptWindowSeconds` |
 | `password` | `otp` (password-reset delivery and challenge settings) |
 | `socialOAuth` | `providers` (required), `fetcher`, `tokenHttpClient`, `now` |
 | `twoFactor` | `issuer`, `encryptionKeyRef`, `encryptionKeyResolver`, TOTP window/digits/period |
@@ -117,7 +129,7 @@ Optional KV / atomic KV stores used for caching, coordination, and rate limiting
 
 ### `rateLimit`
 
-Optional request rate limiting for AuthFn HTTP routes. See [concepts → rate limiting](../core-concepts/rate-limiting).
+Optional request rate limiting for AuthFn HTTP routes. **Off by default**: AuthFn logs a warning at startup until it is enabled (an edge limiter does not silence it), and another one when it is enabled without `resolveClientIp` (every client then counts as the one IP `unknown`). See [concepts → rate limiting](../core-concepts/rate-limiting).
 
 ```ts
 rateLimit: {

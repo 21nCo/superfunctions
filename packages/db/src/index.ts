@@ -13,6 +13,17 @@ export type {
   KVStoreInstrumentationOptions,
 } from './observability.js';
 
+export {
+  createSqlAtomicKVStore,
+  SQL_ATOMIC_KV_DDL,
+  SqlAtomicKVIncrementError,
+} from './adapters/sql-kv/index.js';
+export type {
+  SqlAtomicKVQuery,
+  SqlAtomicKVStore,
+  SqlAtomicKVStoreOptions,
+} from './adapters/sql-kv/index.js';
+
 // Types
 export type {
   Adapter,
@@ -73,6 +84,12 @@ export type {
   RedisAdapterFactory,
   InternalCrud,
   InternalColumnDef,
+  RawSqlExecutor,
+  RawSqlValue,
+  InspectSqliteModelParams,
+  SqliteModelInspection,
+  SqliteForeignKey,
+  SqliteForeignKeyAction,
 } from './adapter/types.js';
 
 // Capabilities
@@ -89,6 +106,7 @@ export {
   DuplicateKeyError,
   QueryFailedError,
   TransactionError,
+  SerializationFailureError,
   SchemaValidationError,
   OperationNotSupportedError,
 } from './adapter/errors.js';

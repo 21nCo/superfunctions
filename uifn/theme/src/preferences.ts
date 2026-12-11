@@ -1,3 +1,5 @@
+import { createPreferenceMedia } from './preference-media';
+
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ThemeDensity = 'compact' | 'comfortable' | 'spacious';
 export type ThemeDirection = 'ltr' | 'rtl';
@@ -40,29 +42,21 @@ export interface ThemePreferenceController {
 }
 
 export function createThemePreferenceController(options: CreateThemePreferenceOptions = {}): ThemePreferenceController {
-  const environment = options.environment ?? {};
-  const dark = environment.matchMedia?.('(prefers-color-scheme: dark)');
-  const reduced = environment.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const forced = environment.matchMedia?.('(forced-colors: active)');
+  const media = createPreferenceMedia(options.environment, 'modern-first');
   let preference = options.preference ?? 'system';
   let density = options.density ?? 'comfortable';
   let direction = options.direction ?? 'ltr';
   let destroyed = false;
   const listeners = new Set<(snapshot: ThemePreferenceSnapshot) => void>();
 
-  const snapshot = (): ThemePreferenceSnapshot => Object.freeze({
-    preference,
-    resolvedMode: preference === 'system' ? (dark?.matches ? 'dark' : 'light') : preference,
-    density,
-    direction,
-    forcedColors: forced?.matches ?? false,
-    reducedMotion: reduced?.matches ?? false,
-  });
+  const snapshot = (): ThemePreferenceSnapshot => {
+    const { resolvedMode, forcedColors, reducedMotion } = media.getSnapshot(preference);
+    return Object.freeze({ preference, resolvedMode, density, direction, forcedColors, reducedMotion });
+  };
   const notify = () => {
     if (!destroyed) listeners.forEach((listener) => listener(snapshot()));
   };
-  const queries = [dark, reduced, forced].filter(Boolean) as PreferenceMediaQueryList[];
-  queries.forEach((query) => query.addEventListener ? query.addEventListener('change', notify) : query.addListener?.(notify));
+  const stop = media.subscribe(notify);
 
   const assertAlive = () => {
     if (destroyed) throw new Error('UIFN_THEME_PREFERENCE_DESTROYED');
@@ -77,15 +71,18 @@ export function createThemePreferenceController(options: CreateThemePreferenceOp
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      queries.forEach((query) => query.removeEventListener ? query.removeEventListener('change', notify) : query.removeListener?.(notify));
       listeners.clear();
+      stop();
     },
   };
 }
 
-export function preferenceAttributes(snapshot: ThemePreferenceSnapshot): Record<string, string> {
+export function preferenceAttributes(
+  snapshot: ThemePreferenceSnapshot,
+  resolveThemeName?: (mode: ThemePreferenceSnapshot['resolvedMode']) => string,
+): Record<string, string> {
   return {
-    'data-uifn-theme': `uifn-${snapshot.resolvedMode}`,
+    'data-uifn-theme': resolveThemeName?.(snapshot.resolvedMode) ?? `uifn-${snapshot.resolvedMode}`,
     'data-uifn-density': snapshot.density,
     'data-uifn-reduced-motion': String(snapshot.reducedMotion),
     'data-uifn-forced-colors': String(snapshot.forcedColors),

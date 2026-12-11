@@ -88,9 +88,16 @@ interface Adapter {
 ```
 
 Per-call isolation is opt-in: consult `capabilities.transactions.configurableIsolation`
-and the advertised isolation levels before requiring it. PostgreSQL Drizzle honors
-explicit isolation; unsupported adapters reject requested isolation rather than
-silently downgrade it. Omitting options retains ordinary transaction behavior.
+and the advertised isolation levels before requiring it. PostgreSQL Drizzle and
+Kysely honor explicit isolation. Unsupported adapters reject requested isolation.
+Omitting options retains ordinary transaction behavior.
+
+Use `trx.updateMany` with an ID and expected revision to get an affected-row
+count. PostgreSQL transactions reject unique violations with
+`ConstraintViolationError`, which exposes the database constraint name. On
+`SerializationFailureError`, a caller can retry the entire transaction. For
+diagnostics, follow the standard `Error.cause` chain to the driver error. The
+chain includes any ORM query wrapper.
 
 Release gates are package-local: `npm run typecheck`, `npm run build`,
 `npm run lint`, and `npm test`. Tests require the declared native SQLite development
@@ -237,6 +244,158 @@ const adapter = kyselyAdapter({
 - Upsert (INSERT...ON CONFLICT)
 - Multi-dialect support
 
+### Raw SQL
+
+`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
+
+```typescript
+const rows = await adapter.rawSql!.query(
+  'UPDATE jobs SET state = ? WHERE id = (SELECT id FROM jobs WHERE state = ? LIMIT 1) RETURNING id',
+  ['leased', 'pending']
+);
+await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs (state)');
+```
+
+`@superfunctions/queue` uses it for its durable `DatabaseQueueAdapter`.
+
+
+### SQLite model inspection
+
+`inspectSqliteModel` is optional on `Adapter`. Drizzle exposes it for SQLite
+and D1, and Kysely exposes it for SQLite. Inspection is unavailable on Drizzle
+`withReplicas` instances, where reads and writes use different connections.
+Local SQLite needs version 3.37 or later with JSON functions enabled.
+
+```typescript
+import type { Adapter, SqliteModelInspection } from '@superfunctions/db';
+
+async function inspectEntries(adapter: Adapter): Promise<SqliteModelInspection> {
+  if (!adapter.inspectSqliteModel) {
+    throw new Error('SQLite model inspection is unavailable');
+  }
+  return adapter.inspectSqliteModel({ model: 'entry', fields: ['id', 'parentId'] });
+}
+```
+
+Pass the model and column property names used by CRUD. Drizzle resolves the
+model from its registered schema, including any configured namespace and column
+casing. Kysely uses its model mapping and identifier plugins for unqualified
+field names. Kysely inspection supports a single table and simple column
+projections. Plugins must rewrite identifiers independently of other query
+clauses, as `CamelCasePlugin` and `WithSchemaPlugin` do. Clause-dependent
+rewrites fall outside the inspection guarantee. Pass an empty field list to
+inspect the table and its foreign keys without requesting column mappings.
+Row-level namespace wrappers preserve the method when the underlying adapter
+supports it. Inspection reads schema metadata shared by all rows in the table.
+
+The result includes the SQLite schema and table name, a `columns` map, and the
+outgoing `foreignKeys`. Each key includes its physical source and target
+tables, source and target column arrays in constraint order, and the declared
+`onDelete` and `onUpdate` actions. A `null` target column represents an implicit
+primary-key reference whose physical target column was left unresolved.
+Targets outside the inspected table use the names from the declaration.
+The method reports the declared actions without checking whether enforcement
+is enabled.
+
+An empty `foreignKeys` array confirms that the table has no outgoing keys.
+For ordinary and shadow tables, inspection checks the table definition to
+detect missing constraints, truncated keys and withheld target column names.
+SQLite virtual tables cannot declare foreign keys.
+It verifies a missing table against the relevant SQLite catalogs before
+reporting `NOT_FOUND`.
+Check for the method before calling it. An invalid request, unresolved mapping,
+missing table, or unavailable metadata rejects with an `AdapterError` code
+(`INVALID_QUERY`, `SCHEMA_INVALID`, `NOT_FOUND`, or `QUERY_FAILED`,
+respectively). Treat each failure as unverified metadata. Inspection does not
+write rows or acquire a lock that protects against later schema changes.
+
+### Atomic SQL key-value store
+
+Use `createSqlAtomicKVStore` for shared counters and conditional writes across
+multiple processes or Workers isolates. Apply the matching
+`SQL_ATOMIC_KV_DDL` in your database migration. The store uses the injected
+`query` callback for reads and writes. Bind the statement parameters with your
+driver and return its rows. For Postgres, route both reads and writes to the
+primary database.
+
+```typescript
+import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from '@superfunctions/db';
+
+await pool.query(SQL_ATOMIC_KV_DDL.postgres);
+const atomicStore = createSqlAtomicKVStore({
+  dialect: 'postgres',
+  query: async (sql, params) => (await pool.query(sql, params)).rows,
+});
+
+await atomicStore.incr({ key: 'requests', ttlSeconds: 60 });
+```
+
+Pass the same store to the rate limiter from `@superfunctions/middleware`.
+Use a middleware release whose DB peer dependency range includes
+`@superfunctions/db@0.4.x`.
+
+```typescript
+import { createRateLimiter } from '@superfunctions/middleware';
+
+const limiter = createRateLimiter({ atomicStore, maxRequests: 100, windowMs: 60_000 });
+```
+
+With a D1 binding, apply `SQL_ATOMIC_KV_DDL.sqlite` in the D1 migration and use
+the SQLite dialect.
+
+```typescript
+const atomicStore = createSqlAtomicKVStore({
+  dialect: 'sqlite',
+  query: async (sql, params) => (await env.DB.prepare(sql).bind(...params).all()).results,
+});
+```
+
+For better-sqlite3, bind SQLite's numbered placeholders with an object whose
+keys are the one-based parameter positions. Use `statement.all(bindings)` for
+statements with result rows and `statement.run(bindings)` with an empty
+returned array for other statements.
+
+A successful write replaces the TTL. A positive `ttlSeconds` sets an expiry
+relative to the database statement's start time. Omitting the TTL or using a nonpositive TTL
+makes the value persistent. Expired rows read as absent and the next creation
+or increment can reuse them. Expired rows remain stored until they are
+overwritten or deleted. Keep all writes to `sf_kv` behind the adapter.
+The `cas_applied` column is internal and lets a conditional write return its
+outcome and the current value from the same SQL statement.
+
+`incr` starts an absent counter at zero. The amount, stored base-10 integer,
+and result must be JavaScript safe integers. Invalid counters and overflow
+raise `SqlAtomicKVIncrementError` and leave the stored value and expiry intact.
+
+## JSON stored in text columns
+
+Function authors can declare `{ type: "json", jsonStorageType: "json-text" }`
+on a field in their internal `wrapWithSchema` schema when the physical column
+stores JSON as text (for example SQLite `TEXT`). Native JSON storage remains the
+default. The wrapper serializes values on writes and parses them on reads,
+including transactions; repeated wrappers with the same codec do not encode twice.
+Selected-field projections remain selected-field projections.
+
+Codec ownership also survives intermediate wrappers declaring native storage:
+those declarations cannot disable an already-active delegated JSON-text or
+integer-boolean codec. The outer wrapper avoids converting the field twice.
+
+Runtime `null` is stored as SQL NULL. Both SQL NULL and JSON text `null` read as
+runtime `null`; use a tagged application value if that distinction matters.
+Strings are JSON strings, even if they contain valid JSON text. Malformed stored
+JSON raises a TypeError identifying the field without including its contents.
+
+The optional Vitest peer is required only by the `@superfunctions/db/testing`
+contract suites; Vitest 3.2.4+ and 4.x are supported. Production adapters do not
+require Vitest.
+
+JSON-text predicates use the same JSON serialization as writes (including each value in `in`/`not_in`). Equality compares the serialized representation, so object key order remains significant; this is not a database-native JSON structural comparison.
+
+JSON-text fields support `eq`, `ne`, `in`, and `not_in`. Range and substring
+operators reject with a field-specific error instead of silently comparing
+serialized JSON using undefined application semantics.
+
+Import `wrapWithSchema` from `@superfunctions/db/schema` when only schema wrapping is needed. This narrow ESM entry does not initialize database drivers or observability; it also supports synchronous `require()` on Node versions that support requiring synchronous ESM (validated on Node 20.19).
 
 ## Testing
 
@@ -260,6 +419,14 @@ describe('My Library', () => {
   });
 });
 ```
+
+Use `runTransactionConformance(createAdapter)` from
+`@superfunctions/db/testing` to register the transaction tests. The factory
+receives the model and table names for each case and returns an adapter
+connected to a test database. The suite creates and drops its two tables for
+adapters exposing PostgreSQL `rawSql`, and calls `adapter.close()` after each
+test. Pass `{ serializable: false }` as the second argument to run the three
+cases supported by the memory adapter.
 
 ## TypeScript
 

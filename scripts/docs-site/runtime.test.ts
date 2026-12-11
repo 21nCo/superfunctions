@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createDocsSiteRuntime } from "./runtime";
-import { buildManifest, resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
+import { buildManifest, compileSvelteContent, resolveMarkdownRelativeLinks, type DocsConfig } from "@docsfn/core";
 import { loadDocsPage } from "./page";
 
 // Keep the real manifest/provider pipeline; inject one transient initialization failure.
 vi.mock("@docsfn/core", async (original) => {
   const core = await original<typeof import("@docsfn/core")>();
-  return { ...core, buildManifest: vi.fn(core.buildManifest) };
+  return { ...core, buildManifest: vi.fn(core.buildManifest), compileSvelteContent: vi.fn(core.compileSvelteContent) };
 });
 const config: DocsConfig = {
   schemaVersion: 1,
@@ -15,7 +15,7 @@ const config: DocsConfig = {
   navigation: { sidebars: { docs: { root: true, include: ["docs/**"] } } },
   search: { enabled: false, scopes: ["docs"] },
 };
-beforeEach(() => { vi.mocked(buildManifest).mockClear(); });
+beforeEach(() => { vi.mocked(buildManifest).mockClear(); vi.mocked(compileSvelteContent).mockClear(); });
 
 describe("bundled DocsFn provider", () => {
   it.each(["\n", "\r\n", "BOM"])("preserves structured YAML and source paths with %s", async (ending) => {
@@ -58,6 +58,12 @@ describe("bundled DocsFn provider", () => {
     expect(entries.find(({ collection }) => collection === "assets")?.bytes).toBe(5);
   });
 
+  it("refuses a collection configured with a list of directories", async () => {
+    const listConfig: DocsConfig = { ...config, content: { ...config.content, docsDir: ["guide", "more"] } };
+    const runtime = createDocsSiteRuntime(listConfig, { "../../../guide/index.md": "# Guide" }, {});
+    await expect(runtime.loadDocsSiteSource()).rejects.toThrow("Docs sites read one docs directory; got a list: guide, more");
+  });
+
   it.each(["txt", "json", "yaml", "yml", "md", "mdx"])("preserves published UTF-8 metadata for %s assets", async (extension) => {
     const runtime = createDocsSiteRuntime(config, {}, { [`../../../static/input.${extension}`]: "café\n" });
     await runtime.loadDocsSiteSource();
@@ -73,7 +79,12 @@ describe("bundled DocsFn provider", () => {
     const [left, right] = await Promise.all([runtime.loadDocsSiteSource(), runtime.loadDocsSiteSource()]);
     expect(left).toBe(right);
     expect(buildManifest).toHaveBeenCalledTimes(1);
+    // Search, the feed and the cache summary don't compile pages; each page compiles once, on demand.
+    await runtime.createDocsSiteSearchRuntime();
+    expect((await runtime.getDocsSiteCompiledCacheSummary()).pageKeys).toEqual(["page|docs:index.md|svelte|none"]);
+    expect(compileSvelteContent).not.toHaveBeenCalled();
     expect(await runtime.getCompiledDocsPage("docs:index.md")).toBe(await runtime.getCompiledDocsPage("docs:index.md"));
+    expect(compileSvelteContent).toHaveBeenCalledTimes(1);
     await expect(runtime.getCompiledDocsPage("docs:missing.md")).rejects.toMatchObject({ code: "DOCS_ARTIFACT_INVALID" });
     const other = createDocsSiteRuntime(config, { "../../../guide/index.md": "# Other" }, {});
     expect(await other.loadDocsSiteSource()).not.toBe(left);
@@ -106,5 +117,39 @@ describe("bundled DocsFn provider", () => {
     expect(buildManifest).toHaveBeenCalledTimes(1);
     await expect(runtime.loadDocsSiteSource()).resolves.toHaveProperty("siteTitle", "Contract test");
     expect(buildManifest).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("bundled runtime front matter policy", () => {
+  const executed = "__docsSiteRuntimeFrontMatterExecuted";
+  beforeEach(() => { delete (globalThis as Record<string, unknown>)[executed]; });
+
+  it.each([
+    ["plain Markdown", "# Plain page\n\nPlain body.", { title: "Index" }],
+    ["default YAML", "---\ntitle: Default YAML\norder: 3\n---\nYAML body.", { title: "Default YAML", order: 3 }],
+    ["explicit YAML", "--- yaml\ntitle: Explicit YAML\n---\nYAML body.", { title: "Explicit YAML" }],
+    ["explicit YML", "---YML\r\ntitle: Explicit YML\r\n---\r\nYAML body.", { title: "Explicit YML" }],
+  ])("keeps %s metadata", async (_name, markdown, frontmatter) => {
+    const runtime = createDocsSiteRuntime(config, { "../../../guide/index.md": markdown }, {});
+    const page = (await runtime.loadDocsSiteSource()).manifest.pages["docs:index.md"];
+    expect(page.frontmatter).toMatchObject(frontmatter);
+    expect(page.body).not.toContain("title:");
+  });
+
+  it.each([
+    ["js", `---js\n({ title: (globalThis.${executed} = true, "Executed") })\n---\nBody`],
+    ["javascript", `---javascript\n({ title: (globalThis.${executed} = true, "Executed") })\n---\nBody`],
+    ["json", '---json\n{"title":"JSON"}\n---\nBody'],
+    ["coffee", "---coffee\ntitle: 'Coffee'\n---\nBody"],
+    ["an unregistered engine", "---toml\ntitle = 'TOML'\n---\nBody"],
+  ])("rejects %s front matter before the parser runs", async (_name, markdown) => {
+    const runtime = createDocsSiteRuntime(config, {
+      "../../../guide/index.md": "# Guide",
+      "../../../blog/post.md": markdown,
+    }, {});
+    await expect(runtime.loadDocsSiteSource()).rejects.toMatchObject({
+      code: "DOCS_FRONTMATTER_UNSUPPORTED", sourcePath: "blog/post.md",
+    });
+    expect((globalThis as Record<string, unknown>)[executed]).toBeUndefined();
   });
 });

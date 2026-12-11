@@ -1,0 +1,93 @@
+name: JavaScript (Depot CI trial)
+
+# A port of CI's JavaScript job (.github/workflows/ci.yml) to Depot CI, for measuring it against the Blacksmith job.
+# It decides no check: the required JavaScript job stays in ci.yml. It runs only when started by hand (`depot ci run
+# --workflow .depot/workflows/javascript.yml`, or a manual dispatch), never on pushes or pull requests, so it uses
+# Depot CI minutes only for measured runs, and a fork's pull request can never start it. The job guard below repeats
+# that: it skips every pull_request run whose head is another repository.
+#
+# Like a push run of ci.yml it plans a full run (CI_PLAN_MODE=full): build, typecheck, test (DevFn packages excluded;
+# ci.yml's DevFn tests job runs those) and lint of every package. Vitest writes JUnit reports through
+# scripts/ci-vitest-junit.mjs, and depot/test-report-action sends them to Depot's test results (Depot CI signs it in
+# itself: no token, no id-token permission).
+#
+# It restores no Turbo cache, so every task runs, as in a push run of ci.yml.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  javascript:
+    name: JavaScript
+    if: >-
+      github.repository == '21nCo/superfunctions' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # 8 vCPU, 32 GB: the size of the Blacksmith runner ci.yml uses (Depot CI bills it at 4x the 2 vCPU minute rate).
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 45
+    env:
+      TURBO_CACHE: local:rw
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # setup-node's own npm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
+      - name: Cache npm downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: depot-npm-node22-
+
+      - name: Plan a full run
+        id: plan
+        env:
+          CI_PLAN_MODE: full
+        # The planner's summary describes ci.yml's jobs (DevFn, McpFn, Python and others), not this one.
+        run: GITHUB_STEP_SUMMARY='' node scripts/ci-plan.mjs
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build trusted esbuild native binding
+        run: npm rebuild esbuild
+
+      - name: Build trusted SQLite native binding
+        run: npm rebuild better-sqlite3
+
+      - name: Ensure Rollup native package
+        run: node scripts/ci-install-rollup-native.mjs
+
+      - name: Install Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build
+        run: ./node_modules/.bin/turbo run build
+
+      - name: Typecheck
+        run: ./node_modules/.bin/turbo run typecheck
+
+      - name: Test
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+        run: ./node_modules/.bin/turbo run test --concurrency=4 ${{ steps.plan.outputs.js_test_filters }}
+
+      - name: Report test results to Depot
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
+        with:
+          path: test-results/vitest-junit/
+
+      - name: Lint
+        run: ./node_modules/.bin/turbo run lint

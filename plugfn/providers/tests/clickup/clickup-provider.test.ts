@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ActionContext } from 'plugfn';
+import type { ActionContext } from '@plugfn/core';
 import { clickupProvider } from '../../src/clickup/index.js';
 
 function createContext(responseFactory: (url: string, method: string, data?: any) => any): ActionContext {

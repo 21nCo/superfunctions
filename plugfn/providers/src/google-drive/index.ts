@@ -1,5 +1,5 @@
 import { applySelectedResources } from '../shared/selected-resources.js';
-import type { ActionContext } from 'plugfn';
+import type { ActionContext } from '@plugfn/core';
 import document from '../google/discovery/drive.js';
 import { googleDiscoveryProvider, type Discovery } from '../google/discovery-provider.js';
 export const googleDriveProvider = googleDiscoveryProvider('google-drive', document as Discovery,

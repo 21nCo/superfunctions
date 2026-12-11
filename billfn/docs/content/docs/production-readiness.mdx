@@ -1,11 +1,11 @@
 ---
 title: Production Readiness
-description: What BillFn Phase 2 supports today and where providers still differ.
+description: What BillFn supports today and where providers still differ.
 ---
 
-BillFn Phase 2 is designed to replace the legacy Nucleus Dodo and Apple billing core for the main entitlement and lifecycle flows.
+BillFn is pre-1.0 (`@billfn/core` 0.9.3): the API can change between minor releases, so pin versions and read the release notes before upgrading. This page lists what the current release covers and where providers still behave differently.
 
-## Production-ready surfaces
+## Supported today
 
 - lifecycle operations for cancel, change, resume, refund, sync, and restore
 - normalized entitlement snapshots and quota checks
@@ -24,4 +24,4 @@ BillFn Phase 2 is designed to replace the legacy Nucleus Dodo and Apple billing 
 
 - Google Play and Microsoft Store production adapters
 - tax, invoicing, accounting export, and seat-based enterprise billing
-- internal schedulers or cron daemons; reconciliation is exposed so you can drive it with your own job runner
+- internal schedulers or cron daemons; reconciliation is exposed so you can drive it with your own job runner, such as a Workers cron trigger ([recipe](/docs/recipes/multi-region-workers#worker-and-cron-reconciliation))

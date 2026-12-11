@@ -1,13 +1,87 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { classifyLegacyDarwinIdentity, classifyProcessIdentity, processBirthSignature, processIdentityStatus, discoverProject, isCredentialKey, loadTrustedDevFnConfig, trustProject, validateDevFnConfig, validateDevFnPolicy } from "../src/index.js";
+import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
+
+// Removed after each test, whether it passes, fails or times out.
+const tempDir = temporaryDirectories(afterEach);
 
 describe("DevFn configuration", () => {
+  it("validates resource kinds, targets and namespaces without reading secrets", () => {
+    const base = (resource: Record<string, unknown>, extra: Record<string, unknown> = {}) => validateDevFnConfig({ version: 1, project: { id: "fixture" },
+      ports: { db: {} }, services: { db: { adapter: "compose", service: "db", ports: { db: 5432 } } },
+      resources: { data: resource }, profiles: { default: { services: ["db"] } }, ...extra });
+    const local = { node: "db", port: "db", scheme: "postgres", secrets: { password: "DB_PASSWORD" } };
+    expect(base({ kind: "database", targets: { local } }).resources?.data).toEqual({ kind: "database", targets: { local } });
+    expect(() => base({ kind: "queue", targets: { local } })).toThrow("kind must be one of");
+    expect(() => base({ kind: "database" })).toThrow("at least one target");
+    expect(() => base({ kind: "service", targets: { local }, namespace: { sharing: "shared" } })).toThrow("unavailable for service resources");
+    expect(() => base({ kind: "broker", targets: { local } })).toThrow("at least one topic");
+    expect(() => base({ kind: "cache", targets: { local }, topics: ["jobs"] })).toThrow("not a field of cache resources");
+    expect(() => base({ kind: "browser", targets: { local } })).toThrow("browser metadata has no targets");
+    expect(() => base({ kind: "database", targets: { local }, namespace: { sharing: "sometimes" } })).toThrow("isolated or shared");
+    expect(() => base({ kind: "database", targets: { local }, namespace: { level: "schema" } })).toThrow("required exactly when level is schema");
+    expect(() => base({ kind: "database", targets: { local }, namespace: { base: "Bad-Name" } })).toThrow("valid database namespace base");
+    expect(() => base({ kind: "database", targets: { local: { ...local, secrets: { password: "DEVFN_SECRET" } } } })).toThrow("reserved for DevFn startup");
+    expect(() => base({ kind: "database", targets: { local: { ...local, path: "/app" } } })).toThrow("cannot name a database");
+    expect(() => base({ kind: "database", targets: { remote: { url: "postgres://db.example.test/app" } } })).toThrow("explicit port");
+    expect(() => base({ kind: "database", targets: { remote: { url: "postgres://db.example.test:5432/app" } } })).toThrow("cannot name a database");
+    expect(() => base({ kind: "service", targets: { remote: { url: "https://user@api.example.test" } } })).toThrow("must not embed credentials");
+    expect(() => base({ kind: "service", targets: { local: { node: "db", port: "db", host: "0.0.0.0" } } })).toThrow("not a local target field");
+    expect(() => base({ kind: "service", targets: { local } }, { processes: { app: { adapter: "command", command: ["app"], resources: ["data", "data"] } } })).toThrow("each entry once");
+  });
+
+  it("validates finite task contracts and keeps tasks from serving", () => {
+    const base = (task: unknown, process: Record<string, unknown> = {}) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { web: {} },
+      processes: { setup: { adapter: "command", command: ["setup"], task, ...process } }, profiles: { default: { processes: ["setup"] } } });
+    expect(base({}).processes?.setup.task).toEqual({ rerun: "on-change", idempotent: false, retries: 0, timeoutMs: 600_000 });
+    expect(base({ rerun: "always", idempotent: true, retries: 2, timeoutMs: 1000, inputs: ["migrations", "schema.sql"] }).processes?.setup.task)
+      .toEqual({ rerun: "always", idempotent: true, retries: 2, timeoutMs: 1000, inputs: ["migrations", "schema.sql"] });
+    expect(() => base(null)).toThrow("must be an object");
+    expect(() => base({ rerun: "sometimes" })).toThrow("on-change, always or once");
+    // Only an omitted policy defaults; null is no policy and is rejected, never run as on-change.
+    for (const field of ["rerun", "idempotent", "retries", "timeoutMs"]) expect(() => base({ [field]: null }), field).toThrow(field);
+    expect(() => base({ idempotent: "yes" })).toThrow("must be a boolean");
+    expect(() => base({ rerun: "always" })).toThrow("requires idempotent: true");
+    expect(() => base({ retries: 1 })).toThrow("never repeated automatically");
+    expect(() => base({ retries: 6, idempotent: true })).toThrow("retries");
+    expect(() => base({ timeoutMs: 0 })).toThrow("timeoutMs");
+    expect(() => base({ inputs: ["../outside"] })).toThrow("inside the repository");
+    expect(() => base({ inputs: ["a", "a"] })).toThrow("each entry once");
+    expect(() => base({}, { ports: ["web"] })).toThrow("cannot be declared by a task");
+    expect(() => base({}, { health: { type: "tcp", port: "web" } })).toThrow("cannot be declared by a task");
+    expect(() => base({}, { exposure: "public" })).toThrow("cannot be public for a task");
+    const service = (extra: Record<string, unknown>) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { db: {} },
+      services: { seed: { adapter: "compose", service: "seed", task: {}, ...extra } }, profiles: { default: { services: ["seed"] } } });
+    expect(service({}).services?.seed.task?.rerun).toBe("on-change");
+    expect(() => service({ persistent: true })).toThrow("cannot be declared by a task");
+    expect(() => service({ ports: { db: 5432 } })).toThrow("cannot be declared by a task");
+    // A task has no ports, so it can never provide a resource target.
+    expect(() => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { db: {} },
+      processes: { setup: { adapter: "command", command: ["setup"], task: {} } },
+      resources: { data: { kind: "database", targets: { local: { node: "setup", port: "db" } } } }, profiles: { default: { processes: ["setup"] } } })).toThrow("not an exposed port");
+    expect(validateDevFnConfig({ version: 1, project: { id: "fixture" }, processes: { app: { adapter: "command", command: ["app"] } }, profiles: { default: {} } }).processes?.app).not.toHaveProperty("task");
+  });
+
+  it("reports the manifest version before task contracts and keeps a task in loaded manifests", async () => {
+    expect(() => validateDevFnConfig({ version: 2, processes: { migrate: { task: {} } } })).toThrow("config.version must be 1.");
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-task-config-"));
+    try {
+      const stateDir = path.join(root, "state");
+      const configPath = path.join(root, "devfn.config.json");
+      await writeFile(configPath, JSON.stringify({ version: 1, project: { id: "fixture" }, profiles: { default: {} },
+        processes: { migrate: { adapter: "command", command: ["migrate"], task: { rerun: "once" } } } }));
+      await trustProject(root, configPath, stateDir);
+      const loaded = await loadTrustedDevFnConfig({ cwd: root, configPath, stateDir });
+      expect(loaded.config.processes?.migrate.task).toEqual({ rerun: "once", idempotent: false, retries: 0, timeoutMs: 600_000 });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("accepts only selected proxy routes as tunnel routes and keeps provider credentials out of the manifest", () => {
     const base = { version: 1, project: { id: "fixture" }, ports: { web: {} }, hostnames: { web: { target: "web" }, admin: { target: "web", profiles: ["default"] } } };
     const profile = (tunnel: unknown, proxy = true) => validateDevFnConfig({ ...base, profiles: { default: { proxy: true }, share: { proxy, tunnel } } });
@@ -305,7 +379,7 @@ describe("DevFn configuration", () => {
   });
 
   it("does not map unsupported package managers to npm", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-yarn-"));
+    const root = tempDir("devfn-yarn-");
     await writeFile(path.join(root, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
     await writeFile(path.join(root, "yarn.lock"), "");
     const result = await discoverProject(root);
@@ -315,13 +389,13 @@ describe("DevFn configuration", () => {
   });
 
   it("honors unsupported package-manager declarations without lockfiles", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-bun-"));
+    const root = tempDir("devfn-bun-");
     await writeFile(path.join(root, "package.json"), JSON.stringify({ packageManager: "bun@1.2.0", scripts: { dev: "vite" } }));
     expect((await discoverProject(root)).config.processes).toEqual({});
   });
 
   it("rejects commented dynamic imports in trusted executable manifests", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-trusted-"));
+    const root = tempDir("devfn-trusted-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.mjs");
     await writeFile(configPath, 'await import /* comment */ ("node:fs");\nexport default { version: 1, project: { id: "x" }, profiles: { default: {} } };\n');
@@ -330,7 +404,7 @@ describe("DevFn configuration", () => {
   });
 
   it("rejects CommonJS require property access in trusted manifests", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-trusted-"));
+    const root = tempDir("devfn-trusted-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.cjs");
     await writeFile(configPath, 'module.require("node:fs");\nmodule.exports = { version: 1, project: { id: "x" }, profiles: { default: {} } };\n');
@@ -339,7 +413,7 @@ describe("DevFn configuration", () => {
   });
 
   it("evaluates declarative TypeScript manifests in a restricted context", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-trusted-"));
+    const root = tempDir("devfn-trusted-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.ts");
     await writeFile(configPath, 'const project: string = "restricted"; export default { version: 1 as const, project: { id: project }, profiles: { default: {} } };\n');
@@ -354,7 +428,7 @@ describe("DevFn configuration", () => {
       () => 'Function("return process")()',
       () => 'module["re" + "quire"]("node:fs")',
     ]) {
-      const root = await mkdtemp(path.join(tmpdir(), "devfn-restricted-"));
+      const root = tempDir("devfn-restricted-");
       const stateDir = path.join(root, "state");
       const configPath = path.join(root, "devfn.config.ts");
       const marker = path.join(root, "escape");
@@ -366,7 +440,7 @@ describe("DevFn configuration", () => {
   });
 
   it("keeps scheduled manifest microtasks inside the evaluation timeout", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-microtasks-"));
+    const root = tempDir("devfn-microtasks-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.ts");
     await writeFile(configPath, 'Promise.resolve().then(() => { const deadline = Date.now() + 1500; while (Date.now() < deadline) {} }); export default { version: 1, project: { id: "x" }, profiles: { default: {} } };\n');
@@ -375,7 +449,7 @@ describe("DevFn configuration", () => {
   });
 
   it("loads JSON only from a matching trusted snapshot", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-json-trusted-"));
+    const root = tempDir("devfn-json-trusted-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.json");
     await writeFile(configPath, JSON.stringify({ version: 1, project: { id: "x" }, profiles: { default: {} } }));
@@ -386,8 +460,8 @@ describe("DevFn configuration", () => {
     await expect(loadTrustedDevFnConfig({ cwd: root, configPath, stateDir })).rejects.toThrow(/not trusted/);
   });
 
-  it("serializes concurrent stale trust-lock recovery", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-stale-trust-"));
+  it.each(["choosing", "ticket"])("serializes concurrent recovery of a dead holder's .%s entry", async (phase) => {
+    const root = tempDir("devfn-stale-trust-");
     const stateDir = path.join(root, "state");
     const first = path.join(root, "first.json");
     const second = path.join(root, "second.json");
@@ -395,14 +469,14 @@ describe("DevFn configuration", () => {
     await writeFile(first, "first");
     await writeFile(second, "second");
     await mkdir(path.join(stateDir, "trust.lock"));
-    await writeFile(path.join(stateDir, "trust.lock", "stale.ticket"), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: "2000-01-01T00:00:00.000Z" }));
+    await writeFile(path.join(stateDir, "trust.lock", `stale.${phase}`), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: new Date(Date.now() - 6_000).toISOString() }));
     await Promise.all([trustProject(root, first, stateDir), trustProject(root, second, stateDir)]);
     const state = JSON.parse(await readFile(path.join(stateDir, "trust.json"), "utf8")) as { records: Array<{ configPath: string }> };
     expect(state.records.map((record) => record.configPath).sort()).toEqual([first, second].sort());
   });
 
   it("retires a stale corrupt trust-lock ticket", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-ownerless-ticket-"));
+    const root = tempDir("devfn-ownerless-ticket-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.json");
     const lockPath = path.join(stateDir, "trust.lock");
@@ -416,7 +490,7 @@ describe("DevFn configuration", () => {
   });
 
   it("fails closed on a fresh corrupt trust-lock ticket", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-fresh-ownerless-ticket-"));
+    const root = tempDir("devfn-fresh-ownerless-ticket-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.json");
     const lockPath = path.join(stateDir, "trust.lock");
@@ -427,7 +501,7 @@ describe("DevFn configuration", () => {
   });
 
   it("recovers stale tickets when a PID has been reused", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "devfn-reused-pid-"));
+    const root = tempDir("devfn-reused-pid-");
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "devfn.config.json");
     const lockPath = path.join(stateDir, "trust.lock");
@@ -436,4 +510,34 @@ describe("DevFn configuration", () => {
     await writeFile(configPath, "reused");
     await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
   });
+
+  /** A trust lock holding one ticket from another command, and a manifest to trust. */
+  async function heldTrustLock(prefix: string, ticket: Record<string, unknown>) {
+    const root = tempDir(prefix);
+    const stateDir = path.join(root, "state");
+    const configPath = path.join(root, "devfn.config.json");
+    await mkdir(path.join(stateDir, "trust.lock"), { recursive: true });
+    await writeFile(path.join(stateDir, "trust.lock", "held.ticket"), JSON.stringify({ token: "held", number: 1, ...ticket }));
+    await writeFile(configPath, prefix);
+    return { root, stateDir, configPath };
+  }
+
+  it("keeps live and unverifiable tickets, and preserves the window for tickets without a valid PID", async () => {
+    const live = await heldTrustLock("devfn-live-ticket-", { pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: "2000-01-01T00:00:00.000Z" });
+    const unverifiable = await heldTrustLock("devfn-unverified-ticket-", { pid: process.pid, createdAt: "2000-01-01T00:00:00.000Z" });
+    // Older than the dead-holder window, but no holder can be verified.
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    const invalid = await heldTrustLock("devfn-invalid-pid-", { pid: 2_147_483_648, createdAt });
+    const holderless = await heldTrustLock("devfn-holderless-ticket-", { createdAt });
+    await Promise.all([live, unverifiable, invalid, holderless].map(async ({ root, stateDir, configPath }) => {
+      await expect(trustProject(root, configPath, stateDir)).rejects.toThrow(/Timed out acquiring trust-state lock/);
+      expect(await readFile(path.join(stateDir, "trust.lock", "held.ticket"), "utf8")).toContain("\"held\"");
+    }));
+  }, 30_000);
+
+  it.each([null, 0, 1.5, 2_147_483_648])("retires a five-minute-old trust ticket with invalid PID %s", async (pid) => {
+    const { root, stateDir, configPath } = await heldTrustLock("devfn-invalid-pid-", { pid, createdAt: new Date(Date.now() - 301_000).toISOString() });
+    await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
+    await expect(access(path.join(stateDir, "trust.lock", "held.ticket"))).rejects.toMatchObject({ code: "ENOENT" });
+  }, 15_000);
 });

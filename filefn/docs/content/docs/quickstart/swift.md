@@ -5,15 +5,17 @@ description: Use FileFnClient on iOS and macOS via Swift Package Manager — for
 
 # Swift on iOS / macOS
 
-`AuthFnSwift`'s sibling, `FileFnClient`, is a native Swift Package Manager target that talks to a filefn server. It owns multipart sessions, background recovery, anonymous upload tokens, and HEIC preprocessing.
+`FileFnClient` is a native Swift Package Manager library that talks to a filefn server. It owns multipart sessions, background recovery, anonymous upload tokens, and HEIC preprocessing.
 
 ## Install
 
+Add the repository to your `Package.swift`:
+
 ```swift
-.package(path: "filefn/swift")
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
 
-For external consumers we publish the same package via SPM at the repository URL — see the repo `Package.swift`.
+and depend on the products you need, for example `.product(name: "FileFnClient", package: "superfunctions")`. The Swift packages have no tagged release yet, so SwiftPM can't resolve a version range: track `dev`, or pin a commit with `revision: "<commit sha>"`. iOS 16 and macOS 13 or later.
 
 ```swift
 import FileFnClient

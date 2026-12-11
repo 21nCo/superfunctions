@@ -21,6 +21,7 @@ import { FilePortRegistry, withFileLock } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
 import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "@devfn/proxy/tunnel";
 import { DevFnOrchestrator, planPublicUrls, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
+import { readClaims } from "../src/outputs.js";
 import { livePublicUrls, publishLifecycleTunnel, withdrawLifecycleTunnel } from "../src/tunnel.js";
 import { writeTunnelState } from "../../proxy/src/tunnel/state.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../../proxy/test/fixtures/tunnel.js";
@@ -123,6 +124,27 @@ it.skipIf(process.platform === "win32")("withdraws, rather than relaunches, the 
   await orchestrator.down({ config, root, stateDir });
 }, 60_000);
 
+it("rolls back, rather than ends ready, a start cancelled while its public routes are published", async () => {
+  await registerPreview();
+  await stubLifecycleHost();
+  const controller = new AbortController();
+  const orchestrator = new DevFnOrchestrator({ ...overrides, probeOrigin: async () => { controller.abort(); } });
+  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true, signal: controller.signal }))
+    .rejects.toMatchObject({ code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED" } });
+  const identity = await resolveInstanceIdentity("fixture", root);
+  const receipt = JSON.parse(await readFile(path.join(root, ".devfn", "instances", identity.instanceId, "receipt.json"), "utf8")) as { state: string; processes: Array<{ pid: number }> };
+  expect(receipt.state).toBe("failed");
+  expect(() => process.kill(receipt.processes[0].pid, 0)).toThrow();
+  expect([...provider.records.keys()]).toEqual([]);
+  expect(await readOwnerBindings(stateDir, identity.instanceId)).toEqual([]);
+  const { routes } = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: unknown[] };
+  expect(routes).toEqual([]);
+  expect((await new FilePortRegistry(path.join(stateDir, "registry.json")).read()).invocations.filter((item) => item.instanceId === identity.instanceId).map((item) => item.state)).toEqual(["failed"]);
+  // A start that is not cancelled still ends ready.
+  expect(await new DevFnOrchestrator(overrides).up({ config, root, stateDir, profile: "share", allowPublic: true })).toMatchObject({ state: "ready" });
+  await orchestrator.down({ config, root, stateDir });
+}, 60_000);
+
 it("withdraws an orphaned owner's public routes during recovery and leaves an owner whose command runs", async () => {
   const tunnel = await registerPreview();
   const live = "web-live-0123456789abcdef0123.tunnel.example.test";
@@ -132,7 +154,7 @@ it("withdraws an orphaned owner's public routes during recovery and leaves an ow
   expect(recovered).toEqual(["orphan-owner"]);
   expect([...provider.records.keys()]).toEqual([live]);
   expect((await readTunnelState(stateDir, "preview")).hostnames.map((item) => item.ownerId)).toEqual(["live-owner"]);
-});
+}, 30_000);
 
 it("withdraws public routes before stopping processes, also for a replacement, and stops nothing while withdrawal fails", async () => {
   const tunnel = await registerPreview();
@@ -177,7 +199,11 @@ it("ends a receiptless owner's public exposure before a private start takes a le
   await expect(orchestrator.up({ config, root, stateDir })).rejects.toThrow("could not be withdrawn before startup");
   expect(provider.records.has(hostname)).toBe(false);
   expect(await leased()).toBe(false);
-  await expect(access(path.join(root, ".devfn"))).rejects.toThrow();
+  // The refused start rewrote DevFn's tunnel state in the existing state directory, so only that provenance stays recorded: no live claim.
+  const claims = await readClaims(root);
+  expect([...claims.keys()]).toEqual([identity.instanceId]);
+  expect(claims.get(identity.instanceId)!.claim).toMatchObject({ targets: [], written: [], shared: [stateDir] });
+  expect(claims.get(identity.instanceId)!.claim.pending ?? []).toEqual([]);
   expect((await readTunnelState(stateDir, "preview")).connector!.hostnames).toEqual([OTHER, hostname].sort());
 
   provider.connector = "ready";

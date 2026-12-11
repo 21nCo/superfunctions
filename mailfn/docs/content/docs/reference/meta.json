@@ -1,4 +1,4 @@
 {
   "title": "Reference",
-  "pages": ["index", "spec", "threat-model", "operations", "consumers", "core", "cloudflare", "client", "facade", "testing", "cli", "mcp", "sendfn"]
+  "pages": ["index", "operations", "threat-model", "core", "cloudflare", "client", "facade", "testing", "cli", "mcp", "sendfn"]
 }

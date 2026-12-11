@@ -1,6 +1,6 @@
 {
   "name": "@filefn/processing",
-  "version": "0.1.1",
+  "version": "0.4.2",
   "description": "FileFn file processing pipelines",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,13 +9,19 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./queues/cloudflare": {
+      "types": "./dist/queues/cloudflare.d.ts",
+      "default": "./dist/queues/cloudflare.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
     "test": "vitest",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
@@ -29,11 +35,11 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/21nCo/super-functions.git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
     "directory": "filefn/processing"
   },
   "publishConfig": {
@@ -41,7 +47,8 @@
   },
   "dependencies": {
     "sharp": "^0.33.5",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "wasm-feature-detect": ">=1.8.0 <1.10.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

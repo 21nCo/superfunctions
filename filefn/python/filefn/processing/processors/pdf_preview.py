@@ -3,6 +3,13 @@ import struct
 import zlib
 from typing import Any, Callable, Optional, Tuple
 
+from ..limits import (
+    INPUT_TOO_LARGE_ERROR,
+    PDF_FORMATS,
+    ProcessingLimitError,
+    open_image_within_limits,
+    preflight_pdf_pages,
+)
 from ..types import (
     PdfPreviewConfig,
     Processor,
@@ -30,6 +37,7 @@ class PdfPreviewProcessor:
         self.density = config.density or 144
         self.quality = config.quality or 85
         self.format = config.format or 'png'
+        self.max_pages = config.maxPages
         self.name = 'pdf-preview'
         self.supportedMimeTypes = SUPPORTED_MIME_TYPES
 
@@ -39,9 +47,23 @@ class PdfPreviewProcessor:
 
         try:
             pdf_data = await get_data()
+            # Counted before anything is rendered: a PDF over the page ceiling,
+            # or one that needs more counting work than its budgets allow, is
+            # refused, and one whose pages cannot be counted is never rasterized,
+            # unless only encryption that the empty user password opens hides
+            # its page tree (a /Standard handler FileFn has checked): that one
+            # is left to the registered opener, whose page count is checked
+            # before any page loads.
+            pages, encrypted = preflight_pdf_pages(pdf_data, stop_after=self.max_pages)
+            if pages is not None and pages > self.max_pages:
+                raise ProcessingLimitError('pages', self.max_pages, pages)
             artifacts = []
             for size in self.sizes:
-                preview_data, render_mode = self._render_preview(pdf_data, size)
+                if pages is None and not encrypted:
+                    preview_data = self._generate_placeholder_preview(pdf_data, size)
+                    render_mode = 'placeholder'
+                else:
+                    preview_data, render_mode = self._render_preview(pdf_data, size)
                 base_key = input.storageKey.rsplit('.', 1)[0]
                 output_data, output_mime_type, extension = self._format_output(preview_data)
                 artifacts.append(
@@ -66,6 +88,8 @@ class PdfPreviewProcessor:
                 )
 
             return ProcessorResult(success=True, artifacts=artifacts)
+        except ProcessingLimitError:
+            return ProcessorResult(success=False, artifacts=[], error=INPUT_TOO_LARGE_ERROR)
         except Exception:
             return ProcessorResult(success=False, artifacts=[], error=PDF_PREVIEW_FAILED_ERROR)
 
@@ -74,12 +98,25 @@ class PdfPreviewProcessor:
             from PIL import Image
 
             with io.BytesIO(pdf_data) as f:
-                with Image.open(f) as opened_image:
+                # Only a host-registered PDF opener renders the page, never an
+                # image loader, and its result is held to the pixel ceiling.
+                with open_image_within_limits(f, formats=PDF_FORMATS) as opened_image:
+                    # The decoder's own page count is the final word, and it
+                    # must be known: a document it reports as over the ceiling
+                    # is refused, and one it gives no page count for is not
+                    # rendered, before any page is loaded.
+                    decoded_pages = getattr(opened_image, 'n_frames', None)
+                    if type(decoded_pages) is not int or decoded_pages < 1:
+                        return self._generate_placeholder_preview(pdf_data, size), 'placeholder'
+                    if decoded_pages > self.max_pages:
+                        raise ProcessingLimitError('pages', self.max_pages, decoded_pages)
                     img = opened_image.copy()
                     img.thumbnail((size.width, size.height), Image.Resampling.LANCZOS)
                     out_buffer = io.BytesIO()
                     img.save(out_buffer, format='PNG')
                     return out_buffer.getvalue(), 'page-rasterized'
+        except ProcessingLimitError:
+            raise
         except Exception:
             return self._generate_placeholder_preview(pdf_data, size), 'placeholder'
 

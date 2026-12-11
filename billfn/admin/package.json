@@ -1,6 +1,6 @@
 {
   "name": "@billfn/admin",
-  "version": "0.1.0",
+  "version": "0.10.0",
   "description": "Function-owned Super Console administration capability for BillFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,10 +12,12 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "npm run clean && tsc",
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "typecheck": "tsc --noEmit",
@@ -29,18 +31,23 @@
   ],
   "author": "21n",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "billfn/admin"
+  },
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
-    "@billfn/core": "0.0.1"
+    "@billfn/core": "^0.9.0"
   },
   "peerDependencies": {
     "@superfunctions/admin": "^0.1.4"
   },
   "devDependencies": {
     "@superfunctions/admin": "^0.1.4",
-    "@superfunctions/db": "0.3.0",
+    "@superfunctions/db": "0.3.4",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"
   }

@@ -20,7 +20,8 @@
         "primary": { "$type": "color", "$value": "oklch(20% 0.02 250)" },
         "secondary": { "$type": "color", "$value": "oklch(35% 0.02 250)" },
         "muted": { "$type": "color", "$value": "oklch(50% 0.015 250)" },
-        "disabled": { "$type": "color", "$value": "oklch(55% 0.01 250)" }
+        "disabled": { "$type": "color", "$value": "oklch(55% 0.01 250)" },
+        "subtle": { "$type": "color", "$value": "oklch(52.5% 0.013 250)" }
       },
       "border": {
         "subtle": { "$type": "color", "$value": "oklch(88% 0.01 250)" },
@@ -30,22 +31,47 @@
       "accent": {
         "solid": { "$type": "color", "$value": "oklch(55% 0.18 250)" },
         "subtle": { "$type": "color", "$value": "oklch(92% 0.05 250)" },
-        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" }
+        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" },
+        "emphasis": { "$type": "color", "$value": "oklch(69.8% 0.128 250)", "$extensions": { "uifn": { "decorativeOnly": true } } },
+        "border": { "$type": "color", "$value": "oklch(82.75% 0.083 250)", "$extensions": { "uifn": { "decorativeOnly": true } } }
       },
       "danger": {
         "solid": { "$type": "color", "$value": "oklch(50% 0.19 25)" },
         "subtle": { "$type": "color", "$value": "oklch(94% 0.04 25)" },
-        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" }
+        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" },
+        "emphasis": { "$type": "color", "$value": "oklch(67.6% 0.13 25)", "$extensions": { "uifn": { "decorativeOnly": true } } },
+        "border": { "$type": "color", "$value": "oklch(83% 0.078 25)", "$extensions": { "uifn": { "decorativeOnly": true } } }
       },
       "warning": {
         "solid": { "$type": "color", "$value": "oklch(64% 0.16 80)" },
         "subtle": { "$type": "color", "$value": "oklch(94% 0.05 80)" },
-        "contrast": { "$type": "color", "$value": "oklch(18% 0.02 80)" }
+        "contrast": { "$type": "color", "$value": "oklch(18% 0.02 80)" },
+        "emphasis": { "$type": "color", "$value": "oklch(76% 0.116 80)", "$extensions": { "uifn": { "decorativeOnly": true } } },
+        "border": { "$type": "color", "$value": "oklch(86.5% 0.078 80)", "$extensions": { "uifn": { "decorativeOnly": true } } }
       },
       "success": {
         "solid": { "$type": "color", "$value": "oklch(48% 0.14 145)" },
         "subtle": { "$type": "color", "$value": "oklch(93% 0.04 145)" },
-        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" }
+        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" },
+        "emphasis": { "$type": "color", "$value": "oklch(66% 0.1 145)", "$extensions": { "uifn": { "decorativeOnly": true } } },
+        "border": { "$type": "color", "$value": "oklch(81.75% 0.065 145)", "$extensions": { "uifn": { "decorativeOnly": true } } }
+      },
+      "info": {
+        "solid": { "$type": "color", "$value": "oklch(55% 0.18 250)" },
+        "subtle": { "$type": "color", "$value": "oklch(92% 0.05 250)" },
+        "contrast": { "$type": "color", "$value": "oklch(100% 0 0)" },
+        "emphasis": { "$type": "color", "$value": "oklch(69.8% 0.128 250)", "$extensions": { "uifn": { "decorativeOnly": true } } },
+        "border": { "$type": "color", "$value": "oklch(82.75% 0.083 250)", "$extensions": { "uifn": { "decorativeOnly": true } } }
+      },
+      "custom": {
+        "emphasis": { "$type": "color", "$value": "oklch(69.8% 0.128 250)", "$extensions": { "uifn": { "decorativeOnly": true } } },
+        "border": { "$type": "color", "$value": "oklch(82.75% 0.083 250)", "$extensions": { "uifn": { "decorativeOnly": true } } }
+      },
+      "overlay": {
+        "scrim": { "$type": "color", "$value": "color-mix(in srgb, #0f172a 56%, transparent)" }
+      },
+      "focus": {
+        "ring": { "$type": "color", "$value": "initial" }
       }
     },
     "radius": {

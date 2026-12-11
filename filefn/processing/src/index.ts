@@ -56,6 +56,18 @@ export {
   createOCRProcessor,
   OCR_SUPPORTED_MIME_TYPES,
 } from './processors/ocr.js';
+// Input checks for decoders: raster/PDF signatures and pinned ffmpeg demuxers.
+// (The declared-type family check stays internal: it passes types outside its
+// families unchecked, so it isn't a verification on its own.)
+export {
+  CONTENT_TYPE_MISMATCH_ERROR,
+  MAX_INPUT_PIXELS,
+  SHARP_INPUT_OPTIONS,
+  assertRasterImage,
+  ffmpegInputArgs,
+  isRasterImageBytes,
+  pdfStart,
+} from './content-sniff.js';
 export { createTesseractJsOCRProvider } from './providers/tesseract-ocr.js';
 
 export {
@@ -74,6 +86,24 @@ export {
   AUDIO_SUPPORTED_MIME_TYPES,
 } from './processors/audio.js';
 export { createCommandAudioProvider } from './providers/audio-command.js';
+
+// Also importable from `@filefn/processing/queues/cloudflare`, which a Worker
+// can bundle without the sharp and tesseract.js processors above.
+export {
+  createCloudflareFlowFnProvider,
+  createCloudflareQueueProducer,
+  MAX_QUEUE_DELAY_SECONDS,
+  PROCESSING_QUEUE_NAME,
+} from './queues/cloudflare.js';
+export type {
+  CloudflareFlowFnProvider,
+  CloudflareFlowFnQueue,
+  CloudflareQueueBinding,
+  CloudflareQueueContentType,
+  CloudflareQueueProducerOptions,
+  CloudflareQueueProducerSettings,
+  CloudflareQueueSendOptions,
+} from './queues/cloudflare.js';
 
 export interface ProcessingPipeline {
   name: string;

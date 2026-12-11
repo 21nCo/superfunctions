@@ -27,7 +27,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -53,7 +53,7 @@ app.use(
   "*",
   cors({
     origin: (origin) => origin ?? "*",
-    allowHeaders: ["Content-Type", "Authorization", "x-request-id", "x-upload-session-token"],
+    allowHeaders: ["Content-Type", "Authorization", "x-request-id", "x-idempotency-key", "x-upload-session-token"],
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   }),
 );

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { createPlugFnRouter, ProviderRegistry, WebhookHandler, NoopLogger } from 'plugfn';
+import { createPlugFnRouter, ProviderRegistry, WebhookHandler, NoopLogger } from '@plugfn/core';
 import { githubProvider } from '../src/github/index.js';
 import { linearProvider } from '../src/linear/index.js';
 import { clickupProvider } from '../src/clickup/index.js';

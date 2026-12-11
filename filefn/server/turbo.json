@@ -1,0 +1,35 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/filefn/client/src/**",
+        "$TURBO_ROOT$/filefn/viewer/src/**",
+        "$TURBO_ROOT$/packages/storage-r2/src/**",
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/filefn/client/src/**",
+        "$TURBO_ROOT$/filefn/viewer/src/**",
+        "$TURBO_ROOT$/packages/storage-r2/src/**",
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/filefn/client/src/**",
+        "$TURBO_ROOT$/filefn/viewer/src/**",
+        "$TURBO_ROOT$/packages/storage-r2/src/**",
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
+      ]
+    }
+  }
+}

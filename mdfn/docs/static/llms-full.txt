@@ -1,4 +1,4 @@
-# MDFN
+# MdFn
 
 > Markdown-native authoring with source preservation, safe rendering, and collaboration.
 
@@ -13,9 +13,9 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 > Exchange authorized Yjs updates and compact exact batches.
 
 
-`@mdfn/collab` handles shared Markdown, sidecar data, awareness, offline queues, reconnects, and contract negotiation. The host owns transport and authentication. The host must authorize the transport or supply `authorizeUpdate`; MDFN does not authorize updates by default. Use `authorizeSidecarUpdate` for protected editorial changes. Before applying a remote update, MDFN checks size, invokes the configured authorization callback, then validates a candidate against document ID, schema hash, profile, protocol, extensions, Markdown, and sidecar rules.
+`@mdfn/collab` handles shared Markdown, sidecar data, awareness, offline queues, reconnects, and contract negotiation. The host owns transport and authentication. The host must authorize the transport or supply `authorizeUpdate`; MdFn does not authorize updates by default. Use `authorizeSidecarUpdate` for protected editorial changes. Before applying a remote update, MdFn checks size, invokes the configured authorization callback, then validates a candidate against document ID, schema hash, profile, protocol, extensions, Markdown, and sidecar rules.
 
-The server's collaboration reads return a bounded batch with `includedUpdateIds` and an optional `nextCursor`. Pass those exact IDs with the snapshot to compaction so updates that arrived afterward remain. Do not replace them with a guessed range. See [collaboration](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/collab.md), [client](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/client.md), and [server](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/server.md).
+The server's collaboration reads return a bounded batch with `includedUpdateIds` and an optional `nextCursor`. Pass those exact IDs with the snapshot to compaction so updates that arrived afterward remain. Do not replace them with a guessed range. See [collaboration](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/collab.md), [client](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/client.md), and [server](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/server.md).
 
 ---
 
@@ -27,7 +27,7 @@ The server's collaboration reads return a bounded batch with `includedUpdateIds`
 
 `@mdfn/extensions` declares built-in syntax and extension helpers. Extensions may declare syntax ownership, dependencies, conflicts, preservation behavior, security rules, diagnostics, and migrations; these capabilities are optional, and built-in extensions do not all declare every field. `@mdfn/registry` holds host-controlled extension packages and reusable editor profiles.
 
-Use the same resolved extension set across parse, serialize, render, editor, and collaboration boundaries. Changing a profile can change schema and normalization behavior, so treat it as a document migration. See [extensions](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/extensions.md) and [registry](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/registry.md).
+Use the same resolved extension set across parse, serialize, render, editor, and collaboration boundaries. Changing a profile can change schema and normalization behavior, so treat it as a document migration. See [extensions](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/extensions.md) and [registry](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/registry.md).
 
 ---
 
@@ -41,21 +41,21 @@ Choose the adapter for your existing application. All use the same `EditorContro
 
 | Application | Install | Mounting example |
 | --- | --- | --- |
-| React | `npm install @mdfn/facade @mdfn/react` | [React](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/react.md) |
-| Svelte | `npm install @mdfn/facade @mdfn/svelte` | [Svelte](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/svelte.md) |
-| Solid | `npm install @mdfn/facade @mdfn/solid` | [Solid](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/solid.md) |
-| Vanilla DOM | `npm install @mdfn/facade @mdfn/dom` | [DOM](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/dom.md) |
+| React | `npm install @mdfn/facade @mdfn/react` | [React](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/react.md) |
+| Svelte | `npm install @mdfn/facade @mdfn/svelte` | [Svelte](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/svelte.md) |
+| Solid | `npm install @mdfn/facade @mdfn/solid` | [Solid](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/solid.md) |
+| Vanilla DOM | `npm install @mdfn/facade @mdfn/dom` | [DOM](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/dom.md) |
 
 Framework `MdfnEditor` components support `visual`, `source`, `split`, `preview`, and `read-only` modes. `readOnly` also disables editing independently of mode. Use `ariaLabel` for an accessible name and `onLoadError` to display failed browser-module loads. These adapters mount editing surfaces; use `@mdfn/components-*` when you also want a toolbar and application shell.
 
-Browser editing modules load after mount. Keep file and credential operations in your host application; `onFiles` receives selected files but does not upload them. Saving Markdown and sidecar state is a separate operation described in [server and storage](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
+Browser editing modules load after mount. Keep file and credential operations in your host application; `onFiles` receives selected files but does not upload them. Saving Markdown and sidecar state is a separate operation described in [server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
 
 ---
 
 <!-- page:docs:getting-started.md path:/docs/getting-started -->
 # Getting started
 
-> Install MDFN, edit Markdown, observe changes, and release the controller.
+> Install MdFn, edit Markdown, observe changes, and release the controller.
 
 
 ```sh
@@ -86,69 +86,183 @@ Source offsets are JavaScript string offsets. Subscribe for changes rather than 
 
 The default extension set handles the standard authoring profile. Pass `markdownOptions: { dialect: "commonmark" }` for CommonMark-only behavior, or supply a configured extension set. Keep that configuration consistent between browser and server.
 
-Next, [mount a framework editor](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/framework-editors.md), then [persist documents](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md). Source preservation and rendering security are covered in [source preservation](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/source-preservation.md) and [rendering](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/rendering-and-security.md).
+Next, [mount a framework editor](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/framework-editors.md), then [persist documents](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md). Source preservation and rendering security are covered in [source preservation](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/source-preservation.md) and [rendering](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/rendering-and-security.md).
 
 ---
 
 <!-- page:docs:index.md path:/docs -->
-# MDFN
+# MdFn
 
-> Markdown-native authoring with a durable source contract.
+> Edit Markdown and keep the source: a Markdown editor for React, Svelte, Solid or plain DOM.
 
 
-MDFN treats Markdown as the durable document boundary. It derives a structured editor model while retaining source spans and raw slices, so unsupported syntax can survive editing. The package graph separates headless parsing and rendering, framework editors, persistence, collaboration, review, and ecosystem bridges.
+MdFn is a Markdown editor that keeps your Markdown as written. Opening and saving a file without edits gives back the same bytes, an edit usually rewrites only the block it touched, and syntax MdFn doesn't understand is carried through untouched. A structural change MdFn can't map back to the original blocks rewrites the whole document and reports `MDFN_DOCUMENT_NORMALIZED`. You store plain Markdown, and the parsed document is rebuilt from it. Comments, suggestions and review state are not in the Markdown: they live in a sidecar that you save with it (see [Saving](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/review-and-sidecar.md#saving)).
 
-Start with [getting started](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/getting-started.md) or explore the [package map](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/index.md). Read [source preservation](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/source-preservation.md) and [rendering safety](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/rendering-and-security.md) before integrating the editor into a content pipeline.
+**Status:** pre-1.0. Every `@mdfn/*` package is on npm at 0.1.1. The API can change between minor versions until 1.0. MdFn is JavaScript only, and there is no Python or Swift package.
+
+## Pick a path
+
+- **Parse and render Markdown, no editor:** [getting started](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/getting-started.md) with `@mdfn/facade`, then [rendering and security](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/rendering-and-security.md).
+- **Add an editor to an app:** [framework editors](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/framework-editors.md) for React, Svelte, Solid or plain DOM, or the styled shells in [`@mdfn/components-react`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md).
+- **Save documents on a server:** [server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
+- **Edit together in real time:** [collaboration](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/collaboration.md).
+- **Comments, suggestions and review:** [review and sidecar](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/review-and-sidecar.md).
+
+Read [source preservation](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/source-preservation.md) and [rendering and security](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/rendering-and-security.md) before you put the editor in front of real content. Every package is listed in the [reference](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/index.md).
 
 ---
 
 <!-- page:docs:integrations.md path:/docs/integrations -->
 # Integrations
 
-> Connect assets, search, content, and AI through explicit bridges.
+> Optional bridges for assets, search, CMS content and AI edits.
 
 
-MDFN keeps ecosystem bridges separate from the headless controller. `@mdfn/filefn` formats and checks asset URLs; `@mdfn/searchfn` extracts searchable content; `@mdfn/contentfn` maps snapshots and sidecars into content workflows. `@mdfn/ai` treats model output as data, validates ranges, and sends accepted edits through the regular transaction pipeline.
+The editor doesn't depend on any of these. Install a bridge only when you need it, and keep storage and access control in the service it connects to.
 
-Use only the bridge needed by the host. Keep access control and storage in the respective host service. Package guides: [FileFn](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/filefn.md), [SearchFn](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/searchfn.md), [ContentFn](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/contentfn.md), and [AI](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/ai.md).
+| Package | Use it to |
+| --- | --- |
+| [`@mdfn/filefn`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/filefn.md) | Store images and files with [FileFn](https://filefn.com) and reference them from Markdown with durable `mdfn-asset:` links. |
+| [`@mdfn/searchfn`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/searchfn.md) | Turn documents into search records, for example for [SearchFn](https://searchfn.com). |
+| [`@mdfn/contentfn`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/contentfn.md) | Store Markdown in a CMS field or JSON column with its parsing profile, and migrate older rich-text content. |
+| [`@mdfn/ai`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/ai.md) | Check an edit proposed by a model and apply it as a normal undoable change or a review suggestion. |
+
+They work on the same Markdown the editor holds. `@mdfn/ai` applies its changes through the controller, so they go through undo history and the review sidecar like any other edit. `@mdfn/filefn` returns Markdown for your editor to insert, `@mdfn/searchfn` only reads the document, and `@mdfn/contentfn` packs it for storage.
 
 ---
 
 <!-- page:docs:reference/adapter-kit.md path:/docs/reference/adapter-kit -->
 # @mdfn/adapter-kit
 
-> Framework-neutral lifecycle and subscription bridges for MDFN framework adapters.
+> A subscribe-and-snapshot bridge for binding a controller to any UI framework.
 
 
-Framework-neutral lifecycle and subscription bridges. Framework adapters bind
-these contracts; they do not own commands, normalization, Markdown parsing,
-serialization, schema, or persistence behavior.
+```sh
+npm install @mdfn/adapter-kit
+```
+
+The Svelte and Solid packages are built on this bridge; the React package subscribes to the controller directly and returns the same snapshot shape. Use it directly to bind MdFn to another framework or a plain store. It gives you a cached snapshot and a change signal, which is the shape most framework stores expect.
+
+```ts
+import { createAdapterBridge } from "@mdfn/adapter-kit";
+
+const bridge = createAdapterBridge(controller);
+const stop = bridge.subscribe(() => {
+  const { markdown, dirty, canUndo } = bridge.getSnapshot();
+  render(markdown, dirty, canUndo);
+});
+bridge.replaceSource("# Replaced\n");
+stop();
+bridge.destroy();
+```
+
+## `createAdapterBridge(controller)`
+
+| Member | Notes |
+| --- | --- |
+| `getSnapshot()` | `{ state, version, markdown, dirty, canUndo, canRedo }`. The same object is returned until the controller changes, so it works with `useSyncExternalStore`. |
+| `subscribe(listener)` | `listener()` runs after each change. Returns an unsubscribe function. |
+| `replaceSource(markdown, source = "adapter")` | Replaces the whole source in one transaction. |
+| `markSaved()`, `undo()`, `redo()` | Pass through to the controller. |
+| `destroy()` | Stops listening to the controller. The controller itself stays alive. Calling `destroy()` again does nothing; any other call after `destroy()` throws. |
+
+## Comparing adapters
+
+`recordSemanticTrace(framework, vectorId, controller, run)` records each state (version, markdown, selection, diagnostic codes) while `run(controller)` executes. `compareAdapterTraces(reference, traces)` returns the frameworks whose traces differ from the reference. Use them to check that your own adapter produces the same states as the built-in ones.
 
 ---
 
 <!-- page:docs:reference/ai.md path:/docs/reference/ai -->
 # @mdfn/ai
 
-> Range-validated AI changes returned as reviewable suggestions or dispatched as ordinary transactions.
+> Check an edit proposed by a model and apply it as a normal transaction or a suggestion.
 
 
-AI output is data, never executable editor code. Changes are range-validated and may be returned as reviewable suggestions or dispatched through the normal transaction pipeline.
+```sh
+npm install @mdfn/ai
+```
+
+`@mdfn/ai` doesn't call a model. You get a proposed edit from your own model call, and this package checks it before it touches the document.
+
+```ts
+import { applyAiEdit, suggestionFromAiEdit } from "@mdfn/ai";
+
+const edit = { from: 0, to: 5, replacement: "Hello", explanation: "Friendlier greeting" };
+
+// Apply directly; the change goes through undo history with source "ai:edit".
+applyAiEdit(controller, edit, { maxReplacementLength: 2000 });
+
+// Or turn it into a pending suggestion for review.
+const suggestion = suggestionFromAiEdit(controller, "s1", "assistant", edit);
+```
+
+A `ProposedEdit` is `{ from, to, replacement, explanation? }` in source offsets. Every function first checks that the range is inside the document, `replacement` is a string, and the policy allows it, and throws otherwise.
+
+| Policy | Default | Notes |
+| --- | --- | --- |
+| `allowedRange` | whole document | `{ from, to }`. Edits outside it throw `MDFN_AI_EDIT_OUTSIDE_ALLOWED_RANGE`. |
+| `maxReplacementLength` | 100,000 | Characters. |
+
+| Function | Returns |
+| --- | --- |
+| `transactionFromAiEdit(controller, edit, policy?)` | A `Transaction` with source `"ai:edit"` and the explanation in its metadata. |
+| `applyAiEdit(controller, edit, policy?)` | Dispatches that transaction. |
+| `suggestionFromAiEdit(controller, id, authorId, edit, policy?)` | A pending `Suggestion` to add to the sidecar with the review helpers in [`@mdfn/core`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md#review-helpers). |
 
 ---
 
 <!-- page:docs:reference/client.md path:/docs/reference/client -->
 # @mdfn/client
 
-> Typed fetch client for documents, versions, sidecar state, and persisted collaboration updates.
+> A typed fetch client for the @mdfn/server document API.
 
 
-Typed fetch client for documents, versions, sidecar state, and persisted
-collaboration updates. `getCollaborationUpdates` returns the update batch with
-its `includedUpdateIds`; pass those ids to `compactCollaborationUpdates` with
-the snapshot so updates arriving after the read are preserved. Authentication
-stays host-controlled through a header callback.
+```sh
+npm install @mdfn/client
+```
 
-See [Create, edit, and save](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md#create-edit-and-save) for a complete `createMdfnClient` example, optimistic concurrency, and handling `MdfnClientError`.
+```ts
+import { createMdfnClient, MdfnClientError } from "@mdfn/client";
+
+const client = createMdfnClient({
+  baseUrl: "/api/mdfn",
+  headers: async () => ({ authorization: `Bearer ${await getToken()}` }),
+});
+
+const doc = await client.createDocument({ title: "Notes", markdown: "# Notes\n" });
+try {
+  await client.updateDocument(doc.id, { expectedVersion: doc.version, markdown: "# Notes\n\nMore.\n" });
+} catch (error) {
+  if (!(error instanceof MdfnClientError && error.status === 409)) throw error;
+  // someone else saved first: reload and merge
+}
+```
+
+## `createMdfnClient(options?)`
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `baseUrl` | `"/api/mdfn"` | Where the server routes are mounted. |
+| `fetch` | `globalThis.fetch` | Throws `MDFN_FETCH_UNAVAILABLE` if neither exists. |
+| `headers` | none | Headers, or a function (sync or async) called on every request. Use it for auth. |
+
+A non-2xx response throws `MdfnClientError` with `status`, `code` (the server's `error` field, or `MDFN_HTTP_<status>`) and the raw `response`.
+
+## Methods
+
+Document and editorial writes take `expectedVersion` (`updateDocument`, `restoreVersion`, `updateSidecar`, the comment and suggestion methods and `transitionReview`), so a stale save fails instead of overwriting. Collaboration writes (`appendCollaborationUpdate`, `compactCollaborationUpdates`) and `createDocument` don't. `deleteDocument(id)` takes no version: it deletes whatever the current version is, so check permissions and confirm with the user before calling it. Most writes also accept `idempotencyKey`, sent as the `Idempotency-Key` header.
+
+| Area | Methods |
+| --- | --- |
+| Documents | `createDocument`, `getDocument`, `listDocuments({ limit?, offset? })`, `updateDocument`, `deleteDocument` |
+| Versions | `listVersions(id, { cursor?, limit? })`, `getVersion(id, version)`, `restoreVersion(id, version, expectedVersion, idempotencyKey?)` |
+| Sidecar | `getSidecar`, `updateSidecar(id, expectedVersion, sidecar)`, `getAudit` |
+| Review | `createComment`, `replyComment`, `resolveComment`, `createSuggestion`, `decideSuggestion`, `transitionReview` |
+| Collaboration | `appendCollaborationUpdate(id, update)`, `getCollaborationUpdates(id, { cursor?, limit? })`, `compactCollaborationUpdates(id, snapshot, includedUpdateIds)` |
+
+`getCollaborationUpdates` returns `{ updates, includedUpdateIds, nextCursor? }`. When compacting, pass exactly those `includedUpdateIds` with the snapshot, so updates that arrived after your read are kept.
+
+See [server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md#create-edit-and-save) for the full save flow.
 
 ---
 
@@ -186,82 +300,328 @@ keeps the original incremental rows and flushes them independently.
 <!-- page:docs:reference/components-react.md path:/docs/reference/components-react -->
 # @mdfn/components-react
 
-> React editor shell, authoring controls, editorial surfaces, and toolbar rendered with UIFn components.
+> A styled React editor shell: the editor plus toolbar, mode switch, review panels and file insert.
 
 
-React editor shell, authoring controls, editorial surfaces, and toolbar rendered
-with UIFn components. It supports Strict Mode, hydration, source fallback, and
-the shared adapter command/file contract. Import the UIFn and MDFN component
-styles once at the app boundary.
+```sh
+npm install @mdfn/facade @mdfn/components @mdfn/components-react @uifn/components
+```
+
+Peer dependencies: `react` and `react-dom` 18.3 or later, below 20 (the UIFn controls need 18.3). The controls are [UIFn](https://uifn.dev) components.
+
+```tsx
+"use client";
+import "@uifn/components/styles.css";
+import "@mdfn/components/styles.css";
+import { useEffect, useState } from "react";
+import { createMdfn, type EditorController } from "@mdfn/facade";
+import type { MarkdownUploadResult } from "@mdfn/components";
+import { MdfnEditorShell } from "@mdfn/components-react";
+
+type Props = {
+  userId: string;
+  // Uploads the selected files and returns the Markdown to insert, for example from
+  // createAuthoringAssetHandler in @mdfn/filefn.
+  onSelectFiles: (files: readonly File[]) => Promise<MarkdownUploadResult>;
+};
+
+export default function DocumentEditor({ userId, onSelectFiles }: Props) {
+  const [controller, setController] = useState<EditorController | null>(null);
+  const [mode, setMode] = useState<"visual" | "source" | "split" | "preview" | "read-only">("visual");
+  useEffect(() => {
+    const editor = createMdfn({ markdown: "# New document\n" });
+    setController(editor);
+    return () => editor.destroy();
+  }, []);
+  if (!controller) return null;
+  return (
+    <MdfnEditorShell
+      controller={controller}
+      mode={mode}
+      onModeChange={(next) => setMode(next ?? "visual")}
+      ariaLabel="Document editor"
+      actor={{ id: userId }}
+      onSelectFiles={onSelectFiles}
+    />
+  );
+}
+```
+
+With FileFn storage, [`createAuthoringAssetHandler`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/filefn.md) builds `onSelectFiles` for you: it uploads every selected file, writes each one as Markdown, and deletes the uploads again if inserting fails. In 0.1.1 it doesn't escape `[` in file names, so a name such as `diagram[1].png` inserts as text and a link instead of an image: rename such files before uploading.
+
+## `MdfnEditorShell`
+
+Takes every [`MdfnEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/react.md) prop (`controller`, `mode`, `readOnly`, `ariaLabel`, `onLoadError`, `onFiles`, `onReady`, div attributes) and forwards its ref, plus:
+
+| Prop | Notes |
+| --- | --- |
+| `toolbarGroups` | Replace the default toolbar. See [`@mdfn/components`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components.md#toolbar). |
+| `hideToolbar`, `hideAuthoringChrome` | Hide the toolbar or the side panels. The toolbar is also hidden when read-only. |
+| `actor` | `{ id }` of the current user, used for comments and suggestions. |
+| `onSelectFiles(files)` | Upload the files and return the Markdown to insert, or `{ markdown, rollback }`. It's inserted where the cursor was when the user picked them. |
+| `onModeChange(mode)` | Called when the user switches mode. Keep `mode` in your state. |
+| `versions`, `onRestoreVersion(version)` | Show a version list and handle restores. |
+
+Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, `MdfnOutline`, `MdfnDiagnostics`, and `MdfnEditor` re-exported from `@mdfn/react`. Use them to arrange the pieces yourself.
 
 ---
 
 <!-- page:docs:reference/components-solid.md path:/docs/reference/components-solid -->
 # @mdfn/components-solid
 
-> Solid editor shell, authoring and editorial controls, and toolbar rendered with UIFn components.
+> A styled Solid editor shell: the editor plus toolbar, mode switch, review panels and file insert.
 
 
-Solid editor shell, complete authoring/editorial controls, and toolbar rendered
-with UIFn components. The package publishes ESM/CJS browser builds plus
-ESM/CJS Node SSR entries and shares the canonical adapter command/file contract.
+```sh
+npm install @mdfn/facade @mdfn/components @mdfn/components-solid @uifn/components
+```
+
+Peer dependency: `solid-js` 1.9 or later, below 2 (the UIFn controls need 1.9). The controls are [UIFn](https://uifn.dev) components. ESM and CommonJS builds are published for the browser and for SSR.
+
+```tsx
+import "@uifn/components/styles.css";
+import "@mdfn/components/styles.css";
+import { createSignal, onCleanup } from "solid-js";
+import { createMdfn } from "@mdfn/facade";
+import { MdfnEditorShell } from "@mdfn/components-solid";
+
+export function DocumentEditor(props: { userId: string }) {
+  const controller = createMdfn({ markdown: "# New document\n" });
+  const [mode, setMode] = createSignal<"visual" | "source" | "split" | "preview" | "read-only">("visual");
+  onCleanup(() => controller.destroy());
+  return <MdfnEditorShell controller={controller} mode={mode()} onModeChange={setMode}
+    ariaLabel="Document editor" actor={{ id: props.userId }} />;
+}
+```
+
+## `MdfnEditorShell`
+
+Takes these [`MdfnEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/solid.md) props: `controller`, `mode`, `readOnly`, `ariaLabel`, `class`, `onLoadError`, `onFiles` and `editorRef`. Other div attributes aren't passed through. It also takes `toolbarGroups`, `hideToolbar`, `hideAuthoringChrome`, `actor`, `onSelectFiles`, `onModeChange`, `versions` and `onRestoreVersion`. They work as on the [React shell](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md#mdfneditorshell).
+
+Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, and `MdfnEditor` re-exported from `@mdfn/solid`.
 
 ---
 
 <!-- page:docs:reference/components-svelte.md path:/docs/reference/components-svelte -->
 # @mdfn/components-svelte
 
-> Svelte editor shell, authoring and editorial controls, and toolbar rendered with UIFn components.
+> A styled Svelte 5 editor shell: the editor plus toolbar, mode switch, review panels and file insert.
 
 
-Svelte editor shell, complete authoring/editorial controls, and toolbar rendered
-with UIFn components. The package publishes separate browser and Node SSR
-entries and shares the canonical adapter command/file contract.
+```sh
+npm install @mdfn/facade @mdfn/components @mdfn/components-svelte @uifn/components
+```
+
+Peer dependency: `svelte` 5.20 or later, below 6 (the UIFn controls need 5.20). The controls are [UIFn](https://uifn.dev) components. The package has separate browser and SSR entries, so it renders in SvelteKit; the editing surface loads after mount.
+
+```svelte
+<script lang="ts">
+  import "@uifn/components/styles.css";
+  import "@mdfn/components/styles.css";
+  import { onDestroy } from "svelte";
+  import { createMdfn } from "@mdfn/facade";
+  import type { MarkdownUploadResult } from "@mdfn/components";
+  import { MdfnEditorShell } from "@mdfn/components-svelte";
+
+  // onSelectFiles uploads the selected files and returns the Markdown to insert, for example
+  // from createAuthoringAssetHandler in @mdfn/filefn.
+  let { userId, onSelectFiles }: {
+    userId: string;
+    onSelectFiles: (files: readonly File[]) => Promise<MarkdownUploadResult>;
+  } = $props();
+  let mode = $state<"visual" | "source" | "split" | "preview" | "read-only">("visual");
+  const controller = createMdfn({ markdown: "# New document\n" });
+  onDestroy(() => controller.destroy());
+</script>
+
+<MdfnEditorShell {controller} {mode} ariaLabel="Document editor" actor={{ id: userId }}
+  onModeChange={(next) => (mode = next)}
+  {onSelectFiles} />
+```
+
+With FileFn storage, [`createAuthoringAssetHandler`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/filefn.md) builds `onSelectFiles` for you: it uploads every selected file, writes each one as Markdown, and deletes the uploads again if inserting fails. In 0.1.1 it doesn't escape `[` in file names, so a name such as `diagram[1].png` inserts as text and a link instead of an image: rename such files before uploading.
+
+## `MdfnEditorShell`
+
+Takes every [`MdfnEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/svelte.md) prop (`controller`, `mode`, `readOnly`, `ariaLabel`, `class`, `onLoadError`, `onFiles`, `editorRef`), plus `toolbarGroups`, `hideToolbar`, `hideAuthoringChrome`, `actor`, `onSelectFiles`, `onModeChange`, `versions` and `onRestoreVersion`. They work as on the [React shell](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md#mdfneditorshell).
+
+Other exports: `MdfnToolbar`, `MdfnAuthoringChrome`, and `MdfnEditor` re-exported from `@mdfn/svelte`.
 
 ---
 
 <!-- page:docs:reference/components.md path:/docs/reference/components -->
 # @mdfn/components
 
-> Framework-neutral models for toolbars, slash commands, link, table and file controls, and outline.
+> Toolbar, slash-command and authoring models shared by the React, Svelte and Solid editor shells.
 
 
-Framework-neutral models for complete authoring chrome: primary, selection,
-and floating toolbars; slash commands; link/table/file controls; outline;
-diagnostics; comments; suggestions; review state; and audit history. The engine
-remains headless; framework packages render these models with UIFn components.
+```sh
+npm install @mdfn/components
+```
 
-Import `@uifn/components/styles.css` and `@mdfn/components/styles.css` once in applications that use the styled framework components.
+This package has no UI of its own. It builds the data the editor shells render: toolbar groups, slash commands, outline, diagnostics and review state. You use it directly when you customize the toolbar or slash menu, or build your own shell. The styled shells are [`@mdfn/components-react`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md), [`@mdfn/components-svelte`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-svelte.md) and [`@mdfn/components-solid`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-solid.md).
+
+Apps that use a styled shell import the stylesheets once, at the app root:
+
+```ts
+import "@uifn/components/styles.css";
+import "@mdfn/components/styles.css";
+```
+
+## Toolbar
+
+`defaultToolbarGroups` has three groups: history (Undo, Redo), inline formatting (Bold, Italic, Code) and blocks (Heading, Bullet list, Numbered list, Quote, Code block). Pass your own `ToolbarGroup[]` to change it:
+
+```ts
+import { defaultToolbarGroups, type ToolbarGroup } from "@mdfn/components";
+
+const groups: ToolbarGroup[] = [
+  ...defaultToolbarGroups.filter((group) => group.id !== "blocks"),
+  { id: "insert", label: "Insert", actions: [{ id: "quote", label: "Quote", command: "blockquote" }] },
+];
+// <MdfnEditorShell controller={controller} toolbarGroups={groups} />
+```
+
+An action is `{ id, label, command?, shortcut?, pressed?, disabled? }`. `command` names an editor command; actions with id `undo` or `redo` use history.
+
+- `createToolbarModel(controller, groups?, ariaLabel = "Markdown formatting", commandTarget?)` sets each action's `disabled` flag from whether its command can run now.
+- `runToolbarAction(controller, action, commandTarget?)` runs an action.
+
+## Slash commands
+
+`defaultSlashCommands` lists Paragraph, Heading 1, Heading 2, Bullet list, Numbered list, Quote, Code block, Link, Table, File or image, and Comment. `filterSlashCommands(query, commands?)` matches every word of the query against label, description, id and keywords.
+
+## Inserting uploaded files
+
+`captureMarkdownInsertion(controller, signal?)` records where the cursor was when the user picked files. `insertUploadedMarkdown(insertion, upload)` waits for your upload and inserts its Markdown at that spot. Edits made meanwhile move that spot along. If your upload returns `{ markdown, rollback }` and the insert fails or was cancelled (for example, the editor unmounted), `rollback` runs so you can delete the orphaned file. Return `undefined` to insert nothing. The shells do this for you through `onSelectFiles`.
+
+## Authoring model
+
+`createAuthoringModel(controller, { mode?, compact?, slashQuery?, slashOpen?, commandTarget? })` builds what the shells draw: the main, selection and block toolbars, whether the slash menu is open (typing `/` at the start of a line opens it), the heading outline, diagnostics, comments, suggestions, review state (default `draft`) and audit list.
 
 ---
 
 <!-- page:docs:reference/contentfn.md path:/docs/reference/contentfn -->
 # @mdfn/contentfn
 
-> Markdown as a versioned ContentFn content kind with its dialect, policies, extensions, source, and sidecar.
+> Store Markdown as a versioned content value with its parsing profile, and migrate older content into it.
 
 
-Defines Markdown as a versioned content kind and carries its dialect, raw-HTML
-policy, extension set, schema version/hash, canonical source, and sidecar as an
-explicit profile envelope.
+```sh
+npm install @mdfn/contentfn
+```
 
-Migration helpers upgrade strings and legacy Markdown envelopes without source
-loss. Known rich-text blocks are projected to Markdown; unsupported blocks are
-retained as inert encoded migration comments and produce loss diagnostics.
+When Markdown sits inside a CMS field or a JSON column, the string alone doesn't say how to read it. This package wraps it in a small envelope that records the dialect, raw-HTML setting, extensions and schema version, plus the review sidecar.
+
+```ts
+import { markdownContent, isMarkdownContent, migrateToMarkdownContent } from "@mdfn/contentfn";
+
+const value = markdownContent("# Release notes\n", {
+  profile: { id: "notes", dialect: "gfm", allowRawHtml: false, extensions: ["directive/callout"], schemaVersion: 1 },
+});
+// { type: "text/markdown", version: 1, markdown, profile, schemaHash?, sidecar? }
+
+isMarkdownContent(value); // true
+
+const { content, diagnostics, lossy } = migrateToMarkdownContent(legacyFieldValue);
+```
+
+## Functions
+
+| Function | Notes |
+| --- | --- |
+| `markdownContent(markdown, { profile?, schemaHash?, sidecar? })` | Builds a frozen envelope. Missing profile fields come from `defaultMarkdownContentProfile` (`id: "mdfn:gfm"`, GFM, raw HTML off, no extra extensions, schema version 1). The sidecar is validated against the Markdown length. |
+| `snapshotToContent(snapshot, profile?)` | Wraps an editor snapshot, keeping its schema hash and sidecar. |
+| `isMarkdownContent(value)` | Checks the shape and the sidecar of an untrusted value. |
+| `migrateToMarkdownContent(value, profile?)` | Converts a plain string, an older Markdown envelope or simple rich-text blocks. Returns `{ content, diagnostics, lossy }`. |
+| `mergeMigrationDiagnostics(content, diagnostics)` | Returns `content` unchanged, or throws `MDFN_CONTENT_PROFILE_VALIDATION_FAILED` if any diagnostic is an error. Use it after parsing migrated Markdown with its profile. |
+
+## Migration
+
+Strings and older Markdown envelopes convert without losing source; invalid metadata on an old envelope is dropped with an `MDFN_CONTENT_LEGACY_METADATA_DROPPED` warning. An array of rich-text blocks is converted block by block. Blocks with no Markdown equivalent are kept as percent-encoded `<!-- mdfn-migration-opaque:… -->` comments, `lossy` is `true` and the result has an `MDFN_CONTENT_RICHTEXT_LOSSY` warning. Any other value returns empty content with an `MDFN_CONTENT_UNSUPPORTED` error. Check `lossy` before you overwrite the original.
 
 ---
 
 <!-- page:docs:reference/core.md path:/docs/reference/core -->
 # @mdfn/core
 
-> Environment-neutral document state, transactions, commands, history, extensions, migrations, and snapshots.
+> Editor state, transactions, undo history, snapshots and review sidecars, with no DOM or framework code.
 
 
-Environment-neutral mdfn document state, transactions, commands, history,
-extensions, migrations, diagnostics, snapshots, and sidecar anchor mapping.
+```sh
+npm install @mdfn/core @mdfn/markdown
+```
 
-This package imports no DOM, framework, UI, storage, transport, or
-collaboration code.
+Core holds the document state and everything that changes it. It has no DOM, framework, storage or network code, so it runs the same in a browser, a server or a test. Most apps use it through [`@mdfn/facade`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/facade.md), which supplies the Markdown projector.
+
+## `createEditor(input)`
+
+Returns an `EditorController`.
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `markdown` | required | Starting source. |
+| `projector` | required | Parses and serializes Markdown. Use `createMarkdownProjector()` from `@mdfn/markdown`. |
+| `extensions` | `[]` | Resolved once; conflicts and missing dependencies throw `ExtensionGraphError`. |
+| `historyLimit` | `100` | Undo steps kept (minimum 1). |
+| `selection` | `null` | Initial selection. |
+| `sidecar` | none | Initial comments, suggestions and review state. |
+
+```ts
+import { createEditor, Transaction } from "@mdfn/core";
+import { createMarkdownProjector } from "@mdfn/markdown";
+
+const editor = createEditor({ markdown: "Hello\n", projector: createMarkdownProjector() });
+const stop = editor.subscribe((change) => console.log(change.changedRanges));
+editor.dispatch(new Transaction().replaceSource(0, 5, "Hi"));
+stop();
+editor.destroy();
+```
+
+The controller:
+
+| Method | What it does |
+| --- | --- |
+| `getState()` | Current `EditorState`: `markdown`, `document`, `selection`, `sidecar`, `diagnostics`, `version`, `dirty`, `sourceHash`, `schemaHash`. |
+| `dispatch(transaction)` | Applies a transaction and returns the `StateChange`. |
+| `subscribe(listener)` | Calls `listener(change)` after each change; returns an unsubscribe function. |
+| `can(command)`, `run(command)` | Check or run a command registered by an extension. |
+| `undo()`, `redo()`, `canUndo()`, `canRedo()` | History. |
+| `markSaved()` | Clears `dirty`. Call it only after the source and sidecar were saved. |
+| `validateMarkdown(markdown)` | Parses `markdown` with the projector and throws if it fails, for example on a size limit. |
+| `destroy()` | Releases listeners. A destroyed controller can't be reused. |
+
+## Transactions
+
+`Transaction` is immutable; each method returns a new one.
+
+| Method | Effect |
+| --- | --- |
+| `replaceSource(from, to, text)` | Replace a source range. Offsets are JavaScript string offsets. |
+| `replaceDocument(document)` | Replace the parsed document; the source is re-serialized. |
+| `setSelection(selection)` | Set a text or node selection, or `null`. |
+| `setSidecar(sidecar)` | Replace the review sidecar. |
+| `withSource(name)` | Tag the change's origin (default `"command"`), for example `"collab"`. |
+| `withMetadata(record)` | Attach JSON metadata, passed through to listeners. |
+
+`replaceAll(current, next, source?)` builds a transaction that replaces the whole document (`0` to `current.length`) with `next`, tagged with `source` (default `"source"`). To find the smallest change between two strings instead, `smallestSourceChange(previous, next)` returns `{ from, to, insert }`, or `undefined` when they are equal; pass it to `replaceSource`.
+
+## Snapshots and sidecars
+
+- `createSnapshot(state, includeDocument = true)` and `restoreSnapshot(snapshot, projector, expectedSchemaHash)` save and restore state. Restoring rejects an unknown snapshot format or a Markdown hash mismatch. If the schema hash differs (a different extension set), the cached document is dropped and the Markdown is parsed again with the current extensions.
+- `validateMdfnSidecar(value, options?)` checks an untrusted sidecar (field names, entry count, text length) and returns it; it throws an `Error` whose message is a code starting with `MDFN_SIDECAR_` that names what failed, such as `MDFN_SIDECAR_INVALID`, `MDFN_SIDECAR_ANCHOR_INVALID`, `MDFN_SIDECAR_COMMENT_INVALID`, `MDFN_SIDECAR_ENTRY_LIMIT_EXCEEDED` or `MDFN_SIDECAR_DUPLICATE_ID:<id>`, so match on the prefix. It returns `undefined` for `undefined`.
+- `mapAnchor`, `mapSidecar` and `mapSelection` move ranges through a change's `changedRanges`.
+
+## Review helpers
+
+`replyToComment`, `setCommentResolved` and `transitionReview` return a new sidecar with an audit entry; put it on the controller with `setSidecar`. `createCommentThread` returns `{ sidecar, thread }` and `createSuggestion` returns `{ sidecar, suggestion }`: pass the `sidecar` field to `setSidecar`. `decideSuggestion({ controller, suggestionId, decision, actor })` dispatches the decision itself, and for an accepted suggestion also replaces the source. `canTransitionReview(from, to)` checks a review move. States are `draft`, `in-review`, `changes-requested` and `approved`. See [review and sidecar](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/review-and-sidecar.md).
+
+## Other exports
+
+- `inspectMdfnUrl(url, policy)` checks a URL against allowed schemes and relative-URL rules.
+- `parseMdfnAssetUrl` and `formatMdfnAssetUrl` read and write `mdfn-asset:<provider>/<id>?document=…&version=…` identifiers.
+- `hashString`, `hashValue` give stable content hashes.
+- `MDFN_SNAPSHOT_VERSION` (1) and `MDFN_CORE_VERSION`.
 
 ---
 
@@ -298,116 +658,231 @@ Call `dispose()` when the host removes the owning view. Do not destroy the edito
 ---
 
 <!-- page:docs:reference/examples.md path:/docs/reference/examples -->
-# MDFN framework examples
+# Example apps
 
-> Run, build, and verify the React, Svelte, and Solid MDFN example apps.
+> Runnable React, Svelte and Solid apps that use the full editor shell.
 
 
-These apps mount the same Markdown authoring workflow through each supported
-framework adapter. Every example includes the complete authoring shell, a live
-Markdown readout, file insertion, review controls, and document reset behavior.
+There are three small example apps, one per framework. Each mounts the styled editor shell with a live Markdown readout, file insertion, review controls and a reset button. They're a good starting point to copy from.
 
-```bash
-npm run dev --workspace=mdfn-example-react
-npm run dev --workspace=mdfn-example-svelte
-npm run dev --workspace=mdfn-example-solid
-```
+- [React example](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples/react)
+- [Svelte example](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples/svelte)
+- [Solid example](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples/solid)
 
-Build and exercise all three apps in Chromium, Firefox, WebKit, and a mobile
-Chromium viewport with:
-
-```bash
-npm run verify:mdfn-examples
-```
-
-The browser probe writes per-step screenshots, captured runtime events, failure
-HTML, and a machine-readable result into the ignored
-`mdfn/examples/test-results/` directory.
+The [examples README](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples) explains how to run them locally.
 
 ---
 
 <!-- page:docs:reference/extensions.md path:/docs/reference/extensions -->
 # @mdfn/extensions
 
-> Certified extension declarations for syntax ownership, conflicts, dependencies, preservation, and security.
+> The built-in CommonMark, GFM, callout and diagram extensions, and a helper for your own block directives.
 
 
-Certified extension declarations and helpers. Extensions can declare syntax
-ownership, conflicts, dependencies, preservation, security, diagnostics, and
-migrations.
+```sh
+npm install @mdfn/extensions @mdfn/facade
+```
+
+| Export | Contents |
+| --- | --- |
+| `commonmarkExtension` | Paragraphs, headings, lists, code, links, images, emphasis. |
+| `gfmExtension` | Tables, task lists, strikethrough. Depends on `commonmark`. |
+| `calloutExtension` | A `:::callout` block. |
+| `diagramExtension` | A `:::diagram` block. |
+| `defaultExtensions` | `[commonmarkExtension, gfmExtension]`. What `createMdfn` uses unless you choose. |
+| `authoringExtensions` | The defaults plus callout and diagram. |
+| `createDirectiveExtension(options)` | Builds a block directive extension. |
+
+Each extension is also available on its own subpath: `@mdfn/extensions/commonmark`, `/gfm`, `/callout`, `/diagram` and `/directives`.
+
+## Directives
+
+A directive is a fenced block of three or more colons with a name. The closing fence needs at least as many colons.
+
+```md
+:::callout Heads up
+Back up the database first.
+:::
+```
+
+```ts
+import { createMdfn, authoringExtensions, createDirectiveExtension } from "@mdfn/facade";
+
+const warning = createDirectiveExtension({ name: "warning", label: "Warning" });
+const editor = createMdfn({
+  markdown: ":::warning\nCareful.\n:::\n",
+  markdownOptions: { extensions: [...authoringExtensions, warning] },
+});
+```
+
+`createDirectiveExtension` options: `name` (lowercase letters, digits and `-`, starting with a letter), `label`, `className`, and `version` (default `"1.0.0"`). The extension is named `directive/<name>` and adds a `directive-<name>` node.
+
+## Writing an extension
+
+An extension is an object with a `name`, a `version` and a `preservation` declaration. It can also declare `dependencies`, `conflicts`, schema nodes and marks, parse and serialize hooks, a structured `render` function, commands, keymaps, input and paste rules, migrations and a `security` block. `resolveExtensions` in `@mdfn/core` checks the set and throws on a missing dependency or a conflict.
+
+Use the same extension list to parse, render, edit and collaborate on a document. Changing it changes the schema hash, so snapshots made with the old list restore by parsing their Markdown again instead of using the cached document. See [extensions and profiles](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/extensions.md).
 
 ---
 
 <!-- page:docs:reference/facade.md path:/docs/reference/facade -->
 # @mdfn/facade
 
-> Curated entry point for headless Markdown parsing, secure rendering, transactions, extensions, and snapshots.
+> One import for headless editing: createMdfn plus everything from core, markdown, render and extensions.
 
 
-Curated facade for headless Markdown parsing, secure rendering, transactions,
-extensions, diagnostics, snapshots, and source preservation. Browser,
-framework, collaboration, and server packages remain explicit imports.
+```sh
+npm install @mdfn/facade
+```
+
+The facade re-exports `@mdfn/core`, `@mdfn/markdown`, `@mdfn/render` and `@mdfn/extensions`, and adds one function, `createMdfn`. It doesn't mount a browser editor or save anything; framework adapters, the server and collaboration are separate packages.
+
+## `createMdfn(input)`
+
+Creates an editor controller wired to the Markdown parser and serializer.
+
+```ts
+import { createMdfn, renderHtml, Transaction } from "@mdfn/facade";
+
+const editor = createMdfn({ markdown: "# Notes\n\nFirst draft.\n" });
+editor.dispatch(new Transaction().replaceSource(7, 7, " for Monday")); // "# Notes for Monday"
+const { html } = renderHtml(editor.getState().document);
+```
+
+`input` takes every [`createEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md) option except `projector` and `extensions`, plus:
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `markdown` | required | The starting source. |
+| `markdownOptions` | `{}` | Passed to `createMarkdownProjector`. See [`MarkdownOptions`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/markdown.md#options). |
+| `historyLimit` | `100` | Undo steps kept. |
+| `selection`, `sidecar` | none | Initial selection and review sidecar. |
+
+Extensions come from `markdownOptions.extensions` when set. Otherwise `dialect: "commonmark"` uses only `commonmarkExtension`, and anything else uses `defaultExtensions` (CommonMark and GFM).
+
+`MDFN_VERSION` is the package version string.
 
 ---
 
 <!-- page:docs:reference/filefn.md path:/docs/reference/filefn -->
 # @mdfn/filefn
 
-> Storage-neutral asset contracts and the FileFn client bridge for upload, resolution, rendering, and cleanup.
+> Upload, reference and render files in Markdown through FileFn or your own storage.
 
 
-Storage-neutral asset contracts plus the production FileFn client bridge for
-selection, upload, resolution, document association, rendering, and cleanup.
-Every operation can be authorized by the host, references are bound to a
-document, durable references omit delivery URLs, and resolved URLs pass the
-shared MDFN URL policy before rendering.
+```sh
+npm install @mdfn/filefn @filefn/client
+```
 
-`createAssetGateway` enforces the contract for any provider.
-`createFileFnAssetProvider` bridges the real FileFn client and requires a
-`resolveDocumentId` callback backed by the durable FileFn upload metadata so
-management operations never trust a document id supplied by the caller. The deterministic
-memory provider exists only for tests and examples and is not durable storage.
+Markdown stores a durable `mdfn-asset:<provider>/<id>?document=<id>` link, never a delivery URL. When the page renders, resolve the link through `createAssetGateway(provider).resolve(reference, context)`: the gateway checks that the reference belongs to `context.documentId` and runs your `authorize` callback before the provider returns a URL. Calling `provider.resolve()` directly skips both checks. The gateway accepts `http`, `https` and relative URLs, plus `blob:` for a `pending-local` preview, and throws `MDFN_ASSET_URL_FORBIDDEN` for anything else. `renderHtml` does not resolve assets: on its own it renders each asset as a placeholder `<span data-mdfn-asset>`. To show the file, resolve the asset through the gateway first, then return `resolvedAssetRenderNode(asset)` from an extension's `render` hook for that asset node (the hook is synchronous). An image, audio or video node's `src` must pass the renderer's [image policy](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/render.md) (`images`), and a download link's `href` its link policy (`links`). Their defaults allow only `http`, `https` and relative URLs (links also `mailto`), and anything else makes rendering throw `MDFN_EXTENSION_RENDER_URL_FORBIDDEN`. To show `blob:` previews, add `"blob"` to `images.allowedSchemes`, and to `links.allowedSchemes` for files that render as download links. `resolvedAssetRenderNode` works only for URLs the browser can load without extra headers: it throws `MDFN_ASSET_EMBED_HEADERS_UNSUPPORTED` when the resolved asset carries request headers, and `MDFN_ASSET_DELIVERY_URL_MISSING` when a ready asset has no URL. Handle header-bearing assets before rendering, for example by fetching the file with its headers and rendering an object URL.
+
+```ts
+import { createFileFnClient } from "@filefn/client";
+import { createFileFnAssetProvider, createAuthoringAssetHandler } from "@mdfn/filefn";
+
+const provider = createFileFnAssetProvider({
+  client: createFileFnClient({ baseUrl: "/api/files" /* plus the rest of your FileFn config */ }),
+  uploadPolicy: "document-images",
+  resolveDocumentId: (fileId) => lookUpDocumentForFile(fileId), // from your FileFn upload metadata
+  authorize: async (operation, reference, context) => {
+    if (!(await canEdit(context.userId, context.documentId))) throw new Error("forbidden");
+  },
+});
+
+const onSelectFiles = createAuthoringAssetHandler({ provider, context: { documentId, userId } });
+// <MdfnEditorShell controller={controller} onSelectFiles={onSelectFiles} />
+```
+
+## Functions
+
+| Function | Notes |
+| --- | --- |
+| `createFileFnAssetProvider({ client, uploadPolicy, resolveDocumentId, select?, authorize? })` | Provider backed by a [FileFn](https://filefn.com) client. `resolveDocumentId` must read the document id from FileFn's stored upload metadata, so a caller can't claim a file belongs to a different document. |
+| `createAssetGateway(provider)` | Wraps any provider so every `select`, `upload`, `resolve` and `delete` checks that the reference belongs to `context.documentId` and calls `authorize` first. |
+| `createAuthoringAssetHandler({ provider, context, separator? })` | An `onSelectFiles` handler for the editor shells. It uploads the files and returns their Markdown. If inserting fails, it deletes the uploads; if that fails too, it throws `MdfnAssetRollbackError` listing what's left. In 0.1.1 file names containing `[` (such as `diagram[1].png`) insert as text and a link instead of an asset: rename them before uploading. |
+| `assetReferenceMarkdown(reference, alt?)` | The `![alt](mdfn-asset:…)` Markdown for a reference. Has the same 0.1.1 limit: an `alt` containing `[` doesn't parse as an asset. |
+| `resolvedAssetRenderNode(asset)` | A render node for a resolved asset: image, audio, video, download link or placeholder. |
+| `createMemoryAssetProvider(options)` | In-memory provider for tests and examples. Not durable. |
+
+To use other storage, implement `MdfnAssetProvider`: `resolve` is required; `select`, `upload`, `delete` and `authorize` are optional.
 
 ---
 
 <!-- page:docs:reference/index.md path:/docs/reference -->
-# Package reference
+# Reference
 
-> Source guides for every MDFN package.
+> API reference for every @mdfn package.
 
 
-The [overview](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/overview.md) explains the product guarantees. Headless packages: [facade](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/facade.md), [core](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/core.md), [Markdown](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/markdown.md), [render](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/render.md), [source](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/source.md), and [extensions](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/extensions.md).
+All packages are at 0.1.1. Start with the [overview](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/overview.md) for what MdFn guarantees.
 
-Browser and server packages: [DOM](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/dom.md), [React](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/svelte.md), [Solid](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/solid.md), [components](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/components.md), [server](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/server.md), [client](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/client.md), and [collaboration](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/collab.md). The other package guides are in the navigation.
+| Area | Packages |
+| --- | --- |
+| Headless | [facade](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/facade.md), [core](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md), [markdown](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/markdown.md), [render](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/render.md), [extensions](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/extensions.md), [registry](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/registry.md) |
+| Editors | [DOM](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/dom.md), [React](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/svelte.md), [Solid](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/solid.md), [source editor](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/source.md), [adapter kit](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/adapter-kit.md) |
+| Styled shells | [React](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-svelte.md), [Solid](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components-solid.md), and the [toolbar and authoring models](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components.md) they share |
+| Server | [server](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/server.md), [client](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/client.md), [collaboration](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/collab.md) |
+| Bridges | [FileFn](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/filefn.md), [search](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/searchfn.md), [CMS content](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/contentfn.md), [AI edits](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/ai.md) |
+| Testing | [testing](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/testing.md), [example apps](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/examples.md) |
 
 ---
 
 <!-- page:docs:reference/markdown.md path:/docs/reference/markdown -->
 # @mdfn/markdown
 
-> Canonical CommonMark/GFM parser and serializer with source spans, raw slices, and opaque unsupported nodes.
+> Parse and serialize CommonMark and GFM while keeping the original source.
 
 
-The canonical CommonMark/GFM parser and serializer for mdfn. It records source
-spans and raw slices, preserves unsupported constructs as opaque nodes, returns
-byte-identical source when nothing changed, and patches only dirty top-level
-regions when source spans remain valid.
+```sh
+npm install @mdfn/markdown
+```
+
+The parser records a source span for every node and keeps syntax it doesn't model as opaque nodes with their raw text. Serializing an unchanged document returns the original source byte for byte; after an edit, only the changed top-level blocks are rewritten. If a structural change leaves blocks that can't be mapped back to their source spans, the whole document is serialized again and the result includes an `MDFN_DOCUMENT_NORMALIZED` diagnostic.
+
+```ts
+import { parseMarkdown, serializeMarkdown } from "@mdfn/markdown";
+
+const source = "Some *odd*   spacing\n\n<aside>kept as is</aside>\n";
+const { document } = parseMarkdown(source);
+const { markdown } = serializeMarkdown({ document, originalSource: source });
+console.log(markdown === source); // true
+```
+
+## Functions
+
+| Function | Returns |
+| --- | --- |
+| `parseMarkdown(source, options?)` | `{ document, diagnostics, sourceHash, dialect, lineEnding, encoding, nodeCount, source }` |
+| `serializeMarkdown({ document, originalSource, options? })` | `{ markdown, diagnostics, preservation }`; `preservation` says whether untouched regions stayed exact and only touched regions were rewritten. |
+| `formatMarkdown(source, options?)` | Parses and serializes in one step. |
+| `createMarkdownProjector(options?)` | The `projector` that [`createEditor`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md) needs. |
+
+## Options
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `dialect` | `"gfm"` | `"commonmark"` or `"gfm"`. |
+| `allowRawHtml` | `false` | Raw HTML is always preserved in the source. When `false`, the parser adds an `MDFN_RAW_HTML_DISABLED` warning. Rendering it is a separate choice in [`@mdfn/render`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/render.md). |
+| `extensions` | none | A list of extensions or a resolved registry. Use the same set everywhere a document is parsed. |
+| `maxBytes` | 2 MiB | Larger input throws `MDFN_SOURCE_TOO_LARGE`. |
+| `maxNodes` | 100,000 | |
+| `maxDepth` | 128 | Nesting depth. |
+| `maxTokenLength` | 262,144 UTF-16 code units | Longest line, measured as JavaScript string `length` (UTF-16 code units). |
+| `schemaVersion` | `1` | Stored on the document. |
+
+Line endings (`lf`, `crlf` or `cr`) are detected and reported as `lineEnding`. Untouched regions keep theirs; rewritten blocks use `\n`.
 
 ---
 
 <!-- page:docs:reference/overview.md path:/docs/reference/overview -->
-# MDFN overview
+# Overview
 
-> How the MDFN package graph separates layers, stable and optional packages, and their dependencies.
+> What MdFn guarantees about your Markdown, and how the packages fit together.
 
 
-mdfn is the Markdown-native authoring platform for Superfunctions. Markdown is
-the durable boundary; structured editor state is derived, versioned, and
-replaceable.
+MdFn edits Markdown and keeps the Markdown as the thing you store. The parsed document is derived from it and can be rebuilt at any time. Comments, suggestions and review state live in a sidecar that you store alongside it; saving only the Markdown loses them (see [Saving](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/review-and-sidecar.md#saving)).
 
-The package graph separates environment-neutral parsing, transactions, safe
-rendering, and extension contracts from browser editing, framework bindings,
-UIFn chrome, persistence, collaboration, and ecosystem bridges.
+The packages come in layers. Parsing, transactions, rendering and extensions run anywhere. Browser editing, framework bindings and the styled UIFn controls sit on top. Persistence, collaboration and the search, asset and content bridges are separate packages you add when you need them.
 
 ## Guarantees
 
@@ -435,32 +910,13 @@ component packages render the same model with UIFn. The vanilla DOM adapter and
 all framework adapters share command, selection, undo/redo, file-drop, paste,
 and source-fallback semantics.
 
-The Svelte and Solid packages publish separate browser and server entry points; the React package ships one root entry that is safe to import during SSR. Packed
-consumer verification builds and executes browser and SSR applications for all
-three framework adapters and checks ESM, CJS, and extension subpath exports.
+The Svelte and Solid packages publish separate browser and server entry points; the React package ships one root entry that is safe to import during SSR.
 
-## Verification
+## How it's tested
 
-From the repository root:
+The test suite covers the official CommonMark examples, a seeded fuzz corpus, large documents and server-side rendering, and installs the packed packages into fresh React, Svelte and Solid apps that run in Chromium, Firefox, WebKit and a mobile viewport. The fixtures and checks for your own documents are in [`@mdfn/testing`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/testing.md).
 
-```sh
-npm run verify:mdfn
-npm run verify:mdfn-browser
-npm run verify:mdfn-consumers
-npm run verify:mdfn-examples
-```
-
-The complete gate includes the official CommonMark examples, deterministic
-fuzz and large-document checks, package builds/typechecks/tests/packs, runtime
-export checks, SSR execution, and Chromium, Firefox, WebKit, and mobile browser
-flows.
-
-Runnable React, Svelte, and Solid authoring apps, together with their browser
-workflow and artifact contract, are documented in `mdfn/examples/README.md`.
-
-See [Source preservation](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/source-preservation.md), [Extensions](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/extensions.md),
-[Collaboration](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/collaboration.md), and [Server and storage](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md)
-for the consumer contracts.
+See [source preservation](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/source-preservation.md), [extensions](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/extensions.md), [collaboration](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/collaboration.md) and [server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md) for the details of each guarantee.
 
 ---
 
@@ -507,41 +963,141 @@ export default function DocumentEditor() {
 
 `useMdfn` subscribes to Markdown, dirty state, version, and undo/redo availability. The component accepts ordinary div attributes plus `controller`, `mode`, `readOnly`, `ariaLabel`, `onLoadError`, `onFiles`, and `onReady`. Its forwarded `MdfnEditorHandle` supports `focus`, `run`, `can`, link commands, `insertTable`, and `insertMarkdown`.
 
-The controller belongs to the host, so preserve it when changing modes and destroy it only when the owning document view is removed. See [persistence](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md) before treating `markSaved()` as evidence of a durable save.
+The controller belongs to the host, so preserve it when changing modes and destroy it only when the owning document view is removed. See [persistence](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md) before treating `markSaved()` as evidence of a durable save.
 
 ---
 
 <!-- page:docs:reference/registry.md path:/docs/reference/registry -->
 # @mdfn/registry
 
-> In-memory, host-controlled registry for extension packages and reusable editor profiles.
+> Register extensions once and pick named editor profiles from them.
 
 
-In-memory, host-controlled registry for extension packages and reusable editor profiles. Extension registration resolves the same dependency, conflict, security, and schema checks used by the core engine. Profile registration only checks the name, version, duplicates, and that its extensions exist; the full resolution runs when `profile()` looks the profile up.
+```sh
+npm install @mdfn/registry @mdfn/extensions @mdfn/facade
+```
+
+A registry holds the extensions your host allows and named profiles that pick from them. Use it when different documents or tenants need different syntax, so every service resolves the same profile the same way.
+
+```ts
+import { createRegistry } from "@mdfn/registry";
+import { authoringExtensions } from "@mdfn/extensions";
+import { createMdfn } from "@mdfn/facade";
+
+const registry = createRegistry({
+  extensions: authoringExtensions,
+  profiles: [{ name: "notes", version: "1", extensions: ["gfm", "directive/callout"] }],
+});
+
+const profile = registry.profile("notes");
+const editor = createMdfn({ markdown: "", markdownOptions: { extensions: profile.registry } });
+```
+
+## `createRegistry({ extensions?, profiles? })`
+
+Returns an `MdfnRegistry`:
+
+| Method | Notes |
+| --- | --- |
+| `registerExtension(extension)` | Throws if the name exists, or if adding it breaks a dependency or conflict rule. |
+| `registerProfile(profile)` | Throws if the name exists or a listed extension isn't registered. |
+| `profile(name)` | The profile plus `registry`, the resolved extension set. Dependencies are pulled in, so `"gfm"` brings `"commonmark"`. Throws if the profile is missing. |
+| `extension(name)` | The registered extension, or `undefined`. |
+| `listExtensions()`, `listProfiles()` | Frozen lists. |
+
+A profile is `{ name, version, extensions, description?, rawHtml? }`, where `rawHtml` is `"disabled"` or `"sanitized"`. The registry stores this setting; your renderer applies it.
 
 ---
 
 <!-- page:docs:reference/render.md path:/docs/reference/render -->
 # @mdfn/render
 
-> Render HTML with explicit sanitizer, URL, and resource-limit policies, or produce an unsanitized render tree.
+> Render a parsed document to safe HTML, and pull out text, headings, links and chunks.
 
 
-Environment-neutral HTML and render-tree output. `renderHtml` requires an explicit
-sanitizer for raw HTML, rejects unsafe URL schemes, and enforces resource limits.
-`renderTree` returns an unfiltered tree and does not enforce those safety or
-resource checks; hosts must validate URLs, sanitize content, and bound traversal
-before rendering a tree from untrusted input.
+```sh
+npm install @mdfn/render @mdfn/markdown
+```
+
+```ts
+import { parseMarkdown } from "@mdfn/markdown";
+import { renderHtml, extractDocument } from "@mdfn/render";
+
+const { document } = parseMarkdown("# Title\n\nSee [docs](https://mdfn.dev).\n");
+const { html, diagnostics } = renderHtml(document, { links: { externalTarget: null } });
+const { headings, chunks } = extractDocument(document, { maxChunkLength: 1000 });
+```
+
+## `renderHtml(document, policy?)`
+
+Returns `{ html, diagnostics, nodeCount }`. Text is escaped, and links and images are checked against the policy. A link that fails renders as `<span data-mdfn-blocked-link="true">` with its text, an image as `<span data-mdfn-blocked-image="true">` with its alt text, and each is reported in `diagnostics`.
+
+| Policy | Default | Notes |
+| --- | --- | --- |
+| `links.allowedSchemes` | `["http", "https", "mailto"]` | |
+| `links.allowRelative` | `true` | |
+| `links.allowProtocolRelative` | `false` | `//host/path` links. |
+| `links.externalTarget` | `"_blank"` | `null` leaves `target` off. |
+| `links.externalRel` | `"noreferrer noopener"` | |
+| `images.allowedSchemes` | `["http", "https"]` | |
+| `images.allowRelative` | `true` | |
+| `images.loading`, `images.decoding` | `"lazy"`, `"async"` | |
+| `rawHtml` | off | `{ enabled: true, sanitize }` renders raw HTML through your `sanitize` function. Enabling it without `sanitize` throws `MDFN_RAW_HTML_SANITIZER_REQUIRED`. |
+| `maxNodes` | 100,000 | |
+| `maxDepth` | 128 | |
+| `maxOutputBytes` | 8 MiB | |
+| `extensions` | none | Needed to render extension nodes such as callouts. |
+
+Extensions return structured nodes, not HTML strings, so an extension can't inject markup. See [rendering and security](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/rendering-and-security.md).
+
+## Extraction
+
+| Function | Returns |
+| --- | --- |
+| `extractPlainText(document)` | All text as one string. |
+| `extractHeadings(document)` | `{ level, text, nodeId? }[]` |
+| `extractLinks(document)` | `{ url, text, nodeId? }[]` |
+| `extractChunks(document, maxCharacters = 2000)` | `{ text, heading? }[]` |
+| `extractDocument(document, { maxChunkLength? })` | `{ plainText, headings, links, chunks }`, where each chunk has `text`, `headingPath` and `links`. `maxChunkLength` defaults to 2000 (minimum 64). |
+| `renderTree(document)` | A plain tree for custom renderers. It is not filtered: URLs, raw HTML and nesting depth are passed through unchecked, so validate URLs, sanitize content and limit traversal before you render a tree built from untrusted Markdown. |
+| `escapeHtml(value)` | Escaped string. |
 
 ---
 
 <!-- page:docs:reference/searchfn.md path:/docs/reference/searchfn -->
 # @mdfn/searchfn
 
-> Convert the canonical render and extraction model into stable SearchFn index records.
+> Turn a document into search records: one for the whole document and one per chunk.
 
 
-Converts the canonical render/extraction model into stable records suitable for SearchFn indexing.
+```sh
+npm install @mdfn/searchfn @mdfn/markdown
+```
+
+```ts
+import { parseMarkdown } from "@mdfn/markdown";
+import { createSearchRecords } from "@mdfn/searchfn";
+
+const markdown = "# Handbook\n\n## Leave\n\nAsk your manager before booking leave.\n";
+const { document } = parseMarkdown(markdown);
+const records = createSearchRecords("doc-42", document, 1200);
+// send records to your search index, for example SearchFn
+```
+
+## `createSearchRecords(documentId, document, maxChunkLength = 1600)`
+
+Returns an array of `MdfnSearchRecord`. The first record has `kind: "document"` and the full plain text; the rest have `kind: "chunk"`, split at roughly `maxChunkLength` characters along headings. Values below 64 are treated as 64.
+
+| Field | Notes |
+| --- | --- |
+| `id` | Stable: `document:<namespace>` or `chunk:<namespace>:<index>`, where the namespace encodes `documentId`. Reindexing the same document overwrites the same ids, but a document that shrinks returns fewer chunks: delete its earlier chunk ids that the new batch doesn't contain (or delete every record for the `documentId` first), or their old text stays searchable. |
+| `documentId` | As passed in. |
+| `kind`, `ordinal` | `"document"` (ordinal 0) or `"chunk"` (0, 1, 2, …). |
+| `text` | Plain text. |
+| `headings` | All headings for the document record; the heading path for a chunk. |
+| `links` | Link URLs. |
+
+The records are plain objects, so any search engine can index them. [SearchFn](https://searchfn.com) is one option.
 
 ---
 
@@ -554,7 +1110,7 @@ Converts the canonical render/extraction model into stable records suitable for 
 Self-hosted document CRUD, canonical source validation, optimistic versioning,
 immutable revisions, editorial workflows, persisted collaboration updates,
 authorization hooks, and a Web Standard router. The incoming
-`@superfunctions/db` adapter is always wrapped internally with the MDFN schema.
+`@superfunctions/db` adapter is always wrapped internally with the MdFn schema.
 
 Durable mode is the default and rejects database adapters without transaction
 and relational-constraint support. Create/update/restore/editorial writes
@@ -577,7 +1133,7 @@ default collaboration and router body limits are derived from the configured max
 Markdown size plus Yjs and transport-encoding overhead. Every operation is
 tenant/owner scoped and passes through the host's authorization callback.
 
-For package installation, a complete authenticated HTTP mount, a typed create/update client, version-conflict handling, and database provisioning requirements, follow [Server and storage](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
+For package installation, a complete authenticated HTTP mount, a typed create/update client, version-conflict handling, and database provisioning requirements, follow [Server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
 
 ---
 
@@ -608,20 +1164,53 @@ export function DocumentEditor() {
 }
 ```
 
-`createMdfnSignal` accepts a controller or an accessor and cleans up its bridge with the Solid owner. Call it inside a component or reactive root. `MdfnEditor` supports `mode`, `readOnly`, `ariaLabel`, `onLoadError`, `onFiles`, and `editorRef` alongside div attributes. The host owns controller cleanup. See [persistence](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
+`createMdfnSignal` accepts a controller or an accessor and cleans up its bridge with the Solid owner. Call it inside a component or reactive root. `MdfnEditor` supports `mode`, `readOnly`, `ariaLabel`, `onLoadError`, `onFiles`, and `editorRef` alongside div attributes. The host owns controller cleanup. See [persistence](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
 
 ---
 
 <!-- page:docs:reference/source.md path:/docs/reference/source -->
 # @mdfn/source
 
-> Code-oriented Markdown source editing with shared diagnostics and one-way controller transactions.
+> A CodeMirror source editor bound to an editor controller, plus preview and mode helpers.
 
 
-Code-oriented Markdown source editing with shared diagnostics and one-way
-controller transactions. The source editor and visual editor can mount
-independently against the same mdfn controller for source, split, and fallback
-modes.
+```sh
+npm install @mdfn/source @mdfn/facade
+```
+
+`@mdfn/source` mounts a CodeMirror 6 Markdown editor on an element and keeps it in sync with a controller. It needs a browser.
+
+```ts
+import { createMdfn } from "@mdfn/facade";
+import { createSourceEditor, createPreview } from "@mdfn/source";
+
+const controller = createMdfn({ markdown: "# Draft\n" });
+const target = document.querySelector<HTMLElement>("#editor");
+if (!target) throw new Error("Missing #editor element");
+const source = createSourceEditor({ target, controller });
+const { html } = createPreview(controller);
+// later
+source.destroy();
+controller.destroy();
+```
+
+## `createSourceEditor(options)`
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `target` | required | Element to mount into. |
+| `controller` | required | An `EditorController`. |
+| `readOnly` | `false` | |
+| `lineNumbers` | `true` | Pass `false` to hide them. |
+| `ariaLabel` | `"Markdown source"` | Accessible name for the editor. |
+| `onFocus`, `onBlur` | | Callbacks. |
+
+Returns `{ view, focus(), setReadOnly(readOnly), destroy() }`. `view` is the CodeMirror `EditorView`. Diagnostics from the controller show as lint markers. `Mod-z` and `Mod-Shift-z` run the controller's undo and redo, and extension keymaps are bound too.
+
+## Helpers
+
+- `createPreview(controller, policy?)` renders the current document with [`renderHtml`](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/render.md) and the controller's extensions. Returns `{ html, diagnostics }`.
+- `createModeController(initial = "visual")` tracks the editor mode: `"visual"`, `"source"`, `"split"`, `"preview"` or `"read-only"`. It has `getMode()`, `setMode(mode)`, `subscribe(listener)` and `destroy()`.
 
 ---
 
@@ -653,27 +1242,59 @@ npm install @mdfn/facade @mdfn/svelte
 
 `createMdfnStore` returns a readable store and releases its subscription when unused. `MdfnEditor` accepts `controller`, `mode`, `readOnly`, `ariaLabel`, `class`, `onLoadError`, `onFiles`, and `editorRef`. `editorRef` receives the command handle on mount and `null` during teardown. Use `controller.undo()` and `controller.redo()` for history and the handle for editor focus and visual commands.
 
-Create a controller per document/view. In SvelteKit, browser editor dependencies load after mount; avoid sharing a mutable controller between server requests. See [persistence](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
+Create a controller per document/view. In SvelteKit, browser editor dependencies load after mount; avoid sharing a mutable controller between server requests. See [persistence](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md).
 
 ---
 
 <!-- page:docs:reference/testing.md path:/docs/reference/testing -->
 # @mdfn/testing
 
-> Reusable preservation, rendering-security, extension, adapter, CommonMark, fuzz, and browser test suites.
+> Test helpers: round-trip and render corpora, extension checks, a safety check and a seeded fuzz corpus.
 
 
-Reusable preservation, rendering-security, extension, adapter-trace, official
-CommonMark, fuzz, performance, mounted-framework, real-browser, SSR, runtime
-export, and packed-consumer conformance helpers.
+```sh
+npm install --save-dev @mdfn/testing @mdfn/extensions vitest
+```
 
-## Large-document performance budget
+Use these in your own test runner to check that your documents, extensions and render policy behave. The example uses Vitest; any runner works. Each check returns a `ConformanceResult`: `{ ok, passed, failed, findings }`, where each finding has a `code`, the `fixture` id and a `message`.
 
-The large-document test builds a ~200k-character fixture and times the full
-`parseMarkdown` → `serializeMarkdown` → `renderHtml` pipeline. Local development
-must stay under **5s**; CI shared runners use a **20s** ceiling. Scoped GHA runs
-finish in ~12s, but full-graph turbo CI (300+ tasks) was observed at ~12.1s on
-PR 133, so the ceiling leaves headroom for runner contention.
+```ts
+import { runPreservationCorpus, representativeCorpus, deterministicFuzzCorpus, certifyExtension } from "@mdfn/testing";
+import { commonmarkExtension, createDirectiveExtension } from "@mdfn/extensions";
+import { expect, test } from "vitest";
+
+// One of your own documents.
+const handbookMarkdown = "# Handbook\n\nAsk *your* manager before booking leave.\n";
+
+test("our documents round-trip unchanged", () => {
+  const fixtures = [...representativeCorpus, ...deterministicFuzzCorpus(1, 200), { id: "handbook", source: handbookMarkdown }];
+  const result = runPreservationCorpus(fixtures);
+  expect(result.findings).toEqual([]);
+});
+
+const warningExtension = createDirectiveExtension({ name: "warning", label: "Warning" });
+
+// A directive extension certifies the fixture id `directive-<name>` and needs CommonMark loaded.
+test("the warning directive keeps its source", () => {
+  expect(certifyExtension(warningExtension, { id: "directive-warning", source: ":::warning\nCareful.\n:::\n", options: { extensions: [commonmarkExtension] } }).ok).toBe(true);
+});
+```
+
+## Checks
+
+| Function | Checks |
+| --- | --- |
+| `runPreservationCorpus(fixtures)` | Parsing and serializing each `{ id, source, options? }` without edits returns the same bytes. |
+| `certifyExtension(extension, fixture)` | With the extension added, the fixture round-trips, the extension claims at least one node, the document serializes to non-empty source after its nodes are marked edited, and rendering, diagnostics and any `visual` or migration hooks run without throwing. If the extension has a `certification` manifest, it must list the fixture id and have a hook for each capability it names. |
+| `runSemanticCorpus(fixtures)` | Each fixture renders to its `expectedHtml` (HTML is normalized before comparing). |
+| `runSecurityCorpus(document, policy?)` | Rendered output has no `<script>`, inline event handler or `javascript:` URL. |
+| `traceState(framework, fixture, states)`, `compareSemanticTraces(reference, traces)` | Different adapters produced the same sequence of states. |
+
+## Corpora
+
+- `representativeCorpus`: headings and emphasis, a GFM table, Unicode with CRLF, lone CR line endings, unknown HTML, and an unclosed code fence.
+- `authoritativeGfmCorpus`: GFM fixtures with expected HTML, for `runSemanticCorpus`.
+- `deterministicFuzzCorpus(seed?, cases = 100)`: generated documents mixing inline syntax, lists, quotes, Unicode and line endings. The same seed always gives the same cases.
 
 ---
 
@@ -687,7 +1308,7 @@ PR 133, so the ceiling leaves headroom for runner contention.
 
 Treat Markdown imports, extension output, asset URLs, and AI suggestions as untrusted data. Render with an appropriate policy for the destination and inspect diagnostics before publishing. Do not bypass the renderer with raw HTML from a document or sidecar.
 
-See [render](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/render.md), [core](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/core.md), [asset bridge](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/filefn.md), and [AI bridge](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/ai.md).
+See [render](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/render.md), [core](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md), [asset bridge](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/filefn.md), and [AI bridge](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/ai.md).
 
 ---
 
@@ -699,7 +1320,28 @@ See [render](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content
 
 Comments, replies, suggestions, review transitions, history references, audit data, and asset references live in a validated sidecar bound to the Markdown source. Immutable revision history is stored separately by `@mdfn/server`. Source edits map anchors through the transaction pipeline.
 
-Persist the source and complete sidecar together. A client must use the document version and the server's authorization policy when changing review state. The [core](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/core.md), [server](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/server.md), and [components](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/components.md) packages define the underlying model.
+## Example
+
+```ts
+import { createMdfn, createCommentThread, transitionReview, Transaction } from "@mdfn/facade";
+
+const controller = createMdfn({ markdown: "# Release notes\n\nFirst draft.\n" });
+const actor = { id: "user-7" };
+const { markdown, sidecar } = controller.getState();
+const { sidecar: withComment } = createCommentThread({
+  sidecar, actor, anchor: { from: 0, to: 12 }, body: "Is this title final?", markdownLength: markdown.length,
+});
+const inReview = transitionReview({ sidecar: withComment, to: "in-review", actor });
+controller.dispatch(new Transaction().setSidecar(inReview).withSource("review"));
+```
+
+`createCommentThread` returns `{ sidecar, thread }` and `createSuggestion` returns `{ sidecar, suggestion }`; `replyToComment`, `setCommentResolved` and `transitionReview` return the new sidecar. Each adds an audit entry, except a review move to the current state. Comment and suggestion anchors are checked against the Markdown length, and move with later edits. `decideSuggestion({ controller, suggestionId, decision, actor })` returns nothing: it dispatches its own transaction that records the decision and, for an accepted suggestion, also applies it to the source as an undoable change.
+
+Review state moves `draft` → `in-review` → `changes-requested` or `approved`. `in-review`, `changes-requested` and `approved` can all go back to `draft`, and the last two back to `in-review`. Moving to the current state returns the sidecar unchanged, with no audit entry. Other moves throw `MDFN_REVIEW_TRANSITION_INVALID`.
+
+## Saving
+
+Persist the source and complete sidecar together. A client must use the document version and the server's authorization policy when changing review state. The [core](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/core.md), [server](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/server.md), and [components](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/components.md) packages define the underlying model.
 
 ---
 
@@ -799,7 +1441,7 @@ Use the last **server** version for `expectedVersion`, not the controller's loca
 
 Durable mode is the default and requires transactions plus relational constraints. Supply a durable `@superfunctions/db` adapter, provision the descriptors from `getSchema()` with your migration system, and keep browser/server Markdown extensions aligned. The returned `schema` describes required storage; construction does not replace the host's migration process. Ephemeral mode is only for local/testing hosts and loses data on restart.
 
-Persist Markdown and the complete sidecar together. Writes validate them atomically. `listVersions` returns summaries and a continuation cursor; `getVersion` fetches full historical content, and `restoreVersion` requires the current expected version. Collaboration update storage is a separate protocol covered in [collaboration](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/collaboration.md).
+Persist Markdown and the complete sidecar together. Writes validate them atomically. `listVersions` returns summaries and a continuation cursor; `getVersion` fetches full historical content, and `restoreVersion` requires the current expected version. Collaboration update storage is a separate protocol covered in [collaboration](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/collaboration.md).
 
 ---
 
@@ -811,27 +1453,54 @@ Persist Markdown and the complete sidecar together. Writes validate them atomica
 
 The canonical Markdown parser records raw slices and source spans. A no-edit parse and serialize returns byte-identical input. Supported syntax has a semantic round trip; unsupported or disabled constructs remain opaque with diagnostics.
 
-When a visual edit changes a mappable top-level region, MDFN patches that region and leaves other source bytes alone. If a span cannot be mapped safely, the serializer may normalize a broader region. Persist the serialized Markdown after edits; keep the original input only as the serializer’s preservation baseline and review diagnostics when importing unfamiliar syntax.
+When a visual edit changes a mappable top-level region, MdFn patches that region and leaves other source bytes alone. If a span cannot be mapped safely, the serializer may normalize a broader region. Persist the serialized Markdown after edits; keep the original input only as the serializer’s preservation baseline and review diagnostics when importing unfamiliar syntax.
 
-The [Markdown package](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/markdown.md), [source editor](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/source.md), and [testing helpers](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/testing.md) explain these contracts.
+The [Markdown package](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/markdown.md), [source editor](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/source.md), and [testing helpers](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/testing.md) explain these contracts.
 
 ---
 
-<!-- page:docs:verification.md path:/docs/verification -->
-# Verification
+<!-- page:docs:testing.md path:/docs/testing -->
+# Testing your integration
 
-> Run the consumer and browser gates for an MDFN integration.
+> What to test in your own app, and the @mdfn/testing helpers that cover the Markdown side.
 
 
-The repository checks the source and package contract with:
+MdFn's own tests cover parsing, round trips, rendering safety and the framework adapters. Your tests should cover what your app adds: your documents, your extensions and render policy, and your storage and permissions.
 
-```sh
-npm run verify:mdfn
-npm run verify:mdfn-browser
-npm run verify:mdfn-consumers
-npm run verify:mdfn-examples
+## Your documents round-trip
+
+Run your real Markdown through `runPreservationCorpus`. Opening and saving a document without edits must give back the same bytes.
+
+```ts
+import { runPreservationCorpus, deterministicFuzzCorpus } from "@mdfn/testing";
+
+const result = runPreservationCorpus([
+  ...fixtures.map(([id, source]) => ({ id, source, options: { extensions } })),
+  ...deterministicFuzzCorpus(7, 200).map((fixture) => ({ ...fixture, options: { extensions } })),
+]);
+expect(result.findings).toEqual([]);
 ```
 
-These gates include CommonMark examples, source preservation, fuzz and large-document cases, package builds and packs, runtime exports, SSR, and browser flows for the supported framework adapters. They verify the repository implementation, while a host application should also test its own database, authorization callback, transport, and deployment. See the [overview](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/overview.md) and [testing package](https://github.com/21nCo/super-functions/blob/dev/mdfn/docs/content/docs/reference/testing.md).
+Pass the same `extensions` and dialect your app uses.
+
+## Your extensions
+
+Give each custom extension a fixture and run `certifyExtension(extension, fixture)`. It checks that the extension claims its syntax, round-trips it, and renders without throwing.
+
+## Your render policy
+
+Render a document full of hostile input (`javascript:` links, inline event handlers, raw HTML) with your production policy, and run `runSecurityCorpus(document, policy)` on it. If you enable raw HTML, test your sanitizer on the same input.
+
+## Your server
+
+These are yours to test, because MdFn can't know your rules:
+
+- Your `authorize` callback denies a user who shouldn't read or write a document, for each route you mount.
+- Two saves with the same `expectedVersion` give one success and one `409` (`MDFN_VERSION_CONFLICT`).
+- A retried update, restore or editorial request with the same idempotency key doesn't apply twice. Creating a document takes no idempotency key.
+- Your database adapter survives a restart: create, update, list versions, restore.
+- Collaboration updates from a user without write access are rejected.
+
+See [server and storage](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/server-and-storage.md) and the [`@mdfn/testing` reference](https://github.com/21nCo/superfunctions/blob/dev/mdfn/docs/content/docs/reference/testing.md).
 
 ---
