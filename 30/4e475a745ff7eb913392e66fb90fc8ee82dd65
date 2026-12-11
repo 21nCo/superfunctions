@@ -1,0 +1,29 @@
+devfn/cli/test/cli.test.ts
+  s_3da3e6540ecad5::t_8a07ad2686e157 17-18,20,39-46,49,63,320-322,327,334,342,347,360-364,367-368,375-385
+clifn/core/CHANGELOG.md
+  s_3da3e6540ecad5::t_d92102e527d4ec 5
+clifn/core/tests/final-symlink-writes.test.ts
+  s_3da3e6540ecad5::t_2e60cd7f006426 223-226,228,230-234,240-247
+clifn/docs/content/docs/automation.md
+  s_3da3e6540ecad5::t_2f0d63ca907e6b 20
+clifn/docs/static/llms-full.txt
+  s_3da3e6540ecad5::t_8432afabbd7380 80
+devfn/cli/src/index.ts
+  s_3da3e6540ecad5::t_c61399f9f3468a 2,168-173,180,186-188,190-191,193,201-219,223-224,226-234,236-244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "304e475a745ff7eb913392e66fb90fc8ee82dd65",
+  "prompts": {},
+  "sessions": {
+    "s_3da3e6540ecad5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9137c4f4-060f-47a3-8b49-83ad4fb5c855",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
