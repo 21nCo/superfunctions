@@ -79,19 +79,8 @@ These usually point to:
 - a proxy or route that returned no body
 - a non-JSON upstream response
 
-## Python local setup fails
+## Python install fails
 
 The Python package requires Python `3.10+`.
 
-For monorepo development:
-
-```bash
-cd billfn/python
-python3.10 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e ../../packages/python-core
-pip install -e ".[dev]"
-```
-
-If you use an older default `python3`, editable installation can fail before the package even imports.
+The SDK needs Python 3.10 or later. With an older default `python3`, create the environment with `python3.10 -m venv .venv` before installing; see [Python](/docs/clients/python) for the install command.

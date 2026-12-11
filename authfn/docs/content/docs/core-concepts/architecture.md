@@ -37,7 +37,7 @@ flowchart TB
     web[@authfn/client]
     svelte[@authfn/svelte]
     py[authfn (Python)]
-    swift[AuthFnSwift]
+    swift[AuthFnClient Swift]
   end
 
   subgraph Server[authfn server]

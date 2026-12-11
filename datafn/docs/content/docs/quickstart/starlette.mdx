@@ -13,8 +13,10 @@ Starlette is the minimal substrate FastAPI is built on. The DataFn integration i
 mkdir starlette-datafn && cd starlette-datafn
 python -m venv .venv
 source .venv/bin/activate
-pip install starlette uvicorn datafn sqlalchemy psycopg2-binary
+pip install starlette uvicorn "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
 ```
+
+The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. It doesn't ship a database adapter yet, so you write one before the server below will start: a class in `my_adapter.py` (here `MyAdapter`) that implements the [`datafn.db.Adapter` protocol](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/datafn/db.py): async `find_many`, `find_one`, `create`, `update` and `delete`, and a `transaction()` that returns an async context manager yielding a transactional adapter. The in-memory [`MockAdapter`](https://github.com/21nCo/superfunctions/blob/dev/datafn/python/tests/mock_db.py) from DataFn's tests is a working example to start from.
 
 ## 2. Schema
 
@@ -48,17 +50,20 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from datafn import create_datafn_server
-from datafn.adapters.sqlalchemy import sqlalchemy_adapter
-from sqlalchemy import create_engine
+from my_adapter import MyAdapter  # your datafn.db.Adapter implementation
 from schema import schema
 
-engine = create_engine("postgresql://localhost/datafn_dev")
-db = sqlalchemy_adapter(engine, dialect="postgres")
+db = MyAdapter("postgresql://localhost/datafn_dev")
+
+
+async def authorize(ctx, action, payload):
+    return True  # DataFn awaits this; allow everything while you try it out
+
 
 datafn = create_datafn_server({
     "schema": schema,
     "db": db,
-    "authorize": lambda ctx, action, payload: True,
+    "authorize": authorize,
 })
 
 def make_handler(method_path: str):

@@ -1,0 +1,56 @@
+{
+  "name": "probefn",
+  "version": "0.1.0",
+  "description": "ProbeFn: local-first browser evidence for coding agents. npx probefn runs the CLI and the MCP server.",
+  "type": "module",
+  "bin": {
+    "probefn": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/bundle.test.mjs",
+    "verify:install": "node scripts/verify-install.mjs"
+  },
+  "dependencies": {
+    "@mcpfn/core": "^0.3.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "jiti": "^2.4.2",
+    "playwright": "^1.65.0",
+    "pngjs": "^7.0.0",
+    "yaml": "^2.8.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "keywords": [
+    "probefn",
+    "playwright",
+    "browser",
+    "mcp",
+    "agents",
+    "visual-regression"
+  ],
+  "author": "21n",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "probefn/bare"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "homepage": "https://github.com/21nCo/superfunctions/tree/dev/probefn#readme",
+  "publishConfig": {
+    "access": "public"
+  }
+}

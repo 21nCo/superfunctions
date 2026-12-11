@@ -76,7 +76,11 @@ export function createAuthFnRegionalClient(
     return region?.regionId ?? options.defaultRegionId;
   };
 
-  const lookupCurrentRegion = async (identifierInput: string) => {
+  const lookupCurrentRegion = async (identifierInput: string) =>
+    (await lookupCurrentRegionWithMismatch(identifierInput)).lookup;
+
+  /** Looks an identifier up, and reports whether a region mismatch redirected the lookup. */
+  const lookupCurrentRegionWithMismatch = async (identifierInput: string) => {
     const identifier = normalizeIdentifier(identifierInput);
     const lookupRegionId = currentRegionId;
     const lookup = await clientFor(lookupRegionId).lookupRegion({ identifier });
@@ -95,11 +99,11 @@ export function createAuthFnRegionalClient(
             expiresAt: Date.now() + cacheTtlMs
           }, lookupRegionId);
         }
-        return retry;
+        return { lookup: retry, mismatch };
       } else {
         await storage.delete(identifier);
       }
-      return lookup;
+      return { lookup, mismatch: null };
     }
 
     await saveRegion(storage, cacheTtlMs, options, {
@@ -110,7 +114,7 @@ export function createAuthFnRegionalClient(
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
     }, lookupRegionId);
-    return lookup;
+    return { lookup, mismatch: null };
   };
 
   const prepareEmailAuth = async (input: {
@@ -124,14 +128,48 @@ export function createAuthFnRegionalClient(
 
     const selectedRegionId = currentRegionId;
     const identifier = normalizeIdentifier(input.email);
-    const lookup = await lookupCurrentRegion(identifier);
+    const { lookup, mismatch } = await lookupCurrentRegionWithMismatch(identifier);
     if (!lookup.ok) {
       return lookup;
     }
 
-    const existingAccount = Boolean(lookup.data.userId) || lookup.data.continueLocally === false;
+    // Current servers answer a local account like an unknown one, so sign-up
+    // itself reports it. They flag an account owned by another region
+    // (`ownedElsewhere`, even when both regions share an authority), and a
+    // lookup redirected by a region mismatch means another region owns it.
+    // Earlier servers name the user instead.
+    const existingAccount = mismatch !== null
+      || Boolean(lookup.data.userId)
+      || lookup.data.continueLocally === false
+      || lookup.data.ownedElsewhere === true;
     if (input.flow === 'sign-up' && existingAccount) {
-      return accountExistsError(identifier, lookup.data, lookup.requestId);
+      // A redirected lookup reports where the mismatch pointed, as seen from
+      // the region that was asked, unless the retry names the owner itself.
+      // A retry that names its own owner elsewhere (or, from an earlier
+      // server, a user) is the better guide; otherwise use the mismatch.
+      const retryNamesOwner = lookup.data.continueLocally === false
+        || lookup.data.ownedElsewhere === true
+        || Boolean(lookup.data.userId);
+      // Locality is always relative to the region first asked: it refused
+      // with a mismatch, so it does not serve the owner, even when the retry
+      // says its own authority does.
+      const details = mismatch === null
+        ? lookup.data
+        : retryNamesOwner
+          ? {
+              ...lookup.data,
+              continueLocally: false,
+              redirectTo: lookup.data.redirectTo ?? lookup.data.authority
+            }
+          : {
+              ...lookup.data,
+              regionId: mismatch.regionId,
+              authority: mismatch.authority,
+              domain: mismatch.domain ?? lookup.data.domain,
+              continueLocally: false,
+              redirectTo: mismatch.authority
+            };
+      return accountExistsError(identifier, details, lookup.requestId);
     }
 
     if (input.flow !== 'sign-up') {

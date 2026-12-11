@@ -361,8 +361,9 @@ SDK sources and sibling core sources are never copied.
 **External prerequisite: PyPI trusted publishing must be configured, not
 assumed.** For each of the 12 project names above, add a GitHub trusted publisher
 (or a pending publisher for a new project) in PyPI with owner `21nCo`,
-repository `super-functions`, workflow filename `publish-python.yml` and
-environment name `pypi`. Create/protect the GitHub `pypi` environment with
+repository `superfunctions`, workflow filename `publish-python.yml` and
+environment name `pypi`. A publisher registered before the repository was renamed
+from `super-functions` must be updated to `superfunctions`, or PyPI rejects the token. Create/protect the GitHub `pypi` environment with
 appropriate reviewers and release-tag restrictions. The publish job alone
 receives `id-token: write`; it uses PyPI OIDC and attestations, not a fallback
 token or `skip-existing`. Missing enrollment/permissions fail publication.
@@ -397,6 +398,12 @@ There was no root semantic version tag in the inventory; choosing/pushing one
 and creating a Swift release are separate authorization steps, not part of the
 current workflow repair.
 
+<p>
+  Powered by
+  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
+  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
+</p>
+
 ## Repositories
 
 This repository, `21nCo/superfunctions` (branch `dev`), is where public-owned functions and all shared code are developed. Other functions are owned by a private repository, `21nCo/super-functions.next`, which receives everything public from `dev` through an automatic one-way sync. The ownership manifests decide where a function lives: `superfunctions.owners.json` lists what this repository owns, and `node scripts/owners.mjs <path>` prints a path's owner. A function moves here through `scripts/promote.mjs`, normally when it is ready to publish; one already published from the private repository stays there, and only that repository may publish it, until it is promoted (releases from it are currently paused pending SFNS-160). [AGENTS.md](AGENTS.md) states the full model.
@@ -413,4 +420,4 @@ This project is licensed under the MIT license. See the [LICENSE](LICENSE) file 
 
 For any questions, security reporting or feedback, please contact us at [hello@21n.co](mailto:hello@21n.co).
 
-❤️ We extend our deepest gratitude to all the [OSS libraries and tools](https://github.com/21nCo/super-functions/network/dependencies) that made this project possible.
+❤️ We extend our deepest gratitude to all the [OSS libraries and tools](https://github.com/21nCo/superfunctions/network/dependencies) that made this project possible.

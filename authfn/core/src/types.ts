@@ -205,6 +205,8 @@ export interface AuthFnTwoFactorChallengeRecord {
   updatedAt: Date;
 }
 
+export type AuthFnPasswordHashCost = 'current' | 'legacy';
+
 export interface AuthFnPasswordCredentialRecord {
   id: string;
   userId: string;
@@ -281,6 +283,8 @@ export type AuthFnEventType =
   | 'authfn.account_linking.conflict'
   | 'authfn.account.deleted'
   | 'authfn.password.signup.rollback_failed'
+  | 'authfn.password.hash_invalid'
+  | 'authfn.password.hash_upgrade_failed'
   | 'authfn.session.issued'
   | 'authfn.session.revoked'
   | 'authfn.otp.sent'
@@ -458,6 +462,14 @@ export interface AuthFnRegionLookup {
 export interface AuthFnRegionLookupResult extends AuthFnRegionLookup {
   identifier: string;
   continueLocally: boolean;
+  /**
+   * True when the identifier belongs to an account owned by another region
+   * than the one answering. On a server with a configured region, an account
+   * it serves gets the same answer as an unknown identifier, so this is not
+   * set for one (the Python SDK also sets it for an account of its own region
+   * stored under another authority, which it cannot sign in).
+   */
+  ownedElsewhere?: boolean;
   redirectTo?: string;
 }
 

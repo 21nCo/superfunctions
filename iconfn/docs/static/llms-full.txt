@@ -10,7 +10,7 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 <!-- page:docs:check-icon-usage-in-source-files.md path:/docs/check-icon-usage-in-source-files -->
 # Check icon usage in source files
 
-> Run iconfn check in CI to find missing icons.
+> Find icon references in your source that the config does not list, and icons nothing uses.
 
 
 Run `iconfn check` in CI to find missing icons. Set each target's `importPath`
@@ -68,7 +68,7 @@ entries include the project-relative file, one-based line and usage kind.
 <!-- page:docs:cli.md path:/docs/cli -->
 # @iconfn/cli
 
-> Run the command-line interface for the IconFn build-time icon pipeline.
+> Every iconfn command: generate, add, search, list, diff and check.
 
 
 Run the command-line interface for the IconFn build-time icon pipeline. The examples use
@@ -107,7 +107,7 @@ for all options and the license policy.
 <!-- page:docs:component-size-and-stroke.md path:/docs/component-size-and-stroke -->
 # Component size and stroke
 
-> React and Svelte icons, including the sprite Icon components, accept size="sm", size="md", or size="lg".
+> Size and stroke tokens for generated React and Svelte icons.
 
 
 React and Svelte icons, including the sprite `Icon` components, accept `size="sm"`,
@@ -134,7 +134,7 @@ eligibility.
 <!-- page:docs:configuration-and-generation.md path:/docs/configuration-and-generation -->
 # Configuration and generation
 
-> Put iconfn.config.json beside the icon sources and generated directories.
+> The fields of iconfn.config.json and what generate writes.
 
 
 Put `iconfn.config.json` beside the icon sources and generated directories. The
@@ -147,7 +147,7 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `targets` | One or more output targets. Each has a `framework` (`react`, `svelte`, `svg`, or `sprite`) and an `outDir` inside the config directory. Optional `importPath` names the index import to check in source. |
 | `check` | Source scan options. `include` provides project-relative globs, and `stringProps` names attributes holding icon references. |
 | `spriteUrl` | Same-origin URL serving the generated sprite. Omit the fragment so IconFn can append each symbol name. |
-| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the [license policy](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/license-policy.md). |
+| `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the [license policy](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/license-policy.md). |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
 Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,
@@ -185,7 +185,92 @@ Resolve relative output paths against `configDir`. If the config file is a symli
 
 Install the icon sets you use, for example `npm install @iconify-json/lucide`.
 
-To run the CLI commands in these pages, see [@iconfn/cli](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/cli.md).
+To run the CLI commands in these pages, see [@iconfn/cli](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/cli.md).
+
+---
+
+<!-- page:docs:getting-started.md path:/docs/getting-started -->
+# Getting started
+
+> Install the CLI and an icon set, list your icons, generate components and use them.
+
+
+## Install
+
+Install the CLI and the Iconify sets you want to use. This guide uses Lucide:
+
+```sh
+npm install --save-dev @iconfn/cli @iconify-json/lucide
+```
+
+## List your icons
+
+Create `iconfn.config.json` in your project. Each icon is a `prefix:name` reference from an installed set, and each target says what to generate and where:
+
+```json
+{
+  "icons": ["lucide:house", "lucide:arrow-right"],
+  "targets": [{ "framework": "react", "outDir": "src/icons", "importPath": "./icons/index.js" }]
+}
+```
+
+Use `"framework": "svelte"` for Svelte 5.20 or later, `"svg"` for plain SVG files, or `"sprite"` for one SVG sprite. To find icon names, run `npx @iconfn/cli search arrow --set lucide`. To add one to the config, run `npx @iconfn/cli add lucide:arrow-left`.
+
+## Generate
+
+```sh
+npx @iconfn/cli generate
+```
+
+This writes one typed component per icon to `src/icons`, with an `index.ts` that exports them all. It also writes `iconfn.lock.json` beside the config, and an `iconfn-licenses.json` file in the output directory that records each icon's set, version and license. IconFn refuses icons whose license is missing or non-commercial; see [License policy](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/license-policy.md).
+
+Commit the config, the lockfile and the generated files.
+
+## Use the components
+
+Each reference becomes a PascalCase component named after its set and icon, so `lucide:house` becomes `LucideHouse`:
+
+```tsx
+import { LucideArrowRight, LucideHouse } from "./icons/index.js";
+
+export function Nav() {
+  return (
+    <a href="/">
+      <LucideHouse title="Home" size="md" />
+      Home <LucideArrowRight size={20} />
+    </a>
+  );
+}
+```
+
+`size` takes `"sm"`, `"md"`, `"lg"`, a number or a CSS length. Without a `title`, the icon is hidden from screen readers. See [Component size and stroke](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/component-size-and-stroke.md).
+
+## Keep it in sync
+
+In CI, fail the build when the generated files are stale or an icon used in your source isn't in the config:
+
+```sh
+npx @iconfn/cli generate --check
+npx @iconfn/cli check
+```
+
+## Use it from code
+
+`@iconfn/core` loads the same config and resolves icon data without generating files:
+
+```sh
+npm install @iconfn/core
+```
+
+```ts
+import { loadConfig, resolveIcon } from "@iconfn/core";
+
+const { config, configDir } = loadConfig("./iconfn.config.json");
+const house = resolveIcon("lucide:house", { cwd: configDir });
+// house.body is the SVG content; house.width and house.height give the viewBox size.
+```
+
+See [@iconfn/core](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/core.md) for the full API.
 
 ---
 
@@ -195,58 +280,22 @@ To run the CLI commands in these pages, see [@iconfn/cli](https://github.com/21n
 > Generate typed icon components from installed Iconify sets.
 
 
-IconFn is a build-time icon pipeline built on Iconify's open icon data.
-Choose icons from your installed sets and generate typed React or Svelte components,
-plain SVG files, or a sprite. IconFn records licenses and detects stale generated files.
+IconFn is a build-time icon pipeline built on Iconify's open icon data. Pick icons from the sets you have installed and generate typed React or Svelte components, plain SVG files, or a sprite. IconFn records each icon's license and catches stale generated files in CI.
 
-Install the CLI and the icon sets you plan to use.
+**Status:** pre-1.0. `@iconfn/cli` 0.1.0 and `@iconfn/core` 0.1.0 are on npm; minor releases can change the config and commands. Run the CLI as `npx @iconfn/cli`: there is no unscoped `iconfn` package yet.
 
 ```sh
 npm install --save-dev @iconfn/cli @iconify-json/lucide
 ```
 
-Add an `iconfn.config.json` listing icon references and output targets. Run
-`npx @iconfn/cli generate` to write the output, then commit the config, lockfile,
-generated icons and notices. Run `npx @iconfn/cli generate --check` in CI to detect
-drift, and `npx @iconfn/cli check` to find missing icon references in source files.
-
-For programmatic configuration and icon resolution, install and import
-`@iconfn/core`.
-
-- [Configuration, commands and license policy](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/README.md)
-- [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/iconfn/cli/README.md)
-- [Runnable examples](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/examples/README.md)
-- [Technical specification](https://github.com/21nCo/superfunctions/blob/dev/iconfn/SPEC.md)
-
-## Install
-
-```sh
-npm install --save-dev @iconfn/cli @iconify-json/lucide
-```
-
-## Pages
-
-- [@iconfn/core](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/core.md)
-- [Configuration and generation](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/configuration-and-generation.md)
-- [License policy](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/license-policy.md)
-- [Pick icons from installed sets](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/pick-icons-from-installed-sets.md)
-- [Pin and compare installed sets](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/pin-and-compare-installed-sets.md)
-- [Check icon usage in source files](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/check-icon-usage-in-source-files.md)
-- [Component size and stroke](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/component-size-and-stroke.md)
-- [Svelte target](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/svelte-target.md)
-- [SVG sprites](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/svg-sprites.md)
-- [Local SVG sets](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/local-svg-sets.md)
-- [Runnable examples](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/runnable-examples.md)
-- [@iconfn/cli](https://github.com/21nCo/super-functions/blob/dev/iconfn/docs/content/docs/cli.md)
-
-Source: [iconfn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/iconfn).
+Start with [Getting started](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/getting-started.md). The full [specification](https://github.com/21nCo/superfunctions/blob/dev/iconfn/SPEC.md) is on GitHub.
 
 ---
 
 <!-- page:docs:license-policy.md path:/docs/license-policy -->
 # License policy
 
-> Each output directory contains iconfn-licenses.json, with one entry per icon and its set, package, version, SPDX identifier, author, license links and attributionRequired flag.
+> Which licenses IconFn allows, refuses or needs you to approve, and the files it writes about them.
 
 
 | License metadata | Generation policy |
@@ -275,7 +324,7 @@ full published value in `allowLicenses`.
 <!-- page:docs:local-svg-sets.md path:/docs/local-svg-sets -->
 # Local SVG sets
 
-> Install @iconify/tools 5.0.14 or later in the 5.x series to generate icons from a local folder.
+> Generate icons from a folder of your own SVG files.
 
 
 Install `@iconify/tools` 5.0.14 or later in the 5.x series, in the project that
@@ -331,7 +380,7 @@ painting a fill. Open paths that enclose an area still contribute their fill.
 <!-- page:docs:pick-icons-from-installed-sets.md path:/docs/pick-icons-from-installed-sets -->
 # Pick icons from installed sets
 
-> Search looks at icon and alias names, categories and tags in local Iconify packages.
+> Search installed sets and add icons to your config from the command line.
 
 
 ```sh
@@ -366,7 +415,7 @@ reference and component name. In list output, a set without license metadata has
 <!-- page:docs:pin-and-compare-installed-sets.md path:/docs/pin-and-compare-installed-sets -->
 # Pin and compare installed sets
 
-> Commit iconfn.lock.json alongside your config.
+> Pin the installed icon set versions in a lockfile and see what changed after an upgrade.
 
 
 Commit `iconfn.lock.json` alongside your config. The first `iconfn generate`
@@ -410,7 +459,7 @@ A local SVG is validated and imported from the same file snapshot.
 <!-- page:docs:runnable-examples.md path:/docs/runnable-examples -->
 # Runnable examples
 
-> The examples cover named React and Svelte imports, plain SVG assets, and the sprite wrappers.
+> Copyable React, Svelte, plain SVG and sprite examples.
 
 
 The [examples](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/examples/README.md) cover named React and Svelte imports,
@@ -426,15 +475,15 @@ to name the icon and set `role="img"`. Without `title`, the component forces
 the caller supplies `aria-label` or requests a tab stop.
 
 The [specification](https://github.com/21nCo/superfunctions/blob/dev/iconfn/SPEC.md) describes supported inputs, generated files and
-command exit codes. Bundler plugins, Vue and other framework targets, icon fonts,
-a catalog page, a Python port and a Super Console integration are later work.
+command exit codes. IconFn generates React, Svelte, SVG and sprite output only;
+there are no bundler plugins, Vue target or icon fonts.
 
 ---
 
 <!-- page:docs:svelte-target.md path:/docs/svelte-target -->
 # Svelte target
 
-> Set a target's framework to "svelte" to generate typed Svelte components.
+> Generate typed Svelte 5 components.
 
 
 Set a target's `framework` to `"svelte"` to generate typed Svelte components. The
@@ -452,7 +501,7 @@ client, for example `idNamespace="sidebar"` for icons in the sidebar root.
 <!-- page:docs:svg-sprites.md path:/docs/svg-sprites -->
 # SVG sprites
 
-> Generate one SVG with a symbol for every configured icon and companions for React and Svelte 5.
+> Generate one SVG sprite with a symbol per icon, plus React and Svelte wrappers.
 
 
 Generate one SVG with a symbol for every configured icon and companions for

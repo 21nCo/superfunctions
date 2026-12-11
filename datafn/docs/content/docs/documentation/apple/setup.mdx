@@ -7,25 +7,25 @@ applies_to: client
 
 ## Add the package
 
-In Xcode → **File → Add Packages…**:
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout).
 
-```
-https://github.com/21nCo/super-functions
+```bash
+git clone https://github.com/21nCo/superfunctions.git
 ```
 
-Pick the `DatafnAppleRuntime` product.
+In Xcode → **File → Add Package Dependencies… → Add Local…**, pick `superfunctions/datafn/swift`, then the `DatafnAppleRuntime` product.
 
 In `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
+    .package(path: "../superfunctions/datafn/swift"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "super-functions"),
+            .product(name: "DatafnAppleRuntime", package: "swift"),
         ]
     ),
 ]
@@ -33,10 +33,10 @@ targets: [
 
 ## Bundle the schema
 
-The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle:
+The schema is shared with your TypeScript codebase. Export it as JSON and add to the iOS app bundle. This command expects `shared/schema.ts` to export it as `schema`, as in [Getting started](/docs/getting-started):
 
 ```bash
-npx @datafn/cli generate --schema shared/schema.ts --format json --out ios/schema.json
+npx tsx -e "import('./shared/schema.ts').then(({ schema }) => console.log(JSON.stringify({ ...schema, relations: schema.relations ?? [] }, null, 2)))" > ios/schema.json
 ```
 
 Add `ios/schema.json` to the Xcode target.

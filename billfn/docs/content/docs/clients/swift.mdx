@@ -3,7 +3,7 @@ title: Swift
 description: Native Apple and embedded-web integration with BillFn.
 ---
 
-BillFn Phase 2 adds a native Apple surface instead of forcing embedded apps to push billing through a web-only client.
+BillFn has a native Apple surface, so Apple apps and embedded web apps don't have to push billing through a web-only client. The Swift products are not published as a versioned Swift package: you pin a commit of the repository, as shown below.
 
 ## Packages
 
@@ -16,29 +16,29 @@ BillFn Phase 2 adds a native Apple surface instead of forcing embedded apps to p
 
 ## Add the package
 
-The three Swift products come from the `super-functions` repository's root package (`SuperfunctionsSwift`, iOS 16 and macOS 13), the package Xcode resolves when you add the repository. Pin it to the exact commit of a BillFn Swift release. Each release is marked by a `billfn-swift-v<version>` tag, which SwiftPM cannot resolve as a version (it only resolves plain `v<semver>` tags), so look the commit up and pin that:
+The three Swift products come from the `superfunctions` repository's root package (`SuperfunctionsSwift`, iOS 16 and macOS 13), the package Xcode resolves when you add the repository. Pin it to the exact commit of a BillFn Swift release. Each release is marked by a `billfn-swift-v<version>` tag, which SwiftPM cannot resolve as a version (it only resolves plain `v<semver>` tags), so look the commit up and pin that:
 
 ```sh
-git ls-remote --tags https://github.com/21nCo/super-functions.git 'billfn-swift-v*'
+git ls-remote --tags https://github.com/21nCo/superfunctions.git 'billfn-swift-v*'
 ```
 
 Use the commit SHA of the tag for the release you want (for an annotated tag, the SHA on its `^{}` line).
 
-In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/21nCo/super-functions.git`, set the dependency rule to **Commit** with that SHA, and add the products you use to your app target.
+In Xcode, choose **File > Add Package Dependencies**, enter `https://github.com/21nCo/superfunctions.git`, set the dependency rule to **Commit** with that SHA, and add the products you use to your app target.
 
 In a `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/super-functions.git", revision: "<release commit SHA>"),
+    .package(url: "https://github.com/21nCo/superfunctions.git", revision: "<release commit SHA>"),
 ],
 targets: [
     .target(
         name: "App",
         dependencies: [
-            .product(name: "BillFnClient", package: "super-functions"),
-            .product(name: "BillFnStoreKit", package: "super-functions"),
-            .product(name: "BillFnWebViewBridgeHost", package: "super-functions"), // embedded web apps only
+            .product(name: "BillFnClient", package: "superfunctions"),
+            .product(name: "BillFnStoreKit", package: "superfunctions"),
+            .product(name: "BillFnWebViewBridgeHost", package: "superfunctions"), // embedded web apps only
         ]
     ),
 ]
@@ -63,7 +63,7 @@ let manageAction = BillFnStoreKit.makeManageSubscriptionAction()
 print(manageAction.url ?? "")
 ```
 
-The full sample lives in [native-apple.swift](https://github.com/21nCo/super-functions/blob/dev/billfn/swift/examples/native-apple.swift).
+The full sample lives in [native-apple.swift](https://github.com/21nCo/superfunctions/blob/dev/billfn/swift/examples/native-apple.swift).
 
 ## StoreKit 2
 
@@ -84,10 +84,10 @@ let client = BillFnClient(configuration: BillFnClientConfiguration(
     headers: { ["authorization": "Bearer \(try await session.token())"] }
 ))
 let storeKit = BillFnStoreKit(client: client, plans: [
-    BillFnStoreKitPlan(productId: "com.example.nucleus.month", planKey: "nucleus", priceId: "nucleus_apple_month"),
+    BillFnStoreKitPlan(productId: "com.example.app.month", planKey: "pro", priceId: "pro_apple_month"),
 ])
 await storeKit.start()
-switch try await storeKit.purchase(planKey: "nucleus") {
+switch try await storeKit.purchase(planKey: "pro") {
 case .purchased(_, let outcome) where outcome.finished: break // BillFn confirmed it
 case .purchased, .pending, .cancelled: break
 }
@@ -126,7 +126,7 @@ Task {
 
 Outgoing messages carry transaction identifiers, the app account token and billing state, so they need the same care as incoming ones: post `transaction.updated` events and the replies to bridge requests only to the trusted main-frame document, and drop a reply when the page that asked has navigated away. The simplest way is to keep the bridge web view on the trusted origin (refuse other navigations in `WKNavigationDelegate`). A web view that may navigate elsewhere cannot rely on a `webView.url` check before sending, because a delivery can land after the page changes: it should stop delivering bridge messages as soon as a navigation starts, and deliver only to a document it has confirmed as trusted.
 
-The full sample lives in [embedded-web.swift](https://github.com/21nCo/super-functions/blob/dev/billfn/swift/examples/embedded-web.swift).
+The full sample lives in [embedded-web.swift](https://github.com/21nCo/superfunctions/blob/dev/billfn/swift/examples/embedded-web.swift).
 
 ## Bridge protocol
 

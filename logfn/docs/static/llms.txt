@@ -4,11 +4,10 @@
 
 ## Documentation
 
-- [Development](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/development.md) — How to run LogFn's tests, including the check that the packed package installs and runs in a clean project.
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/entry-points.md) — LogFn's package entry points: the root, browser and server entries and the shared redaction vectors.
-- [LogFn](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/index.md) — Structured logs for browser and server, with redaction and sampling.
-- [Logger](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/logger.md) — Create a logger, log at each level, add child loggers and flush pending sink calls.
-- [Other stages](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/other-stages.md) — Pipeline stages for adding context, sampling by level and attaching request ids.
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/quick-start.md) — devLogger(name) logs pretty, colored output at debug.
-- [Redaction](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/redaction.md) — How LogFn redacts secrets from an event's message, context, tags and other fields before a sink sees them.
-- [Sinks](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/sinks.md) — Writes synchronously to the console; error and fatal go to console.error, warn to console.warn.
+- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/entry-points.md) — LogFn's package entry points: the root, browser and server entries and the shared redaction vectors.
+- [LogFn](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/index.md) — Structured logs for browser and server, with redaction and sampling.
+- [Logger](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/logger.md) — Create a logger, log at each level, add child loggers and flush pending sink calls.
+- [Other stages](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/other-stages.md) — Pipeline stages for adding context, sampling by level and attaching request ids.
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/quick-start.md) — Log to the console, then ship redacted, sampled events to a collector.
+- [Redaction](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/redaction.md) — How LogFn redacts secrets from an event's message, context, tags and other fields before a sink sees them.
+- [Sinks](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/sinks.md) — The console sink and the batching HTTP sink, with their queue, retry and redirect rules.

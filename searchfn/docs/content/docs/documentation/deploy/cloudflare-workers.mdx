@@ -7,7 +7,7 @@ Cloudflare Workers is V8 isolates, not Node. The adapter choices narrow signific
 
 ## What works on Workers
 
-- **`@searchfn/adapter-sqlite`** — SQLite FTS5 search inside a [D1](https://developers.cloudflare.com/d1/) database through the `fromD1(env.DB)` binding. No external service. See [SQLite on D1](#sqlite-on-d1).
+- **`@searchfn/adapter-sqlite`** (not released on npm yet) — SQLite FTS5 search inside a [D1](https://developers.cloudflare.com/d1/) database through the `fromD1(env.DB)` binding. No external service. See [SQLite on D1](#sqlite-on-d1).
 - **`@searchfn/adapter-postgres`** — Postgres full-text search through [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) with an injected driver: `fromPostgresJs(sql)` or `fromPg(pool)`. See [Postgres through Hyperdrive](#postgres-through-hyperdrive).
 - **`@searchfn/adapter-meilisearch`** — talks to Meili over HTTP. Works on Workers.
 - **`@searchfn/adapter-elasticsearch`** / **`@searchfn/adapter-opensearch`** — same; HTTP-based.
@@ -74,7 +74,7 @@ MEILI_URL = "https://search.example.com"
 
 ## SQLite on D1
 
-`@searchfn/adapter-sqlite` keeps the index in FTS5 tables in a D1 database, so search needs no service outside Cloudflare.
+`@searchfn/adapter-sqlite` keeps the index in FTS5 tables in a D1 database, so search needs no service outside Cloudflare. It is not on npm yet; see [SQLite Adapter](/docs/reference/adapters/sqlite).
 
 ```typescript
 // worker.ts

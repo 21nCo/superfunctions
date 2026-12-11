@@ -15,7 +15,7 @@ an LLM-based assistant in a single shot. For a page index, see https://github.co
 
 `@apifn/collections` reads and writes OpenCollection YAML, converts OpenAPI operations to collection requests, and runs them sequentially or in parallel. A collection directory contains `opencollection.yml`, request YAML files, and optional environments.
 
-Import the generated spec into its own directory, then run it against the mock from [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which removes its collection files before reading the spec, so a missing or malformed spec leaves the directory without a collection. Import into a fresh directory, as here, to keep the old one until the new import succeeds.
+Import the generated spec into its own directory, then run it against the mock from [Getting started](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/getting-started.md). Without `--base-url`, the collection uses the spec's first `servers` URL, or `http://localhost:3000` when it has none. `import` refuses an output directory that isn't empty, such as the starter collection `init` created, unless you pass `--force`, which removes its collection files before reading the spec, so a missing or malformed spec leaves the directory without a collection. Import into a fresh directory, as here, to keep the old one until the new import succeeds.
 
 ```sh
 npx @apifn/cli import openapi .apifn/openapi.yml --output .apifn/imported --base-url http://localhost:4010
@@ -28,7 +28,7 @@ Keep environment-specific base URLs and credentials out of reusable request defi
 
 Pre-request and test scripts do not run by default: the runner rejects selected requests that contain scripts before it sends any request. Pass `--allow-scripts` (or `allowScripts: true` in code) only for a collection you trust as fully as local code. Scripts run in a Node `vm` context, which exposes host objects and is not an isolation boundary.
 
-Read the [collections reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/collections.md) for the request model and runner options, and the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) for `test` and `import` flags.
+Read the [collections reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) for the request model and runner options, and the [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) for `test` and `import` flags.
 
 ---
 
@@ -41,7 +41,7 @@ Read the [collections reference](https://github.com/21nCo/super-functions/blob/d
 `apifn check` is the one-command gate. It regenerates the spec from your router, fails when the committed spec has drifted, validates it, and blocks breaking changes that the contract version does not cover:
 
 ```sh
-npx @apifn/cli check --base origin/dev --format markdown --report apifn-check.md
+npx @apifn/cli check --base origin/main --format markdown --report apifn-check.md
 npx @apifn/cli check --write   # rewrite a stale spec instead of failing
 ```
 
@@ -57,7 +57,19 @@ npx @apifn/cli test .apifn/imported --env development --reporter json
 
 Standalone `diff` compares the two specs as written and doesn't resolve `$ref`, so a change inside a referenced component (such as a new required property) behind an unchanged `$ref` isn't reported. Dereference both specs before diffing them. The reusable workflow without `router_path` runs the same `diff`, so the same applies there; `apifn check` dereferences both sides.
 
-The reusable GitHub Actions workflow at `.github/workflows/apifn-api-check.yml` installs the pinned published CLI and checks the caller repository. With `router_path` it runs `apifn check`; without it, it validates a committed spec and diffs it against the base branch. It can also run collections and post a PR summary. With `router_path`, the verdict fails on a breaking change the contract version does not cover unless the `allow_breaking: true` input is set; `diff.failOnBreaking: false` in the caller's config does not change that. Without it, the `fail_on_breaking` input decides. `enforce_gates: false` reports a failed verdict without failing the job. The calling job needs `contents: read` and `pull-requests: write`. Pin a full-length commit SHA for an immutable workflow revision. The workflow's `cli_version` input asserts its lockfile pin; it does not select an arbitrary package version. See the [overview's CI/CD section](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md) for complete caller examples and non-GitHub CI, and the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md#check) for every `check` option and exit code.
+The reusable GitHub Actions workflow `21nCo/superfunctions/.github/workflows/apifn-api-check.yml` installs the pinned published CLI and checks the caller repository. With `router_path` it runs `apifn check`; without it, it validates a committed spec and diffs it against the base branch. It can also run collections and post a PR summary. With `router_path`, the verdict fails on a breaking change the contract version does not cover unless the `allow_breaking: true` input is set; `diff.failOnBreaking: false` in the caller's config does not change that. Without it, the `fail_on_breaking` input decides. `enforce_gates: false` reports a failed verdict without failing the job. The calling job needs `contents: read` and `pull-requests: write`. Pin a full-length commit SHA for an immutable workflow revision:
+
+```yaml
+jobs:
+  api-check:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@<full commit sha>
+    with:
+      router_path: src/router.ts
+```
+ The workflow's `cli_version` input asserts its lockfile pin; it does not select an arbitrary package version. See the [overview's CI/CD section](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/overview.md) for complete caller examples and non-GitHub CI, and the [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md#check) for every `check` option and exit code.
 
 ---
 
@@ -105,7 +117,7 @@ In the second, an interactive explorer on port 4100 (`--open` opens it in the br
 npx @apifn/cli serve .apifn/openapi.yml --open
 ```
 
-Commit the spec, then gate changes to it with [`apifn check`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/diff-and-ci.md). Read the [CLI reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) for flags and defaults.
+Commit the spec, then gate changes to it with [`apifn check`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/diff-and-ci.md). Read the [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) for flags and defaults.
 
 ---
 
@@ -117,23 +129,15 @@ Commit the spec, then gate changes to it with [`apifn check`](https://github.com
 
 ApiFn is a code-first API toolkit. Generate OpenAPI 3.1 from a `@superfunctions/http` router, then use the spec to gate changes in CI, run portable request collections, mock responses, generate snippets and SDKs, and render an interactive reference.
 
+**Status:** pre-1.0. The packages are on npm (`@apifn/cli` 0.1.4, `@apifn/core` 0.3.0, the others 0.0.x to 0.1.x) and can change between minor releases. Use the scoped names: the unscoped `apifn` package on npm belongs to someone else. The Python package is not published yet.
+
 ## Install
 
 ```sh
 npm install --save-dev @apifn/cli
 ```
 
-## Pages
-
-- [Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md)
-- [OpenAPI from a router](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/openapi-from-router.md)
-- [Collections and tests](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/collections-and-tests.md)
-- [Mocking an API](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/mocking.md)
-- [Diff and CI](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/diff-and-ci.md)
-- [Interactive reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/interactive-reference.md)
-- [Request snippets](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/snippets.md)
-- [Python package](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/python.md)
-- [Package reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/index.md)
+Then run `npx @apifn/cli --help`, or start with [Getting started](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/getting-started.md).
 
 Source: [apifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/apifn).
 
@@ -149,7 +153,7 @@ Source: [apifn on GitHub](https://github.com/21nCo/superfunctions/tree/dev/apifn
 
 The Svelte package ships `.svelte` source subpaths; the package root exports types. The DocsFn plugin `@apifn/docsfn` converts an OpenAPI document to DocsFn content entries and has framework-specific renderers. It is optional and separate from this site's guide content.
 
-Read the [React](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/svelte.md), and [DocsFn plugin](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) package guides for component imports and provider options.
+Read the [React](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/svelte.md), and [DocsFn plugin](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) package guides for component imports and provider options.
 
 ---
 
@@ -165,7 +169,7 @@ Run the CLI against an OpenAPI document:
 npx @apifn/cli mock .apifn/openapi.yml
 ```
 
-`@apifn/mock` also exposes `createMockServer` for embedding a mock server in test setup. It can generate responses from schemas or examples, optionally validate incoming requests, apply latency, and configure CORS and request-body limits. Defaults and exact options are in the [mock package reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md).
+`@apifn/mock` also exposes `createMockServer` for embedding a mock server in test setup. It can generate responses from schemas or examples, optionally validate incoming requests, apply latency, and configure CORS and request-body limits. Defaults and exact options are in the [mock package reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/mock.md).
 
 Mocked responses show contract behavior. They do not prove that a deployed server implements the same contract. Run collection tests against the real server before release.
 
@@ -190,19 +194,26 @@ const doc = fromRouter(router, {
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. `exclude` applies to every path that passes the optional `include` filter, so an exclusion broader than an include can remove paths that include selected. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. `exclude` applies to every path that passes the optional `include` filter, so an exclusion broader than an include can remove paths that include selected. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
 <!-- page:docs:python.md path:/docs/python -->
 # Python package
 
-> Use the separately versioned Python helpers.
+> The Python helpers for OpenAPI generation, diffing, collections, FastAPI and Flask. Not published yet.
 
 
-The Python package `apifn` (source directory: `apifn/python`) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and has its own version lifecycle, separate from the npm packages.
+**Not published yet.** There is no `apifn` package on PyPI from this project, so `pip install apifn` won't find it. The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python), at version 0.0.1. To try it, install it from a checkout:
 
-See the [Python source package](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) for its current public exports, installation metadata, and examples. The TypeScript CLI and Python helpers can consume the same OpenAPI contract, but do not assume their release versions match.
+```sh
+git clone https://github.com/21nCo/superfunctions.git
+pip install ./superfunctions/apifn/python
+```
+
+It needs Python 3.10 or newer. Its modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
+
+The Python package has its own versions, separate from the npm packages. Both read the same OpenAPI contract, but don't assume their release numbers match.
 
 ---
 
@@ -330,7 +341,7 @@ version rule below requires (a new major, or a new minor while the major is `0`)
 comparison needs `--base` or `--base-spec`; without either, it is skipped and a breaking change passes.
 
 ```bash
-apifn check --base origin/dev --format markdown --report apifn-check.md
+apifn check --base origin/main --format markdown --report apifn-check.md
 apifn check --write   # rewrite a stale spec instead of failing
 ```
 
@@ -467,7 +478,7 @@ apifn serve .apifn/openapi.yml --port 4100 --open
 
 ## mock
 
-Start a mock server (via [`@apifn/mock`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md)).
+Start a mock server (via [`@apifn/mock`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/mock.md)).
 
 ```bash
 apifn mock .apifn/openapi.yml --mode examples --port 4010 --validate-requests --delay 100
@@ -480,7 +491,7 @@ apifn mock .apifn/openapi.yml --mode examples --port 4010 --validate-requests --
 
 ## snippet
 
-Generate a code snippet for one endpoint or the whole spec (via [`@apifn/snippets`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md)).
+Generate a code snippet for one endpoint or the whole spec (via [`@apifn/snippets`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/snippets.md)).
 
 ```bash
 apifn snippet .apifn/openapi.yml /users --method get --target curl
@@ -494,7 +505,7 @@ apifn snippet .apifn/openapi.yml --all --target python-requests
 
 ## sdk generate
 
-Generate an installable SDK package from an operation catalog (via [`@apifn/sdk`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md)).
+Generate an installable SDK package from an operation catalog (via [`@apifn/sdk`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/sdk.md)).
 
 ```bash
 apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out packages/projects-sdk
@@ -967,15 +978,6 @@ Every event carries `schemaVersion: "apifn.client-failure/v1"` (exported as `CLI
   - It names responses `HTTP <status> response`.
   - It emits `200 Success` for routes without response schemas.
 - `fixtures/client-failure/valid|invalid/`: envelope fixtures. Invalid files hold `{ description, expectedIssues, event }`.
-
-## Verification
-
-```bash
-npx turbo run build typecheck test lint --filter=@apifn/contracts...
-npx turbo run build --filter=@apifn/contracts && npm run verify:packed --workspace @apifn/contracts
-```
-
-`verify:packed` packs `@apifn/contracts` and the workspace `@apifn/core` it pins, installs both tarballs into a clean temp project outside the monorepo, and imports the ESM and CJS exports there, so it works before that core version is on npm. After the pinned core is published, `npm run verify:packed:registry --workspace @apifn/contracts` runs the same checks with only the contracts tarball and `@apifn/core` from the registry. It also checks that the `failure-event` graph has no `@apifn/core` or Node built-ins. Set `UPDATE_FIXTURES=1` when running tests to regenerate committed fixtures after an intentional contract change.
 
 ---
 
@@ -1458,7 +1460,7 @@ MIT
 > Package guides and public API details for the ApiFn npm packages.
 
 
-These pages follow the package READMEs on the `dev` branch. Start with the [overview](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/overview.md), then use [core](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md), [CLI](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md), [collections](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/collections.md), [mock](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md), [snippets](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md), [React](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/svelte.md), the [DocsFn plugin](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md), [contracts](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md) or [SDK generation](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md). `@apifn/admin`, the optional Super Console capability, has no guide of its own; the overview's Operator administration section describes it.
+Start with the [overview](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/overview.md), then use [core](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md), [CLI](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md), [collections](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md), [mock](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/mock.md), [snippets](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/snippets.md), [React](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/react.md), [Svelte](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/svelte.md), the [DocsFn plugin](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/docsfn.md), [contracts](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/contracts.md) or [SDK generation](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/sdk.md). `@apifn/admin` describes ApiFn's resources for an operator console; the overview's Operator administration section covers it.
 
 ---
 
@@ -1634,21 +1636,21 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 
 | Package | Description |
 |---------|-------------|
-| [`@apifn/core`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/core.md) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
-| [`@apifn/cli`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md) | The `apifn` command — generate, export, import, validate, diff, test, mock, serve, snippet, sdk. |
-| [`@apifn/collections`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/collections.md) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
-| [`@apifn/mock`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/mock.md) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
-| [`@apifn/snippets`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |
-| [`@apifn/react`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md) | React components — interactive API explorer, Try-It console, schema viewer, diff, performance overlays. |
-| [`@apifn/svelte`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/svelte.md) | The same UI surface for Svelte, shipped as `.svelte` source. |
-| [`@apifn/docsfn`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) | docsfn plugin — render an OpenAPI spec as an interactive API reference. |
-| [`@apifn/contracts`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
-| [`@apifn/sdk`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/sdk.md) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
-| `@apifn/admin` | Optional Super Console capability: specification registration and comparison and API environment URLs, backed by a project-scoped operator store the application injects (see Operator administration below). |
+| [`@apifn/core`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
+| [`@apifn/cli`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) | The `apifn` command — generate, export, import, validate, diff, test, mock, serve, snippet, sdk. |
+| [`@apifn/collections`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
+| [`@apifn/mock`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/mock.md) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
+| [`@apifn/snippets`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/snippets.md) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |
+| [`@apifn/react`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/react.md) | React components — interactive API explorer, Try-It console, schema viewer, diff, performance overlays. |
+| [`@apifn/svelte`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/svelte.md) | The same UI surface for Svelte, shipped as `.svelte` source. |
+| [`@apifn/docsfn`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/docsfn.md) | docsfn plugin — render an OpenAPI spec as an interactive API reference. |
+| [`@apifn/contracts`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/contracts.md) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
+| [`@apifn/sdk`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/sdk.md) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
+| `@apifn/admin` | Optional operator-console resources: specification registration and comparison and API environment URLs, backed by a project-scoped operator store the application injects (see Operator administration below). |
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages. It is not on PyPI yet; see [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
 
 ## Quick Start
 
@@ -1656,7 +1658,7 @@ Install the CLI and scaffold a collection:
 
 ```bash
 npm install --save-dev @apifn/cli
-npx apifn init .apifn/collection
+npx @apifn/cli init .apifn/collection
 ```
 
 Generate an OpenAPI document from your `@superfunctions/http` router:
@@ -1687,7 +1689,7 @@ Then, in another terminal:
 npx @apifn/cli serve .apifn/openapi.yml      # interactive explorer on :4100
 ```
 
-[Getting started](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/getting-started.md) and [Collections and tests](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/collections-and-tests.md) walk through these steps, including importing and running a collection.
+[Getting started](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/getting-started.md) and [Collections and tests](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/collections-and-tests.md) walk through these steps, including importing and running a collection.
 
 Or use the library directly:
 
@@ -1852,7 +1854,7 @@ apifn test .apifn/collection --env development --reporter json
 
 ## Operator administration
 
-`@apifn/admin` is ApiFn's optional Super Console capability, backed by a
+`@apifn/admin` describes ApiFn's resources for an operator console, backed by a
 project-scoped `ApiFnOperatorStore`. Applications inject a durable store; the
 package has no default backend, and the included `MemoryApiFnOperatorStore` is
 intended for tests and local self-hosting only. Specification registration and
@@ -2001,21 +2003,7 @@ export type {
 export type { Theme, HistoryEntry, PerformanceMetrics, AuthConfig, TryItResponse }
 ```
 
-## Development tests
-
-From this package directory, install and run the local toolchain:
-
-```bash
-npm install --workspaces=false
-npm test
-```
-
-Vitest runs in jsdom with React Testing Library. The behavioral suite exercises
-request parameter/auth/body edits, pending-send state, HTTP and decoding/network
-errors, retry recovery, endpoint prop changes, sidebar filtering, media-query
-subscriptions, and metrics polling cleanup (including obsolete in-flight results).
-Browser fetch and metrics clients are controlled at their external boundaries;
-the real exported components render and manage their own state.
+## Behaviour notes
 
 This package exports components, not standalone hooks. Polling cleanup prevents
 stale metric results from updating an unmounted explorer; it does not abort the
@@ -2033,7 +2021,7 @@ MIT
 > Generate installable SDKs from an operation catalog.
 
 
-Generates installable SDK packages from an ApiFn operation catalog ([`@apifn/contracts`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/contracts.md)) through target adapters. Each target implements one contract; this package ships the TypeScript `fetch` target and the Python asyncio target. The same catalog, config, generator version and target version always produce the same bytes.
+Generates installable SDK packages from an ApiFn operation catalog ([`@apifn/contracts`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/contracts.md)) through target adapters. Each target implements one contract; this package ships the TypeScript `fetch` target and the Python asyncio target. The same catalog, config, generator version and target version always produce the same bytes.
 
 ```ts
 import { generateSdk, writeSdk, SDK_TARGETS } from "@apifn/sdk";
@@ -2043,7 +2031,7 @@ if (!result.ok) throw new Error(result.diagnostics.map((d) => `${d.code}: ${d.me
 const written = await writeSdk("packages/projects-sdk", result);
 ```
 
-From the command line: `apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out packages/projects-sdk` (see [`@apifn/cli`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/cli.md)).
+From the command line: `apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out packages/projects-sdk` (see [`@apifn/cli`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md)).
 
 ## SDK config
 
@@ -2093,7 +2081,7 @@ The generated package has no runtime dependencies and builds with its pinned Typ
 | Timeouts and cancellation | `timeoutMs` per attempt, including reading the body (`ApiTimeoutError`); it also bounds resolving credentials. A caller `AbortSignal` cancels the call, credential resolution and any backoff (`ApiAbortError`, never retried). Both take effect even when a credential provider, a custom `fetch` or a body stream ignores the signal; the response body of an abandoned attempt, including one that arrives late, is cancelled so it stops being read. |
 | Retries | `maxAttempts` from 1 to 10 in total. Reads (GET, HEAD, OPTIONS) retry on network errors, timeouts and 408, 429, 500, 502, 503, 504 with exponential backoff capped at `maxDelayMs`, honoring `Retry-After`. Writes retry on the same failures only when the catalog declares that the server makes them idempotent (the operation's `idempotency` member, from the manifest); method, schema, an `Idempotency-Key` parameter or the SDK config grant nothing (`retry.idempotentOperations` is rejected). A write declared with a `key` is retried only when the call sends that header with a non-empty value, and every attempt sends the same value. A stream body is never retried. |
 | Observation | `onFailure` receives an `apifn.client-failure/v1`-shaped event per failed call (operation, release, failure kind, status, attempt; no URLs, values, bodies or credentials). Nothing is observed unless it is set, and a throwing or rejecting hook never changes the call's result. |
-| Transport | `fetch` is injectable; it defaults to the global `fetch`. Node 18+ is verified here; browser and edge runtimes are not yet (SFNS-26). |
+| Transport | `fetch` is injectable; it defaults to the global `fetch`. Node 18+ is tested; browser and edge runtimes are not tested yet. |
 
 Names that would collide (a schema and a runtime export or an operation's types, two schemas with one type name, two parameters with one key, an operation named after a member JavaScript calls implicitly (`constructor`, `then`, which would make the client awaitable, `toJSON`, or any other `Object.prototype` member such as `toString`, `valueOf` or `hasOwnProperty`), a client or operation type named after a `client.ts` binding or global such as `ApiRuntime`, `Models`, `OPERATIONS`, `Promise` or `Record`, or two files differing only in case) are `SDK_NAME_COLLISION` errors; rename schemas with `typeNames` and operations with the catalog manifest's `name`.
 
@@ -2145,16 +2133,6 @@ A target implements `SdkTarget` (`src/types.ts`): `id` and pinned `version`, `cu
 - `typescript/sdk.config.json`, `python/sdk.config.json`: the configs used by the tests.
 - `vectors/serialization.json`, `auth.json`, `errors.json`, `retry.json`: language-neutral request, credential, response and retry cases keyed by wire names. Each target runs them against a local HTTP server. The retry cases cover reads, declared-idempotent writes with and without a key, and undeclared writes (PUT, DELETE, a POST with an `Idempotency-Key` parameter).
 - `vectors/parameters.json`: parameter schemas a target must support, narrow or report as unsupported (with the reason); checked at generation time.
-
-## Verification
-
-```bash
-npx turbo run build typecheck test lint --filter=@apifn/sdk... --filter=@apifn/cli...
-```
-
-The tests generate the fixture SDK, type-check and compile it with TypeScript, and run the vectors, timeouts, cancellation, host binding and observation against a local server. `test` then runs `verify:packed` (also runnable alone after `npm run build`), so turbo builds the package first and CI runs the clean install. `verify:packed` generates the package outside the monorepo, installs its pinned TypeScript, type-checks and packs it, installs the tarball into a clean consumer, compiles a typed consumer and runs it against a local server (needs registry access). Set `UPDATE_FIXTURES=1` to rebuild `fixtures/catalog/catalog.json` after changing the fixture spec.
-
-`test` runs the Python SDK suite (`npm run test:python`) as its own stage after the other tests, so its builds and type checks do not compete with them. The Python target's tests need **Python 3.10 or later with `venv`** (`python3`, or the interpreter `APIFN_SDK_PYTHON` names) and PyPI access. `__tests__/python-sdk.test.ts` generates the fixture package outside the repository (with custom code added and kept across a regeneration), builds a wheel and an sdist with `build`, installs each into a fresh virtual environment and imports it with `python -I` (no repository path on `sys.path`), runs `mypy --strict --python-version 3.10` on the installed package and on typed consumers (including misuse it must reject), runs the pytest suite in `tests-python/` against a local server, and drives the generated Python client and the TypeScript client through every shared vector against one Node server, asserting equal requests, results, errors and failure observations. Tool versions are pinned in `tests-python/requirements.txt`; set `APIFN_SDK_PYTHON_LOG=<file>` to keep the command log.
 
 ---
 
@@ -2266,7 +2244,7 @@ MIT
 > Svelte components for an interactive API explorer.
 
 
-Svelte UI components for ApiFn. The Svelte counterpart to [`@apifn/react`](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/react.md) — an interactive API explorer, live Try-It console, schema viewer, request history, response diffing, and performance overlays, rendered from any OpenAPI document.
+Svelte UI components for ApiFn. The Svelte counterpart to [`@apifn/react`](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/react.md) — an interactive API explorer, live Try-It console, schema viewer, request history, response diffing, and performance overlays, rendered from any OpenAPI document.
 
 ## Installation
 
@@ -2372,27 +2350,12 @@ Components use `--apifn-*` CSS variables scoped to `.apifn-root`. `ApiExplorer` 
 
 The package root exports prop interfaces for TypeScript consumers: `ApiExplorerProps`, `EndpointViewerProps`, `SchemaViewerProps`, `TryItProps`, `RequestHistoryProps`, `ResponseDiffProps`, `PerformanceOverlayProps`, plus `HistoryEntry`, `TryItResponse`, and `PerformanceMetrics`. `OpenAPIDocument`, `OperationObject`, and `SchemaObject` are re-exported from `@apifn/core`.
 
-## Development tests
-
-From this package directory, install and run the local toolchain:
-
-```bash
-npm install --workspaces=false
-npm test
-```
-
-Vitest compiles the actual `.svelte` sources with the package-local Svelte/Vite
-plugin and runs them in jsdom. The suite exercises reactive request inputs,
-pending-send state, response events and rendering, HTTP/network/decoding errors,
-retry recovery, public prop updates, endpoint filtering, media-query
-subscriptions, and metrics polling/revalidation with cleanup after destruction.
-Only external fetch and metrics boundaries are controlled by the tests.
+## Behaviour notes
 
 The public runtime surface is the component subpaths, not observable stores.
 Destroying the explorer prevents in-flight metrics from publishing or scheduling
 another poll; it does not abort the metrics client request or add cancellation
-to `TryIt`. The local suite uses Svelte 4, matching the package's development
-compiler; applications may also consume the source using the Svelte 5 peer.
+to `TryIt`. Applications may also consume the source using the Svelte 5 peer.
 
 ## License
 
@@ -2414,6 +2377,6 @@ npx @apifn/cli snippet .apifn/openapi.yml --all --target python-requests
 
 `--all` covers every operation written inline in the spec; operations behind a Path Item `$ref` are skipped, so dereference the spec first. `--target` picks the language and defaults to `curl`.
 
-The library accepts an operation, path, method, target, base URL, and optional auth values. Review generated snippets before sharing: tokens, sample bodies, and production base URLs may be embedded. See the [snippets reference](https://github.com/21nCo/super-functions/blob/dev/apifn/docs/content/docs/reference/snippets.md) for `generateSnippet`, `generateAllSnippets`, and the supported targets.
+The library accepts an operation, path, method, target, base URL, and optional auth values. Review generated snippets before sharing: tokens, sample bodies, and production base URLs may be embedded. See the [snippets reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/snippets.md) for `generateSnippet`, `generateAllSnippets`, and the supported targets.
 
 ---

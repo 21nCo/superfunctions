@@ -91,6 +91,10 @@ jobs:
       - name: Verify the fumadocs docs SEO files
         run: node --test scripts/fumadocs-static-seo.test.mjs scripts/fumadocs-next-config.test.mjs
 
+      # User-facing docs must not carry release gates, monorepo commands, private repositories or issue keys.
+      - name: Verify docs carry no internal text
+        run: node --test scripts/docs-site/internal-terms.test.mjs
+
       # Every file a cacheable Turbo task reads from outside its package must be in that task's Turbo hash (SFNS-311).
       # The guard asks Turbo, and this job installs no workspace dependencies, so it installs only the locked Turbo.
       - name: Install Turbo
@@ -184,10 +188,10 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # The Blacksmith monthly quota is exhausted. Pull requests from this repository run on Jog (8 vCPU) as a December pilot (Jog refuses fork pull requests, which stay on Depot). Switch them back to Blacksmith on January 1, 2027,
+    # The Blacksmith monthly quota is exhausted. Pull requests run on Depot (8 vCPU). The December Jog pilot for same-repository pull requests is paused because the Jog account is out of credit. Switch pull requests back to Blacksmith on January 1, 2027,
     # and remove the temporary pull request cache restrictions below when switching back.
     # Nightly runs use Latchkey (8 vCPU). Pushes and manual runs use GitHub-hosted Ubuntu 24.04 (4 vCPU).
-    runs-on: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && 'jog-8vcpu' || 'depot-ubuntu-24.04-8') || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || github.event_name == 'schedule' && 'latchkey-large' || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
@@ -204,7 +208,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          # Pull requests skip the shared npm cache: Depot's (fork pull requests) is shared across branches. Kept on Jog as pilot policy.
+          # Pull requests (Depot) skip the shared npm cache: Depot's is shared across branches.
           cache: ${{ github.event_name != 'pull_request' && 'npm' || '' }}
 
       - name: Verify offline ReviewFn contracts
@@ -270,7 +274,7 @@ jobs:
       # fatal cache step is a run that cannot set its restored entries aside, since it must not replay them. On a
       # push, nightly run or manual run the release CI gate needs every task run on the release commit, so the job
       # sets the restored entries aside, runs every selected task, then merges back entries for current hashes it did
-      # not rewrite. A failed run leaves the last complete cache entry in place. Pull requests (Jog, or Depot for forks) skip restoring
+      # not rewrite. A failed run leaves the last complete cache entry in place. Pull requests (Depot) skip restoring
       # and saving the cross-run cache while keeping job-local reads and writes. `--cache=local:w` would make each
       # step rebuild every `^build` instead of reading the Build step's results. The cache key includes the Node major
       # version and job name, so runs on a different Node major or in a different job have separate entries.
@@ -345,6 +349,11 @@ jobs:
       # next step uploads them, and javascript-test-results.yml reports them to Depot. A task Turbo replays from its cache
       # runs no Vitest and writes no report, so a pull request's reports cover the tasks it ran; a full run (a push, the
       # nightly run, a manual run) replays nothing, so its reports cover every task.
+      # ProbeFn's browser-backed tests launch Chromium through the Playwright copy installed under probefn/.
+      - name: Install Chromium for ProbeFn tests
+        if: needs.plan.outputs.has_js_test == 'true' && (!contains(needs.plan.outputs.js_test_filters, '--filter=..../') && !contains(needs.plan.outputs.js_test_filters, '--filter=./') || contains(needs.plan.outputs.js_test_filters, '/probefn'))
+        run: ./probefn/node_modules/.bin/playwright install --with-deps chromium
+
       - name: Test
         if: needs.plan.outputs.has_js_test == 'true'
         env:

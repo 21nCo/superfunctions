@@ -21,11 +21,11 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | [`@apifn/docsfn`](/docs/reference/docsfn) | docsfn plugin — render an OpenAPI spec as an interactive API reference. |
 | [`@apifn/contracts`](/docs/reference/contracts) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
 | [`@apifn/sdk`](/docs/reference/sdk) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
-| `@apifn/admin` | Optional Super Console capability: specification registration and comparison and API environment URLs, backed by a project-scoped operator store the application injects (see Operator administration below). |
+| `@apifn/admin` | Optional operator-console resources: specification registration and comparison and API environment URLs, backed by a project-scoped operator store the application injects (see Operator administration below). |
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages. It is not on PyPI yet; see [Python package](/docs/python) to install it from source.
 
 ## Quick Start
 
@@ -33,7 +33,7 @@ Install the CLI and scaffold a collection:
 
 ```bash
 npm install --save-dev @apifn/cli
-npx apifn init .apifn/collection
+npx @apifn/cli init .apifn/collection
 ```
 
 Generate an OpenAPI document from your `@superfunctions/http` router:
@@ -229,7 +229,7 @@ apifn test .apifn/collection --env development --reporter json
 
 ## Operator administration
 
-`@apifn/admin` is ApiFn's optional Super Console capability, backed by a
+`@apifn/admin` describes ApiFn's resources for an operator console, backed by a
 project-scoped `ApiFnOperatorStore`. Applications inject a durable store; the
 package has no default backend, and the included `MemoryApiFnOperatorStore` is
 intended for tests and local self-hosting only. Specification registration and

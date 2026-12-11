@@ -8,7 +8,14 @@
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
   import { afterNavigate } from "$app/navigation";
-  import { selectTabFromHash, tabKeydown } from "./tab-keys";
+  import { selectTabFromHash } from "./tab-hash";
+  import { watchCodeFocus } from "./code-focus";
+  import RailsTableScroll from "./RailsTableScroll.svelte";
+  import { TABLE_SCROLL_COMPONENT } from "./scroll-tables";
+  import { inlineCode } from "./inline-code";
+
+  // The component blocks wrapTables (page.ts) puts around tables.
+  const components = { [TABLE_SCROLL_COMPONENT]: RailsTableScroll };
 
   interface Props {
     site: RailsSite;
@@ -47,9 +54,13 @@
   afterNavigate(() => {
     selectTabFromHash(location.hash);
   });
+  // Code blocks that scroll sideways must be reachable from the keyboard (see code-focus.ts).
+  $effect(() => watchCodeFocus(document.body));
 </script>
 
-<svelte:document onkeydown={tabKeydown} />
+<!-- Short Markdown labels (titles, descriptions, ledes) show their code spans as code. -->
+{#snippet inline(text: string)}{#each inlineCode(text) as part, p (p)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}{/snippet}
+
 <svelte:window onhashchange={() => selectTabFromHash(location.hash)} />
 
 <svelte:head>
@@ -66,14 +77,14 @@
 </svelte:head>
 
 {#if rails.isHome}
-  <main class="rails-home" id="rails-content" tabindex="-1">
+  <main class="rails-home" id="main_content" tabindex="-1">
     <section class="sf-frame sf-row">
       <div class="sf-rail" aria-hidden="true"></div>
       <div class="sf-body rails-hero sf-dots">
         <div class="rails-hero-inner">
           <h1>{rails.title}</h1>
-          {#if rails.description}<p class="rails-lede">{rails.description}</p>{/if}
-          <div class="rails-hero-install"><InstallBar command={site.install} /></div>
+          {#if rails.description}<p class="rails-lede">{@render inline(rails.description)}</p>{/if}
+          {#if site.install}<div class="rails-hero-install"><InstallBar command={site.install} /></div>{/if}
         </div>
       </div>
       <div class="sf-rail" aria-hidden="true"></div>
@@ -82,12 +93,11 @@
       <div class="sf-rail"><span class="sf-num">01</span></div>
       <div class="sf-body">
         <div class="rails-grid">
-          {#each rails.cards as card, i (card.href)}
+          {#each rails.cards as card (card.href)}
             <a class="rails-card" href={card.href}>
-              <span class="rails-card-i rails-mono">{String(i + 1).padStart(2, "0")}</span>
-              <span class="rails-card-t">{card.title}</span>
-              {#if card.description}<span class="rails-card-d">{card.description}</span>{/if}
-              <span class="rails-card-c">{card.count} {card.count === 1 ? "page" : "pages"}</span>
+              <span class="rails-card-t">{@render inline(card.title)}</span>
+              {#if card.description}<span class="rails-card-d">{@render inline(card.description)}</span>{/if}
+              {#if card.count > 1}<span class="rails-card-c">{card.count} pages</span>{/if}
             </a>
           {/each}
         </div>
@@ -99,7 +109,7 @@
       <section class="sf-frame sf-row" aria-label="Overview">
         <div class="sf-rail"><span class="sf-num">02</span></div>
         <div class="sf-body rails-home-body">
-          {#key rails.route}<DocsContent compiled={data.compiled} />{/key}
+          {#key rails.route}<DocsContent compiled={data.compiled} {components} />{/key}
         </div>
         <div class="sf-rail" aria-hidden="true"></div>
       </section>
@@ -118,17 +128,17 @@
           {#if rails.markdownPath}<a class="rails-md" href={rails.markdownPath} data-sveltekit-reload>View as Markdown</a>{/if}
         </div>
         {#if data.routeEntry.kind === "page" && data.compiled}
-          <article id="rails-content" tabindex="-1">
+          <article id="main_content" tabindex="-1">
             {#if rails.showTitle}
               <header class="rails-page-head">
                 <h1>{rails.title}</h1>
-                {#if rails.description}<p class="rails-page-lede">{rails.description}</p>{/if}
+                {#if rails.showLede && rails.description}<p class="rails-page-lede">{@render inline(rails.description)}</p>{/if}
               </header>
             {/if}
-            <DocsContent compiled={data.compiled} />
+            <DocsContent compiled={data.compiled} {components} />
           </article>
         {:else if data.routeEntry.kind === "api"}
-          <article id="rails-content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
+          <article id="main_content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
         {/if}
         <Pagination surface={data.surface} />
       </DocsLayout>
@@ -202,14 +212,14 @@
   .rails-card:hover {
     background: var(--accent-soft);
   }
-  .rails-card-i {
-    font-size: 12px;
-    color: var(--faint);
-  }
   .rails-card-t {
     font-size: 18px;
     font-weight: 500;
     color: var(--strong);
+  }
+  .rails-card-t code {
+    font-family: var(--rails-mono);
+    font-size: 0.9em;
   }
   .rails-card-d {
     font-size: 14px;

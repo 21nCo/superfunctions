@@ -1,6 +1,6 @@
 ---
 title: "Runnable examples"
-description: "The examples cover named React and Svelte imports, plain SVG assets, and the sprite wrappers."
+description: "Copyable React, Svelte, plain SVG and sprite examples."
 ---
 
 The [examples](https://github.com/21nCo/superfunctions/blob/dev/iconfn/typescript/examples/README.md) cover named React and Svelte imports,
@@ -16,5 +16,5 @@ to name the icon and set `role="img"`. Without `title`, the component forces
 the caller supplies `aria-label` or requests a tab stop.
 
 The [specification](https://github.com/21nCo/superfunctions/blob/dev/iconfn/SPEC.md) describes supported inputs, generated files and
-command exit codes. Bundler plugins, Vue and other framework targets, icon fonts,
-a catalog page, a Python port and a Super Console integration are later work.
+command exit codes. IconFn generates React, Svelte, SVG and sprite output only;
+there are no bundler plugins, Vue target or icon fonts.

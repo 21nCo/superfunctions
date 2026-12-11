@@ -1,6 +1,6 @@
 ---
 title: Core runtime
-description: Source-aligned McpFn core runtime documentation.
+description: "Full API reference for @mcpfn/core: declarations, registry, runtime, profiles and errors."
 ---
 
 `defineMcpFnServer()` creates a side-effect-free declaration whose registry and
@@ -220,6 +220,10 @@ Task support is declared with `execution.taskSupport` and a `taskHandler`; a tas
 
 `createWebStandardHandler()` accepts the official SDK `HandleRequestOptions`, including validated `authInfo`. Use `@mcpfn/auth` to publish OAuth protected-resource metadata and produce that trusted value. In stateless mode, McpFn creates and disposes an isolated SDK server and transport for every request. Attach protocol instrumentation with `configureRequestServer`; it receives the live isolated server before transport connection and runs once per request, or once per session initialization attempt. Because configuration precedes SDK request validation, a rejected attempt can invoke the hook without retaining a session. Supply a cryptographically secure `sessionIdGenerator` when the server uses sampling, elicitation, or another server-to-client request that must be correlated across HTTP requests; session-enabled handlers retain their transport across the session.
 
+The stateless handler resolves pending requests with HTTP 503 on `server.close()` and HTTP 499 on client abort. Both paths dispose the request's isolated server and transport.
+
+HTTP task storage requires a `sessionIdGenerator`. Use a `TaskStore` that scopes task records and listing to the SDK session ID when the handler serves multiple callers.
+
 HTTP security defaults: a request carrying an `Origin` header is refused with
 HTTP 403 unless `allowedOrigins` lists it or it is a loopback origin equal to the
 request's `Host`; a browser may omit `Origin` on a same-origin GET, so local servers should also accept only their own `Host` names (`originPolicy: "off"` disables this; setting
@@ -243,10 +247,10 @@ which provides Node built-ins such as `node:crypto` used by the official MCP
 SDK, and serve MCP through `createWebStandardHandler()`. Schema validation uses
 Ajv draft-07 on Node and `@cfworker/json-schema` with the same dialect on
 Cloudflare Workers and other runtimes that forbid runtime code generation. See
-[ADR-0001](https://github.com/21nCo/super-functions/blob/dev/mcpfn/ADR-0001-COMPATIBILITY.md)
+[ADR-0001](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/ADR-0001-COMPATIBILITY.md)
 for the compatibility policy.
 
-See the [architecture](https://github.com/21nCo/super-functions/blob/dev/mcpfn/ARCHITECTURE.md), [testing guide](https://github.com/21nCo/super-functions/blob/dev/mcpfn/TESTING.md), and runnable [calculator example](https://github.com/21nCo/super-functions/blob/dev/mcpfn/examples/calculator-server.ts).
+See the [architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/ARCHITECTURE.md), [testing guide](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/TESTING.md), and runnable [calculator example](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/examples/calculator-server.ts).
 
 Profile hooks that consume initialization metadata require a sessionful HTTP
 handler (`sessionIdGenerator`). Stateless handlers accept only profiles explicitly

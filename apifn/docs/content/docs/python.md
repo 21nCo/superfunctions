@@ -1,8 +1,15 @@
 ---
 title: Python package
-description: Use the separately versioned Python helpers.
+description: The Python helpers for OpenAPI generation, diffing, collections, FastAPI and Flask. Not published yet.
 ---
 
-The Python package `apifn` (source directory: `apifn/python`) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and has its own version lifecycle, separate from the npm packages.
+**Not published yet.** There is no `apifn` package on PyPI from this project, so `pip install apifn` won't find it. The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python), at version 0.0.1. To try it, install it from a checkout:
 
-See the [Python source package](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) for its current public exports, installation metadata, and examples. The TypeScript CLI and Python helpers can consume the same OpenAPI contract, but do not assume their release versions match.
+```sh
+git clone https://github.com/21nCo/superfunctions.git
+pip install ./superfunctions/apifn/python
+```
+
+It needs Python 3.10 or newer. Its modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
+
+The Python package has its own versions, separate from the npm packages. Both read the same OpenAPI contract, but don't assume their release numbers match.

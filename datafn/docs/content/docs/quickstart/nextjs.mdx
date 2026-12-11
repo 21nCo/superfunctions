@@ -141,7 +141,7 @@ export default function Home() {
 }
 ```
 
-> A typed React hook (`useDatafnQuery`) is on the roadmap as `@datafn/react`. Until it ships, wrap `signal.subscribe(...)` in `useEffect` as above.
+> Subscribe to a signal in `useEffect` and unsubscribe in its cleanup, as above. There is no React hook package: `@datafn/react` is not available.
 
 ## 6. Run
 
