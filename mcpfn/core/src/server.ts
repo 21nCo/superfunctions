@@ -529,7 +529,7 @@ export class McpFnServer<TContext = undefined> {
   private readonly maxResourceSubscriptions: number;
   private readonly serverOptions: McpFnServerOptions<TContext>;
   private readonly requestServers = new Set<McpFnServer<TContext>>();
-  private readonly httpSessionClosers = new Map<McpFnServer<TContext>, () => Promise<void>>();
+  private readonly httpTransportClosers = new Map<McpFnServer<TContext>, () => Promise<void>>();
   // Resource URIs this server's client subscribed to through a successful
   // resources/subscribe request. Each HTTP session has its own server, so this
   // is the session's subscription set; it is dropped when the session closes.
@@ -1287,6 +1287,7 @@ export class McpFnServer<TContext = undefined> {
       checkOrigin && !originAllowed(request, transportOptions.allowedOrigins)
         ? jsonRpcErrorResponse(403, -32000, "Origin not allowed")
         : undefined;
+    const serverClosed = () => jsonRpcErrorResponse(503, -32000, "Server closed");
     // The SDK transport still runs the host's hooks in stateless mode (for
     // example onsessionclosed on DELETE), with the captured callbacks.
     const statelessTransportOptions = {
@@ -1299,6 +1300,9 @@ export class McpFnServer<TContext = undefined> {
         : {}),
     };
     if (!transportOptions.sessionIdGenerator) {
+      if (this.serverOptions.taskStore) {
+        throw new McpFnError("MCPFN_INVALID_OPTIONS", "HTTP task storage requires sessionIdGenerator");
+      }
       if (this.clientProfiles?.profiles.some((profile) => profile.requiresReportedClient !== false)) {
         throw new McpFnClientProfileError("MCPFN_PROFILE_REQUIRES_SESSION", "Client profiles require sessionIdGenerator to retain initialize metadata; stateless-independent profiles must declare requiresReportedClient: false");
       }
@@ -1309,22 +1313,52 @@ export class McpFnServer<TContext = undefined> {
         const transport = new WebStandardStreamableHTTPServerTransport(
           statelessTransportOptions,
         );
-        this.requestServers.add(requestServer);
-        let released = false;
-        const release = async () => {
-          if (released) return;
-          released = true;
-          this.requestServers.delete(requestServer);
-          await requestServer.close();
+        const stopResponses = new Set<() => void>();
+        const reportCleanupError = (error: unknown) => {
+          void Promise.resolve().then(() => requestServer.protocol.onerror?.(
+            error instanceof Error ? error : new Error("Stateless HTTP cleanup failed", { cause: error }),
+          )).catch(() => undefined);
         };
+        let closing: Promise<void> | undefined;
+        const release = () => {
+          if (closing) return closing;
+          this.requestServers.delete(requestServer);
+          this.httpTransportClosers.delete(requestServer);
+          closing = Promise.resolve().then(() => requestServer.close());
+          void closing.catch(reportCleanupError);
+          for (const stop of stopResponses) stop();
+          return closing;
+        };
+        this.requestServers.add(requestServer);
+        this.httpTransportClosers.set(requestServer, release);
 
         try {
-          await configureRequestServer?.(requestServer);
-          await requestServer.connect(transport);
-          const response = await transport.handleRequest(
-            request,
-            handleOptions,
+          const response = await respondUntilClosed(
+            async (signal) => {
+              await configureRequestServer?.(requestServer);
+              if (signal.aborted) return serverClosed();
+              try {
+                await requestServer.connect(transport);
+              } finally {
+                if (signal.aborted && closing) {
+                  // A configured connect() can bind the transport after release began.
+                  await closing.catch(() => undefined);
+                  await requestServer.close().catch(reportCleanupError);
+                }
+              }
+              if (signal.aborted) return serverClosed();
+              const sdkRequest = requestWithInterruptibleBody(request, handleOptions, signal);
+              return transport.handleRequest(sdkRequest, handleOptions);
+            },
+            stopResponses,
+            serverClosed,
+            request.signal,
           );
+          if (closing || request.signal.aborted) {
+            void release();
+            void response.body?.cancel().catch(() => undefined);
+            return request.signal.aborted ? clientClosedResponse() : serverClosed();
+          }
           return releaseAfterResponse(response, release);
         } catch (error) {
           await release();
@@ -1348,7 +1382,6 @@ export class McpFnServer<TContext = undefined> {
     const admitted = new Set<Session>();
     const claimedIds = new Set<string>();
     const sessionNotFound = () => jsonRpcErrorResponse(404, -32001, "Session not found");
-    const serverClosed = () => jsonRpcErrorResponse(503, -32000, "Server closed");
 
     return async (request: Request, handleOptions?: HandleRequestOptions) => {
       const refused = rejectOrigin(request);
@@ -1423,7 +1456,7 @@ export class McpFnServer<TContext = undefined> {
         if (closing) return closing;
         clearTimeout(timer);
         if (acceptedId !== undefined) sessions.delete(acceptedId);
-        this.httpSessionClosers.delete(requestServer);
+        this.httpTransportClosers.delete(requestServer);
         this.requestServers.delete(requestServer);
         // Detach before calling host code so it can safely close the parent.
         closing = Promise.resolve().then(async () => {
@@ -1512,7 +1545,7 @@ export class McpFnServer<TContext = undefined> {
       };
       admitted.add(session);
       this.requestServers.add(requestServer);
-      this.httpSessionClosers.set(requestServer, stopSession);
+      this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));
 
       // Report an interrupted setup promptly. Pending host hooks retain their
       // capacity until their work and cleanup finish.
@@ -1736,14 +1769,22 @@ export class McpFnServer<TContext = undefined> {
     this.closeGeneration += 1;
     const requestServers = [...this.requestServers];
     this.requestServers.clear();
-    await Promise.all(requestServers.map((server) => {
-      const closeSession = this.httpSessionClosers.get(server);
-      return closeSession ? closeSession().catch(() => undefined) : server.close();
+    const settled = await Promise.allSettled(requestServers.map((server) => {
+      const closeTransport = this.httpTransportClosers.get(server);
+      return closeTransport ? closeTransport() : server.close();
     }));
+    const failures = settled.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     this.pendingResourceSubscriptions.clear();
     this.resourceSubscriptions.clear();
-    await this.protocol.close();
-    this.connected = false;
+    try {
+      await this.protocol.close();
+      this.connected = false;
+    } catch (error) {
+      if (!this.protocol.transport) this.connected = false;
+      failures.push(error);
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Failed to close MCP server transports");
   }
 }
 
