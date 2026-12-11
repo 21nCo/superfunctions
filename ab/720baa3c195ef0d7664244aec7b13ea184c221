@@ -1,0 +1,21 @@
+clifn/core/src/no-follow-write.ts
+  s_dcdca38a236ff1::t_1a4ba980f2f861 2,74-75
+clifn/core/tests/final-symlink-writes.test.ts
+  s_dcdca38a236ff1::t_524b334f75788a 145-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ab720baa3c195ef0d7664244aec7b13ea184c221",
+  "prompts": {},
+  "sessions": {
+    "s_dcdca38a236ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "940c4350-bb41-4475-aa1c-58bae864ac49",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
