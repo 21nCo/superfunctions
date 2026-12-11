@@ -8266,7 +8266,7 @@ Description: Bootstrap DatafnAppleRuntime in an iOS or macOS app.
 
 ## Add the package
 
-The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout).
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout).
 
 ```bash
 git clone https://github.com/21nCo/superfunctions.git
@@ -21400,7 +21400,7 @@ The DataFn Apple runtime owns a local CoreData store and syncs with your DataFn 
 
 ## 1. Add the package
 
-The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder next to it, so keep the whole checkout).
+The DataFn Swift package is not published as a remote Swift package. Clone the repository and add `datafn/swift` as a local package (it also needs the `searchfn/swift-package` folder at the repository root, next to `datafn/`, so keep the whole checkout).
 
 ```bash
 git clone https://github.com/21nCo/superfunctions.git

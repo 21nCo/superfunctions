@@ -70,7 +70,8 @@ ok example.com/api/* -> api-worker
 Use a different token variable and zone, and print JSON for a script. Cloudflare only accepts patterns on the zone's own hostnames, so `--zone` goes with a config whose patterns use that zone, here a `staging-routes.json` with patterns such as `example-staging.com/docs/*`:
 
 ```bash
-export CF_STAGING_TOKEN='replace-with-staging-token'
+read -rs CF_STAGING_TOKEN  # paste the token: it is not shown or saved in shell history
+export CF_STAGING_TOKEN
 hostfn routes sync --config staging-routes.json --zone example-staging.com --token-env CF_STAGING_TOKEN --json
 ```
 
