@@ -1,0 +1,19 @@
+.github/workflows/ci.yml
+  s_8c3a6941e27e57::t_49d0798268a8e3 23-24,26-27,32,148,193-194,562,596,676
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd099d8d0abd7094a60e8b52bcd40206959a6ae4",
+  "prompts": {},
+  "sessions": {
+    "s_8c3a6941e27e57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e099f6ad-c814-48b8-a892-36445b87b4c4",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
