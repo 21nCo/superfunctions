@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.0
+
+- Added `@clifn/core/auth` for device-code and loopback PKCE login (CLI-18). The client stores one session per app in the OS keychain or the private CLI credential file, refreshes access tokens, and revokes grants on logout and re-login.
+
 ## 0.12.2
 
 - Rewrote the npm README around the cliFn starter and added guides with tested examples for JSON output, terminal behavior, app directories, update checks, shell completion and OpenAPI commands (CLI-17).

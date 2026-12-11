@@ -1,6 +1,8 @@
 <script lang="ts">
   import DocsContent from "@site/docs-content";
-  import type { PageData } from "./$types";
+  import type { loadBlogPost } from "./blog";
+
+  type PageData = Awaited<ReturnType<typeof loadBlogPost>>;
 
   interface Props {
     data: PageData;
@@ -16,7 +18,7 @@
   {/if}
 </svelte:head>
 
-<main id="rails-content" tabindex="-1">
+<main id="main_content" tabindex="-1">
 <article class="blog-post docsfn-layout">
   <header class="blog-post-header">
     <h1>{data.post.title}</h1>
