@@ -633,7 +633,7 @@ const diagnostics = [createDiagnostic({
 process.stdout.write(formatDiagnosticsJson(redactDiagnostics(diagnostics)));
 ```
 
-Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
+Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
 
 ---
 
@@ -645,7 +645,7 @@ Redaction applies to diagnostic `details`; applications should still avoid putti
 
 `@clifn/admin` exports `cliFnAdminCapability`, `cliFnAdminAdapter`, and their `adminCapability` and `adminAdapter` aliases for Super Console registration. Its capability is declared **unavailable** and has no operations. CliFn currently provides local CLI process utilities; it has no durable server-side operator service or remote authorization boundary.
 
-Do not expose credential files, local command execution, or scaffolding as remote admin actions. Consumers building command-line tools should use `@clifn/core` directly. See the [admin source](https://github.com/21nCo/super-functions/blob/dev/clifn/admin/src/index.ts) for the declared schema version, installation scope, and availability reason.
+Do not expose credential files, local command execution, or scaffolding as remote admin actions. Consumers building command-line tools should use `@clifn/core` directly. See the [admin source](https://github.com/21nCo/superfunctions/blob/dev/clifn/admin/src/index.ts) for the declared schema version, installation scope, and availability reason.
 
 ---
 
@@ -886,7 +886,7 @@ See the [package export map](https://github.com/21nCo/superfunctions/blob/dev/cl
 - [Package README](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/core-readme.md) mirrors the npm package guide and its examples.
 - [Admin capability](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/admin.md) explains the separate Super Console package and its current availability.
 
-The precise exports for a published release are the versioned package artifact. These pages describe the source on the [`dev` branch](https://github.com/21nCo/super-functions/tree/dev/clifn/core/src) as of the time the site was prepared.
+The precise exports for a published release are the versioned package artifact. These pages describe the source on the [`dev` branch](https://github.com/21nCo/superfunctions/tree/dev/clifn/core/src) as of the time the site was prepared.
 
 ---
 

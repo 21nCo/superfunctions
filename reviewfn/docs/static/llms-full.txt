@@ -3,7 +3,7 @@
 > Evidence-backed advisory pull request reviews, isolated execution, and report contracts.
 
 This file concatenates the full text of every documentation page so it can be loaded into
-an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/static/llms.txt.
+an LLM-based assistant in a single shot. For a page index, see https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/static/llms.txt.
 
 # Documentation
 
@@ -24,7 +24,7 @@ npx reviewfn review --base origin/main --head HEAD --issue ENG-123
 
 `init` creates versioned `.reviewfn/config.json` and `.reviewfn/policy.json`. Review and edit them before running inference. `preflight` checks adapter, harness, model/auth, Docker, policy, and context compatibility. `review` captures committed revisions and writes `.reviewfn/output/report.json`, `.reviewfn/output/report.md`, and content-addressed evidence under `.reviewfn/output/artifacts` (or `<output>/artifacts` when `--output` is set). Ignore generated output and artifacts in the consumer repository.
 
-The local CLI also supports `render --input report.json`, `report` (re-render the stored `report.json`) and `evaluate --input evaluation.json`. To run a multi-harness review panel, `init --panel` writes a `.reviewfn/panel.json` template, `panel --base REF --head REF` runs it and writes `.reviewfn/output/panel-report.json` and `panel-report.md`, and `report --panel` re-renders the stored panel report; see the [panel reference](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/panel.md). `publish` is a separate command for a trusted GitHub job. The [CLI source](https://github.com/21nCo/super-functions/blob/dev/reviewfn/cli/src/main.ts) lists the current flags. Use [configuration](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md) for adapters, model authentication, test argv, and retention settings.
+The local CLI also supports `render --input report.json`, `report` (re-render the stored `report.json`) and `evaluate --input evaluation.json`. To run a multi-harness review panel, `init --panel` writes a `.reviewfn/panel.json` template, `panel --base REF --head REF` runs it and writes `.reviewfn/output/panel-report.json` and `panel-report.md`, and `report --panel` re-renders the stored panel report; see the [panel reference](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/panel.md). `publish` is a separate command for a trusted GitHub job. The [CLI source](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/cli/src/main.ts) lists the current flags. Use [configuration](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md) for adapters, model authentication, test argv, and retention settings.
 
 For a setup without connected services, use only the `repository-markdown` context adapter. For Linear, configure `composio-linear` with an explicit account, expected workspace, and issue key. Never put credential values into the config files; `credentialEnv` records an environment variable name.
 
@@ -38,9 +38,9 @@ For a setup without connected services, use only the `repository-markdown` conte
 
 ReviewFn reviews a frozen base/head change against issue and repository context. It runs approved tests in a disposable, isolated checkout, asks a compatible review harness for structured assessments, validates citations and evidence, and produces an advisory report. A separate trusted job can publish one current-head summary and a neutral GitHub check.
 
-The first release is advisory. It does not edit code, push, merge, or declare a passing review when context, execution, evidence, or head identity is incomplete. Start with the [CLI quick start](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/getting-started.md), follow the [review workflow](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/workflow.md), and configure the [security boundary](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/security.md) before reviewing untrusted PRs.
+The first release is advisory. It does not edit code, push, merge, or declare a passing review when context, execution, evidence, or head identity is incomplete. Start with the [CLI quick start](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/getting-started.md), follow the [review workflow](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/workflow.md), and configure the [security boundary](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/security.md) before reviewing untrusted PRs.
 
-The detailed [configuration](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md), [report schema](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md), [GitHub Action](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md), and [evaluation](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) pages mirror the source guides on the [`dev` branch](https://github.com/21nCo/super-functions/tree/dev/reviewfn/docs). They describe the current `dev` contract; verify the installed package version before assuming an earlier release has the same behavior.
+The detailed [configuration](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md), [report schema](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md), [GitHub Action](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md), and [evaluation](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) pages mirror the source guides on the [`dev` branch](https://github.com/21nCo/superfunctions/tree/dev/reviewfn/docs). They describe the current `dev` contract; verify the installed package version before assuming an earlier release has the same behavior.
 
 ---
 
@@ -54,9 +54,9 @@ ReviewFn's release gate runs package suites, Docker containment cases, Action sh
 
 The output is advisory. A `ready` verdict requires complete coverage and validated evidence; it is not a merge authorization. Required GitHub checks need a later calibrated policy and release. The publisher uses a neutral check and one profile summary for the exact reviewed head.
 
-ReviewFn retains content-addressed artifacts and redacted logs. Transcripts require explicit `retainTranscript: true`. The CLI applies retention cleanup when saving a new run. Idle stores need scheduled `FileArtifactStore.deleteExpired()`, and an ambiguous retention or publication lock requires operator verification before removal. See [security details](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/security.md).
+ReviewFn retains content-addressed artifacts and redacted logs. Transcripts require explicit `retainTranscript: true`. The CLI applies retention cleanup when saving a new run. Idle stores need scheduled `FileArtifactStore.deleteExpired()`, and an ambiguous retention or publication lock requires operator verification before removal. See [security details](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/security.md).
 
-Evaluation examples in the repository include retrospective, agent-labeled and limited live receipts. They are schema and integration evidence, not a held-out model quality estimate. Review [evaluation](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) before using these numbers to choose a model or policy.
+Evaluation examples in the repository include retrospective, agent-labeled and limited live receipts. They are schema and integration evidence, not a held-out model quality estimate. Review [evaluation](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) before using these numbers to choose a model or policy.
 
 ---
 
@@ -68,14 +68,14 @@ Evaluation examples in the repository include retrospective, agent-labeled and l
 
 | Package | Consumer responsibility |
 | --- | --- |
-| `@superfunctions/reviewfn-cli` | `reviewfn` binary for init (and `init --panel`), preflight, review, panel, render, report (and `report --panel`), publish, and evaluate. See the [panel reference](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/panel.md) for `panel`. |
+| `@superfunctions/reviewfn-cli` | `reviewfn` binary for init (and `init --panel`), preflight, review, panel, render, report (and `report --panel`), publish, and evaluate. See the [panel reference](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/panel.md) for `panel`. |
 | `@superfunctions/reviewfn-core` | Versioned contracts, identity, policy, coordinator, validation, artifacts, and rendering. |
 | `@superfunctions/reviewfn-harness-codex` | Supported Codex CLI capability checks, bounded execution, and structured output normalization. |
 | `@superfunctions/reviewfn-context-composio` | Explicit-account Linear issue, comment, and document context snapshots. |
 | `@superfunctions/reviewfn-github` | Exact Git source snapshots and idempotent advisory GitHub publication. |
 | `@superfunctions/reviewfn-testing` | Fakes, fixtures, replay metrics, and evaluation comparison checks. |
 
-Each package is independently installable and has a separate `README.md`. The CLI depends on the other five packages. Import the lower-level packages when embedding ReviewFn in a trusted host, and preserve their identity, policy, and artifact boundaries. The [source package list](https://github.com/21nCo/super-functions/tree/dev/reviewfn) is the current implementation map.
+Each package is independently installable and has a separate `README.md`. The CLI depends on the other five packages. Import the lower-level packages when embedding ReviewFn in a trusted host, and preserve their identity, policy, and artifact boundaries. The [source package list](https://github.com/21nCo/superfunctions/tree/dev/reviewfn) is the current implementation map.
 
 ---
 
@@ -96,7 +96,7 @@ reviewfn publish --input "$REPORT" --repository "$REPOSITORY" \
 
 The action's `report` output names the artifact directory, not a file: set `REPORT` to the `report.json` file inside the downloaded artifact. Derive the other values from trusted workflow metadata, not the report artifact. The publisher needs GitHub write permissions for PR comments and checks and must not execute PR code. Use one repository/PR/profile concurrency group. Publication rechecks the current head before writes, maintains a single profile summary, and updates the same run's check idempotently. A head change during a GitHub write can leave a clearly labeled older-head comment; the next run replaces it.
 
-Checks remain neutral regardless of verdict. Version 0.1 does not support a `gate` output mode. The [full GitHub Action guide](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md) gives permissions, pinning, retries, lease recovery, and publisher-login details.
+Checks remain neutral regardless of verdict. Version 0.1 does not support a `gate` output mode. The [full GitHub Action guide](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md) gives permissions, pinning, retries, lease recovery, and publisher-login details.
 
 ---
 
@@ -203,15 +203,15 @@ The CLI preserves a named base ref as target-branch provenance. With SHA-only in
 
 These pages mirror the detailed Markdown guides in `reviewfn/docs` so existing repository links keep working:
 
-- [Configuration contract](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md)
-- [Security model](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/security.md)
-- [GitHub Action and publication](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md)
-- [Report schema](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md)
-- [Panel report schema](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/panel-report-schema.md)
-- [Panel review CLI](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/panel.md)
-- [Evaluation contract](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md)
+- [Configuration contract](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/configuration.md)
+- [Security model](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/security.md)
+- [GitHub Action and publication](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/github-action.md)
+- [Report schema](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md)
+- [Panel report schema](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/panel-report-schema.md)
+- [Panel review CLI](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/panel.md)
+- [Evaluation contract](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md)
 
-The [package map](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/packages.md) and [CLI quick start](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/getting-started.md) provide a shorter entry point.
+The [package map](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/packages.md) and [CLI quick start](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/getting-started.md) provide a shorter entry point.
 
 ---
 
@@ -474,7 +474,7 @@ Tests require a pinned Docker image with no network, no credentials, a read-only
 
 The review CLI refuses `GITHUB_TOKEN` in its environment. Put publication in a separate trusted job that reads a retained report and verifies the PR, head, and profile from event metadata. The CLI rejects changed auto-loaded agent instruction and configuration paths before inference. Locally trusted API-key and ChatGPT modes are not PR inference modes.
 
-The [full security model](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/security.md) records exact bounds, redaction, artifact retention, symlink protection, platform caveats, and cleanup rules. Review it before running against untrusted code.
+The [full security model](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/security.md) records exact bounds, redaction, artifact retention, symlink protection, platform caveats, and cleanup rules. Review it before running against untrusted code.
 
 ---
 
@@ -490,6 +490,6 @@ Approved test commands are argv arrays, not shell scripts. The test adapter runs
 
 Every extracted requirement resolves to exactly one assessment. The report separates execution (`completed`, `failed`, and other states), coverage (`complete` or `incomplete`), and verdict (`ready`, `changes_requested`, or `needs_verification`). A completed model call alone does not imply a valid review. Once execution starts, missing context, malformed output, timeout, quota, cancellation, or stale-head outcomes remain visible in the report. Preflight failures such as unsupported authentication are returned as diagnostics and stop the run before a report is created.
 
-Use the [report schema](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md) for field-level rules and [security model](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/security.md) for checkout, test, and inference isolation. To compare review quality, run [frozen evaluations](https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) and retain their limitations.
+Use the [report schema](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/report-schema.md) for field-level rules and [security model](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/security.md) for checkout, test, and inference isolation. To compare review quality, run [frozen evaluations](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/content/docs/reference/evaluation.md) and retain their limitations.
 
 ---
