@@ -398,6 +398,16 @@ There was no root semantic version tag in the inventory; choosing/pushing one
 and creating a Swift release are separate authorization steps, not part of the
 current workflow repair.
 
+<p>
+  Powered by
+  <a href="https://e2b.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://e2b.dev/brand/e2b-logotype-white-s.svg">
+      <img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg" height="15" align="absmiddle">
+    </picture>
+  </a>
+</p>
+
 ## Repositories
 
 This repository, `21nCo/superfunctions` (branch `dev`), is where public-owned functions and all shared code are developed. Other functions are owned by a private repository, `21nCo/super-functions.next`, which receives everything public from `dev` through an automatic one-way sync. The ownership manifests decide where a function lives: `superfunctions.owners.json` lists what this repository owns, and `node scripts/owners.mjs <path>` prints a path's owner. A function moves here through `scripts/promote.mjs`, normally when it is ready to publish; one already published from the private repository stays there, and only that repository may publish it, until it is promoted (releases from it are currently paused pending SFNS-160). [AGENTS.md](AGENTS.md) states the full model.
