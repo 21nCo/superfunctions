@@ -1183,15 +1183,15 @@ The repository ships three reference apps. They're not toys — they're how the 
 | [Sharing app](/docs/examples/sharing-app) | Multi-actor, multi-workspace sharing semantics with deterministic E2E tests. |
 | [Apple WebView host](/docs/examples/apple-webview-host) | The Swift host that demonstrates the native-backed and CloudKit topologies. |
 
-All three examples live in `datafn/examples/` in the [super-functions repo](https://github.com/21nCo/super-functions). Each has its own `README.md` with the canonical run instructions.
+All three examples live in `datafn/examples/` in the [superfunctions repo](https://github.com/21nCo/superfunctions). Each has its own `README.md` with the canonical run instructions.
 
 ## Running them locally
 
 Clone the repo and pick an example:
 
 ```bash
-git clone https://github.com/21nCo/super-functions
-cd super-functions
+git clone https://github.com/21nCo/superfunctions
+cd superfunctions
 npm install
 ```
 
@@ -1365,9 +1365,9 @@ The client runs in the user's browser or a native iOS/macOS app. It stores data 
     Add the DataFn Apple package via Swift Package Manager (in `Package.swift` or Xcode → Add Packages):
 
     ```swift
-    .package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
+    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
     // then depend on the product:
-    .product(name: "DatafnAppleRuntime", package: "super-functions"),
+    .product(name: "DatafnAppleRuntime", package: "superfunctions"),
     ```
 
     The Swift runtime is the equivalent of `createDatafnClient`: it owns a CoreData store for local persistence and talks to your DataFn server over HTTP and WebSocket. Pass it the same schema you defined in step 2 (exported as JSON — typically generated from your TS schema and bundled with the app):
@@ -1619,7 +1619,7 @@ graph TD
 Select a section from the sidebar to get started.
 
 ----
-Part of [Super functions](https://github.com/21nCo/super-functions) and built with care at [21n](https://21n.co).
+Part of [Super functions](https://github.com/21nCo/superfunctions) and built with care at [21n](https://21n.co).
 
 
 
@@ -7952,8 +7952,8 @@ CloudKit is correct when your data is per-user and stays in Apple's ecosystem. D
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
-.product(name: "DatafnAppleRuntime", package: "super-functions"),
+.package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
+.product(name: "DatafnAppleRuntime", package: "superfunctions"),
 ```
 
 Or see [Quickstart: Swift](/docs/quickstart/swift) for the full bootstrapping flow.
@@ -8303,7 +8303,7 @@ Description: Bootstrap DatafnAppleRuntime in an iOS or macOS app.
 In Xcode → **File → Add Packages…**:
 
 ```
-https://github.com/21nCo/super-functions
+https://github.com/21nCo/superfunctions
 ```
 
 Pick the `DatafnAppleRuntime` product.
@@ -8312,13 +8312,13 @@ In `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
+    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "super-functions"),
+            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
         ]
     ),
 ]
@@ -15388,7 +15388,7 @@ The mounted capability lists and gets schemas, resources, relations, indices, ca
 
 The package exports broader resource and action inventories, but the current domain adapter mounts only the operations above. In particular, it does not mount the inventory's seed, conflict-resolution, or sync-client actions. The capability declares a minimum project scope. Reads and writes have separate permissions, and writes require audit evidence through a configured audit sink. Every mounted mutation and transaction is idempotent: the host must configure a durable idempotency store on the dispatcher and supply an `idempotencyKey` for each write. The dispatcher rejects missing prerequisites before calling the executor.
 
-Metadata list cursors are bound to their collection and scope. Record cursors are bound to scope and resource; reuse them only with the same resource list. The [capability source](https://github.com/21nCo/super-functions/blob/dev/datafn/admin/src/index.ts) defines exact schemas and operation IDs, and the [domain service](https://github.com/21nCo/super-functions/blob/dev/datafn/admin/src/domain-service.ts) shows the executor calls.
+Metadata list cursors are bound to their collection and scope. Record cursors are bound to scope and resource; reuse them only with the same resource list. The [capability source](https://github.com/21nCo/superfunctions/blob/dev/datafn/admin/src/index.ts) defines exact schemas and operation IDs, and the [domain service](https://github.com/21nCo/superfunctions/blob/dev/datafn/admin/src/domain-service.ts) shows the executor calls.
 
 
 
@@ -20039,7 +20039,7 @@ CI should run `datafn type-codegen --check` to fail builds with stale types.
 
 ## Still stuck?
 
-- Open an issue: [super-functions/issues](https://github.com/21nCo/super-functions/issues)
+- Open an issue: [superfunctions/issues](https://github.com/21nCo/superfunctions/issues)
 - Discord: [21n.co/discord](https://21n.co/discord)
 - Stack Overflow: tag `datafn`
 
@@ -21442,19 +21442,19 @@ The DataFn Apple runtime owns a local CoreData store and syncs with your DataFn 
 
 ## 1. Add the package
 
-In Xcode → **File → Add Packages…** add `https://github.com/21nCo/super-functions`. Pick the `DatafnAppleRuntime` product.
+In Xcode → **File → Add Packages…** add `https://github.com/21nCo/superfunctions`. Pick the `DatafnAppleRuntime` product.
 
 In `Package.swift` (for a SwiftPM project):
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/21nCo/super-functions", from: "0.1.0"),
+    .package(url: "https://github.com/21nCo/superfunctions", from: "0.1.0"),
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
         dependencies: [
-            .product(name: "DatafnAppleRuntime", package: "super-functions"),
+            .product(name: "DatafnAppleRuntime", package: "superfunctions"),
         ]
     ),
 ]
@@ -24112,7 +24112,7 @@ URL: https://datafn.dev/docs/reference/changelog
 Description: Notable changes to DataFn across releases.
 --------------------------------------------------------------------------------
 
-This is the human-readable changelog. For machine-readable release metadata see the [GitHub releases page](https://github.com/21nCo/super-functions/releases).
+This is the human-readable changelog. For machine-readable release metadata see the [GitHub releases page](https://github.com/21nCo/superfunctions/releases).
 
 DataFn follows [semver](https://semver.org/): until 1.0 minor versions may include breaking changes that are called out below.
 
@@ -27414,7 +27414,7 @@ export const observeItems: DatafnPlugin = {
 
 For reliable external side effects, persist an outbox record with the application's transaction and deliver it separately. An after-hook alone does not provide durable delivery or rollback.
 
-See [Custom plugins](/docs/documentation/plugins/custom-plugins) and the current [plugin contract](https://github.com/21nCo/super-functions/blob/dev/datafn/core/src/types.ts).
+See [Custom plugins](/docs/documentation/plugins/custom-plugins) and the current [plugin contract](https://github.com/21nCo/superfunctions/blob/dev/datafn/core/src/types.ts).
 
 
 

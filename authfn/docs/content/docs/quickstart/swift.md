@@ -12,15 +12,15 @@ description: Sign into authfn from a SwiftUI app using bearer tokens, native App
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 …and depend on the products you need:
 
 ```swift
-.product(name: "AuthFnClient", package: "super-functions"),
-.product(name: "AuthFnSwiftUI", package: "super-functions"), // optional, SwiftUI helpers
-.product(name: "AuthFnWebViewBridgeHost", package: "super-functions"), // optional, web handoff
+.product(name: "AuthFnClient", package: "superfunctions"),
+.product(name: "AuthFnSwiftUI", package: "superfunctions"), // optional, SwiftUI helpers
+.product(name: "AuthFnWebViewBridgeHost", package: "superfunctions"), // optional, web handoff
 ```
 
 ## 2. Create a client

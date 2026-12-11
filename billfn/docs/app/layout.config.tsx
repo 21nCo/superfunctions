@@ -5,7 +5,7 @@ import {
 
 export const gitConfig: DocsGitConfig = {
   user: "21nCo",
-  repo: "super-functions",
+  repo: "superfunctions",
   branch: "dev",
 };
 

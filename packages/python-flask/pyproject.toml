@@ -34,8 +34,8 @@ dev = [
 
 [project.urls]
 Documentation = "https://docs.superfunctions.dev/adapters/flask"
-Repository = "https://github.com/21nCo/super-functions"
-Issues = "https://github.com/21nCo/super-functions/issues"
+Repository = "https://github.com/21nCo/superfunctions"
+Issues = "https://github.com/21nCo/superfunctions/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["superfunctions_flask"]
