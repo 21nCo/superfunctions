@@ -1,0 +1,35 @@
+datafn/docs/content/docs/documentation/index.mdx
+  s_359c3ff55da2d5::t_1ffdccf07784f9 103
+datafn/docs/content/docs/getting-started.mdx
+  s_359c3ff55da2d5::t_09e51b5061231e 69
+datafn/docs/content/docs/quickstart/fastapi.mdx
+  s_359c3ff55da2d5::t_324d32bdeff793 3,19,50,53
+datafn/docs/content/docs/quickstart/flask.mdx
+  s_359c3ff55da2d5::t_03a86d99bdcbf1 19,50,53
+datafn/docs/content/docs/quickstart/starlette.mdx
+  s_359c3ff55da2d5::t_cdedba7f87c797 19,53,56
+datafn/docs/content/docs/reference/changelog.mdx
+  s_359c3ff55da2d5::t_560a3c4bebd47a 101
+datafn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_e5ee1e191a58c6 1080,1280,20621,20635,20666,20669,20742,20773,20776,21146,21180,21183,24157
+datafn/docs/public/llms.txt
+  s_359c3ff55da2d5::t_652af1a128a34f 158
+packages/docs-theme/src/mermaid.tsx
+  s_359c3ff55da2d5::t_0a180577d1deaa 90,102-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "46ca99ba90e76c8d5831bad5927e37c7add228c2",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

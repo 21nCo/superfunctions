@@ -1,0 +1,21 @@
+filefn/docs/content/docs/features/grants.md
+  s_d5cb41f7342cc4::t_1b464caa933b0b 12,14
+filefn/docs/static/llms-full.txt
+  s_d5cb41f7342cc4::t_cf80b0ea352edf 3646,3648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b4e455b16072187b6e03d223ace490aa76258380",
+  "prompts": {},
+  "sessions": {
+    "s_d5cb41f7342cc4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3bf5db20-b45b-4127-96ff-a536f041cea4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
