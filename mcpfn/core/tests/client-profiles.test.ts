@@ -13,10 +13,12 @@ import {
   McpFnError,
   type McpFnClientProfileEvidence,
   type McpFnTaskRequestExtra,
+  buildMcpFnEffectiveCatalog,
   createMcpFnServer,
   defineMcpFnServer,
   structuredResult,
   enrichMcpFnClientProfileCall,
+  resolveMcpFnClientProfile,
   type McpFnClientProfile,
   type McpFnListedTool,
   type McpFnObjectSchema,
@@ -512,6 +514,44 @@ describe("McpFn client profiles", () => {
     expect(() => createMcpFnServer(wrapOptions?.(options) ?? options)).toThrow(expect.objectContaining({ code, details }));
     expectRegistrationHooksNotCalled(registration, resolveVerifiedIdentity);
   });
+
+  it.each(["resolved", "explicit"] as const)(
+    "applies tool-wide ownership in both public helpers with %s profile options",
+    async (source) => {
+      const { registry, second, profiles, projectCatalog, enrichArguments } = ownershipRegistration();
+      const tool = registry.listTools()[0]!;
+      const context = { subject: "other-client", tenantId: "trusted-tenant" };
+      const profileOptions = profileServerOptions(context, profiles, registry).clientProfiles!;
+      const resolved = await resolveMcpFnClientProfile(profileOptions, {
+        context, extra: {} as McpFnRequestExtra, reportedClient: {},
+      });
+      expect(resolved.profile).toBe(second);
+      const options = source === "explicit"
+        ? { resolved: { ...resolved, clientProfiles: undefined }, clientProfiles: profileOptions }
+        : { resolved };
+      const list = () => buildMcpFnEffectiveCatalog({ ...options, canonicalTools: [tool] });
+      const call = (args: Record<string, unknown>) =>
+        enrichMcpFnClientProfileCall({ ...options, tool, arguments: args });
+      const query = { query: "safe" };
+
+      const declared = second.serverOwnedArguments;
+      second.serverOwnedArguments = undefined;
+      const error = {
+        code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
+        details: { profile: second.id, tool: tool.name, property: "tenantId" },
+      };
+      await expect(list()).rejects.toMatchObject(error);
+      await expect(call(query)).rejects.toMatchObject(error);
+      expect(projectCatalog).not.toHaveBeenCalled();
+      expect(enrichArguments).not.toHaveBeenCalled();
+
+      second.serverOwnedArguments = declared;
+      await expect(list()).resolves.toMatchObject({ tools: [lookupProjection(tool)] });
+      await expect(call({ ...query, tenantId: "caller-value" }))
+        .rejects.toMatchObject({ code: "MCPFN_FORGED_SERVER_ARGUMENT" });
+      await expect(call(query)).resolves.toEqual({ ...query, tenantId: context.tenantId });
+    },
+  );
 
   it.each([
     ["inherited constructor options", "direct"],
