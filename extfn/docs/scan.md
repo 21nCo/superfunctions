@@ -2,6 +2,8 @@
 
 `extfn scan` analyzes built extension outputs for review-blocking and store-readiness concerns.
 
+The commands below run the `extfn` binary from `@extfn/cli`, so install it in your project first (`npm install -D @extfn/cli`). Without a local install, `npx extfn` looks for an unscoped `extfn` package, which is not published.
+
 ## Strict by default
 
 Default behavior:

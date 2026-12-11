@@ -3,7 +3,7 @@ title: CLI reference
 description: Develop, build, scan, and package extension targets.
 ---
 
-The shipped binary is `extfn`.
+The shipped binary is `extfn`, from `@extfn/cli`. Install it in your project (`npm install -D @extfn/cli`) before running `npx extfn`: without a local install, npx looks for an unscoped `extfn` package, which is not published.
 
 ## Global options
 
