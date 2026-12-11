@@ -222,7 +222,7 @@ export class MacosHelperClient {
     };
     return createProbefnError({
       code: (Object.hasOwn(mapping, helperCode) ? mapping[helperCode] : undefined) ?? 'E_MACOS_ACTION_FAILED',
-      message: `macOS helper ${requestType} failed (${helperCode}): ${helperMessage}`,
+      message: `macOS helper ${requestType} failed (${KNOWN_HELPER_CODES.has(helperCode) ? helperCode : 'unknown'}): ${helperMessage}`,
       retryable: helperCode === 'timeout' || helperCode === 'action_failed',
       details: { request: requestType, helperCode: KNOWN_HELPER_CODES.has(helperCode) ? helperCode : 'unknown' },
     });

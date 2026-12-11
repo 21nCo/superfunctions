@@ -1,5 +1,5 @@
 import type { BrowserEngine, DeterministicSettings, SessionMode } from '@probefn/contracts/config';
-import { persistedMacosTarget, type PersistedMacosTarget } from '@probefn/contracts/flow';
+import type { PersistedMacosTarget } from '@probefn/contracts/flow';
 import { SCHEMA_VERSION, type SchemaVersion } from '@probefn/contracts/envelopes';
 
 export type SessionLifecycleStatus = 'starting' | 'running' | 'completed' | 'failed';

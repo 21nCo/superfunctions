@@ -99,6 +99,8 @@ describe('macOS flow adapter', () => {
     });
     const settled = await Promise.allSettled([start('sess_first'), start('sess_second')]);
     expect(settled.map(item => item.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const rejected = settled.find(item => item.status === 'rejected') as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({ code: 'E_CONFIG_INVALID' });
   });
 
   it('keeps the expected wait value out of the log and the error', async () => {

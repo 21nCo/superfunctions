@@ -83,7 +83,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   if (claimedRuns.has(claimKey)) throw runExists(options.runId);
   // A session id names one state file; a second flow on it would overwrite the first run's state.
   const sessionKey = `session:${path.resolve(root, options.artifactStore.getArtifactRoot())}:${options.sessionId}`;
-  if (claimedRuns.has(sessionKey)) throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `Session ${options.sessionId} is already running a flow.`, retryable: false, details: { sessionId: options.sessionId } });
+  if (claimedRuns.has(sessionKey)) throw createProbefnError({ code: 'E_SESSION_ALREADY_RUNNING', message: `Session ${options.sessionId} is already running a flow.`, retryable: false, details: { sessionId: options.sessionId } });
   claimedRuns.add(claimKey);
   claimedRuns.add(sessionKey);
   try {

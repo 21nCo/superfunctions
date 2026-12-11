@@ -26,7 +26,7 @@ const PRESS_MODIFIER = /^(?:command|cmd|shift|option|alt|control|ctrl)$/i;
 const pressStep = z.strictObject({
   command: z.literal('app.press'),
   key: z.string().regex(PRESS_KEY, 'key must be a single ANSI character or a named key from the helper protocol'),
-  modifiers: z.array(z.string().regex(PRESS_MODIFIER, 'modifier must be command, shift, option or control')).optional(),
+  modifiers: z.array(z.string().regex(PRESS_MODIFIER, 'modifier must be command (cmd), shift, option (alt) or control (ctrl)')).optional(),
 });
 const readStep = z.strictObject({ command: z.literal('app.read'), identifier });
 const waitStep = z.strictObject({
