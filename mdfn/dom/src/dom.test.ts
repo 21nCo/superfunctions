@@ -494,6 +494,33 @@ describe("@mdfn/dom", () => {
       indented.editor.destroy();
     });
 
+    it("keeps blank lines for zero-gap, CRLF and block-type changes", () => {
+      const zero = mount("a\n:::note\nbody\n:::\nb\n");
+      zero.view.dispatch(zero.view.state.tr.delete(3, 3 + zero.view.state.doc.child(1).nodeSize));
+      expect(zero.markdown()).toBe("a\n\nb\n");
+      zero.editor.destroy();
+      const crlf = mount("# a\r\nb\r\n");
+      crlf.view.dispatch(crlf.view.state.tr.insert(crlf.view.state.doc.child(0).nodeSize, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
+      expect(crlf.markdown()).toBe("# a\r\n\r\nnew\r\n\r\nb\r\n");
+      crlf.editor.destroy();
+      const retyped = mount("# a\nb\n");
+      retyped.select(2);
+      retyped.editor.run("paragraph");
+      expect(retyped.markdown()).toBe("a\n\nb\n");
+      retyped.editor.destroy();
+    });
+
+    it("keeps a pending paragraph next to an empty-projecting link paragraph, and leaves a read-only view alone", () => {
+      const m = mount("A\n\n[](https://x.example)\n\nB\n");
+      m.selectEnd();
+      m.enter();
+      expect(m.view.state.doc.childCount).toBe(4);
+      m.editor.setReadOnly(true);
+      m.type("zzz");
+      expect(m.markdown()).toBe("A\n\n[](https://x.example)\n\nB\n");
+      m.editor.destroy();
+    });
+
     it("writes a newly inserted opaque block verbatim, even over the whole document", () => {
       const raw = "<div>raw</div>";
       const opaque = () => mdfnSchema.nodes.opaque_block.create({ syntax: "html", raw });

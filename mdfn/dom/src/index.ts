@@ -231,12 +231,8 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
   ];
   // Undefined when the projector's nodes carry no source spans: edits then serialize the whole document.
   let spanTable: SpanTable | undefined;
-  const adoptSpans = (pmDocument: import("prosemirror-model").Node, document: MdfnDocument): boolean => {
-    const built = buildSpanTable(pmDocument, document);
-    if (!built) return false;
-    spanTable = built;
-    return true;
-  };
+  // Bumped whenever the view is re-synced from a non-visual controller change.
+  let externalChanges = 0;
   const controllerStateToPmState = (controllerState: ReturnType<EditorController["getState"]>): PmEditorState => {
     const doc = documentToProseMirror(controllerState.document, { source: false });
     spanTable = projectionSpanTable(controllerState.document);
@@ -322,11 +318,20 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         view.updateState(next);
         return;
       }
+      if (transaction.docChanged && next.doc === before) {
+        // A plugin filtered the transaction (read-only): nothing changed, so there is nothing to serialize.
+        view.updateState(next);
+        return;
+      }
       if (transaction.docChanged) {
         const current = options.controller.getState();
-        const plan: SpanPlan = spanTable
+        const externalBefore = externalChanges;
+        let plan: SpanPlan = spanTable
           ? planSpans(before, next.doc, spanTable)
           : { spans: Array.from({ length: next.doc.childCount }, (_unused, index) => (isUnsourcedBlock(next.doc.child(index)) ? undefined : { from: -1, to: -1, preservation: "semantic" as const, dirty: true } as SourceSpan)), clearsSource: false };
+        if (!spanTable && current.document.content.length > 0 && plan.spans.every((span) => !span)) {
+          plan = { spans: plan.spans, clearsSource: true };
+        }
         const changesSource = plan.spans.some((span) => span && (span.dirty || span.removes?.length));
         if (plan.clearsSource) {
           if (current.markdown.length > 0) options.controller.dispatch(new MdfnTransaction().replaceSource(0, current.markdown.length, "").withSource("visual:document"));
@@ -339,8 +344,11 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
           const document: MdfnDocument = { type: "doc", schemaVersion: current.document.schemaVersion, content };
           options.controller.dispatch(new MdfnTransaction().replaceDocument(document).withSource("visual:document"));
         }
+        if (externalChanges !== externalBefore) return; // a subscriber changed the source meanwhile and the view was re-synced
         const controllerState = options.controller.getState();
-        if (!adoptSpans(next.doc, controllerState.document)) {
+        const rebuilt = buildSpanTable(plan.spans, controllerState.document);
+        if (rebuilt) spanTable = rebuilt;
+        if (!rebuilt) {
           // The Markdown no longer maps block-for-block onto the view (for example two adjacent
           // lists merged), so fall back to showing what the source now says.
           view.updateState(controllerStateToPmState(controllerState));
@@ -378,7 +386,10 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       return;
     }
     const nextDoc = documentToProseMirror(change.current.document, { source: false });
-    if (view.state.doc.eq(nextDoc) && adoptSpans(view.state.doc, change.current.document)) {
+    externalChanges += 1;
+    const projected = projectionSpanTable(change.current.document);
+    if (projected && view.state.doc.eq(nextDoc)) {
+      spanTable = projected;
       applyControllerSelection(change.current);
       return;
     }
@@ -443,11 +454,23 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         let following: SourceSpan | undefined;
         for (let index = blockIndex - 1; index >= 0 && !previous; index -= 1) previous = spanTable.spans[index] ?? undefined;
         for (let index = blockIndex + 1; index < spanTable.spans.length && !following; index += 1) following = spanTable.spans[index] ?? undefined;
-        if (previous) { from = to = previous.to; text = `\n\n${markdown}`; }
-        else if (following) { from = to = following.from; text = `${markdown}\n\n`; }
-        else { from = 0; to = state.markdown.length; }
+        const eol = /\r\n/.test(state.markdown) ? "\r\n" : /\r/.test(state.markdown) && !/\n/.test(state.markdown) ? "\r" : "\n";
+        const breaksAt = (offset: number): { readonly count: number; readonly more: boolean } => {
+          const run = /^(?:\r\n|\r|\n)*/.exec(state.markdown.slice(offset))![0];
+          return { count: run.match(/\r\n|\r|\n/g)?.length ?? 0, more: state.markdown.slice(offset + run.length).trim().length > 0 };
+        };
+        if (previous) {
+          const gap = breaksAt(previous.to);
+          from = to = previous.to;
+          text = `${eol}${eol}${markdown}${gap.more ? eol.repeat(Math.max(0, 2 - gap.count)) : ""}`;
+        } else if (following) {
+          const lineStart = Math.max(state.markdown.lastIndexOf("\n", following.from - 1), state.markdown.lastIndexOf("\r", following.from - 1)) + 1;
+          from = to = lineStart;
+          text = `${markdown}${eol}${eol}`;
+        } else { from = 0; to = state.markdown.length; }
       }
-      const caretAt = from + (text.startsWith("\n\n") ? text.length : markdown.length);
+      const caretAt = from + text.indexOf(markdown) + markdown.length;
+      if (markdown.length === 0 && from === to) return true;
       options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, text).setSelection({ kind: "text", anchor: caretAt, head: caretAt }).withSource("command:insert-markdown"));
       return true;
     },

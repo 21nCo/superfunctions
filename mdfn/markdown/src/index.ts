@@ -433,10 +433,25 @@ function isDirty(node: MdfnNode): boolean {
   return Boolean(node.source?.dirty) || Boolean(node.source?.removes?.length) || (node.content?.some(isDirty) ?? false);
 }
 
+const LINE_BREAK = /\r\n|\r|\n/;
+
 function normalizeRegion(value: string, original: string): string {
-  if (original.endsWith("\n") && !value.endsWith("\n")) return `${value}\n`;
-  if (!original.endsWith("\n") && value.endsWith("\n")) return value.slice(0, -1);
+  const ending = /(\r\n|\r|\n)$/.exec(original)?.[1];
+  if (ending && !LINE_BREAK.test(value.slice(-1))) return `${value}${ending}`;
+  if (!ending && /(\r\n|\r|\n)$/.test(value)) return value.replace(/(\r\n|\r|\n)$/, "");
   return value;
+}
+
+/**
+ * The line breaks to append to `text` so that, once it is followed by `rest`, a blank line separates
+ * it from whatever content comes next. Counts the breaks `text` already ends with and `rest` starts with.
+ */
+function separatorBefore(text: string, rest: string, eol: string): string {
+  const trailing = /(?:\r\n|\r|\n)*$/.exec(text)![0].match(/\r\n|\r|\n/g)?.length ?? 0;
+  const leading = /^(?:\r\n|\r|\n)*/.exec(rest)![0];
+  if (rest.slice(leading.length).trim().length === 0) return "";
+  const count = trailing + (leading.match(/\r\n|\r|\n/g)?.length ?? 0);
+  return eol.repeat(Math.max(0, 2 - count));
 }
 
 interface SourceEdit {
@@ -469,14 +484,16 @@ function patchSource(
   if (!nodes.every((node) => spanValid(node.source))) return undefined;
 
   const edits: SourceEdit[] = [];
+  const eol = /\r\n/.test(original) ? "\r\n" : /\r/.test(original) && !/\n/.test(original) ? "\r" : "\n";
+  const lineStart = (offset: number): number => Math.max(original.lastIndexOf("\n", offset - 1), original.lastIndexOf("\r", offset - 1)) + 1;
   let seenSourced = false;
   nodes.forEach((node, index) => {
     const span = node.source!;
     for (const range of span.removes ?? []) {
-      // Keep a blank line between the blocks that now meet where the removed ones were.
-      const rest = original.slice(range.to);
-      const gap = /^\n*/.exec(rest)![0].length;
-      edits.push({ from: range.from, to: range.to, text: range.from > 0 && gap === 1 && rest.length > 1 ? "\n" : "" });
+      // End a leading removal before the next block's indentation, and keep a blank line where blocks now meet.
+      const start = lineStart(range.to);
+      const to = start > range.from && /^[ \t]*$/.test(original.slice(start, range.to)) ? start : range.to;
+      edits.push({ from: range.from, to, text: original.slice(0, range.from).trim().length > 0 ? separatorBefore("", original.slice(to), eol) : "" });
     }
     const insertion = span.from === span.to && Boolean(span.dirty);
     if (!insertion) seenSourced = true;
@@ -484,24 +501,27 @@ function patchSource(
     if (insertion) {
       const body = (node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "")).replace(/\n+$/, "");
       if (seenSourced) {
-        const rest = original.slice(span.from);
-        const gap = /^\n*/.exec(rest)![0].length;
-        edits.push({ from: span.from, to: span.to, text: `\n\n${body}${gap === 1 && rest.length > 1 ? "\n" : ""}` });
+        const text = `${eol}${eol}${body}`;
+        edits.push({ from: span.from, to: span.to, text: text + separatorBefore(text, original.slice(span.to), eol) });
       } else {
         // A leading insertion goes before the next block's line, not after its indentation.
-        const lineStart = original.lastIndexOf("\n", span.from - 1) + 1;
-        edits.push({ from: lineStart, to: lineStart, text: `${body}${index < nodes.length - 1 ? "\n\n" : "\n"}` });
+        const start = lineStart(span.from);
+        edits.push({ from: start, to: start, text: `${body}${index < nodes.length - 1 ? eol + eol : eol}` });
       }
       return;
     }
     const region = original.slice(span.from, span.to);
     if (node.type === "opaque") {
       const verbatim = node.text ?? "";
-      if (verbatim.length > 0 && verbatim !== region) edits.push({ from: span.from, to: span.to, text: normalizeRegion(verbatim, region) });
+      if (verbatim.length > 0 && verbatim !== region) {
+        const replacement = normalizeRegion(verbatim, region);
+        edits.push({ from: span.from, to: span.to, text: replacement + separatorBefore(replacement, original.slice(span.to), eol) });
+      }
       else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
       return;
     }
-    edits.push({ from: span.from, to: span.to, text: normalizeRegion(render(node, region), region) });
+    const replacement = normalizeRegion(render(node, region), region);
+    edits.push({ from: span.from, to: span.to, text: replacement + separatorBefore(replacement, original.slice(span.to), eol) });
   });
 
   edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));

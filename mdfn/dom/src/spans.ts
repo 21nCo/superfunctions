@@ -32,13 +32,16 @@ export function isUnsourcedBlock(node: PmNode): boolean {
   return node.type === mdfnSchema.nodes.paragraph && node.content.size === 0;
 }
 
-/** Aligns the document's top-level blocks with the controller document's nodes, in order. */
-export function buildSpanTable(pmDocument: PmNode, document: MdfnDocument): SpanTable | undefined {
+/**
+ * Aligns the planned blocks with the controller document's nodes: the blocks the plan gave a
+ * span are, in order, the document's nodes. Returns undefined when they do not line up.
+ */
+export function buildSpanTable(planned: readonly (SourceSpan | undefined)[], document: MdfnDocument): SpanTable | undefined {
   const spans: (SourceSpan | null)[] = [];
   const documentIndex: number[] = [];
   let next = 0;
-  for (let index = 0; index < pmDocument.childCount; index += 1) {
-    if (isUnsourcedBlock(pmDocument.child(index))) {
+  for (const span of planned) {
+    if (!span) {
       spans.push(null);
       documentIndex.push(-1);
       continue;
