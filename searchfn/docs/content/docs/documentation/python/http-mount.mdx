@@ -14,4 +14,4 @@ for spec, handler in plugin["routes"].items():
 
 The handler returns an envelope with `ok`. Translate `ok: False` into an appropriate HTTP status, and keep the response body for callers. The handlers do not authenticate, rate-limit, or configure CORS. Gate indexing behind an operator permission and apply a read policy to search. Framework examples: [FastAPI](/docs/quickstart/fastapi), [Starlette](/docs/quickstart/starlette), and [Flask](/docs/quickstart/flask).
 
-The host must provision the index table; see [setup](/docs/documentation/python/setup). The [source README](https://github.com/21nCo/super-functions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.
+The host must provision the index table; see [setup](/docs/documentation/python/setup). The [source README](https://github.com/21nCo/superfunctions/blob/dev/searchfn/python/README.md) includes a minimal adapter example.

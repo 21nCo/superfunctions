@@ -35,7 +35,7 @@ export function dynamoAdapter(client: DynamoDB): Adapter {
 }
 ```
 
-The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/super-functions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
+The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/superfunctions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
 
 ## Operations
 
@@ -120,8 +120,8 @@ If your adapter is generally useful, consider sending it upstream. The bundled a
 
 ## Related
 
-- [`@superfunctions/db` source](https://github.com/21nCo/super-functions/tree/dev/packages/db) — the contract.
-- [Existing adapters](https://github.com/21nCo/super-functions/tree/dev/packages/db/src/adapters) — reference implementations.
+- [`@superfunctions/db` source](https://github.com/21nCo/superfunctions/tree/dev/packages/db) — the contract.
+- [Existing adapters](https://github.com/21nCo/superfunctions/tree/dev/packages/db/src/adapters) — reference implementations.
 
 ---
 
@@ -478,7 +478,7 @@ Whatever adapter you pick, your enabled plugin set determines the schema you
 need. The [Drizzle guide](./drizzle) includes complete Superfunctions and
 Drizzle Kit configuration plus the commands to generate and apply a migration.
 The CLI imports the configured app declaration, reads `authApp.getSchema()`,
-and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/super-functions/tree/dev/clifn) for full options.
+and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/superfunctions/tree/dev/clifn) for full options.
 
 ## Namespacing
 
@@ -1296,7 +1296,7 @@ User deletion runs AuthFn's account-deletion cascade, which removes the user, th
 
 `createAuthFnOperatorAuth` takes an AuthFn config plus two host callbacks: `resolveOperator` maps an authenticated AuthFn session to an allowed console operator, and `authorizeScope` checks a requested admin scope. The integration uses the configured AuthFn plugins, hooks, rate limits, two-factor flow, CSRF policy, and cookie names. An ordinary signed-in AuthFn user does not become a console operator unless `resolveOperator` approves that session.
 
-The [capability source](https://github.com/21nCo/super-functions/blob/dev/authfn/admin/src/index.ts) defines the operation schemas. The [operator integration source](https://github.com/21nCo/super-functions/blob/dev/authfn/admin/src/superconsole.ts) defines authentication and scope callbacks. Use the [direct route guide](/docs/admin) when a custom internal tool needs only user list and delete routes.
+The [capability source](https://github.com/21nCo/superfunctions/blob/dev/authfn/admin/src/index.ts) defines the operation schemas. The [operator integration source](https://github.com/21nCo/superfunctions/blob/dev/authfn/admin/src/superconsole.ts) defines authentication and scope callbacks. Use the [direct route guide](/docs/admin) when a custom internal tool needs only user list and delete routes.
 
 ---
 
@@ -4039,7 +4039,7 @@ npm run test:e2e
 - [Plugins → API keys](../plugins/api-keys)
 - [Recipes → Adding 2FA](../recipes/adding-2fa)
 - [Recipes → CLI authentication](../recipes/cli-auth)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/account-settings)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/account-settings)
 
 ---
 
@@ -4182,7 +4182,7 @@ npm run test:e2e
 - [Plugins → Multi-region](../plugins/multi-region)
 - [Concepts → Regions](../core-concepts/regions)
 - [Recipes → Multi-region deployment](../recipes/multi-region-deployment)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/multi-region-routing)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/multi-region-routing)
 
 ---
 
@@ -4245,7 +4245,7 @@ await page.fill('[data-testid=otp-code]', code);
 - [Plugins → Email OTP](../plugins/email-otp)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/otp-recovery)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/otp-recovery)
 
 ---
 
@@ -4311,7 +4311,7 @@ The example is a clean reference for the **multi-device session UI**: the client
 - [Plugins → Password](../plugins/password)
 - [Concepts → Sessions](../core-concepts/sessions)
 - [SDKs → Client](../sdk/client)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/password-sessions)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/password-sessions)
 
 ---
 
@@ -4369,7 +4369,7 @@ npm run test:e2e
 
 - [Plugins → Social OAuth](../plugins/social-oauth)
 - [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/social-oauth)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/social-oauth)
 
 ---
 
@@ -4537,7 +4537,7 @@ Whatever your framework looks like, the integration always reduces to:
 2. Call `auth.router.handle(request)`.
 3. Translate the resulting `Response` to your framework's outgoing representation.
 
-If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/super-functions/tree/dev/packages/http) is short — most adapters are < 100 lines.
+If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/superfunctions/tree/dev/packages/http) is short — most adapters are < 100 lines.
 
 ---
 
@@ -6860,7 +6860,7 @@ A complete custom provider plugin generally:
 5. Calls into the kernel's user lookup / create / link logic.
 6. Issues a session.
 
-This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/super-functions/tree/dev/packages/oauth-providers) is the reference implementation.
+This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/superfunctions/tree/dev/packages/oauth-providers) is the reference implementation.
 
 ## Path 2: profileResolver on an aliased bundled provider
 
@@ -6875,7 +6875,7 @@ This path is supported but not recommended for production.
 1. Implementing `OAuthProviderPolicy` with the provider's authorization URL, token URL, scopes, and identity-resolution logic.
 2. Registering it in `createDefaultProviderPolicyRegistry()` (or by passing a custom registry).
 
-We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/super-functions/issues).
+We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/superfunctions/issues).
 
 ## When in doubt
 
@@ -8141,15 +8141,15 @@ The authfn examples ship a working SvelteKit + Postgres + Drizzle stack you can 
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 …and depend on the products you need:
 
 ```swift
-.product(name: "AuthFnClient", package: "super-functions"),
-.product(name: "AuthFnSwiftUI", package: "super-functions"), // optional, SwiftUI helpers
-.product(name: "AuthFnWebViewBridgeHost", package: "super-functions"), // optional, web handoff
+.product(name: "AuthFnClient", package: "superfunctions"),
+.product(name: "AuthFnSwiftUI", package: "superfunctions"), // optional, SwiftUI helpers
+.product(name: "AuthFnWebViewBridgeHost", package: "superfunctions"), // optional, web handoff
 ```
 
 ## 2. Create a client
@@ -9935,7 +9935,7 @@ generated schema and the same migration.
 
 ## What is verified
 
-The [SQLite storage conformance suite](https://github.com/21nCo/super-functions/tree/dev/authfn/core/src/__tests__/sqlite)
+The [SQLite storage conformance suite](https://github.com/21nCo/superfunctions/tree/dev/authfn/core/src/__tests__/sqlite)
 runs in CI against better-sqlite3 on Node 22 and against a local D1 database
 in workerd (Miniflare). It applies the migration below to an empty database
 and covers:
@@ -10116,7 +10116,7 @@ the same response as a sequential duplicate.
 
 # Changelog
 
-The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/super-functions/releases?q=authfn).
+The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/superfunctions/releases?q=authfn).
 
 The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and client packages (`@authfn/client`, `@authfn/svelte`, `@authfn/admin`) release independently.
 
@@ -10148,7 +10148,7 @@ When a release requires action, you'll find a numbered "Migration" section in th
 
 ## Subscribing
 
-Watch the `21nCo/super-functions` repo on GitHub with **Releases only** to be notified.
+Watch the `21nCo/superfunctions` repo on GitHub with **Releases only** to be notified.
 
 ---
 
@@ -11913,7 +11913,7 @@ See [Examples → account-settings](../examples/account-settings).
 - **Web → native handoff** with two host modes.
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
 ```
 
 Products:

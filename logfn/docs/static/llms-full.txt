@@ -55,12 +55,12 @@ Once 0.1.2 is released, install it with `npm install @logfn/core`. The
 
 ## Pages
 
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/quick-start.md): a console logger, and a logger that ships events to a collector.
-- [Entry points](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/entry-points.md): the root, browser and server imports.
-- [Logger](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/logger.md): levels, child loggers and flushing.
-- [Redaction](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/redaction.md): what is removed before a sink sees an event.
-- [Sinks](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/sinks.md): the console and HTTP sinks.
-- [Other stages](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/other-stages.md): context, sampling and request ids.
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/quick-start.md): a console logger, and a logger that ships events to a collector.
+- [Entry points](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/entry-points.md): the root, browser and server imports.
+- [Logger](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/logger.md): levels, child loggers and flushing.
+- [Redaction](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/redaction.md): what is removed before a sink sees an event.
+- [Sinks](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/sinks.md): the console and HTTP sinks.
+- [Other stages](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/other-stages.md): context, sampling and request ids.
 
 ---
 
@@ -134,7 +134,7 @@ Once 0.1.2 is released, install it with `npm install @logfn/core`. The
 > Log to the console, then ship redacted, sampled events to a collector.
 
 
-These examples need `@logfn/core` 0.1.2, which is [not on npm yet](https://github.com/21nCo/super-functions/blob/dev/logfn/docs/content/docs/index.md). The root import below works in any runtime; import from `@logfn/core/browser` or `@logfn/core/server` when you want only that runtime's helpers.
+These examples need `@logfn/core` 0.1.2, which is [not on npm yet](https://github.com/21nCo/superfunctions/blob/dev/logfn/docs/content/docs/index.md). The root import below works in any runtime; import from `@logfn/core/browser` or `@logfn/core/server` when you want only that runtime's helpers.
 
 ```typescript
 import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@logfn/core";
