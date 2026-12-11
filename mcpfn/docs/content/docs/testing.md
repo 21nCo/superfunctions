@@ -39,4 +39,4 @@ For a running Streamable HTTP endpoint, use the pinned official runner:
 mcpfn conformance http://127.0.0.1:3000/mcp --suite active
 ```
 
-Conformance requires Node.js 22 or newer. The [full testing and CI reference](/docs/reference/testing-and-ci) covers profile fixtures, scenario format, proof levels, and the repository release gate.
+Conformance requires Node.js 22 or newer. The [testing in CI reference](/docs/reference/testing-and-ci) covers profile fixtures, the scenario format and conformance options.

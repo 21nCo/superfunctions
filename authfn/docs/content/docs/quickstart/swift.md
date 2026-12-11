@@ -5,15 +5,17 @@ description: Sign into authfn from a SwiftUI app using bearer tokens, native App
 
 # Swift quickstart
 
-`AuthFnSwift` is the Swift Package Manager distribution of the authfn client. It speaks bearer tokens (no cookies), supports native Sign in with Apple, and ships a web → native handoff flow for apps that wrap a web sign-in.
+The authfn Swift client ships as Swift Package Manager products in the repository's root package. It speaks bearer tokens (no cookies), supports native Sign in with Apple, and ships a web → native handoff flow for apps that wrap a web sign-in.
 
 ## 1. Add the package
 
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
+
+The Swift client has no tagged release yet, so SwiftPM can't resolve a version range. Track the `dev` branch, or pin a commit with `revision: "<commit sha>"` for reproducible builds.
 
 …and depend on the products you need:
 
@@ -30,9 +32,8 @@ import AuthFnClient
 
 let client = AuthFnClient(
     configuration: AuthFnConfiguration(
-        baseURL: URL(string: "https://api.example.com/auth")!,
         defaultRegionId: "us-east-1",
-        cookiePrefix: "authfn"
+        baseURL: URL(string: "https://api.example.com/auth")!
     )
 )
 ```
@@ -47,7 +48,7 @@ let credential = try await client.signInWithPassword(
 print("Signed in as \(credential.session.primaryEmail ?? "?")")
 ```
 
-The `AuthFnClient` automatically stores the bearer token in a `AuthFnCredentialStore` you can swap (the default is in-memory; supply a Keychain-backed store for production).
+`AuthFnClient` stores the bearer token in its `AuthFnCredentialStore`. The default is in-memory; pass `credentialStore: AuthFnKeychainCredentialStore()` for production.
 
 ## 4. Use the SwiftUI session model
 
@@ -56,29 +57,36 @@ import SwiftUI
 import AuthFnClient
 import AuthFnSwiftUI
 
-@MainActor
 struct ContentView: View {
     @StateObject private var session = AuthFnSessionModel(client: client)
 
     var body: some View {
-        if let credential = session.credential {
-            Text("Signed in as \(credential.session.primaryEmail ?? "?")")
-        } else {
-            Button("Sign in") {
-                Task { try await session.signInWithPassword(email: "ada@example.com", password: "...") }
+        Group {
+            if let credential = session.credential {
+                Text("Signed in as \(credential.session.primaryEmail ?? "?")")
+            } else {
+                Button("Sign in") {
+                    Task {
+                        _ = try await client.signInWithPassword(email: "ada@example.com", password: "...")
+                        await session.refresh()
+                    }
+                }
             }
         }
+        .task { await session.refresh() }
     }
 }
 ```
 
 ## 5. Native Apple Sign-In
 
-`AuthFnSwift` integrates with `ASAuthorizationAppleIDProvider` so you can keep the native flow without redirecting through a web view:
+The Swift client integrates with `ASAuthorizationAppleIDProvider` so you can keep the native flow without redirecting through a web view:
 
 ```swift
+let accountBaseURL = URL(string: "https://api.example.com")!
+
 let start = try await client.startNativeAppleSignIn(
-    accountBaseURL: configuration.baseURL,
+    accountBaseURL: accountBaseURL,
     returnTo: "myapp://signed-in",
     handoffMode: "session-token"
 )
@@ -86,7 +94,7 @@ let start = try await client.startNativeAppleSignIn(
 // Run the AuthorizationController flow with start.nonce, etc.
 // On success:
 let result = try await client.completeNativeAppleSignIn(
-    accountBaseURL: configuration.baseURL,
+    accountBaseURL: accountBaseURL,
     stateId: start.stateId,
     identityToken: identityToken,
     authorizationCode: authorizationCode,
@@ -101,8 +109,8 @@ When users sign in inside a web view, exchange the handoff code for a native bea
 ```swift
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
-    accountBaseURL: configuration.baseURL,
-    device: ["model": UIDevice.current.model]
+    accountBaseURL: accountBaseURL,
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
 ```
 

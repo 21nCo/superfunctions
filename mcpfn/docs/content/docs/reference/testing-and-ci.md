@@ -1,6 +1,6 @@
 ---
 title: Testing and CI
-description: Source-aligned McpFn testing and ci documentation.
+description: "Run McpFn regression checks, scenarios and conformance in your own CI."
 ---
 
 A regression-free MCP project needs six independent layers.
@@ -9,8 +9,8 @@ Scenario arrays remain readable for compatibility, while new portable bundles
 use the version 1 `mcpfn.scenarios` artifact. Every scenario can declare a
 timeout, side-effect class, required variable names, or an explicit incomplete
 state. Reports and inspector timelines apply aggregate bounds and record
-truncation rather than silently dropping evidence. See `TEST_VECTORS.md` for
-the maintained compatibility matrix.
+truncation rather than silently dropping evidence. See [TEST_VECTORS.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/TEST_VECTORS.md) for
+the compatibility matrix.
 
 | Layer | What it catches | McpFn surface |
 | --- | --- | --- |
@@ -131,18 +131,6 @@ The `@mcpfn/testing/playwright` subpath exports a Playwright `test` extended wit
 
 Keep application-specific UI selectors, real-provider secrets, workspace authorization, and least-privilege assertions in the application repository. McpFn owns the reusable protocol and credential-lifecycle mechanics.
 
-## Proof levels
-
-| Level | What it proves | What it does not prove |
-| --- | --- | --- |
-| Workspace | Source, focused tests, profile contracts, and builds pass in this checkout. | Packed-package resolution or any live environment. |
-| Installed | Packed tarballs install and execute in a clean consumer. | Registry publication or live-provider behavior. |
-| Published | A named registry version resolves and executes. | A particular deployment or host authorization. |
-| Controlled live | A controlled endpoint completes protocol and OAuth checks. | Production deployment, production data, or end-user host acceptance. |
-| Deployed | The named production revision and configuration are running. | External host acceptance unless that host is tested separately. |
-
-Each release claim must name its highest verified level. Evidence at one level never implies a later level.
-
 ## Official conformance
 
 Start a real Streamable HTTP endpoint, then run:
@@ -157,42 +145,4 @@ bounded redacted machine artifact. McpFn delegates to the pinned official
 `@modelcontextprotocol/conformance@0.1.16` package and returns its exit code.
 The runner requires Node.js 22 or newer. Use an expected-failures file only for
 reviewed, time-bounded exceptions; do not turn new failures into a silent
-baseline update.
-
-The conformance pin is intentional. Upgrade it in a dedicated change that
-records the old and new versions, runs the full release gate, and reviews every
-new failure against the MCP specification. Roll back the pin if the new runner
-cannot produce a deterministic workspace result; do not preserve a passing
-build by weakening scenarios or expanding expected failures without review.
-
-## Superfunctions release gate
-
-```sh
-npm run gate:mcpfn-release
-```
-
-The gate typechecks, tests, and builds all seven McpFn packages; runs real stdio
-and Streamable HTTP round trips, OAuth boundary tests, a real Chromium PKCE
-flow, and the official active conformance suite; bundles and boots a Cloudflare
-Worker under `workerd` with `nodejs_compat` that imports `@mcpfn/core` and
-`@mcpfn/auth` next to a root `zod`, proves the codegen-free schema engine was
-selected, and drives a real authenticated MCP client through `initialize`,
-`tools/list`, and valid and invalid `tools/call` requests
-(`cloudflare:worker-startup`); runs the complete DataFn server suite; exercises
-the real CLI; checks package contents; and installs packed artifacts into a
-temporary external consumer for ESM and CommonJS imports. LangFn, MemoryFn, and
-ProbeFn are not covered by this release gate.
-
-CI routes a change set made entirely of the McpFn runtime, its DataFn adapter, README, and release metadata through this dedicated Node.js 22 gate. Root package manifests, lockfiles, CI workflows, and the CI planner always run the repository's generic JavaScript job as well as the McpFn gate. This conservative boundary prevents unrelated global changes from gaining coverage merely by being included with McpFn work.
-
-When publishing manually, release the required `@superfunctions/oauth-*`
-versions, then `@mcpfn/core`, `@mcpfn/client`, and `@mcpfn/auth`, followed by
-`@mcpfn/testing`, `@mcpfn/inspector`, `@mcpfn/datafn`, and `@mcpfn/cli`. The
-repository's package release workflow publishes one selected package at a time;
-it does not infer dependency order.
-
-After publishing `@mcpfn/testing` or `@mcpfn/cli`, the package workflow installs
-the exact published version into a clean temporary consumer using the configured
-npm registry and runs the SDK-only external server fixture. Registry propagation
-is retried within a fixed window. This post-publication check is the published
-proof level; pull requests and the local gate remain workspace/packed proof.
+baseline update. A new `@mcpfn/cli` release may pin a newer runner; read [MIGRATION.md](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) before upgrading.

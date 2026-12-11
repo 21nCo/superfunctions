@@ -1,9 +1,11 @@
 ---
-title: TypeScript SDK source guide
-description: Current source README for the TypeScript package.
+title: TypeScript SDK reference
+description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.6.
 ---
 
-SendFn (`sendfn`) is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
+Reference for `sendfn` 0.0.6, the TypeScript SDK. It sends email, WhatsApp and push through
+providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
+an HTTP router. SMS has only a console adapter for development.
 
 ## Features
 
@@ -17,7 +19,7 @@ SendFn (`sendfn`) is a unified communications platform that provides email, SMS,
 ## Installation
 
 ```bash
-npm install sendfn @superfunctions/db @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
+npm install sendfn @superfunctions/db@0.1.4 @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
 ```
 
 ## Quick Start
@@ -229,31 +231,6 @@ The database adapter expects the following models to be present in your database
 - `suppression_list`
 - `communication_events`
 
-## Documentation
-
-- [Getting started](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/getting-started.md) and [channels](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md)
-- [Providers](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md) and [webhooks](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/webhooks.md)
-- [HTTP API](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/http-api.md), [idempotency](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md) and
-  [persistence and events](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/persistence-and-events.md)
-- [Administration](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/administration.md) and the [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md)
-
-## Development
-
-From the repository root:
-
-```bash
-npm install
-npm run build --workspace sendfn/typescript
-npm run lint --workspace sendfn/typescript
-npm test --workspace sendfn/typescript -- --run
-```
-
-Inside the package itself you can also run:
-
-```bash
-npm run release:verify
-```
-
 ## Packages
 
 `sendfn` is the TypeScript SDK; the other SendFn packages are optional.
@@ -261,7 +238,7 @@ npm run release:verify
 | Package | What it is |
 | --- | --- |
 | `sendfn` | The SDK: client, channel adapters, templates, suppression handling and the HTTP router |
-| `@sendfn/admin` | Super Console administration capability for SendFn |
+| `@sendfn/admin` | A typed description of SendFn resources and admin actions, for building an admin console |
 | `@mailfn/sendfn` | MailFn's outbound adapter, which sends through SendFn |
 | `sendfn` (PyPI) | The Python SDK |
 
