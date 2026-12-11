@@ -1,6 +1,6 @@
 ---
 title: "Sinks"
-description: "Writes synchronously to the console; error and fatal go to console.error, warn to console.warn."
+description: "The console sink and the batching HTTP sink, with their queue, retry and redirect rules."
 ---
 
 ## `sinkConsole({ json, color, levelColors })`

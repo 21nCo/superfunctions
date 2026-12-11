@@ -1,6 +1,6 @@
 # LangFn documentation site
 
-This SvelteKit site uses DocsFn and documents the current TypeScript source. Consumer guides live in `content/docs`; references mirror the TypeScript README, provider matrix, and release-gate notes.
+This SvelteKit site uses DocsFn and documents the current TypeScript source. Consumer guides live in `content/docs`; references mirror the TypeScript README and provider matrix.
 
 Prepare repository-owned dependencies and build from the repository root:
 

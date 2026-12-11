@@ -196,6 +196,11 @@ jobs:
       - name: Ensure Rollup native package
         run: node scripts/ci-install-rollup-native.mjs
 
+      - name: Verify docs carry no internal text
+        env:
+          DOCS_PRODUCT: ${{ matrix.product }}
+        run: node scripts/docs-site/internal-terms.mjs --site "$DOCS_PRODUCT"
+
       # Dev docs deploy to the 21n-dev Cloudflare account.
       - name: Check 21n-dev Cloudflare credentials
         if: needs.detect.outputs.environment == 'dev'

@@ -1,6 +1,6 @@
 ---
 title: "Entry points"
-description: "The main entry imports no HTTP framework, database driver or ORM."
+description: "What each WatchFn import contains, and which ones need a database driver or HTTP framework."
 ---
 
 | Import | Formats | Contents | Runtime dependencies |
