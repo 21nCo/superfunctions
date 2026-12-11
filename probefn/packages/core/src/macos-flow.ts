@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -76,10 +77,12 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   assertArtifactIdentifier(options.runId, 'Run id');
   assertArtifactIdentifier(options.sessionId, 'Session id');
   // Claim the run id before checking the manifest, so two concurrent callers cannot both pass the check and share one run.
-  const claimKey = path.resolve(options.repoRoot, options.artifactStore.getRunPaths(options.runId).runRoot);
+  // The canonical root, so differently cased paths to one checkout on a case-insensitive volume share a claim.
+  const root = realpathSync.native(options.repoRoot);
+  const claimKey = path.resolve(root, options.artifactStore.getRunPaths(options.runId).runRoot);
   if (claimedRuns.has(claimKey)) throw runExists(options.runId);
   // A session id names one state file; a second flow on it would overwrite the first run's state.
-  const sessionKey = `session:${path.resolve(options.repoRoot, options.artifactStore.getArtifactRoot())}:${options.sessionId}`;
+  const sessionKey = `session:${path.resolve(root, options.artifactStore.getArtifactRoot())}:${options.sessionId}`;
   if (claimedRuns.has(sessionKey)) throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `Session ${options.sessionId} is already running a flow.`, retryable: false, details: { sessionId: options.sessionId } });
   claimedRuns.add(claimKey);
   claimedRuns.add(sessionKey);

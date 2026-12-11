@@ -10,7 +10,7 @@ const artifactName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, 'name
 
 export const macosAppTargetSchema = z.strictObject({
   kind: z.literal('macos-app'),
-  bundleId: z.string().trim().min(1),
+  bundleId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'bundleId must be letters, digits, dots, dashes or underscores'),
   /** Command-line arguments passed to the application when the flow launches it. */
   arguments: z.array(z.string()).optional(),
   /** Attach to an already running application instead of launching it. */
