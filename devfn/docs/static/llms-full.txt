@@ -33,17 +33,19 @@ Read the [complete configuration reference](https://github.com/21nCo/superfuncti
 > Initialize, trust, inspect, and start a local profile.
 
 
-Install or invoke `@devfn/cli` from the repository you want to run. `init` previews detected configuration; review it before accepting generated files. The first load of any manifest needs `--trust`, even for JSON, because it can declare lifecycle commands. Trust is bound to the exact manifest digest, so an edit requires review and trust again.
+Install `@devfn/cli` in the repository you want to run. In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do. `init` previews detected configuration; review it before accepting generated files. The first load of any manifest needs `--trust`, even for JSON, because it can declare lifecycle commands. Trust is bound to the exact manifest digest, so an edit requires review and trust again.
 
 ```sh
-npx @devfn/cli init
+npm install --save-dev @devfn/cli
+alias devfn="node node_modules/@devfn/cli/dist/index.js"
+devfn init
 # Review the preview, then write the manifest:
-npx @devfn/cli init --yes
-npx @devfn/cli doctor --trust
-npx @devfn/cli up --profile default
-npx @devfn/cli status --json
-npx @devfn/cli logs app
-npx @devfn/cli down
+devfn init --yes
+devfn doctor --trust
+devfn up --profile default
+devfn status --json
+devfn logs app
+devfn down
 ```
 
 Profiles containing public processes or ports also require `--allow-public` on every start. `up --json` emits one lifecycle receipt with state, instance and invocation IDs, allocations, managed resources, and resolved URLs. Read-only commands return structured command data in JSON mode; failures use stable `DEVFN_*` codes and exit nonzero. `devfn restart` checks the profile, registered domains, and replacement ports before stopping a ready instance, then starts it again from the current working tree; if that start fails, the previous processes are not relaunched.
@@ -65,6 +67,8 @@ DevFn runs each worktree's local stack on its own ports and URLs. One command st
 ```sh
 npm install --save-dev @devfn/cli
 ```
+
+With 0.1.1, run the CLI as `node node_modules/@devfn/cli/dist/index.js`: through npm's bin link (`npx @devfn/cli`) it exits without doing anything. [Getting started](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/getting-started.md) shows an alias.
 
 Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/getting-started.md), then define a [manifest](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/configuration.md) and run a [profile](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/lifecycle.md). Read [trust and exposure](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/security.md) before loading a manifest or opening a public port. Existing projects can follow the [migration guide](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/migration.md).
 
@@ -161,19 +165,23 @@ Readiness checks may use HTTP, TCP, command, or log patterns. Local-process expo
 
 DevFn runs heterogeneous local environments through one command contract while keeping application processes native and infrastructure Compose-backed where appropriate.
 
+In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do.
+
 ```bash
-npx @devfn/cli init
-npx @devfn/cli init --yes
-npx @devfn/cli doctor --trust
-npx @devfn/cli up --profile default
-npx @devfn/cli status --json
-npx @devfn/cli logs app
-npx @devfn/cli down
-npx @devfn/cli up --runtime review --profile default
-npx @devfn/cli runtimes --json
-npx @devfn/cli down --runtime review
-npx @devfn/cli domains register dev.example.test --tls internal
-npx @devfn/cli domains list
+npm install --save-dev @devfn/cli
+alias devfn="node node_modules/@devfn/cli/dist/index.js"
+devfn init
+devfn init --yes
+devfn doctor --trust
+devfn up --profile default
+devfn status --json
+devfn logs app
+devfn down
+devfn up --runtime review --profile default
+devfn runtimes --json
+devfn down --runtime review
+devfn domains register dev.example.test --tls internal
+devfn domains list
 ```
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
@@ -376,7 +384,7 @@ Structured argv checks inspect XML element and attribute names outside quoted at
 - [Configuration contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/configuration.md): every manifest field, port, process, service, profile and policy.
 - [Security contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/security.md): manifest trust, secrets, local exposure and ownership.
 - [Migration guide](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/migration.md): adopt DevFn without losing existing scripts, outputs or Compose data.
-- [CLI](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/cli.md): the main `devfn` commands and flags; `npx @devfn/cli --help` lists them all.
+- [CLI](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/cli.md): the main `devfn` commands and flags; `devfn --help` lists them all (see the CLI page for how to run it with 0.1.1).
 - [Core](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/core.md): lifecycle plans, receipts and rollback.
 - [Ports](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/ports.md): machine-local port leases.
 - [Processes](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/processes.md): native process supervision, logs and readiness.

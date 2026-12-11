@@ -11,6 +11,8 @@ DevFn runs each worktree's local stack on its own ports and URLs. One command st
 npm install --save-dev @devfn/cli
 ```
 
+With 0.1.1, run the CLI as `node node_modules/@devfn/cli/dist/index.js`: through npm's bin link (`npx @devfn/cli`) it exits without doing anything. [Getting started](/docs/getting-started) shows an alias.
+
 Start with [getting started](/docs/getting-started), then define a [manifest](/docs/configuration) and run a [profile](/docs/lifecycle). Read [trust and exposure](/docs/security) before loading a manifest or opening a public port. Existing projects can follow the [migration guide](/docs/migration).
 
 DevFn runs your stack locally. It doesn't deploy, build browser extensions, or replace Docker Compose, Wrangler or Xcode: it starts them through adapters.
