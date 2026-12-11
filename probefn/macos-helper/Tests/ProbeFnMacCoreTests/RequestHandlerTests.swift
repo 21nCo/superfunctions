@@ -317,6 +317,19 @@ final class RequestHandlerTests: XCTestCase {
         assertError(handler.handle(line: #"{"id":"2","type":"tree"}"#), .noSession)
     }
 
+    func testNonIntegerNumbersAndNulBytesAreRejected() {
+        launch()
+        for line in [
+            #"{"id":"1","type":"tree","maxDepth":1e-324}"#,
+            #"{"id":"1","type":"tree","maxDepth":64.000000000000001}"#,
+            #"{"id":"1","type":"wait","identifier":"x","timeoutMs":1.5}"#,
+        ] {
+            assertError(send(line), .invalidRequest)
+        }
+        assertError(send("{\"id\":\"1\",\"type\":\"ping\"}\u{0}junk"), .malformedJSON)
+        XCTAssertTrue(send(#"{"id":"1","type":"tree","maxDepth":3}"#).ok)
+    }
+
     func testEmptyOptionalIdentifierIsRejected() {
         launch()
         assertError(send(#"{"id":"1","type":"tree","identifier":""}"#), .invalidRequest)

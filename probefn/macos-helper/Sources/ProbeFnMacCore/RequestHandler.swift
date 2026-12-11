@@ -23,9 +23,23 @@ public final class RequestHandler {
         guard let data = line.data(using: .utf8) else {
             return .failure(id: nil, HelperError(.malformedJSON, "line is not valid UTF-8"))
         }
+        // A raw NUL is never valid JSON text; it also marks UTF-16/32 input that Foundation would accept.
+        if data.contains(0) {
+            return .failure(id: nil, HelperError(.malformedJSON, "line contains a NUL byte"))
+        }
         let request: Request
         do {
-            request = try JSONDecoder().decode(Request.self, from: data)
+            var decoded = try JSONDecoder().decode(Request.self, from: data)
+            // Integer arguments must be written as integers (no fraction or exponent).
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for name in ["timeoutMs", "maxDepth"] {
+                    if let number = object[name] as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID(),
+                       CFNumberIsFloatType(number), !decoded.badFields.contains(name) {
+                        decoded.badFields.append(name)
+                    }
+                }
+            }
+            request = decoded
         } catch {
             return .failure(id: Self.bestEffortId(data), HelperError(.malformedJSON, "line is not a valid request object"))
         }

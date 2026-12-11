@@ -8,6 +8,7 @@ Protocol version: **1** (`ping` reports it).
 
 - One JSON object per line, UTF-8, terminated by `\n`. Blank lines are ignored.
 - A request line longer than 1,048,576 bytes is answered with `line_too_long` and not parsed.
+- A line containing a raw NUL byte (which includes UTF-16 or UTF-32 text) is `malformed_json`.
 - A response never contains a raw newline.
 - End of input ends the helper. `shutdown` ends it after its response.
 - One helper drives one application at a time. `launch` or `attach` sets that application; every other request acts on it.
@@ -30,8 +31,8 @@ Protocol version: **1** (`ping` reports it).
 | `modifiers` | string array | `press`: `command`/`cmd`, `shift`, `option`/`alt`, `control`/`ctrl` |
 | `condition` | string | `wait`: `exists` (default), `absent`, `enabled`, `valueEquals` |
 | `expected` | string | `wait` with `valueEquals` |
-| `timeoutMs` | integer 0–120000 | `wait` (default 5000) |
-| `maxDepth` | integer 0–64 | `tree` (default 8) |
+| `timeoutMs` | integer 0–120000 (no fraction or exponent) | `wait` (default 5000) |
+| `maxDepth` | integer 0–64 (no fraction or exponent) | `tree` (default 8) |
 | `path` | string | `screenshot`: write the PNG here instead of returning it |
 
 Unknown fields are ignored. A missing or empty required field, an empty `type` or `identifier`, or a field with the wrong JSON type is `invalid_request`; the response still carries the request's string `id`. An explicit `null` for any request argument counts as the wrong type (`type` itself must be a string, or the line is `malformed_json`). A non-string `id` is treated as absent.
