@@ -13,9 +13,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/docs-site/**",
-        "$TURBO_ROOT$/sendfn/typescript/README.md",
-        "$TURBO_ROOT$/sendfn/python/README.md"
+        "$TURBO_ROOT$/scripts/docs-site/**"
       ]
     }
   }

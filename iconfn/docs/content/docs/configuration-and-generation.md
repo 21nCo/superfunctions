@@ -1,6 +1,6 @@
 ---
 title: "Configuration and generation"
-description: "Put iconfn.config.json beside the icon sources and generated directories."
+description: "The fields of iconfn.config.json and what generate writes."
 ---
 
 Put `iconfn.config.json` beside the icon sources and generated directories. The

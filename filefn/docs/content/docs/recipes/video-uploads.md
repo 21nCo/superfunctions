@@ -47,7 +47,7 @@ const video = createVideoProcessor({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [video],

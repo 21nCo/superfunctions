@@ -9,4 +9,4 @@ Set `enableApi: true` and supply `apiConfig.adminKey`, then mount `client.router
 const client = sendfn({ database, enableApi: true, apiConfig: { adminKey: process.env.SENDFN_ADMIN_KEY } });
 ```
 
-In an actual deployment, also configure the providers those routes need. Keep the admin key server-side, use TLS, and place the router behind the application's normal ingress controls. The [TypeScript guide](/docs/reference/typescript) lists the routes.
+In an actual deployment, also configure the providers those routes need. Keep the admin key server-side, use TLS, and place the router behind the application's normal ingress controls. The [TypeScript reference](/docs/reference/typescript#2-use-the-api-router) lists the routes.

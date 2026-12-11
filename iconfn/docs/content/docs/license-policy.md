@@ -1,6 +1,6 @@
 ---
 title: "License policy"
-description: "Each output directory contains iconfn-licenses.json, with one entry per icon and its set, package, version, SPDX identifier, author, license links and attributionRequired flag."
+description: "Which licenses IconFn allows, refuses or needs you to approve, and the files it writes about them."
 ---
 
 | License metadata | Generation policy |

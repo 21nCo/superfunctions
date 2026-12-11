@@ -1,6 +1,6 @@
 ---
 title: CLI
-description: Source-aligned McpFn cli documentation.
+description: "The mcpfn command: manifest, diff, test, inspect, authorization and conformance."
 ---
 
 The `mcpfn` CLI provides stable CI exit behavior:

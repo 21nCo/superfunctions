@@ -1,4 +1,4 @@
 {
   "title": "Admin",
-  "pages": ["index", "super-console"]
+  "pages": ["index", "operator-console"]
 }
