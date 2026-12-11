@@ -1,6 +1,6 @@
 ---
 title: Testing API
-description: Source-aligned McpFn testing api documentation.
+description: "Full API reference for @mcpfn/testing: test clients, profile contracts, remote suites and auth fixtures."
 ---
 
 `@mcpfn/testing` provides deterministic MCP regression testing over the official SDK's in-memory transport and against arbitrary stdio or Streamable HTTP MCP servers. It tests the protocol boundary rather than calling handlers directly; the server under test does not need to use McpFn.
@@ -262,7 +262,7 @@ test("accepts extensible OAuth client metadata", async ({ page, mcpfnOAuth }) =>
 
 The fixture starts a local mock server that publishes authorization-server discovery, consent UI, callback capture, client metadata variants, PKCE token exchange, refresh rotation, revocation, and an SDK-compatible access-token verifier. Extend the exported `test` with Skillplane's signed-in page or database fixtures; do not copy the OAuth machinery into the application.
 
-See [Testing and CI](https://github.com/21nCo/super-functions/blob/dev/mcpfn/TESTING.md) for the complete layered strategy.
+See [Testing and CI](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/TESTING.md) for the complete layered strategy.
 
 Client-profile lifecycle evidence uses `invalid-arguments-handler` when a registered invalid-argument fallback runs. This stage does not imply that the tool handler ran; normal tool execution uses `handler`. Projected schemas select their declared JSON Schema dialect, defaulting to draft 7 to match canonical registry validation. Named `$anchor` definitions are portability-sensitive for older clients.
 

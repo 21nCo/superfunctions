@@ -45,7 +45,8 @@ export const DEFAULT_EXCLUDE = [
 export async function autoDiscoverLibraryFiles(
   cwd: string,
   registry: PackageRegistry,
-  options?: AutoDiscoverOptions | boolean
+  options?: AutoDiscoverOptions | boolean,
+  includeUnresolvedAuthFn = false,
 ): Promise<string[]> {
   // Determine patterns and exclusions
   const patterns = typeof options === 'object' && options.patterns
@@ -69,7 +70,7 @@ export async function autoDiscoverLibraryFiles(
   
   for (const file of files) {
     try {
-      const inits = parseLibraryInitializations(file, registry);
+      const inits = parseLibraryInitializations(file, registry, includeUnresolvedAuthFn);
       if (inits.length > 0) {
         filesWithInits.push(file);
       }

@@ -73,7 +73,7 @@ import { createWatermarkProcessor } from "./watermark-processor";
 const watermarkBytes = readFileSync("./assets/watermark.png");
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [

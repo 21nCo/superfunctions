@@ -5,7 +5,7 @@ description: Release history of authfn and @authfn/* packages.
 
 # Changelog
 
-The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/super-functions/releases?q=authfn).
+The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/superfunctions/releases?q=authfn).
 
 The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and client packages (`@authfn/client`, `@authfn/svelte`, `@authfn/admin`) release independently.
 
@@ -43,4 +43,4 @@ When a release requires action, you'll find a numbered "Migration" section in th
 
 ## Subscribing
 
-Watch the `21nCo/super-functions` repo on GitHub with **Releases only** to be notified.
+Watch the `21nCo/superfunctions` repo on GitHub with **Releases only** to be notified.

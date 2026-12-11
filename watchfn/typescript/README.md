@@ -146,4 +146,4 @@ Ported from `watchfn/typescript` in `21nCo/super-functions.next` at `523c66ae8cf
 
 The package version stays at `0.0.3`, the `next` version, because `@memoryfn/core` in this workspace declares an optional peer on `@watchfn/core@0.0.3`. Version `0.0.3` on the npm registry is the old `next` build with a different API. Before publishing this package, bump its version and update that peer range together.
 
-`@superfunctions/db` is an optional peer at `^0.3.2`, the first version whose SQL adapters expose `rawSql`. You need it only for `@watchfn/core/sqlite`.
+`@superfunctions/db` is an optional peer at `^0.3.2 || ^0.4.0`. Its SQL adapters expose `rawSql` starting in 0.3.2. You need it only for `@watchfn/core/sqlite`.

@@ -46,7 +46,7 @@ export function formatFindingsSarif(findings: SecurityFinding[]): string {
         tool: {
           driver: {
             name: "SecFn",
-            informationUri: "https://github.com/21nCo/super-functions/tree/dev/secfn",
+            informationUri: "https://github.com/21nCo/superfunctions/tree/dev/secfn",
             rules: Array.from(rules.values()).map((finding) => ({
               id: finding.ruleId,
               name: finding.ruleName,

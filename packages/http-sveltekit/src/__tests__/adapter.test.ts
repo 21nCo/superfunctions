@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createRouter } from '@superfunctions/http';
-import { toSvelteKitHandler, toSvelteKitHandlers } from '../adapter';
+import { toSvelteKitHandler, toSvelteKitHandlers } from '../index.js';
 
 // Mock SvelteKit RequestEvent
 function createMockEvent(url: string, init?: RequestInit) {

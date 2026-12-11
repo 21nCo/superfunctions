@@ -1,9 +1,9 @@
 ---
 title: "@devfn/processes"
-description: Source package guide for @devfn/processes.
+description: "Native process groups, logs, readiness checks and graceful shutdown."
 ---
 
-Native process groups, durable logs, HTTP/TCP/command/log readiness, PID-birth ownership checks, and graceful termination. It is deliberately browser- and artifact-model-neutral so ProbeFn can adopt it later without depending on DevFn orchestration.
+Native process groups, durable logs, HTTP/TCP/command/log readiness, PID-birth ownership checks, and graceful termination. It knows nothing about browsers or build artifacts, so other tools can use it without DevFn orchestration.
 
 ## Gated launches
 

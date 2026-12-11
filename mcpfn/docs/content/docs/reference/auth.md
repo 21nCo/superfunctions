@@ -1,6 +1,6 @@
 ---
 title: Authorization
-description: Source-aligned McpFn authorization documentation.
+description: "Full API reference for @mcpfn/auth: protected resources, bearer verification, client OAuth and hosted authorization."
 ---
 
 OAuth integration for MCP clients, resource servers, and hosted authorization
@@ -62,6 +62,19 @@ Pass it to `streamableHttpTarget`. Complete interactive authorization with
 `client.completeAuthorization({ code, state })`; a missing or mismatched state
 fails before token exchange. Dynamic loopback ports are accepted only when the
 registered URI omits the port. Other redirect URIs require exact equality.
+
+### Several workers and restarts
+To run several workers, give every worker a provider over the same shared, versioned store, for example `createEncryptedMcpFnOAuthSessionStore()` over one database table with `versioned: true`, and send token requests through `provider.coordinateFetch()`. Then:
+
+- Any worker can complete a sign-in callback, including after the worker that started it restarted.
+- A pending sign-in expires after 10 minutes (`pendingAuthorizationTtlMs`) and can be completed once. An expired state fails with `MCPFN_STATE_EXPIRED`; an unknown or reused one with `MCPFN_STATE_UNKNOWN` (both `McpFnOAuthStateError`).
+- Token refresh is single-flight per session, so a rotated refresh token is never presented twice.
+- `invalidateCredentials("all")` signs the session out on every worker.
+- At most 64 sign-ins can be pending per session; past that, `state()` fails with `MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT`.
+
+> **Warning:** a store without `versioned: true` is last-writer-wins. Refreshes on different workers can overwrite each other's rotation, and two workers can both accept one callback. Use it for a single worker only.
+
+The exact store contract (versioning, `retainUntil`, refresh claims, the pending-authorization operations a custom `McpFnOAuthSessionStore` implements) and the behaviour of each race are in [architecture: OAuth sessions across workers](/docs/reference/architecture#oauth-sessions-across-workers).
 
 Native private-use redirects use RFC 8252's reverse-domain scheme policy by
 default, accepting values such as `com.example.app:/oauth/callback`. Hosts can

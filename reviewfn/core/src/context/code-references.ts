@@ -10,11 +10,10 @@ import { GitOutputLimitError, runGit } from "../panel/git.js";
 import type { ContextPair, PanelPolicy } from "../panel/types.js";
 import type { ChangeHunkFile, ContextAdapter, ContextManifest, ContextRequest, ContextSource, PreflightDiagnostic, PreflightResult } from "../types.js";
 import { compileGlob, compileGlobs, matchesAnyGlob, type CompiledGlob } from "./glob.js";
+import { CODE_REFERENCES_ADAPTER_ID, CODE_REFERENCES_SOURCE_PREFIX, isReviewContextSource } from "./source-references.js";
 import { SYMBOL_LINE_CHARACTER_LIMIT, symbolDeclarations, symbolLanguage, type DeclaredSymbol } from "./symbols.js";
 
-export const CODE_REFERENCES_ADAPTER_ID = "code-references";
-/** Source IDs this adapter produces start with this prefix; such sources are review context, never authority. */
-export const CODE_REFERENCES_SOURCE_PREFIX = `${CODE_REFERENCES_ADAPTER_ID}:`;
+export { CODE_REFERENCES_ADAPTER_ID, CODE_REFERENCES_SOURCE_PREFIX, isReviewContextSource };
 export const CODE_REFERENCES_SOURCE_ID = `${CODE_REFERENCES_SOURCE_PREFIX}map`;
 
 /** Bounds of one code-reference map. The byte bound is further lowered to the context's `maxBytes`. */
@@ -108,11 +107,6 @@ export interface CodeReferenceMap {
    * a listed line only, never what is listed, so it is not an incompleteness reason.
    */
   referenceLinesCut?: number;
-}
-
-/** Whether a context source is code-reference review context, which is never a requirement or waiver authority. */
-export function isReviewContextSource(source: Pick<ContextSource, "id">): boolean {
-  return source.id.startsWith(CODE_REFERENCES_SOURCE_PREFIX);
 }
 
 /** The code-reference maps of a frozen context, for a prompt's review context. */

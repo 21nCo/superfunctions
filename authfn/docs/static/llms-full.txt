@@ -35,7 +35,7 @@ export function dynamoAdapter(client: DynamoDB): Adapter {
 }
 ```
 
-The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/super-functions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
+The full type is exported from `@superfunctions/db`. Read the source at [`packages/db/src/adapter/types.ts`](https://github.com/21nCo/superfunctions/blob/dev/packages/db/src/adapter/types.ts) — it's the canonical contract.
 
 ## Operations
 
@@ -120,8 +120,8 @@ If your adapter is generally useful, consider sending it upstream. The bundled a
 
 ## Related
 
-- [`@superfunctions/db` source](https://github.com/21nCo/super-functions/tree/dev/packages/db) — the contract.
-- [Existing adapters](https://github.com/21nCo/super-functions/tree/dev/packages/db/src/adapters) — reference implementations.
+- [`@superfunctions/db` source](https://github.com/21nCo/superfunctions/tree/dev/packages/db) — the contract.
+- [Existing adapters](https://github.com/21nCo/superfunctions/tree/dev/packages/db/src/adapters) — reference implementations.
 
 ---
 
@@ -284,12 +284,15 @@ migrations:
 
 ```js
 // superfunctions.config.mjs
+import { schemaVersionsTable } from './src/db/schema.js';
+
 export default {
   adapter: {
     type: 'drizzle',
     drizzle: {
       dialect: 'mysql',
       connectionString: process.env.DATABASE_URL,
+      schemaVersionsTable,
     },
   },
   libraries: ['./src/auth.ts'],
@@ -307,8 +310,67 @@ preserves compatible v1 `TEXT` columns and advances AuthFn's recorded schema
 version. Do not run a second Drizzle Kit schema diff for this v1-to-v2 MySQL
 step.
 
-For new MySQL installations, PostgreSQL, and local SQLite, generate and apply
-the migration with Drizzle Kit:
+### AuthFn v4 token-table upgrades on MySQL
+
+`superfunctions generate-migration` refuses to advance a MySQL AuthFn namespace
+from a recorded version below v4 to v4 or later. For Drizzle, pass your MySQL
+Drizzle definition of `_superfunctions_schema_versions` as
+`adapter.drizzle.schemaVersionsTable`, as shown above. The CLI reads version 0
+if your Drizzle config omits the table definition or the table has no row for
+the namespace. The command stops before previewing or writing any migrations,
+including with `--dry-run` or when other libraries are selected in the same
+invocation. The guard allows AuthFn targets through v3, namespaces with a
+recorded version of v4 or later, and invocations that select only other
+libraries. Upgrading a MySQL namespace to v4 is not supported yet.
+
+### AuthFn v4 token-table upgrades on PostgreSQL
+
+Set the CLI connection's `search_path` to resolve AuthFn tables in one application schema.
+If a mixed upgrade could target multiple schemas, restrict `search_path` to the schema containing
+the application tables. If no planned table exists there yet, supply a qualified model mapping to
+establish the application schema.
+Generate other schemas separately. The CLI qualifies table, index and tracker changes. For Prisma,
+use a model schema or a resolvable datasource schema. The CLI refuses a retry when it cannot
+verify the tracker relation or the namespace row read by the adapter. Restore the original tracker
+if it was renamed or dropped, and restore any missing recorded rows.
+
+The CLI also refuses a retry when the pending AuthFn migration would only update its tracker version.
+For a fresh upgrade, this refusal applies if AuthFn or any other library in the same batch would only
+update its tracker version. In either version-only case, the CLI refuses even with an intact tracker.
+Keep the current schema and tracker versions until a later release can verify the tracker.
+
+The tracker version column must store the current and target versions exactly as nonnegative safe
+integers. For mixed upgrades, use a namespace column whose equality distinguishes the selected namespaces.
+Mixed AuthFn upgrades record the identities of the application schema and the tracker until
+all files apply. If either is renamed or replaced during the upgrade, restore it under its
+original name before resuming. The migration
+role needs permission to create tables in the tracker schema. For a Kysely mixed upgrade,
+keep the history receipt table beside the tracker. It stores the last operation per namespace and batch.
+The CLI and migration runner refuse receipt tables with inheritance children, a partition bound,
+or nondeterministic column collations. Correct the named relationship or column before retrying.
+If SQL committed before Kysely recorded or removed the history entry, rerun the same migration
+in the same direction with its original files. Kysely retries the history write using the receipt.
+Resume with the same configuration and libraries or apply the remaining original files. Correct
+any token mapping or `search_path` disagreement before generating again.
+
+The CLI requires a UTF-8 database and a nullable `placement_retired_index_id` that accepts at least
+255 characters and defaults to NULL. It creates the marker as `pg_catalog.text` and preserves
+unrelated validated checks. Declare the AuthFn config inline or with unshadowed local constants
+used only in the config. Use a nonempty namespace if specified and omit custom `__proto__` entries.
+Use a nonempty, NUL-free ID that fits the marker. Keep the current schema if the CLI names an
+unresolved plugin, including one declared with `authFnPlugins(...)`, until a later release can resolve it.
+
+Correct named restrictions, dependencies, expression indexes, unvalidated checks, write rules,
+triggers, row security or policies. Resolve duplicate physical models, column additions, marker
+indexes and catalog name collisions. Rename identifiers containing CR, LF, U+2028 or U+2029.
+Before replacing attached partition indexes, replica identity indexes, unique indexes with
+`NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
+changes with the owning application. Apply in a transaction without concurrent schema changes.
+
+### Generating migrations with Drizzle Kit
+
+For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and
+local SQLite, generate and apply the migration with Drizzle Kit:
 
 ```bash
 npx drizzle-kit generate
@@ -415,7 +477,7 @@ Whatever adapter you pick, your enabled plugin set determines the schema you
 need. The [Drizzle guide](./drizzle) includes complete Superfunctions and
 Drizzle Kit configuration plus the commands to generate and apply a migration.
 The CLI imports the configured app declaration, reads `authApp.getSchema()`,
-and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/super-functions/tree/dev/clifn) for full options.
+and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/superfunctions/tree/dev/clifn) for full options.
 
 ## Namespacing
 
@@ -479,7 +541,7 @@ That's it.
 
 ## Related
 
-- [Quickstart](../quickstart) — every quickstart starts with `memoryAdapter`.
+- [Quickstart](/docs/quickstart) — every quickstart starts with `memoryAdapter`.
 - [Adapters → Drizzle](./drizzle), [Postgres](./postgres), [SQLite](./sqlite) — production-grade adapters.
 
 ---
@@ -1011,12 +1073,12 @@ OAuth is wired through the social-OAuth plugin. authfn ships first-class support
 
 | Provider | Setup |
 | --- | --- |
-| Google | [Plugins → Social OAuth → Google](../plugins/social-oauth/google) |
-| Apple | [Plugins → Social OAuth → Apple](../plugins/social-oauth/apple) |
-| GitHub | [Plugins → Social OAuth → GitHub](../plugins/social-oauth/github) |
-| Anything else | [Plugins → Social OAuth → Custom providers](../plugins/social-oauth/custom-providers) |
+| Google | [Plugins → Social OAuth → Google](/docs/plugins/social-oauth/google) |
+| Apple | [Plugins → Social OAuth → Apple](/docs/plugins/social-oauth/apple) |
+| GitHub | [Plugins → Social OAuth → GitHub](/docs/plugins/social-oauth/github) |
+| Anything else | [Plugins → Social OAuth → Custom providers](/docs/plugins/social-oauth/custom-providers) |
 
-Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
+Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
 
 ---
 
@@ -1028,17 +1090,17 @@ Provider descriptors (the URLs, default scopes, profile-resolution code) live in
 
 # Admin
 
-> **Legacy compatibility surface.** `createAuthFnAdmin` predates the shared
-> Super Console administration contract. Its destructive routes do not by
+> **Older surface.** `createAuthFnAdmin` predates the shared
+> `@superfunctions/admin` contract. Its destructive routes do not by
 > themselves provide bound confirmation, durable idempotency, or the shared
 > attempted/terminal audit sequence. Do not expose this router as a new
 > operator control plane. New self-hosted administration should bind
-> `createAuthFnAdminAdapter(service)` into Super Console or another
-> `@superfunctions/admin` dispatcher.
+> `createAuthFnAdminAdapter(service)` into an `@superfunctions/admin`
+> dispatcher.
 
 `@authfn/admin` is a small package that mounts admin-only HTTP routes alongside your kernel. It uses the same database, the same namespace, and the same observability sink. You bring the **authorization** — a callback that decides whether a given request is allowed to perform a given admin action.
 
-The package also exports a separate [Super Console integration](/docs/admin/super-console) for scoped user and session operations and operator authentication. The routes below describe the direct admin API; a Super Console host uses the capability adapter and its own dispatcher.
+The package also exports a separate [admin console integration](/docs/admin/operator-console) for scoped user and session operations and operator authentication. The routes below describe the direct admin API; an admin console host uses the capability adapter and its own dispatcher.
 
 ```bash
 npm install @authfn/admin
@@ -1126,7 +1188,7 @@ authorize: async (ctx, input) => {
 
 ## Static-token authorizer
 
-For legacy internal tools or scripts, the bundled `createStaticAdminKeyAuthorizer` accepts a fixed token from a header. Super Console's bundled `createAuthFnOperatorAuth` accepts only an operator's user session (cookie or bearer session token) and rejects API keys, so service-credential automation through Super Console needs a host-supplied operator auth that supports service principals:
+For legacy internal tools or scripts, the bundled `createStaticAdminKeyAuthorizer` accepts a fixed token from a header. The bundled `createAuthFnOperatorAuth` accepts only an operator's user session (cookie or bearer session token) and rejects API keys, so service-credential automation through an admin console needs a host-supplied operator auth that supports service principals:
 
 ```ts
 import { createStaticAdminKeyAuthorizer } from '@authfn/admin';
@@ -1206,19 +1268,19 @@ Two reasons:
 
 ---
 
-<!-- page:docs:admin/super-console.md path:/docs/admin/super-console -->
-# Super Console integration
+<!-- page:docs:admin/operator-console.md path:/docs/admin/operator-console -->
+# Admin console integration
 
 > Bind scoped AuthFn user and session operations to an authorized operator.
 
 
-# Super Console integration
+# Admin console integration
 
-`@authfn/admin` exports two distinct surfaces. The [direct admin routes](/docs/admin) accept an application `authorize` callback. The Super Console capability exposes users and sessions through the shared admin dispatcher, and `createAuthFnOperatorAuth` supplies operator sign-in, two-factor completion, sign-out, scope authorization, and mutation checks.
+`@authfn/admin` exports two distinct surfaces. The [direct admin routes](/docs/admin) accept an application `authorize` callback. The admin capability exposes users and sessions to an admin console built on `@superfunctions/admin`, and `createAuthFnOperatorAuth` supplies operator sign-in, two-factor completion, sign-out, scope authorization, and mutation checks.
 
 ## Scoped capability
 
-The capability lists and gets users in the configured namespace, restricted to a region only when `AdminScope.region` is supplied, deletes an in-scope user, lists that user's active sessions, and revokes a session. The host binds `createAuthFnAdminService(authFnConfig)` to `createAuthFnAdminAdapter(service)` and mounts the adapter in its authenticated Super Console dispatcher. `createAuthFnAdminClient(adminClient)` supplies typed calls for the same operations.
+The capability lists and gets users in the configured namespace, restricted to a region only when `AdminScope.region` is supplied, deletes an in-scope user, lists that user's active sessions, and revokes a session. The host binds `createAuthFnAdminService(authFnConfig)` to `createAuthFnAdminAdapter(service)` and mounts the adapter in its authenticated `@superfunctions/admin` dispatcher. `createAuthFnAdminClient(adminClient)` supplies typed calls for the same operations.
 
 | Operation | Permission | Safety |
 | --- | --- | --- |
@@ -1231,9 +1293,9 @@ User deletion runs AuthFn's account-deletion cascade, which removes the user, th
 
 ## Operator authentication
 
-`createAuthFnOperatorAuth` takes an AuthFn config plus two host callbacks: `resolveOperator` maps an authenticated AuthFn session to an allowed console operator, and `authorizeScope` checks a requested admin scope. The integration uses the configured AuthFn plugins, hooks, rate limits, two-factor flow, CSRF policy, and cookie names. An ordinary signed-in AuthFn user does not become a console operator unless `resolveOperator` approves that session.
+`createAuthFnOperatorAuth` takes an AuthFn config plus two host callbacks: `resolveOperator` maps an authenticated AuthFn session to an allowed operator, and `authorizeScope` checks a requested admin scope. The integration uses the configured AuthFn plugins, hooks, rate limits, two-factor flow, CSRF policy, and cookie names. An ordinary signed-in AuthFn user does not become a console operator unless `resolveOperator` approves that session.
 
-The [capability source](https://github.com/21nCo/super-functions/blob/dev/authfn/admin/src/index.ts) defines the operation schemas. The [operator integration source](https://github.com/21nCo/super-functions/blob/dev/authfn/admin/src/superconsole.ts) defines authentication and scope callbacks. Use the [direct route guide](/docs/admin) when a custom internal tool needs only user list and delete routes.
+The [`@authfn/admin` source](https://github.com/21nCo/superfunctions/tree/dev/authfn/admin/src) defines the operation schemas and the operator authentication and scope callbacks. Use the [direct route guide](/docs/admin) when a custom internal tool needs only user list and delete routes.
 
 ---
 
@@ -1400,51 +1462,22 @@ Use the [short index](https://authfn.com/docs/llms.txt) when the context budget 
 
 # llms.txt
 
-[`llms.txt`](https://llmstxt.org/) is a convention for LLM-friendly project context. This docs site serves two generated files under its existing `/docs` mount:
+[`llms.txt`](https://llmstxt.org/) is a convention for LLM-friendly project context. These docs publish two files:
 
-- `https://authfn.com/docs/llms.txt` — short page index.
-- `https://authfn.com/docs/llms-full.txt` — full documentation context, including the configured API material.
-
-These are the configured publication URLs; a local build does not prove live hosting or credentials.
-
-## Generation
-
-The normal repository build prepares AuthFn's physical dependencies before regenerating OpenAPI and LLM content:
-
-```sh
-npm exec -- turbo run build --filter=@authfn/docs
-```
-
-After those prerequisites are built, run from `authfn/docs`:
-
-```sh
-npm run generate:openapi
-npm run generate:llms
-npm run check:llms
-```
-
-`generate:llms` loads `docsfn.config.ts` through the consumer's published DocsFn package and filesystem provider, builds the manifest, and writes `static/llms.txt` and `static/llms-full.txt`. Native prerendered routes publish those files at `/docs/llms.txt` and `/docs/llms-full.txt`; the app-root static copies are not the advertised docs-owner URLs. `check:llms` compares generated content without writing it.
+- `https://authfn.com/docs/llms.txt` — a short index of every page.
+- `https://authfn.com/docs/llms-full.txt` — the full documentation, including the API reference.
 
 ## Use it
 
-Supply the full-context URL to an assistant that accepts URLs:
+Give the full-context URL to an assistant that accepts URLs:
 
 ```text
 https://authfn.com/docs/llms-full.txt
 ```
 
-The default local docs port is 6005:
+If the full file is too large for your context budget, start from `llms.txt` and fetch the pages it links. Blog posts are not included.
 
-```text
-http://localhost:6005/docs/llms.txt
-http://localhost:6005/docs/llms-full.txt
-```
-
-## Configuration and size
-
-The manifest follows the configured content directories and `site.canonicalUrl` in `docsfn.config.ts`. The shared `scripts/docs-site/llms.mjs` builder passes the canonical URL and excludes Blog posts with the published `includeBlog:false` option. There is no consumer `docs:llms` script or invented `llmsTxt` configuration object.
-
-Generated sizes vary with the corpus and API schema. Prefer the short index for smaller context budgets; retrieve individual linked pages when appropriate. Static context files do not authenticate an assistant or give it live access to a deployment.
+These are static files. They don't give an assistant access to your own AuthFn deployment.
 
 ---
 
@@ -1456,9 +1489,9 @@ Generated sizes vary with the corpus and API schema. Prefer the short index for 
 
 # API Reference
 
-authfn generates an OpenAPI spec from the plugins you've enabled. This section will mirror that spec.
+authfn generates an OpenAPI document from the plugins you enable. The [interactive reference](/docs/api/authfn) shows the document for a server with every plugin below enabled. To get the document for your own server, see [OpenAPI](/docs/core-concepts/openapi).
 
-> Stub page — wire in the generated OpenAPI document under `content/api/` and let docsfn render it as an interactive reference.
+That document covers 29 paths and 32 operations, with the password, email OTP, social OAuth, API key, two-factor, multi-region and native handoff plugins enabled. `@authfn/oauth-provider` is not included; its package README documents it. Your deployment's document depends on the plugins you actually mount.
 
 ---
 
@@ -1658,7 +1691,7 @@ flowchart TB
     web[@authfn/client]
     svelte[@authfn/svelte]
     py[authfn (Python)]
-    swift[AuthFnSwift]
+    swift[AuthFnClient Swift]
   end
 
   subgraph Server[authfn server]
@@ -2268,7 +2301,7 @@ import {
 throw new AuthFnConflictError('email already registered', { field: 'email' });
 ```
 
-The full class list is exported under [SDKs → Core → Error classes](../sdk/core/error-classes).
+The full class list is exported under [SDKs → Core → Public types and errors](/docs/sdk/core#public-types-and-errors).
 
 ## Related
 
@@ -2862,7 +2895,7 @@ The current document is intentionally small at the schema level. Operation IDs, 
 
 If you want richer schemas, we recommend either:
 
-- **Run authfn behind a typed wrapper.** The first-party SDKs (`@authfn/client`, the Python package, `AuthFnSwift`) already encode the schemas. Use them directly.
+- **Run authfn behind a typed wrapper.** The first-party SDKs (`@authfn/client`, the Python package, the Swift client) already encode the schemas. Use them directly.
 - **Generate from the SDK types.** The TypeScript types in `authfn` are the source of truth; `tsc --emitDeclarationOnly` plus a small adapter gives you a typed wire schema.
 
 ## Build-time generation
@@ -3253,11 +3286,15 @@ The kernel will translate the throw into a `429 AUTHFN_RATE_LIMITED` envelope wi
 
 ## How clients should behave
 
-`@authfn/client`, the Python SDK, and `AuthFnSwift` all handle `AUTHFN_RATE_LIMITED` by:
+The client SDKs don't compute a delay for you; the caller decides whether to back off and retry:
 
-1. Reading `details.retryAfterMs` if present.
-2. Surfacing a typed `AuthFnError` (or its language equivalent) with `code === 'AUTHFN_RATE_LIMITED'`.
-3. Letting the caller decide whether to back off and retry.
+- `@authfn/client` doesn't throw on a 429. It returns an error envelope: check `!result.ok`, then read `result.error.code` (`'AUTHFN_RATE_LIMITED'`) and `result.error.details`.
+- Any other HTTP caller, Python included, reads the same `{ ok: false, error: { code, details } }` body from the 429 response. The Python `authfn` package is the server port: its `RateLimitedError` becomes that response; it doesn't call an AuthFn server.
+- The built-in limiter sends `details.resetAt`, the ISO time its window ends. Wait until then before retrying.
+- `details.retryAfterMs` is present only when your own hook throws it, as in the example above.
+- On the social handoff exchange, `@authfn/client` keeps only `resetAt` from the details.
+
+The Swift client throws `AuthFnError.server(code: "AUTHFN_RATE_LIMITED", message:)` and doesn't read `details`, so pick a backoff of your own there.
 
 Show the user a "wait a minute and try again" message; don't auto-retry on the user's behalf without a backoff strategy.
 
@@ -3976,7 +4013,7 @@ npm run test:e2e
 - [Plugins → API keys](../plugins/api-keys)
 - [Recipes → Adding 2FA](../recipes/adding-2fa)
 - [Recipes → CLI authentication](../recipes/cli-auth)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/account-settings)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/account-settings)
 
 ---
 
@@ -4003,23 +4040,15 @@ The `authfn/examples/` directory in the repo ships **five end-to-end examples**.
 | [account-settings](./account-settings) | Two-factor enroll/disable + API-key list/create/revoke. |
 | [multi-region-routing](./multi-region-routing) | Wrong-authority correction across two regional servers. |
 
-## Shared harness
-
-A small package (`@authfn/examples-shared`) provides:
-
-- `createExampleServer(...)` — wires Express + authfn + an event log + a `/demo/*` testing surface.
-- `ExampleEventBuffer` — captures `observability.emit` events for Playwright assertions.
-- `ExampleOtpInbox` — captures generated OTPs so tests can read them deterministically.
-- `createFakeOAuthProvider(...)` — a local OAuth server that signs JWTs the kernel will accept.
-- Stable `data-testid` constants and selector helpers.
-
-The harness is the right starting point if you're authoring a **new** example.
+The example code is on GitHub: [authfn/examples](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples). The examples share a small harness ([`authfn/examples/shared`](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/shared)) that wires the server, captures events and OTPs, and runs a local fake OAuth provider; it is not published to npm.
 
 ## Running an example
 
-From the repo root:
+Clone the repository, then from its root:
 
 ```bash
+git clone https://github.com/21nCo/superfunctions.git
+cd superfunctions
 docker compose -f authfn/examples/docker-compose.yml up -d   # local Postgres
 
 cd authfn/examples/<example>
@@ -4036,27 +4065,6 @@ Run the Playwright tests in another terminal:
 ```bash
 npm run test:e2e
 ```
-
-## Verification matrix
-
-Run all five examples' Playwright suites:
-
-```bash
-npm --prefix authfn/examples/password-sessions run test:e2e
-npm --prefix authfn/examples/otp-recovery run test:e2e
-npm --prefix authfn/examples/social-oauth run test:e2e
-npm --prefix authfn/examples/account-settings run test:e2e
-npm --prefix authfn/examples/multi-region-routing run test:e2e
-```
-
-…and the example contract validators:
-
-```bash
-npm --prefix authfn/examples/shared run validate:ui-contract
-npm --prefix authfn/examples/shared run validate:no-external-network
-```
-
-CI runs all of these on every PR.
 
 ---
 
@@ -4119,7 +4127,7 @@ npm run test:e2e
 - [Plugins → Multi-region](../plugins/multi-region)
 - [Concepts → Regions](../core-concepts/regions)
 - [Recipes → Multi-region deployment](../recipes/multi-region-deployment)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/multi-region-routing)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/multi-region-routing)
 
 ---
 
@@ -4182,7 +4190,7 @@ await page.fill('[data-testid=otp-code]', code);
 - [Plugins → Email OTP](../plugins/email-otp)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/otp-recovery)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/otp-recovery)
 
 ---
 
@@ -4248,7 +4256,7 @@ The example is a clean reference for the **multi-device session UI**: the client
 - [Plugins → Password](../plugins/password)
 - [Concepts → Sessions](../core-concepts/sessions)
 - [SDKs → Client](../sdk/client)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/password-sessions)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/password-sessions)
 
 ---
 
@@ -4306,7 +4314,7 @@ npm run test:e2e
 
 - [Plugins → Social OAuth](../plugins/social-oauth)
 - [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/social-oauth)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/social-oauth)
 
 ---
 
@@ -4474,7 +4482,7 @@ Whatever your framework looks like, the integration always reduces to:
 2. Call `auth.router.handle(request)`.
 3. Translate the resulting `Response` to your framework's outgoing representation.
 
-If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/super-functions/tree/dev/packages/http) is short — most adapters are < 100 lines.
+If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/superfunctions/tree/dev/packages/http) is short — most adapters are < 100 lines.
 
 ---
 
@@ -5113,23 +5121,24 @@ Client methods return the canonical success/error envelope instead of throwing f
 ---
 
 <!-- page:docs:index.md path:/docs -->
-# Welcome to authfn
+# AuthFn
 
 > Self-hosted, framework-agnostic authentication for TypeScript and Python. Sessions, OTP, passwords, social OAuth, API keys, 2FA, multi-region — opt in to what you need.
 
 
-# Welcome to authfn
+# AuthFn
 
-**authfn** is a self-hosted authentication kernel you mount on the stack you already have. Compose a server runtime from a small set of plugins, drop it into your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs — no vendor portal, no per-MAU pricing, no lock-in.
+**AuthFn** is a self-hosted authentication kernel you mount on the stack you already have. Compose a server runtime from a small set of plugins, drop it into your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs.
+
+**Status:** pre-1.0. `authfn` is 0.11.0 on npm and every `@authfn/*` package is 0.x, so minor releases can change the API; the HTTP envelope and error codes are kept stable across 0.x (see the [changelog](./reference/changelog)). The Python package (`authfn` 0.3.0 on PyPI) is alpha. The Swift client has no tagged release yet: you install it from the repository's `dev` branch. `@authfn/oidc-issuer` is not published yet.
 
 It is intentionally _unopinionated_ where it matters and _opinionated_ where it pays off:
 
 - **Bring your own database.** authfn writes through a pluggable adapter contract; today you can use an in-memory adapter, Drizzle, raw Postgres, SQLite, or a custom adapter you author yourself. Tomorrow's adapter is one interface away.
 - **Bring your own mail and OAuth secrets.** authfn never bundles a mail vendor, never assumes Google/Apple/GitHub configuration. You implement `delivery.send` and pass client IDs through configuration.
 - **Use only the auth strategies you need.** Email/password, email OTP, social OAuth (Google/Apple/GitHub), API keys, TOTP-based 2FA, and multi-region routing are all plugins. Skipping a plugin removes its routes, schema, and OpenAPI surface entirely.
-- **Type-safe end to end.** `authfn` (Node), `@authfn/client` (browsers/Node), `@authfn/svelte` (Svelte stores), `authfn` on PyPI, and `AuthFnSwift` on iOS/macOS speak the same envelopes, error codes, and routes.
+- **Type-safe end to end.** `authfn` (Node), `@authfn/client` (browsers/Node), `@authfn/svelte` (Svelte stores), `authfn` on PyPI, and the Swift client (`AuthFnClient`) on iOS/macOS speak the same envelopes, error codes, and routes.
 - **Observable by default.** Every meaningful action emits a structured event (`authfn.session.issued`, `authfn.oauth.completed`, `authfn.region.lookup`, …) through a single `observability.emit` callback. Sensitive values are redacted before they leave the kernel.
-- **Self-hosted.** authfn is an open-source kernel that runs in your own backend. There is no vendor portal, no per-MAU pricing, and no lock-in.
 
 ## Pick where to start
 
@@ -5152,27 +5161,27 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Bet
 | Two-factor (TOTP) | RFC 6238 TOTP with recovery codes, time-window tolerance, and pluggable encryption | `@authfn/two-factor` |
 | Multi-region | Region-aware lookup and request-specific runtime environment resolution | `@authfn/multi-region` |
 | Native handoff | Web ↔ native session handoff for iOS/Android wrappers | `@authfn/native-handoff` |
-| OIDC issuer | Framework-neutral discovery document, JWKS and ES256 ID-token minting (lifetime capped at one hour) for workload identity | `@authfn/oidc-issuer` |
-| Admin API and Super Console | Direct user routes plus scoped user/session capability and operator authentication | `@authfn/admin` |
+| OIDC issuer | Framework-neutral discovery document, JWKS and ES256 ID-token minting (lifetime capped at one hour) for workload identity | `@authfn/oidc-issuer` (not published yet) |
+| Admin API | Direct user routes, plus a scoped user/session capability and operator sign-in for an admin console | `@authfn/admin` |
 | OpenAPI | Auto-generated spec from your enabled plugins, served from the kernel | bundled in `authfn` |
 
 ## SDK matrix
 
 | SDK | Package | Server / Client | Status |
 | --- | --- | --- | --- |
-| Server kernel (Node) | `authfn` | Server | Stable |
-| TypeScript client | `@authfn/client` | Browser, Node, Bun, Deno | Stable |
-| Svelte bindings | `@authfn/svelte` | SvelteKit, Svelte 5 | Stable |
-| Python kernel | `authfn` (PyPI) | FastAPI, Flask, Starlette | Stable |
-| Swift client | `AuthFnSwift` (SPM) | iOS, macOS — bearer + native handoff | Stable |
-| Admin routes | `@authfn/admin` | Server | Stable |
+| Server kernel (Node) | `authfn` | Server | 0.11, pre-1.0 |
+| TypeScript client | `@authfn/client` | Browser, Node, Bun, Deno | 0.6, pre-1.0 |
+| Svelte bindings | `@authfn/svelte` | SvelteKit, Svelte 5 | 0.5, pre-1.0 |
+| Python kernel | `authfn` (PyPI) | FastAPI, Flask, Starlette | 0.3, alpha |
+| Swift client | `AuthFnClient` (SwiftPM) | iOS, macOS — bearer + native handoff | No tagged release; install from `dev` |
+| Admin routes | `@authfn/admin` | Server | 0.3, pre-1.0 |
 
 ## How is this different from…
 
 - **Better Auth** — authfn shares Better Auth's plugin philosophy and framework-agnostic stance, and adds a Python kernel, multi-region routing as a first-class plugin, native mobile handoff, and a strict canonical envelope/error-code contract enforced across SDKs. authfn does not ship a hosted dashboard or a UI library; it is a kernel.
 - **Clerk** — Clerk is a hosted product; authfn is self-hosted. Clerk gives you a polished UI and an opinionated identity model out of the box. authfn gives you full control of your DB schema and zero vendor dependencies.
 - **Auth.js / NextAuth** — authfn is framework-agnostic and language-cross-cutting (Node + Python + Swift), with strict envelope contracts and a separate admin package. It does not ship Next-specific helpers.
-- **Roll your own** — authfn is the version of "roll your own auth" you would have written if you had three months and an obsession with deterministic events, OpenAPI parity, and CSRF correctness. Use it instead of starting from scratch.
+- **Roll your own** — authfn gives you the parts a home-grown auth system usually lacks: deterministic events, an OpenAPI spec that matches the routes, and CSRF protection.
 
 ## Where to go next
 
@@ -6400,7 +6409,7 @@ Handoff codes carry their `regionId`. If a code created on `us-east-1` is exchan
 
 ## Related
 
-- [SDKs → Swift](../sdk/swift) — `AuthFnSwift` exposes `exchangeNativeHandoff` and `startNativeHandoff`.
+- [SDKs → Swift](../sdk/swift) — `AuthFnClient` exposes `exchangeNativeHandoff`.
 - [Plugins → Social OAuth](./social-oauth) — `defaultHandoffMode: 'session-token'`.
 - [Recipes → Native mobile handoff](../recipes/native-mobile-handoff) — end-to-end walkthrough.
 
@@ -6657,7 +6666,7 @@ Sign in with Apple has a few quirks compared to other OAuth providers:
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6741,7 +6750,7 @@ The kernel verifies the `identityToken` itself; it does not exchange the `author
 
 `nativeClientIds` should include the bundle ids that your app may sign in from. Multiple bundle ids are supported (development vs production).
 
-The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](../sdk/swift).
+The Swift client encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
 
 ## First-time-only name
 
@@ -6802,7 +6811,7 @@ A complete custom provider plugin generally:
 5. Calls into the kernel's user lookup / create / link logic.
 6. Issues a session.
 
-This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/super-functions/tree/dev/packages/oauth-providers) is the reference implementation.
+This is the same shape `authFnSocialOAuthPlugin` itself uses internally. See [Plugins → Authoring](../authoring) for a step-by-step walkthrough; the [`packages/oauth-providers` source](https://github.com/21nCo/superfunctions/tree/dev/packages/oauth-providers) is the reference implementation.
 
 ## Path 2: profileResolver on an aliased bundled provider
 
@@ -6817,7 +6826,7 @@ This path is supported but not recommended for production.
 1. Implementing `OAuthProviderPolicy` with the provider's authorization URL, token URL, scopes, and identity-resolution logic.
 2. Registering it in `createDefaultProviderPolicyRegistry()` (or by passing a custom registry).
 
-We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/super-functions/issues).
+We're working toward a public API for adding policies without touching `oauth-providers`. Track the issue at [GitHub → Issues](https://github.com/21nCo/superfunctions/issues).
 
 ## When in doubt
 
@@ -6833,7 +6842,7 @@ The kernel's job is to issue sessions and broadcast events. Anything else is fai
 ## Related
 
 - [Plugins → Authoring](../authoring) — full plugin authoring guide.
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) — end-to-end walkthrough for Microsoft Entra.
 
 ---
 
@@ -6854,7 +6863,7 @@ The GitHub provider uses standard OAuth 2.0. The default profile resolver fetche
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6943,7 +6952,7 @@ The Google provider uses standard OAuth 2.0 + OIDC. authfn fetches the user prof
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth/); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -6998,7 +7007,7 @@ google: {
 
 ## One-tap (Google Identity Services)
 
-If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](../recipes/google-one-tap).
+If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](/docs/recipes/google-one-tap).
 
 ## Scopes
 
@@ -7030,11 +7039,7 @@ import { authfn, authFnPlugins } from 'authfn';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 
 const authApp = authfn({
-  plugins: authFnPlugins(
-    authFnSocialOAuthPlugin({
-      defaultHandoffMode: 'session-token',
-    }),
-  ),
+  plugins: authFnPlugins(authFnSocialOAuthPlugin()),
 });
 
 authApp.createServer({
@@ -7070,7 +7075,7 @@ authApp.createServer({
 interface SocialOAuthPluginConfig {
   defaultHandoffMode?: 'none' | 'session-token';
   bindBrowserState?: boolean;
-  allowWebSessionTokenHandoff?: boolean;
+  allowWebSessionTokenHandoff?: false;
   requireHandoffChallenge?: boolean;
   handoffCodeTtlSeconds?: number;
 }
@@ -7098,11 +7103,11 @@ interface AuthFnSocialProviderConfig {
 
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
-| `defaultHandoffMode` | factory | `'none'` | `'session-token'` lets the callback embed a one-time handoff for native apps. |
-| `bindBrowserState` | factory | `false` | Every sign-in whose callback can set session cookies (redirect or JSON, either handoff mode) sets a short-lived HttpOnly binding cookie at start, one per pending state (`__Host-` on https); the callback refuses a state whose cookie is missing or different (`AUTHFN_OAUTH_STATE_INVALID`). Only code-and-verifier handoffs, whose callback sets no cookies, are unbound, so native flows must send `handoffChallenge` when this is on. |
-| `allowWebSessionTokenHandoff` | factory | `true` | Set `false` so only native (non-http) `returnTo` targets can use `handoffMode: 'session-token'`; a web target then fails with `AUTHFN_VALIDATION_ERROR`. |
+| `defaultHandoffMode` | factory | `'none'` | `'session-token'` requests a handoff on web redirects and requires `handoffChallenge`. Native return targets infer `'session-token'`. |
+| `bindBrowserState` | factory | `true` | For cookie-bound sign-ins, the browser must store the short-lived HttpOnly binding cookie set by `/social/start` (`__Host-` on HTTPS). The callback refuses a missing or different cookie with `AUTHFN_OAUTH_STATE_INVALID`. See [Handoff mode](#handoff-mode) for fetch credentials and the verifier-bound fallback. Native shells that cannot carry the binding cookie can set this to `false`. |
+| `allowWebSessionTokenHandoff` | factory | omitted | Deprecated. `false` is accepted for compatibility. `true` throws a configuration error. |
 | `requireHandoffChallenge` | factory | `false` | Native session-token handoffs must send `handoffChallenge`; see [Handoff code exchange](#handoff-code-exchange). |
-| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 3600. |
+| `handoffCodeTtlSeconds` | factory | `60` | Lifetime of a one-time social handoff code, in whole seconds from 1 to 300. |
 | `providers` | `pluginRuntime.socialOAuth` | required | Map of provider id → config. |
 | `fetcher` | `pluginRuntime.socialOAuth` | global `fetch` | Inject a custom fetcher (proxy, instrumentation). |
 | `tokenHttpClient` | `pluginRuntime.socialOAuth` | default | Override the token endpoint client. |
@@ -7122,7 +7127,7 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo, callbackMode? }`. |
+| `POST` | `/auth/social/start` | `startSocialOAuth` | Begin a flow. Body: `{ provider, returnTo?, callbackMode?, handoffMode?, handoffChallenge? }`. |
 | `GET` | `/auth/social/callback/:provider` | `callbackSocialOAuth` | Provider's `redirect_uri` lands here. |
 | `POST` | `/auth/social/callback/:provider` | `callbackSocialOAuthForm` | For Apple's `form_post` response_mode. |
 | `POST` | `/auth/social/handoff/exchange` | `exchangeSocialHandoff` | Exchange a one-time handoff code and its verifier for a bearer session. Body: `{ code, verifier }`. |
@@ -7132,21 +7137,31 @@ The plugin mounts the following routes (paths shown relative to the kernel's bas
 
 ## Handoff mode
 
-When the callback fires *and* the response is destined for a native app (because `defaultHandoffMode: 'session-token'` is set, or `handoffMode: 'session-token'` was supplied at start), the kernel:
+- A web redirect with `handoffMode: 'none'` sets session cookies at the callback. The browser completing the callback must carry the binding cookie from `/social/start` by default.
+- A web redirect with `handoffMode: 'session-token'` requires `handoffChallenge`. This applies to absolute `http(s)` URLs and relative paths, including when the server infers the handoff mode from `defaultHandoffMode`.
+- A native return target can still receive a session token without a challenge. Set `requireHandoffChallenge: true` to require a code handoff for native redirects too.
+- With `callbackMode: 'json'`, `handoffMode: 'session-token'` returns the session handoff in the response body.
 
-1. Issues a session as usual.
-2. Creates a one-time handoff code (via the [native handoff plugin](../native-handoff), which must be enabled).
-3. Redirects (or returns JSON) with the code instead of a session cookie.
+For a cookie-bound sign-in, make the `/social/start` request in the browser that will complete the callback. The browser must store the binding cookie from the response's `Set-Cookie` header. Use the same hostname for `/social/start` and the configured provider callback URL. The cookie is host-only, so the browser withholds it from other hostnames on the same site.
 
-The native app then exchanges the code for a session through `POST /auth/handoff/native/exchange`. This avoids cookie storage in browsers that the native wrapper can't share.
+A same-origin fetch can use the default `credentials: 'same-origin'`. A cross-origin fetch needs `credentials: 'include'` and a server that allows credentialed CORS from the app's origin. With `credentials: 'omit'`, the browser ignores `Set-Cookie` and the callback fails with `AUTHFN_OAUTH_STATE_INVALID`. [Fetch Standard](https://fetch.spec.whatwg.org/#concept-request-credentials-mode)
 
-See [Plugins → Native handoff](../native-handoff) for the full flow.
+Cross-site fetches need an HTTPS AuthFn endpoint so the binding cookie can use `Secure` and `SameSite=None`. A `SameSite=Lax` binding cookie also cannot accompany Apple's cross-site form POST callback. Even with HTTPS and `credentials: 'include'`, third-party cookie blocking can prevent the browser from storing the binding cookie. Safari blocks third-party cookies by default. [WebKit tracking prevention](https://webkit.org/tracking-prevention/#full-third-party-cookie-blocking)
+
+Web apps that cannot carry the binding cookie should use the [verifier-bound code handoff](#handoff-code-exchange) with `handoffChallenge`. When using `createBrowserHandoff`, add the app's bare origin (for example, `https://app.example.com`) to the provider's `allowlistedReturnTo`. The helper adds a fragment to the return URL. See [Browser social handoff](../../sdk/client#browser-social-handoff) for the client setup.
 
 ## Handoff code exchange
 
-A session token in a redirect URL can be read by any app that registers the same URL scheme. To avoid that, the client keeps a random verifier (43-128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` together with `handoffMode: 'session-token'` and a native `returnTo`. The callback then issues no session. It redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...`, and the client exchanges the code with `POST /social/handoff/exchange` (`client.exchangeSocialHandoff({ code, verifier })`). The code is single use, expires after `handoffCodeTtlSeconds`, is stored hashed, and is refused without the matching verifier. The code travels in the `token` fragment parameter so native shells that already forward `token` keep working. Set `requireHandoffChallenge: true` once every client sends a challenge.
+The client keeps a random verifier (43–128 characters) and sends `handoffChallenge`, the base64url SHA-256 of the verifier, to `/social/start` with `handoffMode: 'session-token'` and a web or native `returnTo`. The callback redirects to `returnTo#token=<one-time code>&handoff=code&regionId=...` without issuing a session or setting cookies. The client calls `POST /social/handoff/exchange` directly with `{ code, verifier }` and receives the session in the response body. `client.exchangeSocialHandoff({ code, verifier })` makes that request. The code is stored hashed, can be redeemed once with its matching verifier, and expires after `handoffCodeTtlSeconds`.
 
 Browser apps can let `createBrowserHandoff` from `@authfn/client` keep the verifier, bind the return to the flow that started it, and retire it after one use; see [SDK → Client → Browser social handoff](../../sdk/client#browser-social-handoff).
+
+## Migrating to 0.3
+
+- Remove `allowWebSessionTokenHandoff` from the plugin options. A web redirect cannot carry a session token.
+- For web handoff, send `handoffChallenge` and redeem the code. `createBrowserHandoff` in `@authfn/client` 0.5.0 or later handles both steps.
+- `bindBrowserState` is now on by default. Use `handoffMode: 'none'` for a web session cookie only if the callback browser can store the binding cookie from `/social/start` and send it back. Check the [fetch and cross-site cookie requirements](#handoff-mode). If your web deployment cannot carry the binding cookie, use the verifier-bound code handoff. Native shells that cannot carry the binding cookie can set `bindBrowserState: false`.
+- If you override `handoffCodeTtlSeconds`, use a value of at most 300 seconds.
 
 ## Schema
 
@@ -7184,7 +7199,7 @@ profileResolver: async ({ providerId, tokenSet, fetcher }) => {
 
 ## Account linking
 
-By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](../core-concepts/account-linking).
+By default, OAuth identities for an existing email are *not* automatically linked. To enable, set `accountLinking.oauthByVerifiedEmail: true` (globally) or `linkByVerifiedEmail: true` on the specific provider config. See [Concepts → Account linking](/docs/core-concepts/account-linking).
 
 ## Allowlists
 
@@ -7195,7 +7210,7 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 - `https://app.example.com` (or `http:`) matches any target with the same origin.
 - A custom scheme such as `myapp://oauthsignin` matches targets with the same scheme, host and port (`myapp://oauthsignin/done` matches; `otherapp://oauthsignin` and `myapp://other` don't). Custom-scheme URLs have no web origin, so they are never compared by origin.
 - An entry without a host, such as `myapp:callback`, matches only itself.
-- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It counts as a web target: session tokens are never put in its fragment when `allowWebSessionTokenHandoff` is `false`.
+- A relative path such as `/post-auth` matches only itself, and only when it is a plain path (one leading `/`, no `//`, backslash or control characters). The browser resolves it against the origin that serves the authfn callback, so use it only when the app and authfn share that origin. It follows the same handoff rules as an absolute web URL.
 
 `javascript:`, `vbscript:`, `data:`, `file:`, `blob:`, `about:` and `filesystem:` targets are refused even if listed.
 
@@ -7223,11 +7238,11 @@ Both `allowlistedRedirectUris` and `allowlistedReturnTo` have no wildcard suppor
 
 ## Related
 
-- [Concepts → Account linking](../core-concepts/account-linking)
+- [Concepts → Account linking](/docs/core-concepts/account-linking)
 - [Plugins → Native handoff](../native-handoff)
 - [Plugins → Two-factor](../two-factor)
-- [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Examples → social-oauth](../examples/social-oauth)
+- [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider)
+- [Examples → social-oauth](/docs/examples/social-oauth)
 
 ---
 
@@ -8070,22 +8085,24 @@ The authfn examples ship a working SvelteKit + Postgres + Drizzle stack you can 
 
 # Swift quickstart
 
-`AuthFnSwift` is the Swift Package Manager distribution of the authfn client. It speaks bearer tokens (no cookies), supports native Sign in with Apple, and ships a web → native handoff flow for apps that wrap a web sign-in.
+The authfn Swift client ships as Swift Package Manager products in the repository's root package. It speaks bearer tokens (no cookies), supports native Sign in with Apple, and ships a web → native handoff flow for apps that wrap a web sign-in.
 
 ## 1. Add the package
 
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
+
+The Swift client has no tagged release yet, so SwiftPM can't resolve a version range. Track the `dev` branch, or pin a commit with `revision: "<commit sha>"` for reproducible builds.
 
 …and depend on the products you need:
 
 ```swift
-.product(name: "AuthFnClient", package: "super-functions"),
-.product(name: "AuthFnSwiftUI", package: "super-functions"), // optional, SwiftUI helpers
-.product(name: "AuthFnWebViewBridgeHost", package: "super-functions"), // optional, web handoff
+.product(name: "AuthFnClient", package: "superfunctions"),
+.product(name: "AuthFnSwiftUI", package: "superfunctions"), // optional, SwiftUI helpers
+.product(name: "AuthFnWebViewBridgeHost", package: "superfunctions"), // optional, web handoff
 ```
 
 ## 2. Create a client
@@ -8095,9 +8112,8 @@ import AuthFnClient
 
 let client = AuthFnClient(
     configuration: AuthFnConfiguration(
-        baseURL: URL(string: "https://api.example.com/auth")!,
         defaultRegionId: "us-east-1",
-        cookiePrefix: "authfn"
+        baseURL: URL(string: "https://api.example.com/auth")!
     )
 )
 ```
@@ -8112,7 +8128,7 @@ let credential = try await client.signInWithPassword(
 print("Signed in as \(credential.session.primaryEmail ?? "?")")
 ```
 
-The `AuthFnClient` automatically stores the bearer token in a `AuthFnCredentialStore` you can swap (the default is in-memory; supply a Keychain-backed store for production).
+`AuthFnClient` stores the bearer token in its `AuthFnCredentialStore`. The default is in-memory; pass `credentialStore: AuthFnKeychainCredentialStore()` for production.
 
 ## 4. Use the SwiftUI session model
 
@@ -8121,29 +8137,36 @@ import SwiftUI
 import AuthFnClient
 import AuthFnSwiftUI
 
-@MainActor
 struct ContentView: View {
     @StateObject private var session = AuthFnSessionModel(client: client)
 
     var body: some View {
-        if let credential = session.credential {
-            Text("Signed in as \(credential.session.primaryEmail ?? "?")")
-        } else {
-            Button("Sign in") {
-                Task { try await session.signInWithPassword(email: "ada@example.com", password: "...") }
+        Group {
+            if let credential = session.credential {
+                Text("Signed in as \(credential.session.primaryEmail ?? "?")")
+            } else {
+                Button("Sign in") {
+                    Task {
+                        _ = try await client.signInWithPassword(email: "ada@example.com", password: "...")
+                        await session.refresh()
+                    }
+                }
             }
         }
+        .task { await session.refresh() }
     }
 }
 ```
 
 ## 5. Native Apple Sign-In
 
-`AuthFnSwift` integrates with `ASAuthorizationAppleIDProvider` so you can keep the native flow without redirecting through a web view:
+The Swift client integrates with `ASAuthorizationAppleIDProvider` so you can keep the native flow without redirecting through a web view:
 
 ```swift
+let accountBaseURL = URL(string: "https://api.example.com")!
+
 let start = try await client.startNativeAppleSignIn(
-    accountBaseURL: configuration.baseURL,
+    accountBaseURL: accountBaseURL,
     returnTo: "myapp://signed-in",
     handoffMode: "session-token"
 )
@@ -8151,7 +8174,7 @@ let start = try await client.startNativeAppleSignIn(
 // Run the AuthorizationController flow with start.nonce, etc.
 // On success:
 let result = try await client.completeNativeAppleSignIn(
-    accountBaseURL: configuration.baseURL,
+    accountBaseURL: accountBaseURL,
     stateId: start.stateId,
     identityToken: identityToken,
     authorizationCode: authorizationCode,
@@ -8166,8 +8189,8 @@ When users sign in inside a web view, exchange the handoff code for a native bea
 ```swift
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
-    accountBaseURL: configuration.baseURL,
-    device: ["model": UIDevice.current.model]
+    accountBaseURL: accountBaseURL,
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
 ```
 
@@ -8383,7 +8406,7 @@ The kernel rejects with `AUTHFN_CONFLICT`. To change an existing password, use t
 # Building an admin tool
 
 > This recipe describes the legacy low-level AuthFn router. For new operator
-> tooling, use Super Console with `createAuthFnAdminAdapter`; it shares bound
+> tooling, build a console on `@superfunctions/admin` with `createAuthFnAdminAdapter`; it shares bound
 > confirmation, idempotency, attempted/terminal audit, REST/OpenAPI, and McpFn
 > semantics with every enabled Superfunction. Idempotency is durable and shared
 > across replicas only when the host injects a durable atomic idempotency store;
@@ -9154,7 +9177,7 @@ Solutions for the things you'll actually do in a real app. Each page is a small,
 - [Self-hosting on SQLite and D1](./self-hosting-sqlite-d1) — password sign-in, sessions and API keys on better-sqlite3 or Cloudflare D1.
 - [Multi-region deployment](./multi-region-deployment) — two regions, lookup store, runtime overlays.
 - [Canonical-gateway multi-region](./canonical-gateway-multi-region) — one public AuthFn authority with signed cell forwarding.
-- [Placement-bound auth context](./placement-bound-auth-context) — trusted downstream routing context for Nucleum/DataFn.
+- [Placement-bound auth context](./placement-bound-auth-context) — trusted downstream routing context for a regional data plane such as DataFn.
 - [Rotate 2FA encryption keys](./rotate-2fa-encryption) — re-encrypt enrollments under a new key.
 
 ## Integrations
@@ -9405,13 +9428,13 @@ if (handoff.ok) {
 ```swift
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
-    accountBaseURL: configuration.baseURL,
-    device: ["model": UIDevice.current.model]
+    accountBaseURL: URL(string: "https://api.example.com")!,
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
-// credential.session, credential.bearerToken
+// credential.session, credential.token
 ```
 
-Store the bearer token in Keychain. Subsequent requests authenticate with `Authorization: Bearer <token>`.
+The client saves the credential in its credential store; use `AuthFnKeychainCredentialStore` so the token lives in the Keychain. Subsequent requests authenticate with `Authorization: Bearer <token>`.
 
 ## Multi-region
 
@@ -9566,7 +9589,7 @@ Use this contract when a canonical application gateway has already authenticated
 
 The API is **opt-in**. Public AuthFn routes, cookies, OAuth issuer behavior, and regional table ownership are unchanged. Enable it only in trusted server-side consumer code.
 
-Issuance runs against the authoritative **regional** AuthFn database. Set `regionId` (`region_id` in Python) to the region owning that database; TypeScript may infer it from `routing.cell.regionId`. A gateway-only config cannot issue context from a local stale database copy. Use AUTH-1's trusted regional dispatch or a private regional exchange, then verify its signed context at the gateway. If placement moves to another region, the old issuer fails closed; retry authentication in the new owning region. The issuer does not automatically dispatch or copy auth tables.
+Issuance runs against the authoritative **regional** AuthFn database. Set `regionId` (`region_id` in Python) to the region owning that database; TypeScript may infer it from `routing.cell.regionId`. A gateway-only config cannot issue context from a local stale database copy. Use the [canonical gateway](./canonical-gateway-multi-region)'s trusted regional dispatch or a private regional exchange, then verify its signed context at the gateway. If placement moves to another region, the old issuer fails closed; retry authentication in the new owning region. The issuer does not automatically dispatch or copy auth tables.
 
 ## Trust boundary
 
@@ -9574,13 +9597,18 @@ Issuance runs against the authoritative **regional** AuthFn database. Set `regio
 | --- | --- | --- |
 | Browser / native client | Canonical AuthFn authority, cookies, OAuth | Choose a region, carry placement epoch, or learn a regional AuthFn URL |
 | Canonical AuthFn / application gateway | Verified session, placement directory, opaque subject | Treat client headers or body fields as region/epoch/subject authority |
-| Nucleum (or another consumer) | Immutable context or a short-lived audience-bound assertion | Reconstruct routing from session email, request host, or private internals |
+| Your application (the consumer) | Immutable context or a short-lived audience-bound assertion | Reconstruct routing from session email, request host, or private internals |
 | Remote HMAC verifier | Dedicated placement-context keyring | Reuse gateway-routing keys, or treat verification as unprivileged |
 | Regional DataFn cell | Consumer-minted ticket derived from this context | Trust a client-supplied region or an AuthFn internal routing assertion |
 
 Derive subject, home region, and placement epoch **only after** AuthFn session validation succeeds. Strip every incoming `x-authfn-routing-*` header. Ignore client-supplied subject, region, epoch, issuer, and audience values.
 
-## TypeScript
+## Issue and verify a context
+
+API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users. From Python `authfn` 0.3.1 (not on PyPI yet) the issuer refuses a context for a disabled user's cookie or bearer session; 0.3.0 still issues one, so with 0.3.0 check the user's disabled flag yourself and revoke their sessions when you disable them.
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
 
 ```ts
 import {
@@ -9601,7 +9629,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   ttlSeconds: 60,
 });
 
-// In-process Nucleum gateway: immutable context after a valid session.
+// In-process application gateway: immutable context after a valid session.
 const context = await issuer.derive(request);
 const ticket = await datafnTickets.mint({
   subject: context.subject,
@@ -9628,34 +9656,8 @@ const remote = createAuthFnPlacementContextVerifier({
 const verified = remote.verifySigned(assertion);
 ```
 
-The context is frozen and contains:
-
-| Claim | Meaning |
-| --- | --- |
-| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
-| `homeRegion` | Authoritative placement region. |
-| `placementEpoch` | Placement fence. Downstream grants should copy this. |
-| `issuer` | Canonical AuthFn public authority. |
-| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
-| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
-| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
-| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
-| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
-| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
-| `requestId` | Correlation id. |
-| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
-| `userId` | Omitted unless `includeUserId: true`. |
-
-Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
-
-### API-key actor shape
-
-For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
-
-Gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
-
-## Python
+</Tab>
+<Tab value="Python">
 
 ```python
 from authfn import create_placement_context_issuer, create_placement_context_verifier
@@ -9682,6 +9684,37 @@ verified = remote.verify_signed(issued["assertion"])
 ```
 
 The Python issuer does not apply the host scope registry yet: its `scopes` claim lists every stored string scope of the API key, or is omitted when the key has no stored scope list. Only the TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+) signs registry-filtered scopes. Re-check scopes against your registry before trusting a Python-signed claim.
+
+</Tab>
+</Tabs>
+
+The context is frozen and contains:
+
+| Claim | Meaning |
+| --- | --- |
+| `subject` | HMAC-derived opaque user subject. Stable for the same AuthFn user id and subject-secret bytes. |
+| `homeRegion` | Authoritative placement region. |
+| `placementEpoch` | Placement fence. Downstream grants should copy this. |
+| `issuer` | Canonical AuthFn public authority. |
+| `sessionBinding` | HMAC of the AuthFn session or API-key id. |
+| `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
+| `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
+| `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
+| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
+| `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
+| `requestId` | Correlation id. |
+| `actorType` | `user` or `api-key`. A user-owned API key signs `api-key` (see [API-key actor shape](#api-key-actor-shape)). |
+| `userId` | Omitted unless `includeUserId: true`. |
+
+Raw email, phone, cookie material, signing secrets, and internal cell destinations are never included.
+
+### API-key actor shape
+
+For a user-owned API key, the derived and signed context keeps `actorType: 'api-key'`. `sessionBinding` and `sessionVersion` come from the key, and `subject` (and `userId`, with `includeUserId: true`) identify the key's owner. This differs on purpose from the API-key session that `auth.provider.authenticate` returns, where an owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID; see [Sessions](../core-concepts/sessions#api-key-sessions)). The signed context is a wire contract that regional verifiers check, so it keeps naming the credential that authenticated the request. Consumers that need the user read `subject` or `userId`, and consumers that need to know a key was used read `actorType`.
+
+In TypeScript, gateway-mode servers can omit `placementDirectory`, `identityKeyForUserId`, and `publicAuthority` when those already exist on `authFnMultiRegionEnvironment({ routing })`. Direct regional-authority mode keeps working for AuthFn traffic; this issuer still requires an explicit placement directory so a client host cannot become placement authority.
+
 
 ## Opaque subject lifecycle
 
@@ -9714,6 +9747,7 @@ fixtures; it is not a claim of exhaustive parity for every Unicode hostname.
 | Logout, session revoke, API-key revoke | Fail closed (`AUTHFN_SESSION_REVOKED` / `AUTHFN_API_KEY_REVOKED`) | Remain verifiable until `expiresAt`. Bind DataFn tickets to `sessionVersion` and keep TTL short. |
 | Session expiry | `AUTHFN_SESSION_EXPIRED` | Same bounded expiry. |
 | Identity deleted / missing user row | `AUTHFN_UNAUTHENTICATED` | Existing grants expire; do not mint new tickets. |
+| Cookie or bearer session user disabled (`metadata.disabled === true`; Python `authfn` 0.3.1+) | `AUTHFN_SESSION_REVOKED` | Existing grants expire. Re-enabling the user restores sessions that are still valid. |
 | API-key owner disabled (`metadata.disabled === true`; TypeScript `authfn` 0.5.0+, Python `authfn` 0.2.0+) | `AUTHFN_UNAUTHENTICATED` | Existing grants expire; re-enabling the owner restores the key. |
 | Placement `moving` or `deleting` | `AUTHFN_PLACEMENT_MOVING` | Downstream cells should fence on epoch. Re-bootstrap through the canonical gateway. |
 | Tombstone / missing placement | `AUTHFN_REGION_NOT_FOUND` | Fail closed. |
@@ -9722,16 +9756,16 @@ fixtures; it is not a claim of exhaustive parity for every Unicode hostname.
 
 There is no public AuthFn introspection route. Immediate revocation of downstream tickets is a consumer concern: short TTL, epoch fencing, or a private lookup the consumer owns.
 
-## Nucleum integration
+## Integrating a consumer
 
-1. Keep browser/native traffic on the canonical AuthFn authority from [AUTH-1](https://linear.app/21n/issue/AUTH-1/support-canonical-gateway-routing-in-authfn-multi-region).
+1. Keep browser/native traffic on the canonical AuthFn authority (see [Canonical-gateway multi-region](./canonical-gateway-multi-region)).
 2. After the gateway validates the AuthFn session, call `derive` or `issueSigned` in trusted process or service-bound code.
 3. Map `context.subject` to the product user-home / DataFn namespace. Do not use email.
 4. Select the DataFn cell from **server-owned** configuration keyed by `homeRegion` + `placementEpoch`.
-5. Mint the DataFn regional route ticket in Nucleum/DataFn. Return only that short-lived descriptor to the client.
+5. Mint the DataFn regional route ticket in your application or DataFn. Return only that short-lived descriptor to the client.
 6. On ticket expiry, mismatch, or WebSocket close, the client returns to the canonical bootstrap path.
 
-AuthFn and DataFn placement records can drift. Nucleum should treat one product-level user-home authority as canonical and reject mismatched epochs rather than picking either copy.
+AuthFn and DataFn placement records can drift. Your application should treat one product-level user-home authority as canonical and reject mismatched epochs rather than picking either copy.
 
 ## Observability
 
@@ -9860,7 +9894,7 @@ generated schema and the same migration.
 
 ## What is verified
 
-The [SQLite storage conformance suite](https://github.com/21nCo/super-functions/tree/dev/authfn/core/src/__tests__/sqlite)
+The [SQLite storage conformance suite](https://github.com/21nCo/superfunctions/tree/dev/authfn/core/src/__tests__/sqlite)
 runs in CI against better-sqlite3 on Node 22 and against a local D1 database
 in workerd (Miniflare). It applies the migration below to an empty database
 and covers:
@@ -10041,7 +10075,7 @@ the same response as a sequential duplicate.
 
 # Changelog
 
-The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/super-functions/releases?q=authfn).
+The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/superfunctions/releases?q=authfn).
 
 The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and client packages (`@authfn/client`, `@authfn/svelte`, `@authfn/admin`) release independently.
 
@@ -10079,7 +10113,7 @@ When a release requires action, you'll find a numbered "Migration" section in th
 
 ## Subscribing
 
-Watch the `21nCo/super-functions` repo on GitHub with **Releases only** to be notified.
+Watch the `21nCo/superfunctions` repo on GitHub with **Releases only** to be notified.
 
 ---
 
@@ -11089,7 +11123,7 @@ if (result.status === 'completed') credentialStore.setToken(result.handoff.token
 if (result.status === 'two-factor-required') askForSecondFactor(result.challengeId, result.primaryMethod);
 ```
 
-- `begin` creates a random verifier and a handoff id, stores them for `ttlMs` (default 10 minutes, at most 60), and returns the `/social/start` input. `returnTo` must be an `http(s)` URL on an allowed origin, without a fragment or the callback's own query parameters (`auth_error*`, `authfnCode`, `challengeId`, `primaryMethod`). The id travels in the `returnTo` fragment (`#authfn_handoff=<id>`), so the provider's `allowlistedReturnTo` must list the app's bare origin (`https://app.example.com`), not one exact URL. The server must accept a session-token handoff to a web target (`allowWebSessionTokenHandoff`). `begin` needs Web Crypto (`crypto.getRandomValues` and `crypto.subtle`), which browsers provide only in secure contexts (`https`, or `http` on `localhost`); elsewhere it throws before storing anything.
+- `begin` creates a random verifier and a handoff id, stores them for `ttlMs` (default 10 minutes, at most 60), and returns the `/social/start` input. `returnTo` must be an `http(s)` URL on an allowed origin, without a fragment or the callback's own query parameters (`auth_error*`, `authfnCode`, `challengeId`, `primaryMethod`). The id travels in the `returnTo` fragment (`#authfn_handoff=<id>`), so the provider's `allowlistedReturnTo` must list the app's bare origin (`https://app.example.com`), not one exact URL. Use `@authfn/social-oauth` 0.3.0 or later on the server for bound web code handoffs. `begin` needs Web Crypto (`crypto.getRandomValues` and `crypto.subtle`), which browsers provide only in secure contexts (`https`, or `http` on `localhost`); elsewhere it throws before storing anything.
 - `complete` accepts only an `http(s)` return without credentials (no `user:password@`) on an allowed origin, on the origin and path the handoff began on, carrying `handoff=code` for that handoff id. In a browser it also requires the page's own origin (`location.origin`) to be the callback's origin, and refuses before reading the store otherwise. A return on another origin than the handoff's changes nothing in the store, even when the handoff has expired, the store cannot claim atomically, or the first read failed and a second read finds it, so the return on the right origin still works. It then claims the stored record, replacing it with a tombstone that no longer holds the verifier, and checks the expiry again before it calls `exchange`. Any return that names a live handoff uses it up, whatever the outcome; start again after a failure.
 - Several windows over one store are concurrent participants, and one begun handoff completes at most once, even when a retried `/social/start` minted a second code. The claim must therefore be atomic across windows: the server consumes each code once, not each handoff. `createIndexedDbHandoffStore` keeps records in an IndexedDB database of the origin and claims in one readwrite transaction, which the browser runs one at a time across every tab, popup and renderer process of the origin. Without IndexedDB the store reports `atomic: false`, `begin` throws, and `complete` returns `store-not-atomic` without exchanging; use another sign-in path there.
 - Web Storage is not a safe store: a popup gets its own copy of the opener's `sessionStorage`, and `localStorage` reaches other processes asynchronously, so neither can claim atomically, even under `navigator.locks`. A custom store implements `get`, `set`, `delete`, `keys` and a `compareAndSet` that is atomic across all participants, and declares `atomic: true`; a store with any other `atomic` value, or none, is refused like `atomic: false`. `createMemoryHandoffStore` is atomic only within one page and does not survive a reload. Both bundled stores declare `originScoped: true`: they hold records for the page's origin only, so with several allowed origins `begin` throws when `returnTo` is on another origin than the page's (`location.origin`), whose return could never find the record. A custom store shared across origins leaves `originScoped` unset.
@@ -11447,7 +11481,7 @@ authfn ships a first-party SDK for every supported runtime. Pick the right one f
 | TypeScript client | [`@authfn/client`](./client) | Browser, Node, Bun, Deno HTTP client. |
 | Svelte bindings | [`@authfn/svelte`](./svelte) | Stores, context, SvelteKit helpers. |
 | Python kernel | [`authfn`](./python) (PyPI) | Compose the auth runtime, mount on FastAPI / Flask / Starlette. |
-| Swift client | [`AuthFnSwift`](./swift) (SPM) | iOS / macOS bearer client with native Apple flow and handoff. |
+| Swift client | [`AuthFnClient`](./swift) (SwiftPM) | iOS / macOS bearer client with native Apple flow and handoff. |
 
 A `@authfn/admin` package mounts admin-only HTTP routes on top of any kernel — see [Admin](../admin).
 
@@ -11839,23 +11873,25 @@ See [Examples → account-settings](../examples/account-settings).
 ---
 
 <!-- page:docs:sdk/swift.md path:/docs/sdk/swift -->
-# Swift SDK (AuthFnSwift)
+# Swift SDK
 
 > The Swift package for iOS / macOS — bearer-token sessions, native Sign in with Apple, web→native handoff, and SwiftUI helpers.
 
 
-# AuthFnSwift
+# Swift SDK
 
-`AuthFnSwift` is the Swift Package Manager distribution of the authfn client. It targets:
+The authfn Swift client ships as Swift Package Manager products in the repository's root package. It targets:
 
-- **iOS** ≥ 16, **macOS** ≥ 13, **iPadOS**, **tvOS** ≥ 16.
+- **iOS** 16 or later (including iPadOS) and **macOS** 13 or later.
 - **Bearer-token sessions** by default (cookies aren't well-suited for Apple platforms).
 - **Native Apple Sign-In** via `AuthenticationServices`.
 - **Web → native handoff** with two host modes.
 
 ```swift
-.package(url: "https://github.com/21nCo/super-functions.git", from: "0.1.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
+
+The Swift client has no tagged release yet, so SwiftPM can't resolve a version range. Track the `dev` branch, or pin a commit with `revision: "<commit sha>"` for reproducible builds.
 
 Products:
 
@@ -11870,78 +11906,68 @@ import AuthFnClient
 
 let client = AuthFnClient(
     configuration: AuthFnConfiguration(
-        baseURL: URL(string: "https://api.example.com/auth")!,
         defaultRegionId: "us-east-1",
-        cookiePrefix: "authfn",
-        urlSession: .shared
+        baseURL: URL(string: "https://api.example.com/auth")!
+        // cookiePrefix: "authfn", urlSession: .shared are the defaults
     ),
-    credentialStore: KeychainCredentialStore()    // or AuthFnInMemoryCredentialStore
+    credentialStore: AuthFnKeychainCredentialStore()    // default: AuthFnInMemoryCredentialStore()
 )
 ```
 
-The credential store implements:
-
-```swift
-public protocol AuthFnCredentialStore {
-    func getCredential() async throws -> AuthFnCredential?
-    func setCredential(_ credential: AuthFnCredential?) async throws
-}
-
-public struct AuthFnCredential: Codable, Sendable {
-    public let session: AuthFnSession
-    public let bearerToken: String
-}
-```
-
-The default `AuthFnInMemoryCredentialStore` is fine for development. For production, ship your own keychain-backed implementation.
+For a multi-region deployment, pass `resolveBaseURL: { regionId in ... }` instead of `baseURL`, so each region id maps to its own server.
 
 ## API surface
 
-The client mirrors `@authfn/client`:
-
 ```swift
 let credential = try await client.signInWithPassword(email: "ada@example.com", password: "...")
-let me = try await client.getSession()
-let sessions = try await client.listSessions()
-try await client.signOut()
+let created = try await client.signUpWithPassword(email: "ada@example.com", password: "...")
 
-let otp = try await client.sendOtp(purpose: .signIn, email: "ada@example.com")
-let after = try await client.verifyOtp(purpose: .signIn, email: "ada@example.com", code: "123456")
+try await client.sendOtp(email: "ada@example.com")                      // purpose defaults to "sign-in"
+let viaOtp = try await client.verifyOtp(email: "ada@example.com", code: "123456")
 
-let key = try await client.createApiKey(name: "iOS app", scopes: ["repo:read"])
+try await client.sendOtp(email: "ada@example.com", purpose: "verify-email") // a separate code
+let verified = try await client.verifyEmail(email: "ada@example.com", code: "654321")
 
-try await client.enableTwoFactor()
-try await client.confirmTwoFactor(code: "123456")
-try await client.completeTwoFactorChallenge(challengeId: id, code: "654321")
-
-let region = try await client.lookupRegion(identifier: "ada@eu.com")
+let region = try await client.lookupRegion(identifier: "ada@example.com")
 let runtime = try await client.runtime()
+
+let stored = try await client.storedCredential()   // AuthFnSessionCredential?
+try await client.signOut()                           // clears the stored credential
 ```
 
-Error handling: throwing methods raise `AuthFnError` which carries `code`, `message`, `retryable`, `details`. The `code` is one of the `AuthFnErrorCode` enum cases (matching the wire codes).
+Sign-in methods return an `AuthFnSessionCredential` (`session` and bearer `token`) and save it in the credential store. Calls that fail throw `AuthFnError`: `.server(code:message:)` carries the wire error code (for example `AUTHFN_RATE_LIMITED`), and `.invalidResponse`, `.missingToken` and `.unauthenticated` cover client-side failures.
+
+The Swift client covers sign-in, sign-up, OTP, email verification, regions, Apple sign-in and handoff. Session listing, API keys and two-factor management are not in the Swift client yet; call those routes from your server or through `@authfn/client`.
 
 ## Native Sign in with Apple
 
 ```swift
+let accountBaseURL = URL(string: "https://api.example.com")!
+
 let start = try await client.startNativeAppleSignIn(
-    accountBaseURL: configuration.baseURL,
-    returnTo: "myapp://signed-in",
-    handoffMode: "session-token"
+    accountBaseURL: accountBaseURL,
+    returnTo: "myapp://signed-in"          // handoffMode defaults to "session-token"
 )
 
-// run ASAuthorizationController with start.nonce
-// on success:
+// Run ASAuthorizationController with start.nonce, then:
 
-let credential = try await client.completeNativeAppleSignIn(
-    accountBaseURL: configuration.baseURL,
+guard
+    let identityTokenData = appleIDCredential.identityToken,
+    let identityToken = String(data: identityTokenData, encoding: .utf8)
+else {
+    return   // Apple returned no identity token: treat the sign-in as failed
+}
+
+let result = try await client.completeNativeAppleSignIn(
+    accountBaseURL: accountBaseURL,
     stateId: start.stateId,
-    identityToken: appleIDCredential.identityToken!,
-    authorizationCode: appleIDCredential.authorizationCode!,
-    user: appleIDCredential.user            // first-time only
+    identityToken: identityToken,
+    authorizationCode: appleIDCredential.authorizationCode.map { String(decoding: $0, as: UTF8.self) },
+    user: AuthFnNativeAppleUser(email: appleIDCredential.email)   // Apple sends it on first sign-in only
 )
 ```
 
-The `AuthFnAppleSignInCoordinator` (in `AuthFnSwiftUI`) wraps this in a single call.
+When the result has a `session`, the client stores it with `result.token`. On iOS and iPadOS, `AuthFnNativeAppleSignInCoordinator` (in `AuthFnClient`) runs the `ASAuthorizationController` part for you. It isn't built for macOS; there, run `ASAuthorizationController` yourself and pass the credential to the client as above.
 
 ## Web → native handoff
 
@@ -11950,10 +11976,12 @@ When your app hosts an `ASWebAuthenticationSession` for sign-in, configure your 
 ```swift
 let credential = try await client.exchangeNativeHandoff(
     code: handoffCode,
-    accountBaseURL: configuration.baseURL,
-    device: ["model": UIDevice.current.model]
+    accountBaseURL: accountBaseURL,
+    device: ["os": ProcessInfo.processInfo.operatingSystemVersionString]
 )
 ```
+
+`exchangeNativeHandoff(code:regionId:device:)` does the same against the configured region's base URL.
 
 For a `WKWebView`-hosted sign-in, install `AuthFnWebViewBridgeHost` with the origins of your own web pages:
 
@@ -11975,55 +12003,45 @@ The bridge listens for `postMessage` from the main frame of a trusted page, exch
 ```swift
 import AuthFnSwiftUI
 
-@MainActor
 struct ContentView: View {
     @StateObject private var session = AuthFnSessionModel(client: client)
 
     var body: some View {
-        if let credential = session.credential {
-            AuthenticatedView(session: credential.session)
-        } else {
-            SignInView(session: session)
+        Group {
+            if let credential = session.credential {
+                AuthenticatedView(session: credential.session)
+            } else {
+                SignInView()
+            }
         }
+        .task { await session.refresh() }
     }
 }
 ```
 
-`AuthFnSessionModel` is an `ObservableObject` that keeps `credential` in sync with the credential store. It exposes:
-
-```swift
-class AuthFnSessionModel: ObservableObject {
-    @Published private(set) var credential: AuthFnCredential?
-    @Published private(set) var loading: Bool = false
-    @Published private(set) var lastError: AuthFnError?
-
-    func signInWithPassword(email: String, password: String) async throws
-    func signInWithOtp(...) async throws
-    func startSignInWithApple() async throws
-    func signOut() async throws
-}
-```
+`AuthFnSessionModel` is a `@MainActor` `ObservableObject`. It publishes `credential`, `isAuthenticated` and `error`. `refresh()` reloads the credential from the store (call it after a sign-in), and `signOut()` clears it.
 
 ## Token storage
 
-Bearer tokens are sensitive. The default store is in-memory; for shipping apps, write a Keychain-backed implementation:
+Bearer tokens are sensitive. The default store is in-memory (`AuthFnInMemoryCredentialStore`). For shipping apps, use the Keychain-backed store that `AuthFnClient` ships:
 
 ```swift
-struct KeychainCredentialStore: AuthFnCredentialStore {
-    func getCredential() async throws -> AuthFnCredential? {
-        // SecItemCopyMatching(...)
-    }
-    func setCredential(_ credential: AuthFnCredential?) async throws {
-        // SecItemAdd / SecItemDelete
-    }
+let store = AuthFnKeychainCredentialStore(service: "com.example.app.auth", account: "session")
+```
+
+Both arguments are optional (they default to `"authfn"` and `"session"`). To store tokens somewhere else, implement `AuthFnCredentialStore`:
+
+```swift
+struct MyCredentialStore: AuthFnCredentialStore {
+    func loadCredential() async throws -> AuthFnSessionCredential? { /* read */ }
+    func saveCredential(_ credential: AuthFnSessionCredential) async throws { /* write */ }
+    func clearCredential() async throws { /* delete */ }
 }
 ```
 
-A reference implementation lives in `AuthFnSwift/Sources/AuthFnClient/Credentials/Keychain.swift` (gated behind a `Keychain` flag).
-
 ## Test harnesses
 
-`AuthFnClient` accepts an injected `URLSession`. For unit tests, use `URLProtocol` to stub responses; the test target ships utilities for this.
+`AuthFnConfiguration` takes a `urlSession`. In unit tests, pass a session configured with a `URLProtocol` subclass that stubs responses.
 
 ## Related
 

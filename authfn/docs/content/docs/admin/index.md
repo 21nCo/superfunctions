@@ -5,17 +5,17 @@ description: "@authfn/admin — admin-only routes for listing and deleting users
 
 # Admin
 
-> **Legacy compatibility surface.** `createAuthFnAdmin` predates the shared
-> Super Console administration contract. Its destructive routes do not by
+> **Older surface.** `createAuthFnAdmin` predates the shared
+> `@superfunctions/admin` contract. Its destructive routes do not by
 > themselves provide bound confirmation, durable idempotency, or the shared
 > attempted/terminal audit sequence. Do not expose this router as a new
 > operator control plane. New self-hosted administration should bind
-> `createAuthFnAdminAdapter(service)` into Super Console or another
-> `@superfunctions/admin` dispatcher.
+> `createAuthFnAdminAdapter(service)` into an `@superfunctions/admin`
+> dispatcher.
 
 `@authfn/admin` is a small package that mounts admin-only HTTP routes alongside your kernel. It uses the same database, the same namespace, and the same observability sink. You bring the **authorization** — a callback that decides whether a given request is allowed to perform a given admin action.
 
-The package also exports a separate [Super Console integration](/docs/admin/super-console) for scoped user and session operations and operator authentication. The routes below describe the direct admin API; a Super Console host uses the capability adapter and its own dispatcher.
+The package also exports a separate [admin console integration](/docs/admin/operator-console) for scoped user and session operations and operator authentication. The routes below describe the direct admin API; an admin console host uses the capability adapter and its own dispatcher.
 
 ```bash
 npm install @authfn/admin
@@ -103,7 +103,7 @@ authorize: async (ctx, input) => {
 
 ## Static-token authorizer
 
-For legacy internal tools or scripts, the bundled `createStaticAdminKeyAuthorizer` accepts a fixed token from a header. Super Console's bundled `createAuthFnOperatorAuth` accepts only an operator's user session (cookie or bearer session token) and rejects API keys, so service-credential automation through Super Console needs a host-supplied operator auth that supports service principals:
+For legacy internal tools or scripts, the bundled `createStaticAdminKeyAuthorizer` accepts a fixed token from a header. The bundled `createAuthFnOperatorAuth` accepts only an operator's user session (cookie or bearer session token) and rejects API keys, so service-credential automation through an admin console needs a host-supplied operator auth that supports service principals:
 
 ```ts
 import { createStaticAdminKeyAuthorizer } from '@authfn/admin';

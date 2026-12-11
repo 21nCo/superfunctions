@@ -1,5 +1,5 @@
 {
-  "title": "MDFN",
+  "title": "MdFn",
   "pages": [
     "index",
     "getting-started",
@@ -11,7 +11,7 @@
     "collaboration",
     "review-and-sidecar",
     "integrations",
-    "verification",
+    "testing",
     "reference"
   ]
 }

@@ -168,7 +168,7 @@ const issue = await plug.github['issues.get']({
   userId: 'user-123',
   params: {
     owner: '21nCo',
-    repo: 'super-functions',
+    repo: 'superfunctions',
     issueNumber: 42
   }
 });
@@ -183,7 +183,7 @@ const issue = await plug.github['issues.update']({
   userId: 'user-123',
   params: {
     owner: '21nCo',
-    repo: 'super-functions',
+    repo: 'superfunctions',
     issueNumber: 42,
     state: 'closed'
   }
@@ -199,7 +199,7 @@ const pr = await plug.github['pulls.create']({
   userId: 'user-123',
   params: {
     owner: '21nCo',
-    repo: 'super-functions',
+    repo: 'superfunctions',
     title: 'Conduct phase 1',
     head: 'feat/conduct-phase-1',
     base: 'next'
@@ -216,7 +216,7 @@ const review = await plug.github['pulls.createReview']({
   userId: 'user-123',
   params: {
     owner: '21nCo',
-    repo: 'super-functions',
+    repo: 'superfunctions',
     pullNumber: 42,
     body: 'Audit summary',
     event: 'COMMENT'
@@ -272,11 +272,11 @@ Sample payload shape:
     "id": 9,
     "number": 42,
     "title": "Conduct phase 1",
-    "html_url": "https://github.com/21nCo/super-functions/pull/42",
+    "html_url": "https://github.com/21nCo/superfunctions/pull/42",
     "merged": true
   },
   "repository": {
-    "name": "super-functions",
+    "name": "superfunctions",
     "owner": { "login": "21nCo" }
   }
 }
@@ -295,14 +295,14 @@ Sample payload shape:
     "id": 5,
     "number": 42,
     "title": "Issue title",
-    "html_url": "https://github.com/21nCo/super-functions/issues/42"
+    "html_url": "https://github.com/21nCo/superfunctions/issues/42"
   },
   "comment": {
     "id": 10,
     "body": "/conduct spec"
   },
   "repository": {
-    "name": "super-functions",
+    "name": "superfunctions",
     "owner": { "login": "21nCo" }
   }
 }

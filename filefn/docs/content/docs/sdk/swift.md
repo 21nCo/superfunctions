@@ -5,11 +5,15 @@ description: The native Swift Package Manager target — FileFnClient, foregroun
 
 # Swift
 
+Add the repository to your `Package.swift`:
+
 ```swift
-.package(path: "filefn/swift")
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
 
-`filefn/swift` ships three SPM targets:
+and depend on the products you need, for example `.product(name: "FileFnClient", package: "superfunctions")`. The Swift packages have no tagged release yet, so SwiftPM can't resolve a version range: track `dev`, or pin a commit with `revision: "<commit sha>"`. iOS 16 and macOS 13 or later.
+
+There are three products:
 
 - `FileFnClient` — pure HTTP client.
 - `FileFnSwiftUI` — `PhotosPicker` / `fileImporter` loaders + `FileFnUploadObservable`.

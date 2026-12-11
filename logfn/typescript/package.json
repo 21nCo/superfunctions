@@ -1,6 +1,6 @@
 {
   "name": "@logfn/core",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Structured logging for browser and server with redaction, sampling and bounded transports",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -65,7 +65,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

@@ -1,4 +1,1 @@
-{
-  "title": "Reference",
-  "pages": ["index", "configuration", "security", "migration", "cli", "core", "config", "ports", "processes", "compose", "proxy", "testing"]
-}
+{"title": "Reference", "pages": ["index", "configuration", "security", "migration", "cli", "core", "ports", "processes", "compose", "proxy"]}

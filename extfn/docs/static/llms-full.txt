@@ -13,13 +13,13 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 > Develop, build, scan, and package extension targets.
 
 
-`@extfn/cli` ships the `extfn` binary. `dev` watches exactly one target and supports `--open`, `--no-open`, and `--browser`. `build` builds all config targets by default or a selected target list. `scan` analyzes emitted files and manifests. `package` always rebuilds the extension, scans by default, and writes store-uploadable archives.
+`@extfn/cli` ships the `extfn` binary. `dev` watches exactly one target and supports `--open`, `--no-open`, and `--browser`. `build` builds all config targets by default or a selected target list. `scan` analyzes emitted files and manifests. `package` always rebuilds the extension, scans by default, and writes store-uploadable archives. Install `@extfn/cli` in your project first (`npm install -D @extfn/cli`): without it, `npx extfn` looks for an unscoped `extfn` package, which is not published.
 
 ```sh
-npm exec extfn dev -- --config extfn.config.ts --target chromium-mv3 --no-open
-npm exec extfn build -- --config extfn.config.ts --target chromium-mv3,firefox-mv3
-npm exec extfn scan -- --config extfn.config.ts --format sarif
-npm exec extfn package -- --config extfn.config.ts --target firefox-mv3
+npx extfn dev --config extfn.config.ts --target chromium-mv3 --no-open
+npx extfn build --config extfn.config.ts --target chromium-mv3,firefox-mv3
+npx extfn scan --config extfn.config.ts --format sarif
+npx extfn package --config extfn.config.ts --target firefox-mv3
 ```
 
 Global output flags are `--json`, `--quiet`, `--verbose`, and `--color`. Scan is strict by default: error-severity findings cause a nonzero exit. `--no-strict` preserves findings while allowing success; `package --no-scan` skips scanning. Use these opt-outs deliberately and review the reports before distribution. The [full CLI reference](/docs/reference/cli) lists every option and its default output path.
@@ -57,7 +57,7 @@ export default defineExtension({
 });
 ```
 
-Side-panel support is target-gated; do not assume Firefox supports the Chromium side-panel surface. Resolver and manifest behavior live in the [config source](https://github.com/21nCo/super-functions/blob/dev/extfn/core/src/config.ts) and [manifest builder](https://github.com/21nCo/super-functions/blob/dev/extfn/vite/src/manifest/buildManifest.ts). Review generated manifests before requesting browser permissions.
+Side-panel support is target-gated; do not assume Firefox supports the Chromium side-panel surface. Resolver and manifest behavior live in the [config source](https://github.com/21nCo/superfunctions/blob/dev/extfn/core/src/config.ts) and [manifest builder](https://github.com/21nCo/superfunctions/blob/dev/extfn/vite/src/manifest/buildManifest.ts). Review generated manifests before requesting browser permissions.
 
 ---
 
@@ -71,15 +71,23 @@ The config can declare several content scripts, each with its own ID, entry, mat
 
 Background handlers are separate modules discovered from `messageHandlersDir` and `portHandlersDir`. A message handler uses `defineBackgroundHandler({ namespace, method, handle })`; a port handler uses `defineBackgroundPortHandler({ channel, onMessage })`. The namespace/method pair and port channel must each be unique across discovered handlers.
 
-`@extfn/svelte` supplies thin page and content mount functions. Components remain ordinary Svelte components; config owns DOM placement and isolation. The [multi-content source guide](/docs/reference/multi-content-and-background-handlers) includes complete examples and the [Svelte demo](https://github.com/21nCo/super-functions/tree/dev/extfn/examples/svelte-multi-content-demo) shows shadow and light DOM mounts.
+`@extfn/svelte` supplies thin page and content mount functions. Components remain ordinary Svelte components; config owns DOM placement and isolation. The [multi-content source guide](/docs/reference/multi-content-and-background-handlers) includes complete examples and the [Svelte demo](https://github.com/21nCo/superfunctions/tree/dev/extfn/examples/svelte-multi-content-demo) shows shadow and light DOM mounts.
 
 ---
 
 <!-- page:docs:getting-started.md path:/docs/getting-started -->
 # Getting started
 
-> Define an extension and run the canonical ExtFn workflow.
+> Install ExtFn, define an extension, then develop, build, scan and package it.
 
+
+Install the packages:
+
+```sh
+npm install @extfn/core @extfn/vite @extfn/cli
+```
+
+`@extfn/cli` needs Node `^18.17.0 || >=20.5.0`. `extfn dev` and `extfn build` run the Vite 5 that `@extfn/cli` installs, so the CLI workflow needs no Vite of your own. If you use the `@extfn/vite` plugin in your own Vite config instead, it works with Vite 5, 6 or 7 (Vite 7 needs Node `^20.19.0 || >=22.12.0`).
 
 Create `extfn.config.ts` and default-export `defineExtension(...)`. Configure one or more targets and a background service worker. Add page surfaces and content scripts as needed:
 
@@ -98,13 +106,13 @@ export default defineExtension({
 The CLI is the workflow entry point. Choose one target for `dev` when the config has multiple targets. Production `build` handles all configured targets by default.
 
 ```sh
-npm exec extfn dev -- --config extfn.config.ts --target chromium-mv3 --no-open
-npm exec extfn build -- --config extfn.config.ts
-npm exec extfn scan -- --config extfn.config.ts
-npm exec extfn package -- --config extfn.config.ts
+npx extfn dev --config extfn.config.ts --target chromium-mv3 --no-open
+npx extfn build --config extfn.config.ts
+npx extfn scan --config extfn.config.ts
+npx extfn package --config extfn.config.ts
 ```
 
-Development emits an unpacked extension at `dist/<target>-dev`; production builds emit `dist/<target>`. `package` always rebuilds the selected targets, scans by default, and emits `.zip` for Chromium or `.xpi` for Firefox. Loading an unpacked extension into Firefox remains manual even when `--open` launches `about:debugging`. See [CLI workflow](/docs/cli) and the [vanilla example](https://github.com/21nCo/super-functions/tree/dev/extfn/examples/vanilla-messaging-demo).
+Development emits an unpacked extension at `dist/<target>-dev`; production builds emit `dist/<target>`. `package` always rebuilds the selected targets, scans by default, and emits `.zip` for Chromium or `.xpi` for Firefox. Loading an unpacked extension into Firefox remains manual even when `--open` launches `about:debugging`. See [CLI workflow](/docs/cli) and the [vanilla example](https://github.com/21nCo/superfunctions/tree/dev/extfn/examples/vanilla-messaging-demo).
 
 ---
 
@@ -118,21 +126,27 @@ ExtFn provides code-first configuration, runtime helpers, a Vite build pipeline,
 
 The [getting-started guide](/docs/getting-started) walks through a config and the CLI. Read [runtime](/docs/runtime) for browser APIs and messaging, [content and background](/docs/content-and-background) for handler discovery and mounts, and [scan and package](/docs/scan-and-package) before distributing an extension.
 
-ExtFn owns extension infrastructure. Domain logic stays in packages such as `@datafn/extfn`, which bridges DataFn authority into extension contexts. The optional `@extfn/admin` package currently declares an unavailable capability; it is not an operator UI. See [package integrations](/docs/integrations).
+**Status:** pre-1.0. `@extfn/core` 0.1.1, `@extfn/vite` 0.1.3, `@extfn/cli` 0.1.1 and `@extfn/svelte` 0.1.1 are on npm; minor releases can change the API. The CLI installs as `@extfn/cli`; there is no unscoped `extfn` package yet.
+
+```sh
+npm install @extfn/core @extfn/vite @extfn/cli
+```
+
+`@extfn/cli` needs Node `^18.17.0 || >=20.5.0`. `extfn dev` and `extfn build` run the Vite 5 that `@extfn/cli` installs, so the CLI workflow needs no Vite of your own. If you use the `@extfn/vite` plugin in your own Vite config instead, it works with Vite 5, 6 or 7 (Vite 7 needs Node `^20.19.0 || >=22.12.0`).
+
+For DataFn sync in an extension, add `@datafn/extfn`; see [integrations](/docs/integrations).
 
 ---
 
 <!-- page:docs:integrations.md path:/docs/integrations -->
 # Integrations and Svelte
 
-> Keep domain contracts and host adapters with their owners.
+> Mount Svelte components in extension pages, and add DataFn sync with its own package.
 
 
-`@extfn/svelte` provides page and content mounting adapters. It does not turn an extension page into SvelteKit. Shared UI that imports `$app/*` directly needs consumer-owned host interfaces for navigation, session, and other app state before it can run in an extension. The [consumer host guide](/docs/reference/consumer-host-abstraction) shows a migration pattern.
+`@extfn/svelte` provides page and content mounting adapters. It does not turn an extension page into SvelteKit. Shared UI that imports `$app/*` directly needs host interfaces for navigation, session and other app state before it can run in an extension. The [host abstraction guide](/docs/reference/consumer-host-abstraction) shows a migration pattern.
 
-`@datafn/extfn` lives under `datafn/` and owns DataFn authority and proxy behavior in extension contexts. Keep any other domain-specific integration in its owning package tree, reusing its public contracts. The root ExtFn README names possible future SearchFn and FileFn integrations as examples; those examples are not shipped ExtFn packages here.
-
-`@extfn/admin` currently declares an `unavailable` Super Console capability and an unavailable adapter. There is no supported ExtFn operator action surface in that package. Check the [admin source](https://github.com/21nCo/super-functions/blob/dev/extfn/admin/src/index.ts) before planning a console integration.
+For DataFn sync in an extension, install `@datafn/extfn`. It is a DataFn package: see the [DataFn ExtFn guide](https://github.com/21nCo/superfunctions/blob/dev/datafn/extfn/README.md).
 
 ---
 
@@ -146,7 +160,7 @@ ExtFn supports Chromium MV3 and Firefox MV3. Side-panel and other capabilities v
 
 CLI scans are strict by default but are limited to emitted files and manifests. Review permissions, CSP, externally connectable scope, privacy claims, and store listing content before release. A successful local scan or build does not prove installation, browser behavior, or store approval.
 
-Keep domain operations in their owner packages. The ExtFn runtime and CLI provide extension infrastructure; `@datafn/extfn` is a separate integration. The admin package currently marks its capability unavailable. See [reference guides](/docs/reference) for exact CLI behavior and content patterns.
+For DataFn sync, use `@datafn/extfn`, a separate DataFn package. See [reference guides](/docs/reference) for exact CLI behavior and content patterns.
 
 ---
 
@@ -156,7 +170,7 @@ Keep domain operations in their owner packages. The ExtFn runtime and CLI provid
 > Develop, build, scan, and package extension targets.
 
 
-The shipped binary is `extfn`.
+The shipped binary is `extfn`, from `@extfn/cli`. Install it in your project (`npm install -D @extfn/cli`) before running `npx extfn`: without a local install, npx looks for an unscoped `extfn` package, which is not published.
 
 ## Global options
 
@@ -197,8 +211,8 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn dev -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts --target chromium-mv3 --no-open
-npm exec extfn dev -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3 --open --browser firefox
+npx extfn dev --config extfn/examples/vanilla-messaging-demo/extfn.config.ts --target chromium-mv3 --no-open
+npx extfn dev --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3 --open --browser firefox
 ```
 
 ## build
@@ -221,8 +235,8 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn build -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn build -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target chromium-mv3,firefox-mv3
+npx extfn build --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn build --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target chromium-mv3,firefox-mv3
 ```
 
 ## scan
@@ -250,9 +264,9 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts --format sarif
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --no-strict
+npx extfn scan --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts --format sarif
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --no-strict
 ```
 
 ## package
@@ -281,22 +295,22 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn package -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn package -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3
-npm exec extfn package -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts --no-strict
+npx extfn package --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn package --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3
+npx extfn package --config extfn/examples/svelte-datafn-demo/extfn.config.ts --no-strict
 ```
 
 ## Recommended repo-root validation matrix
 
 ```bash
-npm exec extfn -- --help
-npm exec extfn build -- --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn scan -- --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn build -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn package -- --target firefox-mv3 --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn build -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts
+npx extfn --help
+npx extfn build --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn build --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn package --target firefox-mv3 --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn build --config extfn/examples/svelte-datafn-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts
 ```
 
 ---
@@ -307,7 +321,7 @@ npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.t
 > Move SvelteKit runtime dependencies behind consumer-owned adapters.
 
 
-This guide exists for consumers such as `nucleus` that already have shared UI packages tied to SvelteKit runtime imports like `$app/navigation`, `$app/stores`, or `$app/environment`.
+This guide is for apps that already have shared UI packages tied to SvelteKit runtime imports like `$app/navigation`, `$app/stores`, or `$app/environment`.
 
 ## The problem
 
@@ -444,9 +458,9 @@ Do not put these in `extfn`:
 - `$app/*` compatibility layers
 - consumer-specific router/session abstractions
 
-## Why this works for `nucleus`
+## Why this works
 
-`nucleus` can keep a single shared component package as long as the package stops importing `$app/*` directly and accepts a consumer-owned host adapter instead.
+An app can keep a single shared component package as long as the package stops importing `$app/*` directly and accepts a consumer-owned host adapter instead.
 
 That lets the same shared component tree run in:
 
@@ -459,24 +473,22 @@ without requiring changes in `extfn` itself.
 
 - `extfn` runtime APIs are documented in [Runtime](/docs/runtime)
 - CLI workflow is documented in [CLI reference](/docs/reference/cli)
-- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/super-functions/blob/dev/datafn/extfn/README.md)
+- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/superfunctions/blob/dev/datafn/extfn/README.md)
 
 ---
 
 <!-- page:docs:reference/index.md path:/docs/reference -->
 # Reference
 
-> Source-aligned ExtFn guides and examples.
+> Detailed guides for the CLI, the scanner report, content scripts and host adapters.
 
-
-The detailed guides mirror the existing Markdown documents in `extfn/docs` so repository links remain valid:
 
 - [CLI reference](/docs/reference/cli)
 - [Scanner report](/docs/reference/scan)
 - [Multiple content scripts and background handlers](/docs/reference/multi-content-and-background-handlers)
-- [Consumer host abstraction](/docs/reference/consumer-host-abstraction)
+- [Host abstraction for shared UI](/docs/reference/consumer-host-abstraction)
 
-The [getting-started guide](/docs/getting-started) and [runtime guide](/docs/runtime) provide a shorter path to the current packages.
+The [getting-started guide](/docs/getting-started) and [runtime guide](/docs/runtime) are the shorter path.
 
 ---
 
@@ -643,6 +655,8 @@ Examples:
 
 `extfn scan` analyzes built extension outputs for review-blocking and store-readiness concerns.
 
+The commands below run the `extfn` binary from `@extfn/cli`, so install it in your project first (`npm install -D @extfn/cli`). Without a local install, `npx extfn` looks for an unscoped `extfn` package, which is not published.
+
 ## Strict by default
 
 Default behavior:
@@ -654,8 +668,8 @@ Default behavior:
 Opt-out behavior:
 
 ```bash
-npm exec extfn scan -- --config extfn.config.ts --no-strict
-npm exec extfn package -- --config extfn.config.ts --no-strict
+npx extfn scan --config extfn.config.ts --no-strict
+npx extfn package --config extfn.config.ts --no-strict
 ```
 
 `--no-strict` does not suppress findings. It only changes gating behavior.
@@ -715,19 +729,19 @@ This is why the report model is suitable for local automation and CI output with
 Human-readable scan:
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
 ```
 
 SARIF:
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --format sarif
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --format sarif
 ```
 
 Custom report directory (relative paths resolve from the parent of the configured output directory, normally the extension config directory):
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts --report-dir dist/custom-scan
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts --report-dir dist/custom-scan
 ```
 
 ## Packaging interaction
@@ -746,9 +760,9 @@ Relaxed:
 ## Example matrix
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts
 ```
 
 ---
@@ -771,7 +785,7 @@ const tabs = await runtime.browser.call("tabs.query", { active: true, currentWin
 
 Use `runtime.browser.call(...)` for Promise-first calls, `runtime.browser.namespace(...)` for a specific API namespace, and `runtime.browser.raw` only when raw behavior is needed. Branch on `runtime.capabilities` for side panel, offscreen, and scripting support. The runtime does not grant browser permissions; declare and justify them in extension config and generated manifests.
 
-Use `runtime.rpc`, `runtime.events`, and `runtime.ports` for coordination within the current runtime. They do not currently bridge separate extension contexts; use the browser messaging APIs for cross-context communication. Define background handlers in the service worker and avoid putting domain authority in a content script. The [source runtime exports](https://github.com/21nCo/super-functions/blob/dev/extfn/core/src/index.ts) and [messaging example](https://github.com/21nCo/super-functions/tree/dev/extfn/examples/vanilla-messaging-demo) show the concrete APIs.
+Use `runtime.rpc`, `runtime.events`, and `runtime.ports` for coordination within the current runtime. They do not currently bridge separate extension contexts; use the browser messaging APIs for cross-context communication. Define background handlers in the service worker and avoid putting domain authority in a content script. The [source runtime exports](https://github.com/21nCo/superfunctions/blob/dev/extfn/core/src/index.ts) and [messaging example](https://github.com/21nCo/superfunctions/tree/dev/extfn/examples/vanilla-messaging-demo) show the concrete APIs.
 
 ---
 

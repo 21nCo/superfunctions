@@ -7,4 +7,4 @@ Provider secrets, refresh tokens, OAuth exchange, webhook signature checks, dire
 
 Authentication identifies the caller; authorization still has to enforce user, tenant, and organization ownership at each route and admin action. For inbound email connectors, PlugFn owns account connections and ingestion, while programmable inboxes belong to MailFn and outbound delivery to SendFn.
 
-See the [client contract](/docs/reference/client-boundary) and [provider readiness matrix](/docs/reference/readiness).
+See the [client contract](/docs/reference/client-boundary) and [provider status](/docs/provider-readiness).

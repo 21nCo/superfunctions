@@ -5,7 +5,7 @@
 
 ---
 
-# Welcome to filefn
+# FileFn
 
 Source: https://filefn.com/docs
 
@@ -13,19 +13,20 @@ Source: https://filefn.com/docs
 Self-hosted, framework-agnostic file uploads, storage, and processing for TypeScript, Python, and Swift. Resumable uploads, signed URLs, share links, OPFS offline, and a built-in processing pipeline — opt in to what you need.
 
 
-# Welcome to filefn
+# FileFn
 
-**filefn** is a self-hosted file kernel you mount on the stack you already have. Configure storage and a database adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs — no vendor SDK, no per-GB egress markup, and no lock-in.
+**FileFn** is a self-hosted file kernel you mount on the stack you already have. Configure storage and a database adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs.
+
+**Status:** pre-1.0. `@filefn/server` is 0.7.5 and `@filefn/client` 0.4.3 on npm, and every FileFn package is 0.x, so minor releases can change the API. You need both: the client talks to a FileFn server you run. The Python package is alpha, and PyPI has `filefn` 0.2.1, behind the 0.3 source these docs describe. The Swift packages have no tagged release yet: you install them from the repository's `dev` branch.
 
 It is intentionally _unopinionated_ where it matters and _opinionated_ where it pays off:
 
 - **Bring your own storage.** filefn talks to any `StorageAdapter` from `@superfunctions/storage` — local disk, S3, GCS, Azure Blob, Cloudflare R2, or a MinIO endpoint. Multipart, signed URLs, and proxy downloads are negotiated at the adapter layer.
 - **Bring your own database.** Files, versions, sessions, parts, permissions, shares, and artifacts are stored through a pluggable adapter contract. In-memory, Drizzle, raw Postgres, or SQLite — all work today.
 - **Switch on what you need.** Uploads, versions, policies, grants, and share links are built in (`shares: { enabled: false }` removes the share-link routes). Processing, dedup, quotas, and rate limits run only when configured.
-- **Type-safe end to end.** `@filefn/server` (Node), `@filefn/client` (browsers/Node), `filefn` on PyPI, and `FileFnClient` in `AuthFnSwift` (SPM) speak the same envelopes, error codes, and routes — derived from a single OpenAPI contract.
+- **Type-safe end to end.** `@filefn/server` (Node), `@filefn/client` (browsers/Node), `filefn` on PyPI, and `FileFnClient` (a SwiftPM product in the repository's root package) speak the same envelopes, error codes, and routes — derived from a single OpenAPI contract.
 - **Resumable by design.** Multipart upload sessions, idempotency keys, anonymous upload session tokens, OPFS-staged offline uploads, HEIC preprocessing, and proxy-mode downloads are wired in by default.
 - **Observable by default.** Every meaningful action emits a structured event (`upload.started`, `part.recorded`, `file:uploaded`, `processing.completed`, …) through a single emitter. Sensitive values — signed URLs, session tokens, auth headers — are redacted before they leave the kernel.
-- **Self-hosted.** filefn is an open-source kernel that runs in your own backend. There is no vendor portal, no per-MAU pricing, and no lock-in.
 
 ## Pick where to start
 
@@ -51,27 +52,27 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Render intents | Single `getRenderable` API that picks the right artifact (thumbnail/preview/full/download) and falls back to placeholders | bundled |
 | Deduplication | Optional content-addressable storage with checksum-based dedup that respects per-policy/tenant scoping | opt-in via `dedup.enabled` |
 | Native handoff | WKWebView bridge with asset-handle uploads, native preview URLs, and a stable handshake protocol | `@filefn/swift-bridge` + `FileFnWebViewBridgeHost` |
-| OpenAPI | Canonical OpenAPI 3.1 contract, served from `filefn/server/contracts/filefn-client-v1.openapi.json` | bundled |
+| OpenAPI | One OpenAPI 3.1 client contract shared by the Node, Python and Swift SDKs | [API reference](./api) |
 
 ## SDK matrix
 
 | SDK | Package | Server / Client | Status |
 | --- | --- | --- | --- |
-| Server kernel (Node) | `@filefn/server` | Server | Stable |
-| Browser client | `@filefn/client` | Browser, Node, Bun, Deno | Stable |
-| Python kernel | `filefn` (PyPI) | FastAPI, Flask, Starlette | Stable |
-| Swift client | `FileFnClient` (SPM) | iOS, macOS — bearer + native handoff | Stable |
-| SwiftUI helpers | `FileFnSwiftUI` (SPM) | iOS, macOS | Stable |
-| WKWebView bridge | `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` | iOS, macOS, JS | Stable |
-| Processing | `@filefn/processing` | Server | Stable |
-| Viewer | `@filefn/viewer` | Browser, Node | Stable |
+| Server kernel (Node) | `@filefn/server` | Server | 0.7, pre-1.0 |
+| Browser client | `@filefn/client` | Browser, Node, Bun, Deno | 0.4, pre-1.0 |
+| Python kernel | `filefn` (PyPI) | FastAPI, Flask, Starlette | Alpha; PyPI 0.2.1 is behind these docs |
+| Swift client | `FileFnClient` (SwiftPM) | iOS, macOS — bearer + native handoff | No tagged release; install from `dev` |
+| SwiftUI helpers | `FileFnSwiftUI` (SwiftPM) | iOS, macOS | No tagged release; install from `dev` |
+| WKWebView bridge | `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` | iOS, macOS, JS | `@filefn/swift-bridge` 0.0.2; Swift side from `dev` |
+| Processing | `@filefn/processing` | Server | 0.4, pre-1.0 |
+| Viewer | `@filefn/viewer` | Browser, Node | 0.1, pre-1.0 |
 
 ## How is this different from…
 
-- **UploadThing / Uploadcare / Cloudinary** — those are hosted products. filefn is an open-source kernel that runs in your own backend with your own storage. No vendor portal, no monthly bills, no migration cost when you grow.
+- **UploadThing / Uploadcare / Cloudinary** — those are hosted products. FileFn is an open-source kernel that runs in your own backend with your own storage.
 - **Direct S3 client uploads** — direct uploads work until you need versioning, server-side processing, share links, dedup, OPFS-backed offline mode, or a real permission model. filefn keeps the signed-URL path-of-least-resistance and adds everything else when you turn it on.
 - **Uppy / TUS / FilePond servers** — those are upload servers. filefn is an upload server _plus_ a downstream model: storage targets per policy, deterministic storage paths, processing artifacts, share-link tokens, render intents, and a Swift native bridge.
-- **Roll your own** — filefn is the version of "roll your own uploads" you would have written if you had three months and an obsession with envelope discipline, idempotency, OPFS recovery, and processor-level testing.
+- **Roll your own** — FileFn already handles the parts that take longest to get right: resumable sessions, idempotency, offline recovery and processing.
 
 ## Where to go next
 
@@ -84,7 +85,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 - [Frameworks](./frameworks) — Hono, Express, Bun, SvelteKit, Next.js, FastAPI, Flask.
 - [Recipes](./recipes) — copy-pasteable solutions for common flows.
 - [API Reference](./api) — OpenAPI-backed endpoint documentation, derived from the canonical client contract.
-- [Administration](./admin) — scoped FileFn operations for a host-owned Super Console.
+- [Administration](./admin) — scoped FileFn operations for your own admin console.
 - [AI resources](./ai-resources) — `llms.txt`, MCP, and Skills for coding assistants.
 
 
@@ -151,7 +152,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 const db = memoryAdapter();
 ```
 
-The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfunctions/db/adapters/drizzle`. There are no separate `@superfunctions/db-postgres`, `db-sqlite`, or `db-drizzle` packages in this source tree.
+The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfunctions/db/adapters/drizzle`. Install `@superfunctions/db` itself; there are no separate per-database packages.
 
 ## Schema and migrations
 
@@ -871,12 +872,12 @@ If clients PUT directly to S3, the bucket needs CORS:
 Source: https://filefn.com/docs/admin
 
 
-Bind FileFn's scoped Super Console capability to an authorized principal.
+Bind FileFn's scoped admin capability to an authorized principal.
 
 
 # Administration
 
-`@filefn/admin` exposes a Super Console capability over FileFn's public domain services. A host application supplies a configured `FileFn` facade and maps each authorized admin actor and scope to a FileFn `principalId` and optional `tenantId`.
+`@filefn/admin` exposes FileFn's domain services as a scoped admin capability for an admin console built on `@superfunctions/admin`. A host application supplies a configured `FileFn` facade and maps each authorized admin actor and scope to a FileFn `principalId` and optional `tenantId`.
 
 ```ts
 import { createFileFnAdminAdapter, createFileFnDomainAdminService } from "@filefn/admin";
@@ -898,7 +899,7 @@ File deletion requires MFA confirmation and removes the file's versions, artifac
 
 For an admin download, standard FileFn download services normally produce a signed URL or application proxy descriptor. It rejects provider request headers instead of exposing them to a browser. Review [downloads](/docs/features/downloads), [grants](/docs/features/grants), and [share links](/docs/features/share-links) for the underlying FileFn access rules.
 
-The [capability source](https://github.com/21nCo/super-functions/blob/dev/filefn/admin/src/index.ts) defines operation IDs and schemas. The [domain service](https://github.com/21nCo/super-functions/blob/dev/filefn/admin/src/domain-service.ts) shows how the public FileFn facade enforces ownership and creates safe responses.
+The [capability source](https://github.com/21nCo/superfunctions/blob/dev/filefn/admin/src/index.ts) defines operation IDs and schemas. The [domain service](https://github.com/21nCo/superfunctions/blob/dev/filefn/admin/src/domain-service.ts) shows how the public FileFn facade enforces ownership and creates safe responses.
 
 The admin service itself only rejects descriptors with non-empty provider headers; it does not validate a URL’s origin or signature. Hosts using custom storage/download services must ensure that every returned header-free URL is safe for the intended client and authorization scope.
 
@@ -920,7 +921,7 @@ FileFn provides generated documentation context at its configured publication UR
 - [Short index](/docs/llms.txt)
 - [Full context](/docs/llms-full.txt)
 
-See [LLM artifacts](./llms-txt) for generation and local verification. A successful local build does not establish live hosting.
+See [llms.txt](./llms-txt) for the two context files and how to use them.
 
 | Guide | Scope |
 | --- | --- |
@@ -1018,50 +1019,23 @@ This site does not implement a FileFn MCP service, expose executable skills, or 
 Source: https://filefn.com/docs/ai-resources/llms-txt
 
 
-The two generated FileFn documentation context files and their native docs routes.
+The two FileFn documentation context files for coding assistants.
 
 
 # llms.txt
 
-The site generates two text artifacts:
+[`llms.txt`](https://llmstxt.org/) is a convention for LLM-friendly project context. These docs publish two files:
 
-| Configured publication URL | Content |
+| URL | Content |
 | --- | --- |
-| `https://filefn.com/docs/llms.txt` | Page outline and links. |
-| `https://filefn.com/docs/llms-full.txt` | Full documentation context. |
-
-These are configured URLs, not a claim of live deployment. Native prerendered `/docs/llms.txt` and `/docs/llms-full.txt` routes publish the artifacts; root-level static copies are not the advertised docs-owner URLs. There is no `llms-rich.json` generator or endpoint in this site.
-
-## Generate and check
-
-Prepare the repository-owned dependencies and build from the repository root:
-
-```sh
-npm exec -- turbo run build --filter=@filefn/docs
-```
-
-After prerequisites are built, from `filefn/docs`:
-
-```sh
-npm run check:llms
-# Regenerate only after an intentional content change:
-npm run generate:llms
-```
-
-The generator loads the consumer's published DocsFn configuration and filesystem provider, builds a manifest, and writes `static/llms.txt` and `static/llms-full.txt`. The FileFn generator selects non-draft `docs:` pages and builds both text artifacts using the configured canonical URL; Blog posts are not included. `check:llms` compares content without writing.
+| `https://filefn.com/docs/llms.txt` | A short index of every documentation page, with links. |
+| `https://filefn.com/docs/llms-full.txt` | The full documentation text. |
 
 ## Use as context
 
-An assistant that supports URL retrieval can use the configured URLs above. If it cannot fetch them, supply a generated local file through that tool's supported context interface. Generated sizes vary with content; use the outline for smaller context budgets.
+Give the full-context URL to an assistant that can fetch URLs. If it can't, download the file and attach it. If the full file is too large for your context budget, start from `llms.txt` and fetch the pages it links. Blog posts are not included.
 
-The default local port is 6006:
-
-```text
-http://localhost:6006/docs/llms.txt
-http://localhost:6006/docs/llms-full.txt
-```
-
-Documentation context does not authenticate an assistant, grant access to your FileFn server, or create [MCP tools](./mcp).
+These files don't give an assistant access to your FileFn server or create [MCP tools](./mcp).
 
 
 ---
@@ -1120,9 +1094,7 @@ HTTP endpoints exposed by filefn — annotated OpenAPI spec covering uploads, do
 
 # API Reference
 
-filefn exposes 24 paths across 27 operations. The interactive OpenAPI explorer is mounted under `/docs/api/filefn` and reads from the generated [`content/api/filefn.json`](https://github.com/21nCo/super-functions/blob/dev/filefn/docs/content/api/filefn.json).
-
-The spec is regenerated on every docs build from `filefn/server/contracts/filefn-client-v1.openapi.json` — a single source of truth shared with the Node, Python, and Swift SDKs.
+filefn exposes 25 paths across 28 operations. Browse them in the [interactive API reference](/docs/api/filefn), or download the [OpenAPI 3.1 contract](https://github.com/21nCo/superfunctions/blob/dev/filefn/server/contracts/filefn-client-v1.openapi.json) that the Node, Python and Swift SDKs share.
 
 For per-route prose and error-code matrices, see [Reference › Routes](../reference/routes).
 
@@ -1460,7 +1432,7 @@ When two users upload the same 50 MB PDF, you'd rather store one copy than two. 
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   dedup: { enabled: true },
 });
 ```
@@ -2058,7 +2030,7 @@ import pino from "pino";
 const logger = pino();
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   logger: {
     debug: (msg, ctx) => logger.debug(ctx, msg),
     info: (msg, ctx) => logger.info(ctx, msg),
@@ -2311,7 +2283,7 @@ You can register policies at boot time:
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   policies: [
     {
       name: "public-image",
@@ -2461,7 +2433,7 @@ import { createRateLimiter } from "@superfunctions/middleware";
 const limiter = createRateLimiter({ /* ... */ });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   rateLimiter: limiter,
 });
 ```
@@ -2777,7 +2749,7 @@ For WKWebView apps using `@filefn/swift-bridge`:
 
 ## Reporting issues
 
-Security issues should go through the [GitHub security advisory](https://github.com/21nCo/super-functions/security/advisories) flow, not the public issue tracker.
+Security issues should go through the [GitHub security advisory](https://github.com/21nCo/superfunctions/security/advisories) flow, not the public issue tracker.
 
 
 ---
@@ -3187,7 +3159,7 @@ The filefn repo ships two reference applications:
 | [full-demo](./full-demo) | Browser uploads, thumbnails, download / delete, smoke tests. | Hono server + SvelteKit client + memory adapter + local FS storage. |
 | [production](./production) | Multi-policy server with auth, processing, S3 storage, Postgres rows. | Hono + Drizzle + Postgres + S3 + thumbnails. |
 
-Both live under `filefn/examples/` in the repo and are kept in CI green at all times.
+The code is on GitHub under [filefn/examples](https://github.com/21nCo/superfunctions/tree/dev/filefn/examples).
 
 ## See also
 
@@ -3250,8 +3222,15 @@ Open `http://localhost:5173`, pick a file, and watch it upload.
 If the default ports are taken:
 
 ```bash
-PORT=3101 npm --prefix filefn/examples/full-demo/server run dev
-VITE_FILEFN_SERVER_URL=http://localhost:3101 npm --prefix filefn/examples/full-demo/client run dev -- --port 5174
+cd filefn/examples/full-demo/server
+PORT=3101 npm run dev
+```
+
+In another shell:
+
+```bash
+cd filefn/examples/full-demo/client
+VITE_FILEFN_SERVER_URL=http://localhost:3101 npm run dev -- --port 5174
 ```
 
 ## Smoke check
@@ -3337,7 +3316,7 @@ PORT=3001
 
 ```ts
 const fileFn = createFileFn({
-  db: adapter,
+  database: adapter,
   storage,
   policies: [
     { name: "images", contentTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxSizeBytes: 50 * 1024 * 1024, visibility: "public" },
@@ -3462,7 +3441,7 @@ See [Core Concepts › Dedup](../core-concepts/dedup) for the conceptual overvie
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   dedup: { enabled: true },
 });
 ```
@@ -3649,7 +3628,7 @@ import { createDefaultAuthorizer } from "@filefn/server";
 const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   authorizer,
 });
 ```
@@ -3987,7 +3966,7 @@ Both:
 import { createFileFn, createNucleusPolicies } from "@filefn/server";
 
 createFileFn({
-  db, storage,
+  database: db, storage,
   policies: createNucleusPolicies(),
 });
 ```
@@ -4062,7 +4041,7 @@ import { createFileFn } from "@filefn/server";
 import { createThumbnailProcessor, createPdfPreviewProcessor } from "@filefn/processing";
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [
@@ -4154,7 +4133,7 @@ import { createFlowFnProvider } from "@flowfn/server";
 const flowFn = createFlowFnProvider({ /* ... */ });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [/* ... */],
@@ -4229,7 +4208,7 @@ interface QuotaProvider {
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   quota: myQuotaProvider,
 });
 ```
@@ -4411,7 +4390,7 @@ const limiter = createRateLimiter({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   rateLimiter: limiter, // applied to every route
 });
 ```
@@ -5333,7 +5312,7 @@ import { authFn } from "$lib/server/auth";
 import { db, storage } from "$lib/server/infrastructure";
 
 export const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   policies: createNucleusPolicies(),
   auth: {
     resolveSession: async (request) => {
@@ -5508,7 +5487,7 @@ The local adapter is filesystem-backed and supports the proxy-download path that
 import { createFileFn } from "@filefn/server";
 
 const fileFn = createFileFn({
-  db,
+  database: db,
   storage,
   policies: [
     {
@@ -5731,7 +5710,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     { name: "public-image", contentTypes: ["image/*"], maxSizeBytes: 10 * 1024 * 1024, visibility: "public" },
@@ -5916,6 +5895,8 @@ pip install filefn fastapi uvicorn
 # For local dev, use the bundled in-memory adapters via your own glue.
 ```
 
+PyPI has `filefn` 0.2.1 (Python 3.10+), which is behind the 0.3.1 source these pages describe. Until 0.3 is published, some APIs and limits on these pages may not match what `pip` installs. The package is alpha.
+
 ## Server
 
 ```python
@@ -6038,6 +6019,8 @@ The Python `filefn` package can be mounted on Flask through a request → respon
 pip install filefn flask
 ```
 
+PyPI has `filefn` 0.2.1 (Python 3.10+), which is behind the 0.3.1 source these pages describe. Until 0.3 is published, some APIs and limits on these pages may not match what `pip` installs. The package is alpha.
+
 ## Server
 
 ```python
@@ -6125,7 +6108,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -6246,7 +6229,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 export const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -6338,7 +6321,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 export const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -6383,7 +6366,7 @@ Use `event.locals.session` to wire `auth.resolveSession`:
 ```ts
 // src/lib/server/filefn.ts
 export const fileFn = createFileFn({
-  db,
+  database: db,
   storage,
   policies,
   auth: {
@@ -6432,15 +6415,17 @@ Use FileFnClient on iOS and macOS via Swift Package Manager — foreground and b
 
 # Swift on iOS / macOS
 
-`AuthFnSwift`'s sibling, `FileFnClient`, is a native Swift Package Manager target that talks to a filefn server. It owns multipart sessions, background recovery, anonymous upload tokens, and HEIC preprocessing.
+`FileFnClient` is a native Swift Package Manager library that talks to a filefn server. It owns multipart sessions, background recovery, anonymous upload tokens, and HEIC preprocessing.
 
 ## Install
 
+Add the repository to your `Package.swift`:
+
 ```swift
-.package(path: "filefn/swift")
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
 
-For external consumers we publish the same package via SPM at the repository URL — see the repo `Package.swift`.
+and depend on the products you need, for example `.product(name: "FileFnClient", package: "superfunctions")`. The Swift packages have no tagged release yet, so SwiftPM can't resolve a version range: track `dev`, or pin a commit with `revision: "<commit sha>"`. iOS 16 and macOS 13 or later.
 
 ```swift
 import FileFnClient
@@ -6851,7 +6836,7 @@ import { createWatermarkProcessor } from "./watermark-processor";
 const watermarkBytes = readFileSync("./assets/watermark.png");
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [
@@ -6957,7 +6942,7 @@ const ocr = createOCRProcessor({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [pdfPreview, ocr],
@@ -7014,7 +6999,12 @@ Handle iPhone HEIC photos correctly in browsers, native iOS, and on the server �
 
 Goal: an upload pipeline that accepts HEIC inputs from iPhones and ends up with JPEG bytes everywhere downstream — no HEIC-decoding requirement on the server, no broken `<img>` tags in browsers.
 
-## Browser
+## Convert on the client
+
+Convert before upload. With client preprocessing enabled, the server receives JPEG; see [Server side](#server-side) for HEIC that still reaches it.
+
+<Tabs items={["Browser", "iOS native"]}>
+<Tab value="Browser">
 
 HEIC preprocessing is enabled by default, but conversion requires a supplied `converter` or a `globalThis.heic2any` implementation. FileFn does not bundle a decoder or infer universal browser HEIC support. Without a converter, HEIC uploads fail with `FILEFN_HEIC_CONVERSION_FAILED`.
 
@@ -7040,7 +7030,8 @@ const client = createFileFnClient({
 });
 ```
 
-## iOS native
+</Tab>
+<Tab value="iOS native">
 
 `FileFnForegroundUploader` and `FileFnBackgroundUploader` default to `FileFnHEICPreprocessor`:
 
@@ -7058,6 +7049,9 @@ let result = try await task.value()
 ```
 
 The preprocessor uses `CIImage` to transcode HEIC → JPEG before any bytes leave the app.
+
+</Tab>
+</Tabs>
 
 ## Server side
 
@@ -7141,7 +7135,7 @@ const normalise = createImageTransformProcessor({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [normalise, thumbnails],
@@ -7660,7 +7654,7 @@ const video = createVideoProcessor({
 });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [video],
@@ -7785,7 +7779,7 @@ export function createClamAVProcessor(): Processor {
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [createClamAVProcessor() /* + others */],
@@ -8237,9 +8231,7 @@ export async function uploadPhoto(photo: File, thumbnail?: Blob): Promise<string
 
 A native app or another service can send `Authorization: Bearer <AuthFn session token or API key>` from `getAuthHeaders` instead; bearer requests need no CSRF header.
 
-## What is verified
-
-`npm test --workspace @filefn/docs` typechecks every TypeScript block on this page against the current `@filefn/*`, `authfn`, `@authfn/password`, `@authfn/api-keys`, `@superfunctions/storage-r2` and `@cloudflare/workers-types` declarations, with `src/database.ts` stubbed. It also runs the `src/auth.ts` block with keys created in an in-memory AuthFn database (a key without the needed scope gets 403), and `uploadPhoto` against a stubbed client (an untyped thumbnail uploads nothing). The Worker flow itself (base path, `ctx.waitUntil`, cron cleanup) is exercised in workerd by the `@filefn/server` suite described in [Cloudflare Workers](./cloudflare-workers). Live R2 (including its CORS rule), Queues, Containers and cron on a Cloudflare account are not covered.
+The code on this page is typechecked against the current FileFn, AuthFn and R2 adapter types. Live R2 (including its CORS rule), Queues, Containers and cron on a Cloudflare account are not tested.
 
 
 ---
@@ -8268,7 +8260,7 @@ Everything in this section is generated from or kept in sync with the kernel sou
 
 ## See also
 
-- [API explorer](../../api/filefn) — interactive OpenAPI explorer.
+- [API explorer](/docs/api/filefn) — interactive OpenAPI explorer.
 
 
 ---
@@ -8291,6 +8283,10 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
 - A processing service built on its own with `createProcessingService` never serves an artifact whose parent file row is missing. `getArtifactDownloadUrl` answers `404 FILEFN_NOT_FOUND` (`Artifact not found`) for it with or without a `readChecker`; before, a service without a `readChecker` signed a URL for it. An artifact whose file row exists is served as before. `createFileFn` always configured a `readChecker`, so it already behaved this way. Standalone hosts that create artifact rows without a `files` row must create the file row first.
+
+## 0.7.5
+
+- Completing an upload returns its `uploadSessionId` with `fileId` and `versionId`. After a lost response, a retry returns the version recorded for that session, even if the file has since been replaced. A legacy session without a recorded completion version still returns the file's current version and omits `uploadSessionId`.
 
 ## 0.7.0 — security
 
@@ -8804,9 +8800,9 @@ Every HTTP route filefn exposes — methods, paths, request shapes, response sha
 
 # Routes
 
-The kernel exposes 24 paths covering 27 operations. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
+The tables below list the kernel's routes, including the proxy download routes that the [client contract](/docs/api) leaves out. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
 
-For an interactive explorer, see the [API page](../../api/filefn).
+For an interactive explorer, see the [API page](/docs/api/filefn).
 
 ## Upload sessions
 
@@ -8873,7 +8869,10 @@ A completion publishes in two steps. After storage finalization and its checks, 
 | GET | `/:fileId/artifacts` | List artifacts. |
 | GET | `/:fileId/artifacts/:artifactId/download` | Resolve artifact download URL. |
 | GET | `/proxy/files/:fileId/artifacts/:artifactId/download` | Proxy-mode artifact download. |
+| PUT | `/:fileId/versions/:versionId/artifacts/:kind` | Attach a client-supplied artifact to a version. |
 | POST | `/:fileId/process` | Manually trigger processing. |
+
+`PUT /:fileId/versions/:versionId/artifacts/:kind` stores the request body as the version's artifact of that kind and returns `{ artifact }`; repeating it replaces the same artifact. It needs write access to the file. `:kind` is `thumbnail-small`, `thumbnail-medium` or `thumbnail-large` (`image/webp`, `image/png` or `image/jpeg`, at most 2 MiB) or `converted` (`image/png`, up to the policy's `maxSizeBytes`, or the processing size limit when the policy sets none). The body's media type comes from `Content-Type`, and an optional `durationMs` query parameter (an integer from 0 to 86400000) records how long the client spent producing it. Storage that only accepts signed uploads needs the body's length. In a browser, send a sized body such as a `Blob`, `ArrayBuffer` or string: `fetch` sets `Content-Length` for those, but it can't be set by hand, so a `ReadableStream` body is refused on that storage. Server-side clients that stream the body set `Content-Length` themselves. Storage that accepts streamed uploads takes a body without it. Errors: `FILEFN_AUTH_REQUIRED` (401, when authentication is required and the request has none), `FILEFN_NOT_FOUND` (404), `FILEFN_FORBIDDEN` (403), `FILEFN_ARTIFACT_KIND_NOT_ALLOWED` (400), `FILEFN_ARTIFACT_TYPE_NOT_ALLOWED` (415), `FILEFN_ARTIFACT_TOO_LARGE` (413), `FILEFN_INVALID_REQUEST` (400: empty body, a body that does not match its `Content-Length`, a streamed body without `Content-Length` on signed-upload storage, or an invalid `durationMs`), `FILEFN_ARTIFACT_WRITE_CONFLICT` (409, retryable), `FILEFN_STORAGE_UPLOAD_UNSUPPORTED` (501) and `FILEFN_UPLOAD_EXPIRED` (410, the upload ran past its time limit).
 
 ## Render intents
 
@@ -8919,7 +8918,7 @@ A completion publishes in two steps. After storage finalization and its checks, 
 
 ## See also
 
-- [API explorer](../../api/filefn) — full interactive spec.
+- [API explorer](/docs/api/filefn) — full interactive spec.
 - [Errors](./errors) — per-error reference.
 - [Envelopes](./envelopes) — request / response wrapper.
 
@@ -9365,6 +9364,8 @@ The Python kernel — create_file_fn, FileFnConfig, processors, providers.
 ```bash
 pip install filefn
 ```
+
+PyPI has `filefn` 0.2.1 (Python 3.10+), which is behind the 0.3.1 source these pages describe. Until 0.3 is published, some APIs and limits on these pages may not match what `pip` installs. The package is alpha.
 
 The Python `filefn` package is a one-to-one port of `@filefn/server`. Same routes, same envelopes, same error codes. The shape of the configuration is identical; the field names use `snake_case` to match Python conventions.
 
@@ -9870,11 +9871,15 @@ The native Swift Package Manager target — FileFnClient, foreground / backgroun
 
 # Swift
 
+Add the repository to your `Package.swift`:
+
 ```swift
-.package(path: "filefn/swift")
+.package(url: "https://github.com/21nCo/superfunctions.git", branch: "dev"),
 ```
 
-`filefn/swift` ships three SPM targets:
+and depend on the products you need, for example `.product(name: "FileFnClient", package: "superfunctions")`. The Swift packages have no tagged release yet, so SwiftPM can't resolve a version range: track `dev`, or pin a commit with `revision: "<commit sha>"`. iOS 16 and macOS 13 or later.
+
+There are three products:
 
 - `FileFnClient` — pure HTTP client.
 - `FileFnSwiftUI` — `PhotosPicker` / `fileImporter` loaders + `FileFnUploadObservable`.
@@ -10175,14 +10180,7 @@ client.events.on("upload.failed", (e) => /* { uploadId, code, message } */);
 client.events.on("health.changed", (e) => /* { online } */);
 ```
 
-## Verification
 
-```bash
-swift test --package-path filefn/swift --filter FileFnWebViewBridgeHostTests
-npm --workspace filefn/swift-bridge test
-```
-
-Both suites are part of the regular CI matrix.
 
 ## See also
 

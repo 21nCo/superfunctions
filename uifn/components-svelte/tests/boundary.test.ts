@@ -6,7 +6,7 @@ describe('@uifn/components-svelte package boundary', () => {
     const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
 
     expect(source).toContain("componentCount: 69");
-    expect(source).toContain("partCount: 465");
+    expect(source).toContain("partCount: 466");
     expect(source).toContain("behaviorOwner: '@uifn/core'");
     expect(source).toContain("headlessOwner: '@uifn/svelte'");
     expect(source).toContain("stylingOwner: '@uifn/components'");

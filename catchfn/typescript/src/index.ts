@@ -34,7 +34,7 @@ export {
   type WebSocketEventType,
   type WebSocketEvidenceEvent,
 } from "./events.js";
-export { RingBuffer, type CollectWindow } from "./utils/ring-buffer.js";
+export { RingBuffer, type CollectResult, type CollectWindow, type EvictionStats } from "./utils/ring-buffer.js";
 export { redactHeaders, redactObject, redactString, redactUrl } from "./utils/redaction.js";
 export {
   CIRCULAR,
