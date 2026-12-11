@@ -1124,4 +1124,13 @@ describe('region lookup answers name no user (AF-10)', () => {
     expect((await lookup('ada@example.com')).ownedElsewhere).toBeUndefined();
     expect((await lookup('nobody@example.com')).ownedElsewhere).toBeUndefined();
   });
+
+  it('does not flag a same-authority account as owned elsewhere when no region is configured', async () => {
+    const config = lookupConfig();
+    const lookupStore = createLookupStore(new Map([['eve@example.com', record('eve@example.com', 'user_test_remote', 'eu-west-1')]]));
+    const noRegion = { issuer: environment.issuer, baseUrl: environment.baseUrl };
+    const answer = await buildLookupResult(config, { lookupStore } as never, { identifier: 'eve@example.com', environment: noRegion });
+    expect(answer).toMatchObject({ regionId: 'eu-west-1', continueLocally: true });
+    expect(answer.ownedElsewhere).toBeUndefined();
+  });
 });

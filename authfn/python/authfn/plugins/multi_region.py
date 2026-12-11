@@ -230,7 +230,7 @@ class MultiRegionService:
                 "redirectTo": None,
             }
         continue_locally = current == target
-        return {
+        result = {
             "identifier": normalized,
             # Internal only: the route drops it from the response.
             "userId": located.get("userId"),
@@ -238,10 +238,13 @@ class MultiRegionService:
             "authority": target,
             "domain": located.get("domain"),
             "continueLocally": continue_locally,
-            # Owned by another region or authority than this server.
-            "ownedElsewhere": True,
             "redirectTo": None if continue_locally else target,
         }
+        # Owned by another region or authority than this server. Without a
+        # region of its own, a server on the same authority cannot tell.
+        if current_region or not continue_locally:
+            result["ownedElsewhere"] = True
+        return result
 
     async def ensure_region_alignment(self, *, user_id: str, request: Optional[Any] = None) -> Dict[str, Any]:
         runtime = self.resolve_runtime(request or _default_request())

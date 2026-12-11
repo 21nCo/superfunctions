@@ -1009,3 +1009,35 @@ async def test_lookup_without_a_configured_region_answers_unknown_and_local_alik
         with pytest.raises(RegionNotFoundError):
             await service.lookup(identifier=identifier, request=Request("https://account.example.com/auth/regions/lookup"))
 
+
+@pytest.mark.asyncio
+async def test_lookup_without_a_configured_region_does_not_flag_a_same_authority_account() -> None:
+    db = MockDatabaseAdapter()
+    await db.create(
+        model="users",
+        data={
+            "id": "user_test_remote",
+            "primaryEmail": "eve@example.com",
+            "createdAt": datetime.utcnow(),
+            "updatedAt": datetime.utcnow(),
+        },
+        namespace="authfn",
+    )
+    await db.create(
+        model="region_profiles",
+        data={
+            "id": "region_test_2",
+            "userId": "user_test_remote",
+            "regionId": "eu-west-1",
+            "authority": "https://account.example.com",
+        },
+        namespace="authfn",
+    )
+    service = MultiRegionService(
+        AuthFnConfig(database=db, namespace="authfn", runtime=RuntimeResolver()),
+        MultiRegionPluginConfig(),
+    )
+    lookup = await service.lookup(identifier="eve@example.com", request=Request("https://account.example.com/auth/regions/lookup"))
+    assert lookup["regionId"] == "eu-west-1"
+    assert lookup["continueLocally"] is True
+    assert "ownedElsewhere" not in lookup

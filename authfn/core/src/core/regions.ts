@@ -297,7 +297,9 @@ export async function buildLookupResult(
     authority: targetAuthority,
     domain: lookup.domain,
     continueLocally,
-    ownedElsewhere: true,
+    // Without a region of its own, a server on the same authority cannot
+    // tell that another region owns the account, so it does not say so.
+    ...(currentRegionId === undefined && currentAuthority === targetAuthority ? {} : { ownedElsewhere: true }),
     redirectTo: continueLocally ? undefined : targetAuthority
   };
 }
