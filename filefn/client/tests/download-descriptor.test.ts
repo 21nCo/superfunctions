@@ -26,6 +26,8 @@ beforeEach(async () => {
   if(path.startsWith('/many/')){res.end(JSON.stringify({ok:true,data:{url:'/safe',headers:Object.fromEntries(Array.from({length:65},(_,i)=>['x-'+i,'v']))}}));return;}
   if(path.startsWith('/bigerror/')){res.writeHead(403);res.end('secret-'+'x'.repeat(1024));return;}
   if(path.startsWith('/stallerror/')){res.writeHead(503);res.write('secret-');return;}
+  if(path.startsWith('/barepath/')){res.end(JSON.stringify({ok:true,data:{url:'download.bin'}}));return;}
+  if(path.startsWith('/otherhost/')){res.end(JSON.stringify({ok:true,data:{url:'//evil.example/x'}}));return;}
   if(path.startsWith('/marker/')){res.end(JSON.stringify({ok:true,data:{ok:false,url:'/proxy/test'}}));return;}
   if(path.startsWith('/malformed/')){res.end('secret-not-json');return;}
   const response=await router.handle(new Request(baseUrl+path,{headers:req.headers as Record<string,string>}));
@@ -146,5 +148,30 @@ describe('bounded public download descriptor',()=>{
   const http=createHttpClient({baseUrl,fetch:async()=>{sent++;return new Response('{}');}},{beforeSend:()=>new Promise<void>(r=>{release=r;})});
   await expect(http.downloadDescriptor('file_1',{timeoutMs:20})).rejects.toMatchObject({name:'TimeoutError'});
   release();await pause(25);expect(sent).toBe(0);
+ });
+
+ it('settles at the deadline when a custom fetch never answers',async()=>{
+  const hung=createFileFnClient({baseUrl,fetch:()=>new Promise<Response>(()=>{})});
+  await expect(hung.downloadDescriptor('file_1',{timeoutMs:30})).rejects.toMatchObject({name:'TimeoutError'});
+ });
+ it('refuses a result completed after the deadline',async()=>{
+  const late=createFileFnClient({baseUrl,fetch:async()=>new Response(new ReadableStream<Uint8Array>({pull(controller){const end=Date.now()+40;while(Date.now()<end){}controller.enqueue(new TextEncoder().encode(JSON.stringify({url:'/proxy/x'})));controller.close();}}))});
+  await expect(late.downloadDescriptor('file_1',{timeoutMs:5})).rejects.toMatchObject({name:'TimeoutError'});
+ });
+ it('sends nothing after a caller abort that another listener hid',async()=>{
+  const controller=new AbortController();let release!:(value:Record<string,string>)=>void;let sent=0;
+  controller.signal.addEventListener('abort',event=>event.stopImmediatePropagation());
+  const blocked=createFileFnClient({baseUrl,fetch:async()=>{sent++;return new Response('{}');},getAuthHeaders:()=>new Promise(r=>{release=r;})});
+  const operation=blocked.downloadDescriptor('file_1',{signal:controller.signal,timeoutMs:1000});
+  controller.abort();release({});
+  await expect(operation).rejects.toMatchObject({name:'AbortError'});expect(sent).toBe(0);
+ });
+ it('does not report an auth error status as the descriptor status',async()=>{
+  const failing=createFileFnClient({baseUrl,getAuthHeaders:()=>{throw new FileFnHttpError('auth',401);}});
+  const error=await failing.downloadDescriptor('file_1').catch(error=>error);
+  expect(error).not.toBeInstanceOf(FileFnHttpError);expect(error.message).toBe('Download descriptor request failed');expect(requests).toEqual([]);
+ });
+ it('refuses URLs that are neither absolute HTTP(S) nor a root-relative path',async()=>{
+  for(const name of ['barepath','otherhost'])await expect(client().downloadDescriptor(name)).rejects.toThrow('Download descriptor request failed');
  });
 });

@@ -26,13 +26,18 @@ export async function descriptorOperation<T>(options: DownloadDescriptorOptions,
   const abort = () => controller.abort(new DOMException('Download descriptor aborted', 'AbortError'));
   const timer = setTimeout(expire, timeout);
   const check = () => {
+    // The caller's signal is read directly too: another abort listener may stop the event reaching ours.
+    if (!controller.signal.aborted && signal?.aborted) abort();
     if (!controller.signal.aborted && monotonicNow() >= deadline) expire();
     controller.signal.throwIfAborted();
   };
   try {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    return await operation({ signal: controller.signal, maxResponseBytes: maximum, check });
+    const result = await operation({ signal: controller.signal, maxResponseBytes: maximum, check });
+    // A result that finished after the deadline (its timer held back) is still late.
+    check();
+    return result;
   }
   catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
@@ -96,10 +101,25 @@ export function descriptorIdentity(value: string): string {
   return value;
 }
 
+/**
+ * An absolute HTTP(S) URL, or a root-relative FileFn proxy path (one leading
+ * slash, never `//` or `/\`, which name another host). A bare relative path
+ * such as `download.bin` would resolve against the page, so it is refused.
+ */
+function isDescriptorUrl(url: string): boolean {
+  if (url.startsWith('/')) return !/^\/[/\\]/.test(url);
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function validateDescriptor(value: unknown): DownloadDescriptor {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid download descriptor');
   const { url, headers } = value as Record<string, unknown>;
-  if (typeof url !== 'string' || !url || url.length > 16384 || /[\u0000- \u007f]/.test(url)) throw new Error('Invalid download descriptor URL');
+  if (typeof url !== 'string' || !url || url.length > 16384 || /[\u0000- \u007f]/.test(url) || !isDescriptorUrl(url)) throw new Error('Invalid download descriptor URL');
   // Keep legitimate relative proxy URLs. Resolving/fetching the destination is the caller's responsibility.
   const output: DownloadDescriptor = { url };
   if (headers !== undefined) {

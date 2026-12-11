@@ -671,6 +671,13 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
     );
   }
 
+  /** The status of a non-2xx descriptor answer, told apart from errors thrown by auth or hooks. */
+  class DescriptorRefusal extends Error {
+    constructor(readonly status: number) {
+      super("Download descriptor refused");
+    }
+  }
+
   /**
    * One bounded GET for a download descriptor: no retry, redirects refused,
    * auth header resolution and the whole body inside the caller's deadline,
@@ -683,17 +690,20 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
     await untilCancelled(httpOptions.beforeSend?.(), bounds);
     // Checked against the deadline itself: a synchronous callback can run past it before the timer fires.
     bounds.check();
-    const response = await transport.send(`${baseUrl}${path}`, {
+    const sending = transport.send(`${baseUrl}${path}`, {
       method: "GET",
       headers,
       credentials: transport.credentials,
       signal: bounds.signal,
       redirect: "error",
     });
+    // A custom fetch may never settle: settle on cancellation, and discard a response that arrives late.
+    sending.then((late) => { if (bounds.signal.aborted) discardBody(late); }, () => {});
+    const response = await untilCancelled(sending, bounds);
     // Only the status of a refusal is kept, so its body is never read.
     if (!response.ok) {
       discardBody(response);
-      throw new FileFnHttpError(`Download descriptor HTTP ${response.status}`, response.status);
+      throw new DescriptorRefusal(response.status);
     }
     if (response.redirected === true) {
       discardBody(response);
@@ -721,7 +731,8 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
         try {
           return validateDescriptor(await descriptorRequest(path, bounds));
         } catch (error) {
-          if (error instanceof FileFnHttpError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) {
+          // Only the descriptor answer's own status is kept: an auth or hook error that carries one is not it.
+          if (error instanceof DescriptorRefusal && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) {
             throw new FileFnHttpError(`Download descriptor HTTP ${error.status}`, error.status);
           }
           if (bounds.signal.aborted) throw bounds.signal.reason;
