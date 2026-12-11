@@ -142,6 +142,16 @@ describe("project config writes with a final symbolic link", () => {
     expectOutsideUntouched(fx, kind);
   });
 
+  it("still refuses to replace a read-only config file", () => {
+    if (process.getuid?.() === 0) return; // root may write to any file
+    const fx = fixture();
+    const configPath = join(fx.project, "conduct.config.json");
+    writeFileSync(configPath, '{"keep":1}\n', { mode: 0o444 });
+
+    expect(() => createProjectConfig(configPath).set("profile", "x")).toThrow(expect.objectContaining({ code: "EACCES" }));
+    expect(readFileSync(configPath, "utf8")).toBe('{"keep":1}\n');
+  });
+
   it("rejects a directory at the config path", () => {
     const fx = fixture();
     const configPath = join(fx.project, "conduct.config.json");

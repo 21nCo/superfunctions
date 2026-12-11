@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fchmodSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fchmodSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -71,6 +71,8 @@ function createExclusive(filePath: string, content: string): boolean {
  * directory entry itself, so a link or hard link substituted after the check is replaced, not written through.
  */
 function replaceRegularFile(filePath: string, content: string, mode: number): void {
+  // Like an in-place write, a file the caller may not write to is refused (EACCES), even though rename would succeed.
+  accessSync(filePath, constants.W_OK);
   const temporary = join(dirname(filePath), `.${basename(filePath)}.${randomUUID()}.tmp`);
   writeNewFile(temporary, content, mode, true);
   try {
