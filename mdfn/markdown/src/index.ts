@@ -458,27 +458,40 @@ function normalizeRegion(value: string, original: string): string {
   return value;
 }
 
-/**
- * The line breaks to append to `text` so that, once it is followed by `rest`, a blank line separates
- * it from whatever content comes next. Counts the breaks `text` already ends with and `rest` starts with.
- */
-function separatorBefore(text: string, rest: string, eol: string): string {
-  const leading = breakRun(rest, "start");
-  if (rest.slice(leading.length).trim().length === 0) return "";
-  return eol.repeat(Math.max(0, 2 - breakRun(text, "end").count - leading.count));
-}
-
-/** The line breaks to put before an edit at `offset` so a blank line separates it from the content before. */
-function separatorAfter(original: string, offset: number, eol: string): string {
-  const before = original.slice(0, offset);
-  if (before.trim().length === 0) return "";
-  return eol.repeat(Math.max(0, 2 - breakRun(before, "end").count));
-}
-
 interface SourceEdit {
   readonly from: number;
   readonly to: number;
   readonly text: string;
+  /** Keep a blank line between the output before this edit and its text. */
+  readonly gapBefore?: boolean;
+  /** Keep a blank line between its text and the source that follows. */
+  readonly gapAfter?: boolean;
+}
+
+/** Line breaks across the join of `left` and `right`, counting a CR+LF formed at the join once. */
+function breaksAcross(left: string, right: string): number {
+  const end = breakRun(left, "end").count;
+  const start = breakRun(right.slice(0, 16), "start").count;
+  return end + start - (left.endsWith("\r") && right.startsWith("\n") ? 1 : 0);
+}
+
+/** The shortest run of `eol` that leaves a blank line (two breaks) across the join of `left` and `right`. */
+function blankLinePad(left: string, right: string, eol: string): string {
+  for (let count = 0; count < 2; count += 1) {
+    const pad = eol.repeat(count);
+    if (breaksAcross(left + pad, right) >= 2) return pad;
+  }
+  return eol.repeat(2);
+}
+
+/** Whether the fence that opens a code block's source is never closed. */
+function hasUnclosedFence(region: string): string | undefined {
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(region);
+  if (!opening) return undefined;
+  const lines = region.split(/\r\n|\r|\n/);
+  if (lines.length < 2) return opening[1];
+  const closing = new RegExp(`^ {0,3}${opening[1][0] === "`" ? "`" : "~"}{${opening[1].length},}[ \\t]*$`);
+  return closing.test(lines[lines.length - 1]) ? undefined : opening[1];
 }
 
 function listMarker(region: string): "-" | "*" | "+" | undefined {
@@ -507,30 +520,41 @@ function patchSource(
   const edits: SourceEdit[] = [];
   const eol = /\r\n/.test(original) ? "\r\n" : /\r/.test(original) && !/\n/.test(original) ? "\r" : "\n";
   const lineStart = (offset: number): number => Math.max(original.lastIndexOf("\n", offset - 1), original.lastIndexOf("\r", offset - 1)) + 1;
-  let seenSourced = false;
+  const indentStart = (offset: number): number => {
+    const start = lineStart(offset);
+    return /^[ \t]*$/.test(original.slice(start, offset)) ? start : offset;
+  };
+  let previous: MdfnNode | undefined;
   nodes.forEach((node, index) => {
     const span = node.source!;
     for (const range of span.removes ?? []) {
-      // End a leading removal before the next block's indentation, and keep a blank line where blocks now meet.
+      // End a leading removal before the next block's indentation; a blank line is kept where blocks now meet.
       const start = lineStart(range.to);
       const to = start > range.from && /^[ \t]*$/.test(original.slice(start, range.to)) ? start : range.to;
-      edits.push({ from: range.from, to, text: original.slice(0, range.from).trim().length > 0 ? separatorBefore("", original.slice(to), eol) : "" });
+      // A document must not start with a `---` block that parses as front matter.
+      const frontMatter = range.from === 0 && original.startsWith("---", to);
+      edits.push({ from: range.from, to, text: frontMatter ? eol : "", gapAfter: true });
     }
     const insertion = span.from === span.to && Boolean(span.dirty);
-    if (!insertion) seenSourced = true;
+    const priorSourced = previous;
+    if (!insertion) previous = node;
     if (!span.dirty && !node.content?.some(isDirty)) return;
     if (insertion) {
       const rendered = node.type === "opaque" ? node.text ?? span.raw ?? "" : render(node, "");
       let end = rendered.length;
       while (end > 0 && isBreak(rendered[end - 1])) end -= 1;
       const body = rendered.slice(0, end);
-      if (seenSourced) {
-        const text = `${eol}${eol}${body}`;
-        edits.push({ from: span.from, to: span.to, text: text + separatorBefore(text, original.slice(span.to), eol) });
+      if (priorSourced) {
+        // A block inserted after an unclosed code fence would land inside it, so close the fence first.
+        const priorSpan = priorSourced.source!;
+        const fence = priorSourced.type === "codeBlock" && !priorSpan.dirty ? hasUnclosedFence(original.slice(priorSpan.from, priorSpan.to)) : undefined;
+        edits.push(fence
+          ? { from: span.from, to: span.to, text: `${eol}${fence}${eol}${eol}${body}`, gapAfter: true }
+          : { from: span.from, to: span.to, text: body, gapBefore: true, gapAfter: true });
       } else {
         // A leading insertion goes before the next block's line, not after its indentation.
         const start = lineStart(span.from);
-        edits.push({ from: start, to: start, text: `${body}${index < nodes.length - 1 ? eol + eol : eol}` });
+        edits.push({ from: start, to: start, text: body, gapAfter: true });
       }
       return;
     }
@@ -538,22 +562,17 @@ function patchSource(
     if (node.type === "opaque") {
       const verbatim = node.text ?? "";
       if (verbatim.length > 0 && verbatim !== region) {
-        const replacement = normalizeRegion(verbatim, region);
-        edits.push({ from: span.from, to: span.to, text: separatorAfter(original, span.from, eol) + replacement + separatorBefore(replacement, original.slice(span.to), eol) });
-      }
-      else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
+        edits.push({ from: indentStart(span.from), to: span.to, text: normalizeRegion(verbatim, region), gapBefore: true, gapAfter: true });
+      } else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
       return;
     }
     const replacement = normalizeRegion(render(node, region), region);
-    // A block whose type changed may now need a blank line on either side to stay a separate block.
+    // A block whose type changed may now need a blank line on either side to stay a separate block,
+    // and must not inherit the old block's indentation.
     const retyped = span.syntax?.retyped === true;
-    edits.push({
-      from: span.from,
-      to: span.to,
-      text: retyped
-        ? separatorAfter(original, span.from, eol) + replacement + separatorBefore(replacement, original.slice(span.to), eol)
-        : replacement,
-    });
+    edits.push(retyped
+      ? { from: indentStart(span.from), to: span.to, text: replacement, gapBefore: true, gapAfter: true }
+      : { from: span.from, to: span.to, text: replacement });
   });
 
   edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));
@@ -561,7 +580,13 @@ function patchSource(
   let cursor = 0;
   for (const edit of edits) {
     if (edit.from < cursor) return undefined;
-    output += original.slice(cursor, edit.from) + edit.text;
+    output += original.slice(cursor, edit.from);
+    let text = edit.text;
+    if (edit.gapBefore && text.length > 0 && output.trim().length > 0) text = blankLinePad(output, text, eol) + text;
+    const rest = original.slice(edit.to);
+    if (edit.gapAfter && rest.trim().length > 0 && (text.length > 0 || output.trim().length > 0)) text += blankLinePad(text.length > 0 ? output + text : output, rest, eol);
+    else if (edit.gapAfter && !edit.gapBefore && text.length > 0 && output.trim().length === 0 && !isBreak(text[text.length - 1])) text += eol;
+    output += text;
     cursor = edit.to;
   }
   return output + original.slice(cursor);

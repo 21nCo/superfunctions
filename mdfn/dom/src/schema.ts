@@ -26,7 +26,7 @@ const tables = tableNodes({ tableGroup: "block", cellContent: "block+", cellAttr
 export const mdfnSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
-    paragraph: block({ attrs: { ...sourceAttrs, sourced: { default: false } }, content: "inline*", group: "block", parseDOM: [{ tag: "p" }], toDOM: () => ["p", 0] }),
+    paragraph: block({ content: "inline*", group: "block", parseDOM: [{ tag: "p" }], toDOM: () => ["p", 0] }),
     heading: block({ attrs: { ...sourceAttrs, level: { default: 1 } }, content: "inline*", group: "block", defining: true, parseDOM: [1, 2, 3, 4, 5, 6].map((level) => ({ tag: `h${level}`, attrs: { level } })), toDOM: (node) => [`h${node.attrs.level}`, 0] }),
     blockquote: block({ content: "block+", group: "block", defining: true, parseDOM: [{ tag: "blockquote" }], toDOM: () => ["blockquote", 0] }),
     horizontal_rule: block({ group: "block", parseDOM: [{ tag: "hr" }], toDOM: () => ["hr"] }),
@@ -80,18 +80,20 @@ function inlineNodes(nodes: readonly MdfnNode[] | undefined, active: readonly Ma
     if (node.type === "asset") return [mdfnSchema.nodes.asset.create({ ...attrsFromSource(node.source), provider: String(node.attrs?.provider ?? ""), assetId: String(node.attrs?.id ?? ""), documentId: String(node.attrs?.documentId ?? ""), versionId: String(node.attrs?.versionId ?? ""), sourceUrl: String(node.attrs?.url ?? ""), alt: String(node.attrs?.alt ?? ""), title: String(node.attrs?.title ?? "") }, undefined, marks)];
     if (node.type === "opaque") return [mdfnSchema.nodes.opaque_inline.create({ ...attrsFromSource(node.source), syntax: String(node.attrs?.syntax ?? "unknown"), raw: node.source?.raw ?? node.text ?? "" }, undefined, marks)];
     if (node.type === "hardBreak") return [mdfnSchema.nodes.hard_break.create(undefined, undefined, marks)];
-    return inlineNodes(node.content, marks);
+    const inner = inlineNodes(node.content, marks);
+    // A link with no text would vanish from the view and then from the source on the next edit,
+    // so show it as its raw source instead.
+    if (inner.length === 0 && (node.type === "link" || node.type === "linkReference") && node.source?.raw) {
+      return [mdfnSchema.nodes.opaque_inline.create({ ...attrsFromSource(node.source), syntax: node.type, raw: node.source.raw }, undefined, active)];
+    }
+    return inner;
   });
 }
 
 function blockNode(node: MdfnNode): PmNode {
   const source = attrsFromSource(node.source);
   switch (node.type) {
-    case "paragraph": {
-      const content = inlineNodes(node.content);
-      // A paragraph that exists in the source but shows nothing (a link with no text) is not a view-only empty one.
-      return mdfnSchema.nodes.paragraph.create({ ...source, sourced: content.length === 0 && Boolean(node.source) }, content);
-    }
+    case "paragraph": return mdfnSchema.nodes.paragraph.create(source, inlineNodes(node.content));
     case "heading": return mdfnSchema.nodes.heading.create({ ...source, level: Number(node.attrs?.level ?? 1) }, inlineNodes(node.content));
     case "blockquote": return mdfnSchema.nodes.blockquote.create(source, (node.content ?? []).map(blockNode));
     case "thematicBreak": return mdfnSchema.nodes.horizontal_rule.create(source);

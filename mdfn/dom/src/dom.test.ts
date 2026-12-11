@@ -547,6 +547,64 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
+    it("keeps an empty-label link's source through every edit around it", () => {
+      const link = "[](https://x.example)";
+      const typed = mount(`A\n\n${link}\n\nB\n`);
+      typed.select(typed.view.state.doc.child(0).nodeSize + 1);
+      typed.type("X");
+      expect(typed.markdown()).toBe(`A\n\nX${link}\n\nB\n`);
+      typed.editor.destroy();
+      const both = mount(`A\n\n${link}\n\nB\n`);
+      both.select(2);
+      both.enter();
+      both.type("new");
+      both.selectEnd();
+      both.type("!");
+      expect(both.markdown()).toBe(`A\n\nnew\n\n${link}\n\nB!\n`);
+      both.editor.destroy();
+    });
+
+    it("deletes the block the transaction deleted when equal blocks differ only in source syntax", () => {
+      const m = mount("_same_\n\n*same*\n");
+      m.view.dispatch(m.view.state.tr.delete(0, m.view.state.doc.child(0).nodeSize));
+      expect(m.markdown()).toBe("*same*\n");
+      m.editor.destroy();
+    });
+
+    it("keeps blocks separate in files with mixed line endings", () => {
+      const m = mount("a\r# b\n");
+      m.select(m.view.state.doc.child(0).nodeSize + 1);
+      m.editor.run("paragraph");
+      expect(m.controller.getState().document.content.length).toBe(2);
+      m.editor.destroy();
+    });
+
+    it("does not carry an old heading's indentation into a retyped code block", () => {
+      const m = mount("   # code\n");
+      m.select(2);
+      m.editor.run("code-block");
+      expect(m.controller.getState().document.content[0]).toMatchObject({ type: "codeBlock", text: "code" });
+      m.editor.destroy();
+    });
+
+    it("closes an unclosed code fence before inserting a block after it", () => {
+      const m = mount("```js\nconst a = 1\n");
+      const originalText = m.controller.getState().document.content[0].text;
+      m.view.dispatch(m.view.state.tr.insert(m.view.state.doc.content.size, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("Outside"))));
+      const content = m.controller.getState().document.content;
+      expect(content.map((node) => node.type)).toEqual(["codeBlock", "paragraph"]);
+      expect(content[0].text).toBe(originalText);
+      m.editor.destroy();
+    });
+
+    it("does not turn the next blocks into front matter when the first block is deleted", () => {
+      const m = mount("Intro\n\n---\n\nTitle\n\n---\n");
+      m.view.dispatch(m.view.state.tr.delete(0, m.view.state.doc.child(0).nodeSize));
+      const types = m.controller.getState().document.content.map((node) => node.type);
+      expect(types).toEqual(["thematicBreak", "paragraph", "thematicBreak"]);
+      m.editor.destroy();
+    });
+
     it("keeps a pending paragraph next to an empty-projecting link paragraph, and leaves a read-only view alone", () => {
       const m = mount("A\n\n[](https://x.example)\n\nB\n");
       m.selectEnd();

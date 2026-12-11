@@ -29,7 +29,7 @@ export interface SpanPlan {
 
 /** An empty top-level paragraph that only exists in the view: Markdown cannot represent it. */
 export function isUnsourcedBlock(node: PmNode): boolean {
-  return node.type === mdfnSchema.nodes.paragraph && node.content.size === 0 && node.attrs.sourced !== true;
+  return node.type === mdfnSchema.nodes.paragraph && node.content.size === 0;
 }
 
 /**
@@ -78,15 +78,15 @@ const sameBlock = (a: PmNode, b: PmNode): boolean => a === b || a.eq(b);
  * extra new blocks become zero-width insertions, and extra old blocks are
  * removed by a range that a neighbouring block absorbs.
  */
-export function planSpans(before: PmNode, after: PmNode, table: SpanTable): SpanPlan {
+export function planSpans(before: PmNode, after: PmNode, table: SpanTable, isDeleted: (oldIndex: number) => boolean = () => false): SpanPlan {
   const oldCount = before.childCount;
   const newCount = after.childCount;
   let prefix = 0;
-  while (prefix < oldCount && prefix < newCount && sameBlock(before.child(prefix), after.child(prefix))) prefix += 1;
+  while (prefix < oldCount && prefix < newCount && !isDeleted(prefix) && sameBlock(before.child(prefix), after.child(prefix))) prefix += 1;
   let suffix = 0;
   while (
     suffix < oldCount - prefix && suffix < newCount - prefix
-    && sameBlock(before.child(oldCount - 1 - suffix), after.child(newCount - 1 - suffix))
+    && !isDeleted(oldCount - 1 - suffix) && sameBlock(before.child(oldCount - 1 - suffix), after.child(newCount - 1 - suffix))
   ) suffix += 1;
   const oldEnd = oldCount - suffix;
   const newEnd = newCount - suffix;

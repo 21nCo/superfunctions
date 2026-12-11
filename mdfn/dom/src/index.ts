@@ -201,6 +201,17 @@ export function sanitizePastedHtml(html: string): string {
   return document.body.innerHTML;
 }
 
+/** Whether the transaction deleted a whole top-level block, by the block's index in the old document. */
+function blockDeleted(before: import("prosemirror-model").Node, transaction: import("prosemirror-state").Transaction): (index: number) => boolean {
+  const starts: number[] = [];
+  before.forEach((_child, offset) => starts.push(offset));
+  return (index) => {
+    const from = starts[index];
+    const to = from + before.child(index).nodeSize;
+    return transaction.mapping.mapResult(from, 1).deleted && transaction.mapping.mapResult(to, -1).deleted;
+  };
+}
+
 export function createDomEditor(options: DomEditorOptions): DomEditor {
   if (typeof document === "undefined") throw new Error("MDFN_DOM_BROWSER_REQUIRED");
   let readOnly = options.readOnly ?? false;
@@ -327,7 +338,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         const current = options.controller.getState();
         const externalBefore = externalChanges;
         let plan: SpanPlan = spanTable
-          ? planSpans(before, next.doc, spanTable)
+          ? planSpans(before, next.doc, spanTable, blockDeleted(before, transaction))
           : { spans: Array.from({ length: next.doc.childCount }, (_unused, index) => (isUnsourcedBlock(next.doc.child(index)) ? undefined : { from: -1, to: -1, preservation: "semantic" as const, dirty: true } as SourceSpan)), clearsSource: false };
         if (!spanTable && current.document.content.length > 0 && plan.spans.every((span) => !span)) {
           plan = { spans: plan.spans, clearsSource: true };
