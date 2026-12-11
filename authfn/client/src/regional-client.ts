@@ -43,20 +43,32 @@ export function createAuthFnRegionalClient(
     const identifier = normalizeIdentifier(input.identifier);
     if (!input.forceRefresh) {
       const cached = await storage.get(identifier);
-      // Earlier clients cached a region named 'unknown' (a server with no
-      // region configured); look such an entry up again.
-      const ambiguous = cached?.regionId === 'unknown' && options.unknownIsARegion !== true;
-      if (cached && cached.expiresAt > Date.now() && !ambiguous) {
+      if (cached && cached.expiresAt > Date.now()) {
         return cached;
       }
     }
 
-    // The same lookup, mismatch retry and caching as preparation, so both
-    // route the identifier the same way. The route it decided on is used
-    // directly, so a storage that keeps nothing (no localStorage, a TTL of
-    // 0) does not change the answer; the cache serves later requests.
-    const { route } = await lookupCurrentRegionFrom(identifier);
-    return route;
+    const lookup = await clientFor(currentRegionId).lookupRegion({ identifier });
+    if (!lookup.ok) {
+      const mismatch = regionFromMismatch(identifier, lookup, cacheTtlMs);
+      if (mismatch) {
+        await saveRegion(storage, cacheTtlMs, options, mismatch);
+        return mismatch;
+      }
+      await storage.delete(identifier);
+      return null;
+    }
+
+    const region = {
+      identifier,
+      regionId: lookup.data.regionId,
+      authority: lookup.data.authority,
+      domain: lookup.data.domain,
+      cachedAt: Date.now(),
+      expiresAt: Date.now() + cacheTtlMs
+    };
+    await saveRegion(storage, cacheTtlMs, options, region);
+    return region;
   };
 
   const regionIdForIdentifier = async (identifier: string): Promise<string> => {
@@ -65,78 +77,44 @@ export function createAuthFnRegionalClient(
   };
 
   const lookupCurrentRegion = async (identifierInput: string) =>
-    (await lookupCurrentRegionFrom(identifierInput)).lookup;
+    (await lookupCurrentRegionWithMismatch(identifierInput)).lookup;
 
-  /** Looks an identifier up, and reports which region gave the answer. */
-  const lookupCurrentRegionFrom = async (identifierInput: string) => {
+  /** Looks an identifier up, and reports whether a region mismatch redirected the lookup. */
+  const lookupCurrentRegionWithMismatch = async (identifierInput: string) => {
     const identifier = normalizeIdentifier(identifierInput);
     const lookupRegionId = currentRegionId;
     const lookup = await clientFor(lookupRegionId).lookupRegion({ identifier });
     if (!lookup.ok) {
       const mismatch = regionFromMismatch(identifier, lookup, cacheTtlMs);
       if (mismatch) {
-        // Only the route the retry settles on is cached, so an overlapping
-        // request cannot pick up the mismatch destination in between. A retry
-        // that fails to complete (even after its headers arrived) leaves the
-        // mismatch destination as the route.
-        let retry: Awaited<ReturnType<AuthFnClient['lookupRegion']>>;
-        try {
-          retry = await clientFor(mismatch.regionId).lookupRegion({ identifier });
-        } catch {
-          await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-          return { lookup, answeredBy: lookupRegionId, route: mismatch, viaMismatch: true };
-        }
-        if (retry.ok && !isLookupAnswer(retry.data)) {
-          // A success envelope without a lookup answer (no data, or an empty
-          // body such as a 204) counts as a failed retry.
-          await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-          return { lookup, answeredBy: lookupRegionId, route: mismatch, viaMismatch: true };
-        }
-        const retryRegionId = retry.ok ? concreteRegionId(retry.data, mismatch.regionId, options) : undefined;
-        if (retry.ok && retryRegionId) {
-          const route = {
+        await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
+        const retry = await clientFor(mismatch.regionId).lookupRegion({ identifier });
+        if (retry.ok) {
+          await saveRegion(storage, cacheTtlMs, options, {
             identifier,
-            regionId: retryRegionId,
+            regionId: retry.data.regionId,
             authority: retry.data.authority,
             domain: retry.data.domain,
             cachedAt: Date.now(),
             expiresAt: Date.now() + cacheTtlMs
-          };
-          await saveRegion(storage, cacheTtlMs, options, route, lookupRegionId);
-          return { lookup: retry, answeredBy: mismatch.regionId, route, viaMismatch: true };
+          }, lookupRegionId);
         }
-        if (retry.ok) {
-          // The retry named no region (a gateway answer, say): nothing is
-          // cached and an earlier route is dropped, but this operation still
-          // goes where the mismatch pointed.
-          await storage.delete(identifier);
-          return { lookup: retry, answeredBy: mismatch.regionId, route: mismatch, viaMismatch: true };
-        }
-        // The retry failed: the mismatch destination stands.
-        await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-        return { lookup: retry, answeredBy: mismatch.regionId, route: mismatch, viaMismatch: true };
+        return { lookup: retry, viaMismatch: true };
+      } else {
+        await storage.delete(identifier);
       }
-      await storage.delete(identifier);
-      return { lookup, answeredBy: lookupRegionId, route: null, viaMismatch: false };
+      return { lookup, viaMismatch: false };
     }
 
-    const regionId = concreteRegionId(lookup.data, lookupRegionId, options);
-    if (!regionId) {
-      // No region named ('unknown', or a gateway answer): nothing to cache,
-      // and a route cached earlier is dropped.
-      await storage.delete(identifier);
-      return { lookup, answeredBy: lookupRegionId, route: null, viaMismatch: false };
-    }
-    const route = {
+    await saveRegion(storage, cacheTtlMs, options, {
       identifier,
-      regionId,
+      regionId: lookup.data.regionId,
       authority: lookup.data.authority,
       domain: lookup.data.domain,
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
-    };
-    await saveRegion(storage, cacheTtlMs, options, route, lookupRegionId);
-    return { lookup, answeredBy: lookupRegionId, route, viaMismatch: false };
+    }, lookupRegionId);
+    return { lookup, viaMismatch: false };
   };
 
   const prepareEmailAuth = async (input: {
@@ -150,42 +128,35 @@ export function createAuthFnRegionalClient(
 
     const selectedRegionId = currentRegionId;
     const identifier = normalizeIdentifier(input.email);
-    const { lookup, route, viaMismatch } = await lookupCurrentRegionFrom(identifier);
+    const { lookup, viaMismatch } = await lookupCurrentRegionWithMismatch(identifier);
     if (!lookup.ok) {
       return lookup;
     }
 
-    // Current servers answer a local account like an unknown one and flag an
-    // account owned by another region (`ownedElsewhere`, even when both
-    // regions share an authority); a local account is reported by sign-up
-    // itself. Earlier servers name the user instead.
-    // A region mismatch on the lookup also means another region owns it.
+    // Current servers answer a local account like an unknown one, so sign-up
+    // itself reports it. They flag an account owned by another region
+    // (`ownedElsewhere`, even when both regions share an authority), and a
+    // lookup redirected by a region mismatch means another region owns it.
+    // Earlier servers name the user instead.
     const existingAccount = viaMismatch
+      || Boolean(lookup.data.userId)
       || lookup.data.continueLocally === false
-      || lookup.data.ownedElsewhere === true
-      || (typeof lookup.data.userId === 'string' && lookup.data.userId !== '');
+      || lookup.data.ownedElsewhere === true;
     if (input.flow === 'sign-up' && existingAccount) {
       return accountExistsError(identifier, lookup.data, lookup.requestId);
     }
 
-    // An unresolved answer sends sign-in and reset to the default region,
-    // as the operations themselves do, so the preparation reports and
-    // selects that region; sign-up stays where it was asked.
-    const preparedRegionId = route?.regionId
-      ?? (input.flow === 'sign-up' ? selectedRegionId : options.defaultRegionId);
     if (input.flow !== 'sign-up') {
-      currentRegionId = preparedRegionId;
+      currentRegionId = lookup.data.regionId;
     }
 
     return successEmailPreparation({
       identifier,
       flow: input.flow,
       selectedRegionId,
-      regionId: preparedRegionId,
-      // The authority and domain belong to the region the route names; an
-      // unresolved answer reports neither, so they cannot disagree with it.
-      authority: route?.authority,
-      domain: route?.domain,
+      regionId: lookup.data.regionId,
+      authority: lookup.data.authority,
+      domain: lookup.data.domain,
       userId: lookup.data.userId,
       existingAccount,
       continueLocally: lookup.data.continueLocally,
@@ -348,46 +319,6 @@ function writeStorageMap(value: Record<string, AuthFnCachedRegion>): void {
   } catch {
     // Local storage can be unavailable in private or restricted browser contexts.
   }
-}
-
-/**
- * The region a lookup routes to, or undefined for none. Gateway answers carry
- * no region, and a server without a configured region answers 'unknown' for
- * its own region; an answer that sends the caller elsewhere (another region
- * or authority) is honoured whatever the region is called, and so is the
- * region that was asked (`queriedRegionId`), even one configured as 'unknown'.
- */
-function concreteRegionId(lookup: {
-  regionId?: string;
-  continueLocally?: boolean;
-  ownedElsewhere?: boolean;
-  userId?: string;
-}, queriedRegionId: string | undefined, options: Pick<AuthFnRegionalClientOptions, 'unknownIsARegion'>): string | undefined {
-  const regionId = lookup.regionId;
-  if (typeof regionId !== 'string' || regionId === '') {
-    return undefined;
-  }
-  if (regionId === queriedRegionId || options.unknownIsARegion === true) {
-    return regionId;
-  }
-  // Earlier servers name the user only for a known account, whose region is
-  // then a real one.
-  const namesUser = typeof lookup.userId === 'string' && lookup.userId !== '';
-  if (regionId === 'unknown' && lookup.continueLocally !== false && lookup.ownedElsewhere !== true && !namesUser) {
-    return undefined;
-  }
-  return regionId;
-}
-
-/**
- * Whether a lookup answer has the fields every server sends: `authority` and
- * `continueLocally` (gateway answers carry no `regionId`).
- */
-function isLookupAnswer(data: unknown): boolean {
-  return data !== null
-    && typeof data === 'object'
-    && typeof (data as { authority?: unknown }).authority === 'string'
-    && typeof (data as { continueLocally?: unknown }).continueLocally === 'boolean';
 }
 
 async function saveRegion(
