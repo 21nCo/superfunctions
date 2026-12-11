@@ -1,92 +1,123 @@
-import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, fchmodSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { type BigIntStats, closeSync, constants, fstatSync, ftruncateSync, lstatSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 
 /**
  * The entry currently at a write target, read with `lstat` so a final symbolic link, dangling or not, is reported as
- * itself and never followed.
+ * itself and never followed. A regular file carries its identity so the write can confirm it opened that same file.
  */
 export type FinalEntry =
   | { kind: "missing" }
-  | { kind: "file"; mode: number }
+  | { kind: "file"; dev: bigint; ino: bigint }
   | { kind: "symlink" }
   | { kind: "directory" }
   | { kind: "other" };
 
-/** What to do with an entry that already exists: replace a regular file, or leave the entry alone. */
+/** What to do with an entry that already exists: update a regular file, or leave the entry alone. */
 export type ExistingEntryAction = "replace" | "skip";
 
-// Windows has no O_NOFOLLOW; there the lstat check and O_EXCL (CREATE_NEW, which fails on any existing entry) apply.
+// Windows has no O_NOFOLLOW or O_NONBLOCK; there the lstat check, the dev/ino comparison before any truncation, and
+// O_EXCL (CREATE_NEW, which fails on any existing entry) apply.
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const CREATE_EXCLUSIVE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW;
+// No O_CREAT and no O_TRUNC: the file is truncated only after fstat confirms it is the regular file lstat saw. O_NONBLOCK
+// keeps a FIFO swapped in after the check from blocking the open (ENXIO); it has no effect on a regular file.
+const OPEN_EXISTING = constants.O_WRONLY | NO_FOLLOW | (constants.O_NONBLOCK ?? 0);
+// Errors that mean the entry changed between the check and the open; the next attempt inspects it again.
+const ENTRY_CHANGED = new Set(["ENOENT", "ELOOP", "EMLINK", "ENXIO"]);
 const MAX_ATTEMPTS = 3;
 
 export function inspectFinalEntry(filePath: string): FinalEntry {
-  const stats = lstatSync(filePath, { throwIfNoEntry: false });
+  const stats = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
   if (stats === undefined) return { kind: "missing" };
   if (stats.isSymbolicLink()) return { kind: "symlink" };
-  if (stats.isFile()) return { kind: "file", mode: stats.mode & 0o7777 };
+  if (stats.isFile()) return { kind: "file", dev: stats.dev, ino: stats.ino };
   if (stats.isDirectory()) return { kind: "directory" };
   return { kind: "other" };
 }
 
-function isErrorCode(error: unknown, code: string): boolean {
-  return (error as NodeJS.ErrnoException | undefined)?.code === code;
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
 }
 
-function removeQuietly(filePath: string): void {
-  try {
-    unlinkSync(filePath);
-  } catch {
-    // The entry is already gone, or was replaced by one this writer must not touch.
-  }
+function isSameFile(stats: BigIntStats, identity: { dev: bigint; ino: bigint }): boolean {
+  return stats.isFile() && stats.dev === identity.dev && stats.ino === identity.ino;
 }
 
-function writeNewFile(filePath: string, content: string, mode: number, chmod: boolean): void {
-  const fd = openSync(filePath, CREATE_EXCLUSIVE, mode);
+/** Runs `body` with `fd` and always closes it. A close failure is reported only when `body` succeeded. */
+function withDescriptor<T>(fd: number, body: () => T): T {
+  let result: T;
   try {
-    if (chmod) fchmodSync(fd, mode);
-    writeFileSync(fd, content, "utf8");
+    result = body();
   } catch (error) {
-    closeSync(fd);
-    removeQuietly(filePath);
+    try {
+      closeSync(fd);
+    } catch {
+      // Keep the error from `body`.
+    }
     throw error;
   }
   closeSync(fd);
+  return result;
+}
+
+/** Removes the file this writer created, and only if the entry at the path is still that file. */
+function removeCreatedFile(filePath: string, created: { dev: bigint; ino: bigint }): void {
+  try {
+    const current = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+    if (current !== undefined && isSameFile(current, created)) unlinkSync(filePath);
+  } catch {
+    // The entry is already gone, or cannot be checked; leave it.
+  }
 }
 
 /** Creates the file only when no entry of any kind (including a dangling link) exists. Returns false on `EEXIST`. */
 function createExclusive(filePath: string, content: string): boolean {
+  let fd: number;
   try {
-    writeNewFile(filePath, content, 0o666, false);
-    return true;
+    fd = openSync(filePath, CREATE_EXCLUSIVE, 0o666);
   } catch (error) {
-    if (isErrorCode(error, "EEXIST")) return false;
+    if (errorCode(error) === "EEXIST") return false;
     throw error;
   }
+  let created: BigIntStats | undefined;
+  try {
+    withDescriptor(fd, () => {
+      created = fstatSync(fd, { bigint: true });
+      writeFileSync(fd, content, "utf8");
+    });
+  } catch (error) {
+    if (created !== undefined) removeCreatedFile(filePath, created);
+    throw error;
+  }
+  return true;
 }
 
 /**
- * Writes a sibling temporary file with the existing mode and renames it over the target. `rename` replaces the
- * directory entry itself, so a link or hard link substituted after the check is replaced, not written through.
+ * Updates an existing regular file in place, like `writeFile`, so its owner, mode, hard links, ACLs and extended
+ * attributes are kept and the parent directory need not be writable. The open does not follow a final link and the
+ * file is truncated only after `fstat` shows it is the file `lstat` saw. Returns false when the entry changed first.
  */
-function replaceRegularFile(filePath: string, content: string, mode: number): void {
-  // Like an in-place write, a file the caller may not write to is refused (EACCES), even though rename would succeed.
-  accessSync(filePath, constants.W_OK);
-  const temporary = join(dirname(filePath), `.${basename(filePath)}.${randomUUID()}.tmp`);
-  writeNewFile(temporary, content, mode, true);
+function updateRegularFile(filePath: string, content: string, expected: { dev: bigint; ino: bigint }): boolean {
+  let fd: number;
   try {
-    renameSync(temporary, filePath);
+    fd = openSync(filePath, OPEN_EXISTING);
   } catch (error) {
-    removeQuietly(temporary);
+    const code = errorCode(error);
+    if (code !== undefined && ENTRY_CHANGED.has(code)) return false;
     throw error;
   }
+  return withDescriptor(fd, () => {
+    if (!isSameFile(fstatSync(fd, { bigint: true }), expected)) return false;
+    ftruncateSync(fd, 0);
+    writeFileSync(fd, content, "utf8");
+    return true;
+  });
 }
 
 /**
  * Writes `content` to `filePath` without following a final symbolic link. A missing target is created exclusively;
- * an existing entry goes to `decide`, which returns `"skip"`, returns `"replace"` for a regular file, or throws. The
- * parent directory must already exist. Ancestor directories are not re-checked here (CLI-3).
+ * an existing entry goes to `decide`, which returns `"skip"`, returns `"replace"` for a regular file, or throws. When
+ * the entry changes between the check and the write, it is inspected and decided again. The parent directory must
+ * already exist. Ancestor directories are not re-checked here (CLI-3).
  */
 export function writeFileNoFollow(
   filePath: string,
@@ -103,8 +134,7 @@ export function writeFileNoFollow(
     if (entry.kind !== "file") {
       throw new TypeError(`Only a regular file can be replaced; ${filePath} is a ${entry.kind}.`);
     }
-    replaceRegularFile(filePath, content, entry.mode);
-    return "written";
+    if (updateRegularFile(filePath, content, entry)) return "written";
   }
   throw Object.assign(new Error(`The entry at ${filePath} kept changing while it was being written.`), { code: "EEXIST" });
 }

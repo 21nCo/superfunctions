@@ -13,6 +13,48 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 // Removed after each test, whether it passes, fails or times out.
 const tempDir = temporaryDirectories(afterEach);
 
+// Runs once, right after the CLI's own lstat of `path`, to plant an entry before init writes the manifest (CLI-24).
+const lstatHook = vi.hoisted(() => ({ path: "", run: undefined as undefined | (() => Promise<void>) }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    try {
+      return await actual.lstat(...args);
+    } finally {
+      const run = lstatHook.run;
+      if (run !== undefined && String(args[0]) === lstatHook.path) {
+        lstatHook.run = undefined;
+        await run();
+      }
+    }
+  }) as typeof actual.lstat;
+  return { ...actual, lstat, default: { ...actual, lstat } };
+});
+
+afterEach(() => {
+  lstatHook.run = undefined;
+});
+
+/**
+ * A sample repository and a disposable file outside it. An `existing` outside target holds "outside\n"; a `dangling`
+ * one does not exist. `plant(name)` links `name` in the repository to that target.
+ */
+async function initLinkFixture(kind: "existing" | "dangling" = "existing") {
+  const cwd = tempDir("devfn-init-");
+  const outside = path.join(tempDir("devfn-outside-"), "target");
+  await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
+  if (kind === "existing") await writeFile(outside, "outside\n", "utf8");
+  return {
+    cwd,
+    plant: (name: string) => symlink(outside, path.join(cwd, name)),
+    async expectOutsideUntouched() {
+      if (kind === "existing") expect(await readFile(outside, "utf8")).toBe("outside\n");
+      else await expect(access(outside)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  };
+}
+
 async function withListenerTools<T>(action: () => Promise<T>): Promise<T> {
   const toolsDir = await mkdtemp(path.join(tmpdir(), "devfn-tools-"));
   if (process.platform !== "win32") await symlink("/bin/ps", path.join(toolsDir, "ps"));
@@ -223,28 +265,32 @@ describe("devfn CLI", () => {
   });
 
   it("refuses to update a runtime ignore symlink outside the repository", async () => {
-    const cwd = tempDir("devfn-init-");
-    const outside = path.join(tempDir("devfn-outside-"), "gitignore");
-    await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
-    await writeFile(outside, "outside\n", "utf8");
-    await symlink(outside, path.join(cwd, ".gitignore"));
+    const { cwd, plant, expectOutsideUntouched } = await initLinkFixture();
+    await plant(".gitignore");
     expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: () => undefined, stderr: () => undefined })).toBe(1);
-    expect(await readFile(outside, "utf8")).toBe("outside\n");
+    await expectOutsideUntouched();
     await expect(access(path.join(cwd, "devfn.config.ts"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target (CLI-24).
-  it.each(["existing", "dangling"])("refuses a manifest link (%s) and leaves the outside target untouched", async (kind) => {
-    const cwd = tempDir("devfn-init-");
-    const outside = path.join(tempDir("devfn-outside-"), "devfn.config.ts");
-    await writeFile(path.join(cwd, "package.json"), JSON.stringify({ name: "sample" }), "utf8");
-    if (kind === "existing") await writeFile(outside, "outside\n", "utf8");
-    await symlink(outside, path.join(cwd, "devfn.config.ts"));
+  // A dangling link reads as missing to the manifest lookup; init must still refuse it rather than create its target, both
+  // when the checkout supplies the link and when it appears after the precheck, before the write (CLI-24).
+  it.each<["existing" | "dangling", "before init" | "after the precheck"]>([
+    ["existing", "before init"],
+    ["dangling", "before init"],
+    ["existing", "after the precheck"],
+    ["dangling", "after the precheck"],
+  ])("refuses a manifest link (%s, planted %s) and leaves the outside target untouched", async (kind, when) => {
+    const { cwd, plant, expectOutsideUntouched } = await initLinkFixture(kind);
+    if (when === "before init") await plant("devfn.config.ts");
+    else {
+      lstatHook.path = path.join(cwd, "devfn.config.ts");
+      lstatHook.run = () => plant("devfn.config.ts");
+    }
     let stdout = "";
     expect(await runCli(["init", "--yes", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
     expect(JSON.parse(stdout).error.code).toBe("DEVFN_CONFIG_INVALID");
-    if (kind === "existing") expect(await readFile(outside, "utf8")).toBe("outside\n");
-    else await expect(access(outside)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(lstatHook.run).toBeUndefined();
+    await expectOutsideUntouched();
     await expect(access(path.join(cwd, ".gitignore"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 

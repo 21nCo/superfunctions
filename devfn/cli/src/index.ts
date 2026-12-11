@@ -3,7 +3,7 @@ import { lstat, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { createOutput, createScaffold, redactValue } from "@clifn/core";
+import { createOutput, redactValue } from "@clifn/core";
 import {
   DevFnConfigError,
   discoverProject,
@@ -177,8 +177,11 @@ async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string
   const discovery = await discoverProject(cwd);
   const content = renderDevFnConfig(discovery.config, discovery.findings);
   if (!args.yes) return { ok: true, written: false, preview: content, findings: discovery.findings, confirmationRequired: "Review the preview, then rerun devfn init --yes." };
-  const scaffold = createScaffold();
-  await scaffold.apply([{ kind: "write-file", path: configName, content, ifExists: "error" }], { cwd });
+  // "wx" is O_CREAT|O_EXCL: it fails on any entry at the path, including a link planted after the precheck, dangling or not.
+  await writeFile(path.join(cwd, configName), content, { encoding: "utf8", flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EEXIST") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} appeared while init was running; init will not overwrite it.`);
+    throw error;
+  });
   try {
     const ignorePath = await resolveContainedPath(cwd, ".gitignore", ".gitignore");
     const ignore = await readFile(ignorePath, "utf8").catch(() => "");

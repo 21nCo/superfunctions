@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { writeFileNoFollow } from "./no-follow-write.js";
+import { type FinalEntry, inspectFinalEntry, writeFileNoFollow } from "./no-follow-write.js";
 import {
   APP_FORM_KEYS,
   appConfigFile,
@@ -120,15 +120,19 @@ function resolveConfigTarget(pathOrOptions: string | ProjectConfigOptions | unde
 }
 
 /**
- * Creates the file exclusively, or replaces an existing regular file by renaming a sibling temporary file over it. A
- * final symbolic link (dangling or not) or any other kind of entry is rejected before anything is written, so the
- * target of a link is never created or truncated.
+ * Rejects a final symbolic link (dangling or not) or any other entry that is not a regular file, so the target of a
+ * link is never read for an update, created or truncated.
  */
+function assertWritableEntry(path: string, entry: FinalEntry): void {
+  if (entry.kind === "symlink") throw new InvalidConfigError(path, "refusing to write through a symbolic link");
+  if (entry.kind !== "file" && entry.kind !== "missing") throw new InvalidConfigError(path, "config path is not a regular file");
+}
+
+/** Creates the file exclusively, or updates an existing regular file in place; see `assertWritableEntry`. */
 function writeConfigFile(path: string, value: unknown, mkdirOptions: { recursive: true; mode?: number }): void {
   mkdirSync(dirname(path), mkdirOptions);
   writeFileNoFollow(path, `${JSON.stringify(value, null, 2)}\n`, (entry) => {
-    if (entry.kind === "symlink") throw new InvalidConfigError(path, "refusing to write through a symbolic link");
-    if (entry.kind !== "file") throw new InvalidConfigError(path, "config path is not a regular file");
+    assertWritableEntry(path, entry);
     return "replace";
   });
 }
@@ -156,6 +160,8 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
       return parsed[key];
     },
     set<TKey extends string, TValue>(key: TKey, value: TValue): void {
+      // Checked before the read too, which would otherwise follow the link (a FIFO could block it).
+      assertWritableEntry(path, inspectFinalEntry(path));
       const parsed = parseConfig<Record<string, unknown>>(path);
       parsed[key] = value;
       writeConfigFile(path, parsed, mkdirOptions);
