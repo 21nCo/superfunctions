@@ -1,0 +1,21 @@
+probefn/packages/core/src/macos-helper-client.ts
+  s_4e2cc352206530::t_85e604b0f47da6 97
+probefn/packages/core/test/fixtures/fake-macos-helper.mjs
+  s_4e2cc352206530::t_65f8346e871351 39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3f9e34327e02f9fd6de70dd745d711e567ae08ef",
+  "prompts": {},
+  "sessions": {
+    "s_4e2cc352206530": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8029ebaa-4528-46b5-ba9d-3da902ec299a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
