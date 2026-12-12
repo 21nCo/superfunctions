@@ -25,7 +25,7 @@
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
-    "@uifn/core": "0.0.25",
+    "@uifn/core": "0.0.26",
     "tabbable": "^6.5.0"
   },
   "devDependencies": {
