@@ -63,7 +63,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "node scripts/run-sqlite-inspection-tests.mjs && vitest run",
+    "test": "node scripts/run-acceptance-tests.mjs && vitest run",
     "test:watch": "vitest --watch",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",

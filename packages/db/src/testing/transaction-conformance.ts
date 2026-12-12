@@ -10,6 +10,12 @@ export interface TransactionConformanceModels {
 
 type Revision = { id: string; revision: number };
 
+export async function expectDeleteManyReturningCapability(adapter: Adapter, supported: boolean): Promise<void> {
+  expect('deleteManyReturning' in adapter).toBe(false);
+  const exposed = await adapter.transaction(async (trx) => 'deleteManyReturning' in trx);
+  expect(exposed).toBe(supported);
+}
+
 function eq(field: string, value: string | number): WhereClause {
   return { field, operator: 'eq', value };
 }

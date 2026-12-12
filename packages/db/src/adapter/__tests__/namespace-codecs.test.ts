@@ -6,7 +6,7 @@ import { memoryAdapter } from '../../adapters/memory/index.js';
 import { kyselyAdapter } from '../../adapters/kysely/index.js';
 import { wrapWithRowLevelNamespace } from '../row-level-namespace.js';
 import { wrapWithSchema } from '../schema-codecs.js';
-import type { Adapter, TableSchemaMap } from '../types.js';
+import type { TableSchemaMap } from '../types.js';
 
 const schema: TableSchemaMap = { records: { modelName: 'records', fields: {
   id: { type: 'string' }, payload: { type: 'json', jsonStorageType: 'json-text' },
@@ -32,7 +32,7 @@ for (const backend of ['memory', 'sqlite'] as const) {
         if (sqlite || !configured) expect(await readRaw()).toEqual([{ id: 'one', payload: '{"a":1}', __ns: 'tenant' }]);
         await db.transaction(async transaction => {
           // Function-owned schemas can be reapplied to transaction CRUD methods.
-          const tx = wrapWithSchema(transaction as Adapter, schema);
+          const tx = wrapWithSchema(transaction, schema);
           expect(await tx.findMany({ model: 'records', namespace: 'tenant', where: [{ field: 'payload', operator: 'eq', value: { a: 1 } }] })).toEqual([{ id: 'one', payload: { a: 1 } }]);
           await tx.updateMany({ model: 'records', namespace: 'tenant', where: [{ field: 'id', operator: 'eq', value: 'one' }], data: { payload: ['updated'] } });
         });
@@ -72,7 +72,7 @@ it('preserves configured Drizzle codecs when a transaction is wrapped by a funct
     dialect: 'postgres', adapterSchema: schema,
   });
   await base.transaction(async transaction => {
-    const db = wrapWithSchema(transaction as Adapter, schema);
+    const db = wrapWithSchema(transaction, schema);
     await db.create({ model: 'records', data: { id: 'one', payload: { a: 1 } } });
   });
   // Observe the actual driver-bound value, independently of return decoding.

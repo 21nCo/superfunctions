@@ -5,43 +5,13 @@ import {
   PostgresDialect,
   SqliteDialect,
   sql,
-  type PostgresPool,
-  type PostgresPoolClient,
-  type PostgresQueryResult,
 } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NotFoundError } from '../../adapter/errors.js';
 import type { Adapter } from '../../adapter/types.js';
+import { pgliteAsPool } from '../../testing/pglite-pool.mjs';
+import { expectDeleteManyReturningCapability } from '../../testing/transaction-conformance.js';
 import { kyselyAdapter, type KyselyDialect } from './index.js';
-
-/**
- * Test-local pool shim: lets Kysely's PostgresDialect drive PGlite, the real
- * Postgres engine running in-process. Kysely reads `rowCount` and `command`
- * from a node-postgres result; PGlite reports `affectedRows` and no command,
- * so the shim maps the first and derives the second from the statement.
- */
-function pgliteAsPool(pg: PGlite): PostgresPool {
-  const client: PostgresPoolClient = {
-    async query<R>(sqlText: string, parameters: readonly unknown[]) {
-      const result = await pg.query<R>(sqlText, [...parameters]);
-      const command = (/^\s*(\w+)/.exec(sqlText)?.[1] ?? '').toUpperCase();
-      return {
-        command: command as PostgresQueryResult<R>['command'],
-        rowCount: result.affectedRows ?? result.rows.length,
-        rows: result.rows,
-      };
-    },
-    release() {},
-  } as PostgresPoolClient;
-  return {
-    async connect() {
-      return client;
-    },
-    async end() {
-      await pg.close();
-    },
-  };
-}
 
 interface Item {
   id: string;
@@ -196,6 +166,10 @@ describe.each(dialects)('kyselyAdapter on $name', ({ dialect, open }) => {
       expect(await adapter.deleteMany({ model: 'item', where: open2 })).toBe(2);
       expect(await adapter.deleteMany({ model: 'item', where: none })).toBe(0);
       expect(await readAll()).toEqual([gamma]);
+    });
+
+    it('offers delete results only in a PostgreSQL transaction', async () => {
+      await expectDeleteManyReturningCapability(adapter, dialect === 'postgres');
     });
   });
 

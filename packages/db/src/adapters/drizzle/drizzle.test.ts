@@ -11,6 +11,7 @@ import { drizzleAdapter } from './index.js';
 import { NotFoundError } from '../../adapter/errors.js';
 import { wrapWithRowLevelNamespace } from '../../adapter/row-level-namespace.js';
 import type { Adapter } from '../../adapter/types.js';
+import { expectDeleteManyReturningCapability } from '../../testing/transaction-conformance.js';
 
 // Define test schema
 const users = sqliteTable('users', {
@@ -696,6 +697,14 @@ describe('DrizzleAdapter - Postgres/MySQL Dialect Support', () => {
     expect(executeCalls.length).toBeGreaterThan(0);
     expect(executeCalls[0].type).toBe('execute');
   });
+});
+
+it('omits delete results in a MySQL transaction', async () => {
+  const adapter = drizzleAdapter({
+    db: { transaction: async (callback: (trx: object) => Promise<boolean>) => callback({}) },
+    dialect: 'mysql',
+  });
+  await expectDeleteManyReturningCapability(adapter, false);
 });
 
 it('rejects per-call isolation when the dialect does not implement it', async () => {

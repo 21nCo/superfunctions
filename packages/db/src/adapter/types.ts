@@ -90,6 +90,8 @@ export interface SqliteModelInspection {
 }
 
 export interface TransactionAdapter extends Omit<Adapter, 'transaction' | 'close'> {
+  /** Delete the same matches as deleteMany and return their logical row images in unspecified order. */
+  deleteManyReturning?<T = any>(params: DeleteManyParams): Promise<T[]>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
 }

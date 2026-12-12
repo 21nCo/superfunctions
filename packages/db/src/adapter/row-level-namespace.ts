@@ -7,6 +7,7 @@
 
 import type {
   Adapter,
+  DeleteManyParams,
   RowLevelNamespaceConfig,
   TransactionAdapter,
   WhereClause,
@@ -165,14 +166,15 @@ function removeColumnFromData(
   return copy;
 }
 
-type NamespaceWrappedSource = Omit<Adapter, 'transaction' | 'close'>;
+type NamespaceWrappedSource = Omit<Adapter, 'transaction' | 'close'> & Pick<TransactionAdapter, 'deleteManyReturning'>;
 
 function createNamespaceWrappedBase(
   adapter: NamespaceWrappedSource,
-  config: RowLevelNamespaceConfig,
+  { columnName: col, mandatory }: ResolvedConfig,
 ): NamespaceWrappedSource {
-  const { columnName: col, mandatory } = resolveConfig(config);
-
+  const deleteManyReturning = typeof adapter.deleteManyReturning === 'function'
+    ? adapter.deleteManyReturning.bind(adapter)
+    : undefined;
   return {
     // --- Pass-through metadata ---
     id: adapter.id,
@@ -267,6 +269,17 @@ function createNamespaceWrappedBase(
       });
     },
 
+    ...(deleteManyReturning && {
+      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        const namespace = resolveNamespace(params.namespace, mandatory);
+        const rows = await deleteManyReturning<T>({
+          ...params,
+          where: buildScopedWhere(params.where, col, namespace),
+        });
+        return stripColumnFromArray(rows, col);
+      },
+    }),
+
     async upsert(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
       const create = stampData(removeColumnFromData(params.create, col), col, namespace);
@@ -312,12 +325,10 @@ function createNamespaceWrappedBase(
 
 function wrapTransactionAdapter(
   trx: TransactionAdapter,
-  config: RowLevelNamespaceConfig,
+  config: ResolvedConfig,
 ): TransactionAdapter {
-  const wrapped = createNamespaceWrappedBase(trx, config);
-
   return inheritAdapterCodecs(trx, {
-    ...wrapped,
+    ...createNamespaceWrappedBase(trx, config),
     commit: () => trx.commit(),
     rollback: () => trx.rollback(),
   });
@@ -338,20 +349,31 @@ function wrapTransactionAdapter(
  * - Internal CRUD (`adapter.internal`) is NOT affected.
  */
 export function wrapWithRowLevelNamespace(
+  adapter: TransactionAdapter,
+  config: RowLevelNamespaceConfig,
+): TransactionAdapter;
+export function wrapWithRowLevelNamespace(
   adapter: Adapter,
   config: RowLevelNamespaceConfig,
-): Adapter {
+): Adapter;
+export function wrapWithRowLevelNamespace(
+  adapter: Adapter | TransactionAdapter,
+  config: RowLevelNamespaceConfig,
+): Adapter | TransactionAdapter {
   if (!config.enabled) return adapter;
 
-  const wrappedBase = createNamespaceWrappedBase(adapter, config);
+  const resolvedConfig = resolveConfig(config);
+  if (!('transaction' in adapter)) return wrapTransactionAdapter(adapter, resolvedConfig);
 
   const wrapped: Adapter = {
-    ...wrappedBase,
+    ...createNamespaceWrappedBase(adapter, resolvedConfig),
+    ...('commit' in adapter && typeof adapter.commit === 'function' && { commit: adapter.commit.bind(adapter) }),
+    ...('rollback' in adapter && typeof adapter.rollback === 'function' && { rollback: adapter.rollback.bind(adapter) }),
 
     // --- Transaction: wrap child adapter ---
     async transaction(callback, options) {
       return adapter.transaction(async (trx) => {
-        return callback(wrapTransactionAdapter(trx, config));
+        return callback(wrapTransactionAdapter(trx, resolvedConfig));
       }, options);
     },
 

@@ -10,6 +10,7 @@ import type {
 } from 'kysely';
 import type {
   Adapter,
+  AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
   CreateParams,
@@ -25,7 +26,7 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
-import { createAdapterFactory } from '../../adapter/factory.js';
+import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { createKyselyInternalCrud, createKyselyRawSql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -187,7 +188,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
   if (!config?.schema) throw new Error('kyselyAdapter: config.schema is required');
   const rawSql = createKyselyRawSql(config.db, config.dialect);
 
-  const createImpl = (_ctx: any): AdapterImplementation => {
+  const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, schema, dialect, schemaVersionsTable } = config;
 
     const resolveTable = (model: string): string => {
@@ -195,6 +196,9 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       if (!tableName) throw new Error(`Kysely adapter: no table mapping for model "${model}"`);
       return tableName;
     };
+
+    const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) =>
+      applyWhere(connection.deleteFrom(resolveTable(model)), where ?? []);
 
     return {
       inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
@@ -341,11 +345,8 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         return Number(result?.numUpdatedRows ?? 0);
       },
 
-      async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
-        const table = resolveTable(model);
-        let qb = db.deleteFrom(table);
-        qb = applyWhere(qb, where ?? []);
-        const result = await qb.executeTakeFirst();
+      async deleteMany(params: DeleteManyParams): Promise<number> {
+        const result = await buildDeleteMany(db, params).executeTakeFirst();
         return Number(result?.numDeletedRows ?? 0);
       },
 
@@ -458,9 +459,16 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         const builder = options
           ? transaction.setIsolationLevel(options.isolationLevel.replaceAll('_', ' '))
           : transaction;
-        const execute = (): Promise<R> => builder.execute((trx: any) =>
-          fn(kyselyAdapter({ ...config, db: trx })),
-        );
+        const execute = (): Promise<R> => builder.execute((trx: any) => {
+          const child = kyselyAdapter({ ...config, db: trx });
+          if (dialect === 'postgres') {
+            Object.assign(child, {
+              deleteManyReturning: wrapDeleteManyReturning(ctx, (params) =>
+                buildDeleteMany(trx, params).returningAll().execute()),
+            });
+          }
+          return fn(child);
+        });
         return dialect === 'postgres' ? runPostgresTransaction(execute) : execute();
       },
 

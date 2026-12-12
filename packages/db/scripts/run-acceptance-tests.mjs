@@ -1,0 +1,24 @@
+import { spawnSync } from 'node:child_process';
+import * as nodeModule from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const testFiles = [];
+if (nodeModule.isBuiltin('node:sqlite')) {
+  testFiles.push('sqlite-inspection.acceptance.test.mjs');
+} else {
+  console.log(`Skipping SQLite inspection acceptance tests: node:sqlite is unavailable on ${process.version}`);
+}
+if (typeof nodeModule.registerHooks === 'function') {
+  testFiles.push('postgres-delete-returning.acceptance.test.mjs');
+} else {
+  console.log(`Skipping PostgreSQL delete returning acceptance tests: module.registerHooks is unavailable on ${process.version}`);
+}
+
+if (testFiles.length > 0) {
+  const paths = testFiles.map((file) => fileURLToPath(new URL(`../src/testing/${file}`, import.meta.url)));
+  const result = spawnSync(process.execPath, [
+    '--experimental-strip-types', '--test', '--test-timeout=85000', ...paths,
+  ], { stdio: 'inherit' });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+}
