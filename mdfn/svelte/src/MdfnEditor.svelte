@@ -13,6 +13,7 @@
     onLoadError,
     editorRef,
     onFiles,
+    markdownInputRules = true,
   }: MdfnEditorProps = $props();
 
   let visualTarget = $state<HTMLElement>();
@@ -37,6 +38,7 @@
     void readOnly;
     void ariaLabel;
     void onFiles;
+    void markdownInputRules;
     loadError = null;
   });
 
@@ -49,6 +51,7 @@
     const currentReadOnly = effectiveReadOnly;
     const currentAriaLabel = ariaLabel;
     const currentOnFiles = onFiles;
+    const currentMarkdownInputRules = markdownInputRules;
     const currentEditorRef = editorRef;
     const currentOnLoadError = onLoadError;
     let cancelled = false;
@@ -59,7 +62,7 @@
         if ((currentMode === 'visual' || currentMode === 'split') && currentVisual) {
           const module = await import('@mdfn/dom');
           if (cancelled) return;
-          visual = module.createDomEditor({ target: currentVisual, controller: currentController, readOnly: currentReadOnly, attributes: { 'aria-label': currentAriaLabel }, onFiles: currentOnFiles });
+          visual = module.createDomEditor({ target: currentVisual, controller: currentController, readOnly: currentReadOnly, attributes: { 'aria-label': currentAriaLabel }, onFiles: currentOnFiles, markdownInputRules: currentMarkdownInputRules });
         }
         if ((currentMode === 'source' || currentMode === 'split') && currentSource) {
           const module = await import('@mdfn/source');
