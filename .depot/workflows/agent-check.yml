@@ -64,15 +64,6 @@ jobs:
           key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
           restore-keys: depot-npm-node22-
 
-      # The plan diffs commits only, so the uploaded changes become one local commit first.
-      - name: Commit the uploaded changes
-        run: |
-          git add -A -- . ':(exclude).depot/agent-check.filters' ':(exclude).depot/agent-check.command'
-          if ! git diff --cached --quiet; then
-            git -c user.name=agent-check -c user.email=agent-check@localhost commit -q -m "agent-check: uploaded changes"
-          fi
-          git show --stat=200 --format='%H %s' HEAD | head -40 || true
-
       - name: Read the exact command file
         id: exact
         run: |
@@ -126,6 +117,17 @@ jobs:
             out("digest=" + require("node:crypto").createHash("sha256").update(payload).digest("hex"));
             out("present=true");
           '
+
+      # The plan diffs commits only, so the uploaded changes become one local commit first.
+      # An exact command runs on the uploaded working tree as it arrived, so nothing is committed for it.
+      - name: Commit the uploaded changes
+        if: steps.exact.outputs.present != 'true'
+        run: |
+          git add -A -- . ':(exclude).depot/agent-check.filters'
+          if ! git diff --cached --quiet; then
+            git -c user.name=agent-check -c user.email=agent-check@localhost commit -q -m "agent-check: uploaded changes"
+          fi
+          git show --stat=200 --format='%H %s' HEAD | head -40 || true
 
       - name: Read the filters file
         id: filters
