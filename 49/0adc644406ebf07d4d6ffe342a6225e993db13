@@ -1,0 +1,26 @@
+uifn/dom/src/portal.ts
+  s_c4842ccd1485f2::t_1510bd998f9ffd 83,85-107,109
+uifn/dom/src/popup.ts
+  s_c4842ccd1485f2::t_52f3bd0dbf611f 124,132
+uifn/dom/src/layers.ts
+  s_c4842ccd1485f2::t_247ec88be46a26 17-18,88,90-91,95,182,208,230,265
+uifn/react/src/__tests__/select-portal-context.test.tsx
+  s_c4842ccd1485f2::t_21799ee8f9e040 274,281
+  s_c4842ccd1485f2::t_cf049f178c7be9 173-195,246-273,275-280,282-293
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "490adc644406ebf07d4d6ffe342a6225e993db13",
+  "prompts": {},
+  "sessions": {
+    "s_c4842ccd1485f2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26859-a197-7813-9ba2-3be4f3e5cee9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
