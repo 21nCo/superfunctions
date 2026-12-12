@@ -1,0 +1,31 @@
+datafn/server/src/execution/sync/pull.ts
+  s_f89c997a71697c::t_e8034e3d3fc6db 151
+  s_f89c997a71697c::t_96132e65774d1c 150,152-156,197,309,319,325-329,350-351,377,387,417-418,535,592,604,642,654,925,1232
+datafn/server/src/execution/sync/change-tracking.ts
+  s_f89c997a71697c::t_e8034e3d3fc6db 197-199,204
+  s_f89c997a71697c::t_96132e65774d1c 176-177,609
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_f89c997a71697c::t_9a74a2513d37ea 97-116,127-140,142-166
+  s_f89c997a71697c::t_bdfe5fbaf59496 53-55,117-126,141
+datafn/server/src/ws.ts
+  s_f89c997a71697c::t_e8034e3d3fc6db 15,71
+datafn/server/src/execution/sync/push.ts
+  s_f89c997a71697c::t_96132e65774d1c 1394-1396,1452,1468,1561
+  s_f89c997a71697c::t_87bbc49d826d3d 1393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b4bae530b23875f0706caa9b5b2ac97170dd68e",
+  "prompts": {},
+  "sessions": {
+    "s_f89c997a71697c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2694c-3e21-76f2-8913-839164592475",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
