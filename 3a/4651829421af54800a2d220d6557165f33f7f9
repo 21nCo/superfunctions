@@ -1,0 +1,22 @@
+packages/db/src/adapters/kysely/index.ts
+  s_67a0fc23d45d90::t_db648e717bd27c 73-82
+packages/db/src/testing/exact-text.test.ts
+  s_67a0fc23d45d90::t_5f46222feebce0 2,145-151,153,156,158-161,163,166,171-183
+  s_67a0fc23d45d90::t_397a16c1a03e69 152,154-155,157,164-165,170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a4651829421af54800a2d220d6557165f33f7f9",
+  "prompts": {},
+  "sessions": {
+    "s_67a0fc23d45d90": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a269cb-2b17-73a1-950c-79c238c55ef1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
