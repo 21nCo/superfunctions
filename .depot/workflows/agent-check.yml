@@ -18,6 +18,13 @@ name: Agent check (Depot CI trial)
 #
 # It runs only when started by hand, never on pushes or pull requests, and the job guard skips every pull_request run
 # whose head is another repository, so a fork's pull request can never start it.
+#
+# remote-check (dot-agents) also sends automatic checks here when Instabox and E2B can't take them. It writes the exact
+# command to .depot/agent-check.command (`{"nonce": "<uuid>", "argv": [...]}`; git-ignored, never committed). With that
+# file the job prints `REMOTE_CHECK_COMMAND nonce=<nonce> argv=<JSON argv>`, runs the argv directly (no shell) after the
+# dependency setup instead of the package selection below, and fails with its exit status. remote-check counts the run
+# only when that line carries its own nonce and argv. The next line is the opt-in remote-check looks for.
+# remote-check: command-file job=check
 
 on:
   workflow_dispatch:
@@ -59,14 +66,36 @@ jobs:
       # The plan diffs commits only, so the uploaded changes become one local commit first.
       - name: Commit the uploaded changes
         run: |
-          git add -A -- . ':(exclude).depot/agent-check.filters'
+          git add -A -- . ':(exclude).depot/agent-check.filters' ':(exclude).depot/agent-check.command'
           if ! git diff --cached --quiet; then
             git -c user.name=agent-check -c user.email=agent-check@localhost commit -q -m "agent-check: uploaded changes"
           fi
           git show --stat=200 --format='%H %s' HEAD | head -40 || true
 
+      - name: Read the exact command file
+        id: exact
+        run: |
+          if [ ! -e .depot/agent-check.command ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Validated again where it runs; this only routes the job.
+          node -e '
+            const fs = require("node:fs");
+            const file = ".depot/agent-check.command";
+            if (!fs.lstatSync(file).isFile()) throw new Error(file + " must be a regular file");
+            const { nonce, argv } = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(nonce ?? "")) throw new Error("bad nonce");
+            if (!Array.isArray(argv) || !argv.length || argv.length > 200 ||
+                argv.some((arg) => typeof arg !== "string" || !arg.length || arg.length > 4096 || arg.includes("\0"))) {
+              throw new Error("argv must be a non-empty array of strings");
+            }
+          '
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
       - name: Read the filters file
         id: filters
+        if: steps.exact.outputs.present != 'true'
         run: |
           if [ ! -s .depot/agent-check.filters ]; then
             echo "from_file=false" >> "$GITHUB_OUTPUT"
@@ -89,7 +118,7 @@ jobs:
       # ci.yml, a change to McpFn alone also runs the JavaScript selection here (ci.yml checks it in its McpFn jobs).
       - name: Plan the affected packages
         id: plan
-        if: steps.filters.outputs.from_file != 'true'
+        if: steps.exact.outputs.present != 'true' && steps.filters.outputs.from_file != 'true'
         env:
           CI_PLAN_MODE: affected
         # The planner's summary describes ci.yml's jobs; the Select step writes this job's own.
@@ -97,6 +126,7 @@ jobs:
 
       - name: Select packages
         id: select
+        if: steps.exact.outputs.present != 'true'
         env:
           FROM_FILE: ${{ steps.filters.outputs.from_file }}
           FILE_FILTERS: ${{ steps.filters.outputs.filters }}
@@ -155,6 +185,23 @@ jobs:
 
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
+
+      # remote-check's exact command, in place of the package selection: confirm it, then run it without a shell.
+      - name: Run the exact command
+        if: steps.exact.outputs.present == 'true'
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { spawnSync } = require("node:child_process");
+            const { nonce, argv } = JSON.parse(fs.readFileSync(".depot/agent-check.command", "utf8"));
+            console.log(`REMOTE_CHECK_COMMAND nonce=${nonce} argv=${JSON.stringify(argv)}`);
+            const result = spawnSync(argv[0], argv.slice(1), { stdio: "inherit" });
+            if (result.error) {
+              console.error(`could not run ${argv[0]}: ${result.error.message}`);
+              process.exit(127);
+            }
+            process.exit(result.status ?? 1);
+          '
 
       # Turbo runs nothing, and passes, for a filter that matches no package or only packages without a build, typecheck
       # or test script: require at least one of those tasks, with a command, in a selected package itself.
