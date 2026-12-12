@@ -352,7 +352,8 @@ describe('AppShell', () => {
     expect(archive.hasAttribute('disabled')).toBe(true);
     const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     nav.dispatchEvent(forward);
-    expect(forward.defaultPrevented).toBe(false);
+    expect(forward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(inbox);
     projects.focus();
     const wrap = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     projects.dispatchEvent(wrap);
@@ -445,6 +446,41 @@ describe('AppShell', () => {
     host.remove();
   });
 
+  it('closes the visible panel sheet on Escape when the shell has no sidebar', async () => {
+    const { layout } = setup({ narrow: true, withSidebar: false });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    expect(panel.hidden).toBe(false);
+    await fireEvent.keyDown(panel, { key: 'Escape' });
+    expect(panel.hidden).toBe(true);
+  });
+
+  it('moves focus to main when narrowing removes the focused resize handle', async () => {
+    const { media } = setup();
+    await tick();
+    separator().focus();
+    media.set(true);
+    await tick();
+    await Promise.resolve();
+    expect(screen.queryByRole('separator')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('mounts into a detached element with an open overlay', async () => {
+    const media = viewport(true);
+    const layout = createShellLayout({ rightPanel: {}, matchMedia: media.matchMedia });
+    layout.setSidebarOverlayOpen(true);
+    const target = document.createElement('div');
+    const app = mount(ShellHarness, { target, props: { layout } });
+    expect(() => flushSync()).not.toThrow();
+    expect(target.querySelector('[data-uifn-shell-part="sidebar"]')?.hasAttribute('hidden')).toBe(false);
+    void unmount(app);
+  });
+
   it('creates and destroys its own layout when none is given', async () => {
     const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
     const { unmount } = render(OwnLayout);
@@ -470,6 +506,26 @@ describe('AppShell', () => {
     expect(target.querySelector('[data-uifn-shell="root"]')?.hasAttribute('data-narrow')).toBe(true);
     void unmount(mounted);
     expect(media.count()).toBe(0);
+    target.remove();
+  });
+  it('pairs the add and remove methods of a media list with a legacy listener pair', async () => {
+    const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
+    const listeners = new Set<() => void>();
+    const added: string[] = [];
+    const media = {
+      matches: false,
+      addEventListener: (_type: 'change', listener: () => void) => { added.push('event'); listeners.add(listener); },
+      addListener: (listener: () => void) => { added.push('legacy'); listeners.add(listener); },
+      removeListener: (listener: () => void) => listeners.delete(listener),
+    };
+    const target = document.createElement('div');
+    document.body.append(target);
+    const app = mount(OwnLayout, { target, props: { options: { matchMedia: () => media } } });
+    flushSync();
+    expect(added).toEqual(['legacy']);
+    expect(listeners.size).toBe(1);
+    void unmount(app);
+    expect(listeners.size).toBe(0);
     target.remove();
   });
 });

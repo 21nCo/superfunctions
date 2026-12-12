@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.8
+
+- Add `hasRightPanel`, which says whether the layout was created with the `rightPanel` option.
+
 ## 0.1.0-experimental.7
 
 - Align exact UIfn dependencies with the composed Svelte components release.

@@ -24,6 +24,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { focusUIFnElement, getUIFnTabbable } from '@uifn/dom';
   import { createShellLayout } from '@uifn/shell';
   import { setShellContext } from './context.js';
   import { deferMatchMedia } from './deferred-media.js';
@@ -60,8 +61,7 @@
   let current = $state.raw(layout.state);
   let sheetOpen = $state(false);
   // Panel state for a supplied layout created without `rightPanel`, which ignores setRightPanelOpen.
-  let fallbackPanelOpen: boolean | undefined = $state();
-  let panelChanged = false;
+  let localPanelOpen = $state(false);
   let root: HTMLDivElement | undefined = $state();
   let main: HTMLElement | undefined = $state();
   let returnFocus: HTMLElement | undefined;
@@ -70,17 +70,13 @@
   const hasPanel = $derived(Boolean(panel));
   // Without a sidebar there is nothing to open over the content, whatever the layout says.
   const sidebarOverlayOpen = $derived(hasSidebar && current.sidebarOverlayOpen);
-  const panelColumnOpen = $derived(fallbackPanelOpen ?? current.rightPanelOpen);
+  const panelColumnOpen = $derived(layout.hasRightPanel ? current.rightPanelOpen : localPanelOpen);
   const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen : panelColumnOpen));
   const sheetShown = $derived(current.narrow && panelOpen);
   const overlayShown = $derived(sidebarOverlayOpen || sheetShown);
 
   $effect(() => {
     const unsubscribe = layout.subscribe((next) => untrack(() => {
-      if (next.rightPanelOpen !== current.rightPanelOpen) {
-        panelChanged = true;
-        fallbackPanelOpen = undefined;
-      }
       // One overlay at a time: the sidebar overlay, however it was opened, replaces the panel sheet.
       if (!next.narrow || (next.sidebarOverlayOpen && hasSidebar)) sheetOpen = false;
       current = next;
@@ -92,24 +88,27 @@
     };
   });
 
-  /** Looks up the shell's own elements in its document or shadow root. */
-  function scope(): Document | ShadowRoot | undefined {
-    return root?.getRootNode() as Document | ShadowRoot | undefined;
-  }
-
+  /** Finds one of the shell's own parts, in a document, a shadow root or a detached tree alike. */
   function byId(elementId: string): HTMLElement | null {
-    return scope()?.getElementById(elementId) ?? null;
+    return root?.querySelector<HTMLElement>(`[id="${elementId}"]`) ?? null;
   }
 
+  /** The focused element of the shell's document or shadow root. */
   function activeElement(): HTMLElement | null {
-    return (scope()?.activeElement as HTMLElement | null | undefined) ?? null;
+    const node = root?.getRootNode();
+    return node && 'activeElement' in node ? (node.activeElement as HTMLElement | null) : null;
+  }
+
+  function lostFocus(active: HTMLElement | null): boolean {
+    return !active || !active.isConnected || active === root?.ownerDocument.body;
+  }
+
+  function layoutless(): boolean {
+    return (root?.ownerDocument.documentElement.getClientRects().length ?? 0) === 0;
   }
 
   function focusOr(target: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
-    if (target?.isConnected && !target.matches(':disabled') && !target.closest('[hidden], [inert]')) {
-      target.focus({ preventScroll: true });
-      if (activeElement() === target) return;
-    }
+    if (target && !target.closest('[hidden], [inert]') && focusUIFnElement(target) && activeElement() === target) return;
     fallback?.focus({ preventScroll: true });
   }
 
@@ -126,27 +125,40 @@
       const active = activeElement();
       if (previous && !target) {
         const closed = byId(previous);
-        const lost = !active || !active.isConnected || active === root.ownerDocument.body || (closed?.hidden === true && closed.contains(active));
+        const lost = lostFocus(active) || (closed?.hidden === true && closed.contains(active));
         if (lost) restoreFocus();
         else returnFocus = undefined;
         return;
       }
       if (!target) return;
       const container = byId(target);
-      if (!returnFocus && active && active !== root.ownerDocument.body && !container?.contains(active)) returnFocus = active;
+      if (!returnFocus && active && !lostFocus(active) && !container?.contains(active)) returnFocus = active;
       const focusTarget = target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
       focusTarget?.focus({ preventScroll: true });
     });
   });
 
-  // A breakpoint or the layout can hide a pane that holds focus, such as the desktop panel when the screen narrows.
-  // Once any overlay focus return has run, focus left in a hidden part of the shell moves to main.
+  // A breakpoint or the layout can hide or remove a part that holds focus, such as the desktop panel or the resize
+  // handle when the screen narrows. Once any overlay focus return has run, focus that was in the shell and is now
+  // hidden or gone moves to main.
+  let focusBefore: HTMLElement | null = null;
+  $effect.pre(() => {
+    void current;
+    void panelOpen;
+    untrack(() => {
+      const active = activeElement();
+      focusBefore = active && root?.contains(active) ? active : null;
+    });
+  });
   $effect(() => {
     void current;
     void panelOpen;
+    const before = untrack(() => focusBefore);
     queueMicrotask(() => {
       const active = activeElement();
-      if (active && root?.contains(active) && active.closest('[hidden]')) main?.focus({ preventScroll: true });
+      const hidden = active && root?.contains(active) && active.closest('[hidden]');
+      const removed = before && !before.isConnected && lostFocus(active);
+      if (hidden || removed) main?.focus({ preventScroll: true });
     });
   });
 
@@ -162,7 +174,7 @@
   }
 
   function closeOverlays(): boolean {
-    if (layout.onEscape()) return true;
+    if (sidebarOverlayOpen) return layout.onEscape();
     if (sheetShown) {
       sheetOpen = false;
       return true;
@@ -170,30 +182,19 @@
     return false;
   }
 
-  const tabbable = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
-
   /** Keeps Tab inside the open overlay, so focus can't leave it for the page around the shell. */
   function trapTab(event: KeyboardEvent): void {
     const container = overlayTarget ? byId(overlayTarget) : null;
     if (!container) return;
-    const items = Array.from(container.querySelectorAll<HTMLElement>(tabbable))
+    // Only the tab stops that are rendered count, so one hidden by CSS can't end the cycle early.
+    const items = getUIFnTabbable(container, { displayCheck: layoutless() ? 'none' : 'full' })
       .filter((element) => !element.closest('[hidden], [inert]'));
-    const active = activeElement();
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (!first || !last) {
-      event.preventDefault();
-      if (!container.contains(active)) container.focus({ preventScroll: true });
-      return;
-    }
-    const inside = active ? container.contains(active) : false;
-    if (event.shiftKey && (!inside || active === first || active === container || active?.tagName === 'NAV')) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (!inside || active === last)) {
-      event.preventDefault();
-      first.focus();
-    }
+    event.preventDefault();
+    const index = items.indexOf(activeElement() as HTMLElement);
+    const next = index === -1
+      ? items[event.shiftKey ? items.length - 1 : 0]
+      : items[(index + (event.shiftKey ? -1 : 1) + items.length) % items.length];
+    (next ?? container).focus({ preventScroll: true });
   }
 
   function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
@@ -227,11 +228,8 @@
     togglePanel(trigger) {
       if (!hasPanel) return;
       if (!current.narrow) {
-        const next = !panelColumnOpen;
-        panelChanged = false;
-        layout.setRightPanelOpen(next);
-        // A supplied layout without `rightPanel` never reports a panel change; the shell then tracks it itself.
-        if (!panelChanged) fallbackPanelOpen = next;
+        if (layout.hasRightPanel) layout.setRightPanelOpen(!current.rightPanelOpen);
+        else localPanelOpen = !localPanelOpen;
         return;
       }
       if (!sheetOpen) {

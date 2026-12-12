@@ -43,12 +43,18 @@ export function deferMatchMedia(source: MatchMedia | undefined): DeferredMatchMe
   };
 }
 
+/** Picks the add and remove methods as a pair, as `@uifn/shell` does: the event methods unless only the legacy pair is complete. */
+function usesEvents(media: MediaList): boolean {
+  const legacyPair = Boolean(media.addListener && media.removeListener);
+  return Boolean(media.addEventListener && (media.removeEventListener || !legacyPair));
+}
+
 function add(media: MediaList, listener: () => void): void {
-  if (media.addEventListener) media.addEventListener('change', listener);
+  if (usesEvents(media)) media.addEventListener?.('change', listener);
   else media.addListener?.(listener);
 }
 
 function remove(media: MediaList, listener: () => void): void {
-  if (media.removeEventListener) media.removeEventListener('change', listener);
+  if (usesEvents(media)) media.removeEventListener?.('change', listener);
   else media.removeListener?.(listener);
 }

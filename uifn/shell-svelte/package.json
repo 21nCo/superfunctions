@@ -20,7 +20,8 @@
   },
   "dependencies": {
     "@uifn/components-svelte": "0.0.29",
-    "@uifn/shell": "0.1.0-experimental.7",
+    "@uifn/dom": "0.0.29",
+    "@uifn/shell": "0.1.0-experimental.8",
     "@uifn/svelte": "0.0.31"
   },
   "peerDependencies": { "svelte": ">=5.20.0 <6" },
