@@ -12,7 +12,7 @@
   "dependencies": {
     "@mdfn/components": "0.1.2",
     "@mdfn/components-solid": "0.1.2",
-    "@uifn/components": "0.0.21",
+    "@uifn/components": "0.0.22",
     "@mdfn/facade": "0.1.2",
     "solid-js": "^1.9.13"
   },

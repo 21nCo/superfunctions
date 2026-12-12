@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.27
+## 0.0.28
 
 - Keep portal styling defaults separate from caller attributes and let an input anchor a popup when the trigger is omitted.
 - An Escape that dismisses a layer no longer also closes a surrounding native modal `<dialog>`, even when a handler stops the keydown; the next Escape still does. A layer without a dismissal handler leaves Escape alone.
+
+## 0.0.27
+
+- Use @uifn/core 0.0.28.
 
 ## 0.0.26
 

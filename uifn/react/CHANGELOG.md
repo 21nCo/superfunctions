@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.29
+## 0.0.30
 
 - Keep React-portalled popup size and density in sync with committed ancestor attributes.
+
+## 0.0.29
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
 
 ## 0.0.28
 

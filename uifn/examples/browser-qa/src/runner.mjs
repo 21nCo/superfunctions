@@ -30,17 +30,21 @@ const styledSelection = new Set([
   "checkbox", "checkbox-group", "combobox", "command", "listbox", "radio-group",
   "segment-group", "select", "switch", "tabs", "toggle-group",
 ]);
+const styledDataDisplay = new Set([
+  "card", "meter", "pagination", "progress", "scroll-area", "separator", "table",
+]);
+
 // Selection controls whose options live in a popup: the selection matrix also captures them open.
 const styledSelectionPopups = new Set(["combobox", "select"]);
 
 function visualMatrixOptions(shared, filters) {
-  const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly;
+  const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly;
   const themes = filters.shapeOnly || styledMatrix ? shapeThemes : shared.workbenchThemes;
   return {
     themes: filters.theme ? [filters.theme] : themes,
     viewportIds: filters.viewport ? [filters.viewport] : styledMatrix ? ["desktop", "mobile"] : Object.keys(viewports),
     shapes: styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
-    captureSelector: filters.controlsOnly || filters.selectionOnly ? ".fixture-grid" : undefined,
+    captureSelector: filters.controlsOnly || filters.selectionOnly || filters.dataDisplayOnly ? ".fixture-grid" : undefined,
     openOverlay: filters.overlaysOnly,
     popupSlugs: filters.selectionOnly ? styledSelectionPopups : undefined,
   };
@@ -1377,8 +1381,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     a11ySelector,
   );
   const surfaceA11y = surfaceOutsideA11yScope ? await assertA11y(page, surface) : undefined;
-  // Only the open overlay is under test; see readChromeMask for the workbench chrome.
-  const chromeMask = surface && shape && !captureSelector ? await readChromeMask(page, surface) : undefined;
+  // Only the open overlay or the captured fixture is under test; see readChromeMask for the workbench chrome.
+  const chromeMask = shape && (captureSelector || surface) ? await readChromeMask(page, surface, captureSelector) : undefined;
   const visual = await assertVisual(page, {
     framework,
     family: route.family,
@@ -1469,9 +1473,10 @@ export async function runBrowserQa({ command, argv }) {
     filters.controlsOnly && "--controls-only",
     filters.overlaysOnly && "--overlays-only",
     filters.selectionOnly && "--selection-only",
+    filters.dataDisplayOnly && "--data-display-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
-  if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly) {
+  if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly) {
     const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
       if (filters[name] && filters[name] !== value) throw new Error(`${flag} requires --${name} ${value}`);
@@ -1496,8 +1501,9 @@ export async function runBrowserQa({ command, argv }) {
     routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
       && (!filters.overlaysOnly || styledOverlays.has(route.slug))
       && (!filters.selectionOnly || styledSelection.has(route.slug))
+      && (!filters.dataDisplayOnly || styledDataDisplay.has(route.slug))
   );
-  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly) {
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly && !filters.dataDisplayOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;

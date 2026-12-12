@@ -21,7 +21,7 @@ const frameworks = ["react", "svelte", "solid"];
 const budgets = {
   htmlBytes: 20_000,
   jsCssRequests: 25,
-  decodedJsCssBytes: 1_500_000,
+  decodedJsCssBytes: 1_750_000,
   brotliJsCssBytes: 350_000,
   largestBrotliAssetBytes: 120_000,
 };

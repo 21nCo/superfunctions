@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.27
+## 0.0.28
 
 - Bind the Combobox popup to its input when the trigger is omitted.
+
+## 0.0.27
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
 
 ## 0.0.26
 

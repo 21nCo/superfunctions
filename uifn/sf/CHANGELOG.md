@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.1.0-experimental.17
+## 0.1.0-experimental.18
 
 - Align exact UIfn dependencies with the popup fixes.
+
+## 0.1.0-experimental.17
+
+- Align exact UIfn dependencies with the styled data display release.
 
 ## 0.1.0-experimental.16
 
