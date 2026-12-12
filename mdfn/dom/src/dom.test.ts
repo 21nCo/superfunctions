@@ -524,7 +524,7 @@ describe("@mdfn/dom", () => {
         });
         m.select(from, to);
         expect(m.editor.insertMarkdown("X")).toBe(true);
-        expect(m.markdown()).not.toContain("de");
+        expect(m.markdown()).toBe("> abc\n>\n> Xf\n");
         m.editor.destroy();
       });
 

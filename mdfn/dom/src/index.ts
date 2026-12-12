@@ -475,6 +475,11 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         .withSource("visual:selection"));
       view.updateState(controllerStateToPmState(options.controller.getState()));
     }
+    // A selection that starts in a view-only quoted paragraph has no source start: delete it in the view first, which also writes the edit to the source.
+    const start = view.state.selection.$from;
+    if (!view.state.selection.empty && start.depth >= 2 && start.parent.type === mdfnSchema.nodes.paragraph && start.parent.content.size === 0 && start.node(1).type === mdfnSchema.nodes.blockquote) {
+      view.dispatch(view.state.tr.deleteSelection());
+    }
     const state = options.controller.getState();
     const quoted = quoteInsertion(markdown, state);
     if (quoted) {
