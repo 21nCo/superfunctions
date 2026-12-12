@@ -200,14 +200,32 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
 
   // An Escape that dismissed a layer must not also act as a native close request (a modal <dialog>
   // around an inline popup would close too). Cancel it once it has finished bubbling, so element
-  // handlers still see an uncanceled keydown; the close request is processed after dispatch.
+  // handlers still see an uncanceled keydown; the close request is processed after dispatch. A
+  // handler that stops the keydown keeps it from the window, so the dialog's cancel event for that
+  // same close request is canceled instead. Both listeners end with the task that dispatched it.
+  let releasePendingEscape: (() => void) | null = null;
   const consumeNativeEscape = (event: Event) => {
-    const target = scope.window;
-    const cancel = (next: Event) => {
-      target.removeEventListener('keydown', cancel);
-      if (next === event) next.preventDefault();
+    releasePendingEscape?.();
+    const { window: target, document } = scope;
+    const release = () => {
+      target.removeEventListener('keydown', cancelKey);
+      document.removeEventListener('cancel', cancelRequest, true);
+      target.clearTimeout(timer);
+      if (releasePendingEscape === release) releasePendingEscape = null;
     };
-    target.addEventListener('keydown', cancel);
+    const cancelKey = (next: Event) => {
+      if (next === event) next.preventDefault();
+      release();
+    };
+    const cancelRequest = (next: Event) => {
+      if ((next.target as Element | null)?.localName !== 'dialog') return;
+      next.preventDefault();
+      release();
+    };
+    target.addEventListener('keydown', cancelKey);
+    document.addEventListener('cancel', cancelRequest, true);
+    const timer = target.setTimeout(release, 0);
+    releasePendingEscape = release;
   };
 
   const onPointerDown = (rawEvent: Event) => {
@@ -264,8 +282,8 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       const escape = createOutsideEvent(scope, 'escapeKeyDown', event);
       layer.options.onEscapeKeyDown?.(escape);
       trace('escape', layer, { canceled: escape.defaultPrevented });
-      if (layer.options.dismissOnEscape !== false && !escape.defaultPrevented) {
-        layer.options.onDismiss?.('escape', event);
+      if (layer.options.dismissOnEscape !== false && !escape.defaultPrevented && layer.options.onDismiss) {
+        layer.options.onDismiss('escape', event);
         consumeNativeEscape(event);
       }
     }, true),
@@ -353,6 +371,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       if (destroyed) return;
       destroyed = true;
       pendingTouch = null;
+      releasePendingEscape?.();
       for (const layer of [...layers]) {
         layer.destroyed = true;
         layer.branches.clear();

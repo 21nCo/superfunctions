@@ -2,6 +2,35 @@ import React from 'react';
 import { Combobox, Select } from '@uifn/react';
 import { LONG_POPUP_OPTIONS, LONG_POPUP_REACT_STYLE } from '../long-popups';
 
+declare global {
+  interface Window {
+    __uifnControlledCloseRequests?: number;
+  }
+}
+
+// Counts the close requests a controlled Combobox receives, so one Escape is seen to ask once.
+function ControlledCombobox() {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <Combobox
+      items={LONG_POPUP_OPTIONS}
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) window.__uifnControlledCloseRequests = (window.__uifnControlledCloseRequests ?? 0) + 1;
+        setOpen(next);
+      }}
+    >
+      <Combobox.Label>Controlled combobox</Combobox.Label>
+      <Combobox.Input />
+      <Combobox.Content aria-label="Controlled combobox options" style={LONG_POPUP_REACT_STYLE}>
+        {LONG_POPUP_OPTIONS.map((option) => (
+          <Combobox.Item key={option.value} value={option.value}>{option.label}</Combobox.Item>
+        ))}
+      </Combobox.Content>
+    </Combobox>
+  );
+}
+
 export function LongPopupsScenario() {
   return (
     <>
@@ -23,6 +52,7 @@ export function LongPopupsScenario() {
           ))}
         </Combobox.Content>
       </Combobox>
+      <ControlledCombobox />
     </>
   );
 }

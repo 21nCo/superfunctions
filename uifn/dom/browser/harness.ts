@@ -210,6 +210,17 @@ async function dom002(): Promise<BrowserVectorResult> {
   popover.update({ onEscapeKeyDown: undefined, onDismiss: (reason) => traces.push(`popover:${reason}`) });
   document.dispatchEvent(key('Escape'));
   invariant(traces[1] === 'popover:escape', 'escape did not route to the top layer');
+  // Only an Escape that dismissed a layer is consumed, so it can't also act as a native close request.
+  const dismissing = key('Escape', { cancelable: true });
+  document.dispatchEvent(dismissing);
+  invariant(traces.pop() === 'popover:escape' && dismissing.defaultPrevented, 'a dismissing escape was not consumed');
+  const silentHost = document.createElement('div');
+  root.appendChild(silentHost);
+  const silent = stack.register({ element: silentHost });
+  const ignored = key('Escape', { cancelable: true });
+  document.dispatchEvent(ignored);
+  invariant(!ignored.defaultPrevented && traces.length === 2, 'a layer without onDismiss consumed escape');
+  silent.destroy();
   popover.destroy();
   root.querySelector('#outside')!.dispatchEvent(pointer('pointerdown', { pointerType: 'touch' }));
   invariant(traces.length === 2, 'touch dismissed before completion');

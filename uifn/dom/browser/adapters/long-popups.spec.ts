@@ -125,4 +125,49 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect.poll(modalOpen).toBe(false);
     await unmountAdapterScenario(page);
   });
+
+  if (framework === 'react') {
+    test('react controlled Combobox without a Trigger asks to close once per Escape', async ({ page }) => {
+      await mountAdapterScenario(page, framework, 'long-popups');
+      const input = page.getByRole('combobox', { name: 'Controlled combobox' });
+      await input.focus();
+      await page.keyboard.type('Option');
+      const list = await controlledList(page, input);
+      await expect(list).toBeVisible();
+      const closeRequests = () => page.evaluate(() => (window as Window & { __uifnControlledCloseRequests?: number }).__uifnControlledCloseRequests);
+      await page.evaluate(() => { (window as Window & { __uifnControlledCloseRequests?: number }).__uifnControlledCloseRequests = 0; });
+
+      await page.keyboard.press('Escape');
+      await expect(list).toBeHidden();
+      expect(await closeRequests()).toBe(1);
+      await unmountAdapterScenario(page);
+    });
+  }
+
+  test(`${framework} Combobox without a Trigger keeps its native modal open when a handler stops Escape`, async ({ page }) => {
+    await mountAdapterScenario(page, framework, 'long-popups');
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      dialog.id = 'escape-modal';
+      const scenario = document.getElementById('scenario-root')!;
+      scenario.before(dialog);
+      dialog.append(scenario);
+      dialog.showModal();
+      // A caller's handler that stops the keydown before it reaches the window.
+      scenario.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') event.stopPropagation();
+      });
+    });
+    const modalOpen = () => page.evaluate(() => (document.getElementById('escape-modal') as HTMLDialogElement).open);
+    const input = page.getByRole('combobox', { name: 'Long combobox' });
+    await input.focus();
+    await page.keyboard.type('Option');
+    const list = await controlledList(page, input);
+    await expect(list).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(list).toBeHidden();
+    expect(await modalOpen()).toBe(true);
+    await unmountAdapterScenario(page);
+  });
 }
