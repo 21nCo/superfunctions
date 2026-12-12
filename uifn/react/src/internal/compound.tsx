@@ -13,7 +13,7 @@ import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
-  readUIFnPortalContext,
+  observeUIFnPortalContext,
   type UIFnAdapterDomBinding,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
@@ -22,11 +22,7 @@ import { toReactPartProps } from '../core-props';
 import { Portal } from '../portal';
 import { Slot, composeReactRefs } from '../utils/slot';
 
-const PORTAL_CONTEXT_ATTRIBUTES = ['data-uifn-size', 'data-uifn-density'] as const;
-/** The nearest compound root's declared size and density, for popups React portals out of that root. */
-const RootPortalContext = React.createContext<{ readonly size: string | undefined; readonly density: string | undefined } | null>(null);
-
-export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
+export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Combobox', 'Menu', 'ContextMenu']);
 const PositionerOwner = React.createContext<ReactPrimitiveBridge<any> | null>(null);
 
 type AnyRecord = Record<string, unknown>;
@@ -518,24 +514,15 @@ export function ReactPrimitiveRoot<TInputs extends object>({
     bridge.registerElement(definition.rootPart, undefined, node);
   }, [bridge, definition.rootPart]);
   const reactProps = toReactPartProps(coreProps, { ...split.dom, ref }) as AnyRecord;
-  // A render callback decides the host's attributes itself, so its popups read the committed root.
-  const declared = (name: string) => typeof render !== 'function' && typeof reactProps[name] === 'string'
-    ? reactProps[name] as string
-    : undefined;
-  const size = declared('data-uifn-size');
-  const density = declared('data-uifn-density');
-  const portalContext = React.useMemo(() => ({ size, density }), [size, density]);
   return (
     <definition.context.Provider value={bridge}>
-      <RootPortalContext.Provider value={portalContext}>
-        {renderComposed(element, reactProps, { asChild, render, children }, {
-          state: bridge.getSnapshot().state,
-          actions: bridge.getActions(),
-          status: bridge.getStatus(),
-          counters: bridge.getLifecycleCounters(),
-          bridge,
-        })}
-      </RootPortalContext.Provider>
+      {renderComposed(element, reactProps, { asChild, render, children }, {
+        state: bridge.getSnapshot().state,
+        actions: bridge.getActions(),
+        status: bridge.getStatus(),
+        counters: bridge.getLifecycleCounters(),
+        bridge,
+      })}
     </definition.context.Provider>
   );
 }
@@ -579,7 +566,7 @@ export function ReactPrimitivePart({
   const bridge = React.useContext(definition.context);
   const positionerOwner = React.useContext(PositionerOwner);
   if (!bridge) throw new TypeError(`${definition.name}.${part} MUST be rendered inside ${definition.name}.Root.`);
-  React.useSyncExternalStore(bridge.subscribeElements, bridge.getElementVersion, () => 0);
+  const elementVersion = React.useSyncExternalStore(bridge.subscribeElements, bridge.getElementVersion, () => 0);
   React.useSyncExternalStore(bridge.subscribe, bridge.getSnapshot, bridge.getServerSnapshot);
   const { asChild, render, children, value, forceMount, container, ...userProps } = props as ReactPrimitivePartProps<unknown, ElementName, boolean> & AnyRecord;
   if (many && value === undefined) {
@@ -601,51 +588,11 @@ export function ReactPrimitivePart({
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
     (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
-  // The popup leaves its root's subtree, so it carries the root's size and the nearest density, as
-  // @uifn/dom portals do; values the caller passes win. The root publishes the size and density it
-  // declares through context, so a popup element React reuses still re-renders when they change.
-  // Density from the root's ancestors is read as last committed, so an effect re-reads it after
-  // each commit of the popup.
-  const rootContext = React.useContext(RootPortalContext);
-  const readCarried = (): Record<string, string | undefined> => {
-    const fromDom: Record<string, string | undefined> = readUIFnPortalContext(bridge.getElement(definition.rootPart), (reactProps['data-uifn-component'] as string | undefined) ?? null);
-    return {
-      'data-uifn-size': rootContext?.size ?? fromDom['data-uifn-size'],
-      'data-uifn-density': rootContext?.density ?? fromDom['data-uifn-density'],
-    };
-  };
-  const carried: Record<string, string | undefined> = {};
-  if (automaticPortal) {
-    const context = readCarried();
-    // A host composed through asChild or render would lose its own value under Slot's merge, so
-    // there the effect below writes the carried values after commit instead.
-    const composed = Boolean(asChild || render);
-    for (const name of PORTAL_CONTEXT_ATTRIBUTES) {
-      if (reactProps[name] !== undefined) continue;
-      carried[name] = composed ? undefined : context[name];
-      if (!composed) reactProps[name] = context[name];
-    }
-  }
-  const carriedWrites = React.useRef(new Map<string, string>());
   React.useEffect(() => {
     const node = nodeRef.current;
-    const written = carriedWrites.current;
-    if (!node) return;
-    const context = readCarried();
-    for (const name of Object.keys(carried)) {
-      const current = node.getAttribute(name);
-      // A host composed through asChild or render may declare its own value: leave it alone.
-      if (current !== null && current !== carried[name] && current !== written.get(name)) continue;
-      const next = context[name];
-      if (next === undefined) {
-        node.removeAttribute(name);
-        written.delete(name);
-      } else {
-        if (current !== next) node.setAttribute(name, next);
-        written.set(name, next);
-      }
-    }
-  });
+    const origin = bridge.getElement(definition.rootPart);
+    if (automaticPortal && node && origin) return observeUIFnPortalContext(node, origin);
+  }, [automaticPortal, bridge, definition.rootPart, elementVersion]);
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;

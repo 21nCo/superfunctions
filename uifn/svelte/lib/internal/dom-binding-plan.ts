@@ -55,7 +55,7 @@ const HIGHLIGHTED_ITEM = { stateKey: 'highlightedItem', part: 'item' };
 export const POPUP: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   Autocomplete: { trigger: 'input', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   ColorPicker: { trigger: 'trigger', reference: CONTROL_REFERENCE },
-  Combobox: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
+  Combobox: { trigger: 'trigger', fallbackTrigger: 'input', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   DatePicker: { trigger: 'trigger', reference: ['input', 'trigger'] },
   Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
 };

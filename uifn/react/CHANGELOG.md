@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28
+
+- Keep popup size and density in sync with committed ancestor attributes and portal Combobox through React.
+
 ## 0.0.27
 
 - Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom, and carry the root size and nearest density onto the Select, Menu and ContextMenu popups React portals itself.

@@ -113,6 +113,8 @@ export const uifnNavigationMenuAdapterBinding: UIFnAdapterDomBinding = ({ bridge
 export interface UIFnAdapterPopupParts {
   /** The part that opens and closes the popup. */
   readonly trigger: string;
+  /** The focus owner to use when a compound's trigger is omitted. */
+  readonly fallbackTrigger?: string;
   /** The parts the popup is positioned against; the first registered one wins. */
   readonly reference: readonly string[];
   /** Size the popup to the reference element's width. */
@@ -128,7 +130,8 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
   return ({ bridge, controller, platform, root, add, portalManagedExternally }) => {
     if (!controller) return;
     const setOpen = controller.actions.setOpen;
-    const trigger = () => bridge.getElement(parts.trigger);
+    const trigger = () => bridge.getElement(parts.trigger)
+      ?? (parts.fallbackTrigger ? bridge.getElement(parts.fallbackTrigger) : null);
     const reference = () => firstElement(bridge, parts.reference);
     if (!bridge.getElement('content') || !trigger() || !reference() || typeof setOpen !== 'function') return;
     add(createUIFnPopupDomBinding({

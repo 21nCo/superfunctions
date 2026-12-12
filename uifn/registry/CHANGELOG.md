@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.27
+
+- Pin generated source installs to the updated popup packages.
+
 ## 0.0.26
 
 - Pin generated presets to the styled selection follow-up versions.

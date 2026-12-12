@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.27
+
+- Align the core version with the source installer and the UIfn front-door package.
+
 ## 0.0.26
 
 - Keep the scoped and bare UIfn front doors aligned with the styled selection follow-ups release.

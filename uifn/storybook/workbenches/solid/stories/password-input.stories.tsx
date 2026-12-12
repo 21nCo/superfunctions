@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/PasswordInput",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"password-input","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"0d0fd9e65e49d36ba3a437185b92ea2f4f48d9a8da48044bddb6424c33f9675d","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"password-input","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"f8a8291527e6521bfda4911e40821e6abb43680b5b0ab03ab0bce546aabd8883","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

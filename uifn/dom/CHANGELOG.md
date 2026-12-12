@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Keep portal styling defaults separate from caller attributes and let an input anchor a popup when the trigger is omitted.
+
 ## 0.0.25
 
 - Keep the keyboard-highlighted option of a Select, Combobox or Autocomplete popup in view inside the popup, and carry a component root's size and the nearest density onto portalled popups, menus and overlays.

@@ -1,7 +1,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Select } from '../index';
+import { createUIFnDomScope, createUIFnPortal } from '@uifn/dom';
+import { Combobox, Select } from '../index';
 
 // React portals Select content itself; the popup must still carry its root's size and the
 // nearest density, which styled CSS reads to size the rows.
@@ -42,11 +43,39 @@ afterEach(() => {
 });
 
 describe('React Select portal context', () => {
+  it('reads committed render callback size and wrapper density when the popup is reused', async () => {
+    const children = (
+      <>
+        <Select.Trigger {...styled('trigger')}>Role</Select.Trigger>
+        <Select.Content {...styled('content')}>
+          <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
+        </Select.Content>
+      </>
+    );
+    const tree = (size: string, density: string) => (
+      <div data-uifn-density={density}>
+        <Select defaultOpen items={items} render={({ props }) => <div {...props} {...styled('root')} data-uifn-size={size} />}>
+          {children}
+        </Select>
+      </div>
+    );
+    const host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(tree('sm', 'compact')));
+    const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('sm');
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('compact');
+    await act(async () => root!.render(tree('lg', 'spacious')));
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('lg');
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('spacious');
+  });
+
   it('carries the root size and the ancestor density onto the portalled content', async () => {
     const content = await renderSelect();
     expect(content.parentElement).toBe(document.body);
-    expect(content.getAttribute('data-uifn-size')).toBe('lg');
-    expect(content.getAttribute('data-uifn-density')).toBe('compact');
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('lg');
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('compact');
   });
 
   it('keeps a density the caller sets on the content', async () => {
@@ -59,15 +88,15 @@ describe('React Select portal context', () => {
     await act(async () => {
       root!.render(selectTree('sm', {}, false));
     });
-    expect(content.getAttribute('data-uifn-size')).toBe('sm');
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('sm');
   });
 
   it('carries the context onto a portalled positioner', async () => {
     const content = await renderSelect({}, true);
     const positioner = content.closest<HTMLElement>('[data-uifn-part="positioner"]')!;
     expect(positioner.parentElement).toBe(document.body);
-    expect(positioner.getAttribute('data-uifn-size')).toBe('lg');
-    expect(positioner.getAttribute('data-uifn-density')).toBe('compact');
+    expect(positioner.getAttribute('data-uifn-portal-size')).toBe('lg');
+    expect(positioner.getAttribute('data-uifn-portal-density')).toBe('compact');
   });
 
   it('follows a root size change when React reuses the popup element', async () => {
@@ -87,9 +116,9 @@ describe('React Select portal context', () => {
     root = createRoot(host);
     await act(async () => root!.render(tree('sm')));
     const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
-    expect(content.getAttribute('data-uifn-size')).toBe('sm');
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('sm');
     await act(async () => root!.render(tree('lg')));
-    expect(content.getAttribute('data-uifn-size')).toBe('lg');
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('lg');
   });
 
   it('keeps a density declared by a host composed through asChild', async () => {
@@ -130,8 +159,57 @@ describe('React Select portal context', () => {
     root = createRoot(host);
     await act(async () => root!.render(tree('compact')));
     const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
-    expect(content.getAttribute('data-uifn-density')).toBe('compact');
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('compact');
     await act(async () => root!.render(tree('spacious')));
-    expect(content.getAttribute('data-uifn-density')).toBe('spacious');
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('spacious');
   });
+});
+
+it('preserves explicit popup attributes that equal the values the DOM portal carried', () => {
+  const scope = createUIFnDomScope({ root: document });
+  const origin = document.createElement('div');
+  const popup = document.createElement('div');
+  Object.assign(origin.dataset, { uifnComponent: 'select', uifnPart: 'root', uifnSize: 'lg' });
+  popup.dataset.uifnComponent = 'select';
+  origin.setAttribute('data-uifn-density', 'compact');
+  origin.append(popup);
+  document.body.append(origin);
+  const portal = createUIFnPortal(scope, { id: 'pinned-popup', node: popup });
+  try {
+    expect(popup.dataset.uifnPortalSize).toBe('lg');
+    expect(popup.dataset.uifnPortalDensity).toBe('compact');
+    popup.dataset.uifnSize = 'lg';
+    popup.setAttribute('data-uifn-density', 'compact');
+    origin.dataset.uifnSize = 'sm';
+    origin.setAttribute('data-uifn-density', 'spacious');
+    portal.refreshContext();
+    expect(popup.dataset.uifnSize).toBe('lg');
+    expect(popup.getAttribute('data-uifn-density')).toBe('compact');
+    portal.update({ disabled: true });
+    expect(popup.dataset.uifnSize).toBe('lg');
+    expect(popup.getAttribute('data-uifn-density')).toBe('compact');
+    expect(popup.dataset.uifnPortalSize).toBeUndefined();
+    expect(popup.dataset.uifnPortalDensity).toBeUndefined();
+  } finally {
+    portal.destroy();
+    scope.destroy();
+  }
+});
+
+it('installs popup behavior for a Combobox with only an Input', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(
+    <Combobox defaultOpen items={items}>
+      <Combobox.Input />
+      <Combobox.Content><Combobox.Item value="alpha">Alpha</Combobox.Item></Combobox.Content>
+    </Combobox>,
+  ));
+  const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
+  expect(content.parentElement).toBe(document.body);
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(content.hidden).toBe(true);
 });

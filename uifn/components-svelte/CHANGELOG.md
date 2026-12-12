@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Align exact UIfn dependencies with the popup fixes.
+
 ## 0.0.25
 
 - Align exact UIfn dependencies with the styled selection follow-ups.

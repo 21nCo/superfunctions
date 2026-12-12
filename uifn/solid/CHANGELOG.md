@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Bind the Combobox popup to its input when the trigger is omitted.
+
 ## 0.0.25
 
 - Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom.

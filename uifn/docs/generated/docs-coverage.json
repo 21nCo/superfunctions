@@ -7,7 +7,7 @@
   "requiredSectionCount": 897,
   "mappedFieldCount": 12379,
   "sampleCount": 414,
-  "definitionSha256": "693b85dc4a0e0f2dba7c94fd0a99cfbbaa11f296a2c8bf317f6874214ba13680",
+  "definitionSha256": "03952ae74683b9fb2346fb2662641068abcd2b46324378a0f6bce576a171057c",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
   "pages": [
     {
@@ -10703,8 +10703,8 @@
         "context-menu-solid-package",
         "context-menu-solid-source"
       ],
-      "markdownSha256": "798cee92916fdc4c288d1dd6c0f876fc695ac0288db723813ef0f5ad9a8c2fb2",
-      "htmlSha256": "9aa396d750b5860c55c526ee292b978b915f77f797edfb39258a9783d132284e"
+      "markdownSha256": "7ad92d9468ad316ac5a37c2c69c29562beb2fe67f1d1e9e665e3ba30af42c957",
+      "htmlSha256": "3caa1d87945d57dc93f56049375052c9984ec1e3026f2635c476ae21eb40cc75"
     },
     {
       "primitive": "date-input",
@@ -23395,8 +23395,8 @@
         "menu-solid-package",
         "menu-solid-source"
       ],
-      "markdownSha256": "b2c2328dc2959a419db19669f6458ee45a8dca5e0096a6df321ecd38c325455b",
-      "htmlSha256": "34fca1c6e71b8706740082d0c9fffebf5fb863b1745cd5557030ff027fa169d7"
+      "markdownSha256": "b71ac5d0441a866edbb505e865f0ffcfcd520af6c505ce370a6d87f3eef3a325",
+      "htmlSha256": "820ee5d99e632e44bee3120ca6626fe04b1bcd5b927cc98d6683ee563352a432"
     },
     {
       "primitive": "menubar",
@@ -24183,8 +24183,8 @@
         "menubar-solid-package",
         "menubar-solid-source"
       ],
-      "markdownSha256": "19ef40fd9d73f44f65c38f929368fa507468d4df8e7687fda782be021b05c452",
-      "htmlSha256": "bcf7fe66d03f3700ff52c87b1732713b38fb46e1f66482d3b9d0e3933e8dad52"
+      "markdownSha256": "7a9a1c470118030c7c51982ec9fabffe4cd4502d2907ce1812cf97a59872c11a",
+      "htmlSha256": "a6f0b234eb575496a7580484c143fdaf3a23fd0cec4f312297d40fefc7ee3a79"
     },
     {
       "primitive": "meter",
