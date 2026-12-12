@@ -448,9 +448,11 @@ unless they spend the settlement or held-receipt budget. Run queue-free backfill
 with database reads that reflect committed writes, such as reads routed to the
 primary. A lagging replica can hide an existing receipt and exhaust its retry
 before the receipt becomes visible there.
-With a queue, a webhook event or replay that fails at the 40-delivery cap
-can mark the job `exhausted` only using the failure that delivery recorded.
-If another run holds the job or the delivery recorded no failure, BillFn
+With a queue, a settlement deferral, settlement contention, receipt or job
+lease conflict, or permanent failure at the 40-delivery cap can exhaust a
+webhook event or replay job. Only the failure recorded by that delivery can
+mark the job `exhausted`. For these failures, if another run holds the job or
+the delivery recorded no failure, BillFn
 marks the remaining job `unqueued` so the next backfill can queue it again,
 preserving the other run's lease and status. Once a delivery starts a run, a
 backfill's earlier handoff can no longer mark its retry as queued. A contended
@@ -462,9 +464,13 @@ If the enqueue is interrupted, a later backfill can try again after the window.
 Apply the [schema 7 to 8 migration](/docs/reference/schema#schema-7-to-8-billfncore-0100)
 to add the nullable `historyRetryDispatchAt` field to existing reconciliation job
 tables before upgrading to 0.10.0.
-BillFn discards the capped message after success, exhaustion, or return to
-backfill. If BillFn cannot confirm one of those states, it emits
-`billfn.reconciliation.job.cleanup_failed` and retries the message.
+For those capped failures, BillFn discards the message after exhaustion or
+after confirming the job succeeded or is visible to backfills. If BillFn
+cannot confirm one of those states, it emits
+`billfn.reconciliation.job.cleanup_failed` and retries the message. Other
+failures, such as a domain conflict or a transient store error, dead-letter the
+message at any delivery count. BillFn attempts to clear a queued retry marker
+for its own recorded failure, and the job stays runnable by ID.
 A job's retry budget and that mark are kept by BillFn: the payload of a job
 enqueued through the API cannot set them. After that window an event matching one refund settles it, and
 one matching none or several changes nothing (each pass, including the one that

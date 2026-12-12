@@ -2414,16 +2414,17 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
         const leaseConflict = isReconciliationLeaseConflict(error);
         const contended = isRefundSettlementContended(error);
         const settlementRetry = isRefundSettlementDeferred(error) || contended;
+        const webhookRetry = settlementRetry || leaseConflict;
         try {
           if (isProductiveReplayBound(error)) {
             // A replay that finished events before its bound continues in a fresh message, so a long
             // backlog never uses up the lease-conflict budget; one that finished none counts against it.
             await queue.enqueue(RECONCILIATION_QUEUE, claimed.payload);
             await queue.ack(claimed.id, fence);
-          } else if ((leaseConflict || settlementRetry) && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId) {
+          } else if (webhookRetry && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId) {
             // The enqueued replay with a job ID owns the retries. Redelivering the original would create another job.
             await queue.ack(claimed.id, fence);
-          } else if (webhookJobId && (atWebhookDeliveryCap || settlementRetry || leaseConflict)) {
+          } else if (webhookJobId && (webhookRetry || (atWebhookDeliveryCap && isTerminalWebhookJobFailure(error)))) {
             // A capped delivery must settle the job's retry state before it can discard its message.
             const canDiscard = (atWebhookDeliveryCap || !contended) && await (atWebhookDeliveryCap
               ? finishWebhookDeliveryCap(webhookJobId, error, failure)

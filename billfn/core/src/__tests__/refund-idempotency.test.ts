@@ -5222,12 +5222,15 @@ describe('queued refund events that meet a conflict', () => {
   });
 
   it.each([
-    { source: 'history', failure: 'domain conflict' },
-    { source: 'contended delivery', failure: 'domain conflict' },
-    { source: 'ordinary delivery', failure: 'lease extension rejected' },
-    { source: 'history', failure: 'missing receipt' },
-    { source: 'history', failure: 'marker clear rejected' }
-  ] as const)('dead-letters a webhook job from $source after $failure', async ({ source, failure }) => {
+    { source: 'history', failure: 'domain conflict', atCap: false },
+    { source: 'contended delivery', failure: 'domain conflict', atCap: false },
+    { source: 'ordinary delivery', failure: 'lease extension rejected', atCap: false },
+    { source: 'history', failure: 'missing receipt', atCap: false },
+    { source: 'history', failure: 'marker clear rejected', atCap: false },
+    { source: 'ordinary delivery', failure: 'lease extension rejected', atCap: true },
+    { source: 'history', failure: 'domain conflict', atCap: true },
+    { source: 'history', failure: 'missing receipt', atCap: true }
+  ] as const)('dead-letters a webhook job from $source after $failure (at cap: $atCap)', async ({ source, failure, atCap }) => {
     const fixture = await (source === 'history' ? startContendedHistory() : queuedSettledPartial());
     const { env, event, queue, worker, advance, track } = fixture;
     if (source === 'history') {
@@ -5238,6 +5241,7 @@ describe('queued refund events that meet a conflict', () => {
     }
     env.hooks.afterFindOne = undefined;
     advance(settlementDelay);
+    if (atCap) await spendDeliveriesBeforeCap(queue);
     const [job] = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter(({ kind }) => kind === 'webhook-event');
     const jobId = job!.id;
     expect(job!.deferredHistoryRetry ?? null).toBe(source === 'ordinary delivery' ? null : 'queued');
@@ -5271,7 +5275,8 @@ describe('queued refund events that meet a conflict', () => {
     } else {
       await expect(run).rejects.toBe(runError);
     }
-    expect(fail).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ deadLetter: true }));
+    const deadLetter = atCap ? { deadLetter: true, attempt: 40 } : { deadLetter: true };
+    expect(fail).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(deadLetter));
     if (leaseFailure) expect(markerWrite).not.toHaveBeenCalled();
     const failed = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find(({ id }) => id === jobId);
     expect(failed).toMatchObject({ status: 'failed' });
