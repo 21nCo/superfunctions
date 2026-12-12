@@ -8,7 +8,7 @@ import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTe
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
-import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, type SpanPlan, type SpanTable } from "./spans";
+import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, sameShapeAsProjection, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
   | "undo" | "redo" | "bold" | "italic" | "strike" | "inline-code"
@@ -132,7 +132,9 @@ function positionSegments(pmDocument: import("prosemirror-model").Node, document
       }
       return;
     }
-    if (pmNode.isAtom || pmNode.childCount === 0) {
+    // A container whose children do not pair with the source's (a view-only empty paragraph inside a quote) maps as one piece.
+    const unpaired = !root && pmNode.childCount !== (mdfnNode.content?.length ?? 0);
+    if (pmNode.isAtom || pmNode.childCount === 0 || unpaired) {
       if (mdfnNode.source) segments.push({ pmFrom: before, pmTo: before + pmNode.nodeSize, sourceFrom: mdfnNode.source.from, sourceTo: mdfnNode.source.to });
       return;
     }
@@ -345,7 +347,8 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         commitPlan(current, plan, next.doc);
         if (externalChanges !== externalBefore) return; // a subscriber changed the source meanwhile and the view was re-synced
         const controllerState = options.controller.getState();
-        const rebuilt = buildSpanTable(plan.spans, controllerState.document);
+        const built = buildSpanTable(plan.spans, controllerState.document);
+        const rebuilt = built && sameShapeAsProjection(next.doc, documentToProseMirror(controllerState.document, { source: false })) ? built : undefined;
         if (rebuilt) spanTable = rebuilt;
         if (!rebuilt) {
           // The Markdown no longer maps block-for-block onto the view (for example two adjacent

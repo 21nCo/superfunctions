@@ -157,3 +157,27 @@ export function inlineSignature(doc: PmNode): string {
   });
   return parts.join("\u0000");
 }
+
+/** The nesting of a block: container types with their children, every textblock as a leaf. */
+function shapeOf(node: PmNode): string {
+  if (node.isTextblock || node.isLeaf) return node.type.name;
+  const parts: string[] = [];
+  node.forEach((child) => parts.push(shapeOf(child)));
+  return `${node.type.name}(${parts.join(",")})`;
+}
+
+/**
+ * Whether the edited view still has the structure the source parses to, apart from view-only
+ * top-level empty paragraphs. An empty paragraph inside a quote or list item has no Markdown,
+ * so keeping it would pair the quote's other children with the wrong source blocks.
+ */
+export function sameShapeAsProjection(view: PmNode, projected: PmNode): boolean {
+  const shapes = (doc: PmNode): string[] => {
+    const result: string[] = [];
+    doc.forEach((child) => { if (!isUnsourcedBlock(child)) result.push(shapeOf(child)); });
+    return result;
+  };
+  const a = shapes(view);
+  const b = shapes(projected);
+  return a.length === b.length && a.every((shape, index) => shape === b[index]);
+}

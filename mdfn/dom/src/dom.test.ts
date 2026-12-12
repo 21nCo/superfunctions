@@ -390,6 +390,29 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
+    it("edits the intended paragraph in a quote that has an empty visual paragraph", () => {
+      const m = mount("> abc\n>\n> def\n");
+      m.select(2);
+      expect(m.enter()).toBe(true);
+      // The view-only paragraph inside the quote cannot stay: the view now shows what the source says.
+      expect(m.view.state.doc.toString()).toBe('doc(blockquote(paragraph("abc"), paragraph("def")))');
+      m.select(3);
+      expect(m.editor.insertMarkdown("X")).toBe(true);
+      expect(m.markdown()).toContain("> aXbc\n");
+      expect(m.markdown()).toContain("> def\n");
+      m.editor.destroy();
+    });
+
+    it("keeps the next heading a heading when the block before it, and its indentation, are deleted", () => {
+      const m = mount("  # first\n\n  # second\n");
+      m.select(1, m.view.state.doc.child(0).nodeSize + 1);
+      m.view.dispatch(m.view.state.tr.deleteSelection());
+      expect(m.markdown()).toMatch(/^ {0,3}# second\n$/);
+      expect(m.view.state.doc.childCount).toBe(1);
+      expect(m.view.state.doc.child(0).type.name).toBe("heading");
+      m.editor.destroy();
+    });
+
     it("joins blocks without leaving the removed block's text behind", () => {
       const m = mount("abc\n\ndef\n");
       m.view.dispatch(m.view.state.tr.join(5));
