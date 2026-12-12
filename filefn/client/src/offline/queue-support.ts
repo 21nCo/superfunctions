@@ -169,8 +169,8 @@ function parseStoredJson(text: string): unknown {
   }
 }
 
-function isCounter(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+function isCounter(value: unknown, min = 0): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
 }
 
 function isId(value: unknown): value is string {
@@ -181,61 +181,69 @@ const QUEUE_PHASES: ReadonlySet<unknown> = new Set<OfflineQueuePhase>([
   'staged', 'uploading', 'uploaded', 'verifying', 'verified', 'publishing', 'published', 'rejected', 'failed',
 ]);
 
+function hasEntryFields(entry: Partial<OfflineQueueEntry>): boolean {
+  return isId(entry.operationId) && isId(entry.fileId) && typeof entry.policy === 'string' &&
+    typeof entry.fileName === 'string' && typeof entry.mimeType === 'string' &&
+    isCounter(entry.size) && isCounter(entry.attempts);
+}
+
+const hasStoredUpload = ({ fileId, upload }: Pick<OfflineQueueEntry, 'upload' | 'fileId'>): boolean =>
+  upload?.fileId === fileId && typeof upload?.versionId === 'string' && upload.versionId.length > 0;
+
 /** Parsed but invalid state may be committed; it is never orphan evidence. */
 export function decodeJournal(text: string | null, partitionId: string, identity: string): JournalRead {
   if (text === null) return { state: 'missing' };
   const record = parseStoredJson(text) as Partial<JournalRecord> | null;
   if (!record || typeof record.journalVersion !== 'number') return { state: 'corrupt' };
-  if (record.journalVersion !== JOURNAL_VERSION || record.binding?.partitionId !== partitionId) {
-    return { state: 'foreign' };
-  }
   try {
-    if (partitionIdentity(normalizeOfflineQueuePartition(record.binding)) !== identity) return { state: 'foreign' };
+    if (record.journalVersion !== JOURNAL_VERSION || record.binding?.partitionId !== partitionId ||
+        partitionIdentity(normalizeOfflineQueuePartition(record.binding)) !== identity) return { state: 'foreign' };
   } catch {
     return { state: 'foreign' };
   }
   const cur = record.current;
   if (!isId(record.entryId) || !isCounter(record.revision) || !cur ||
-      !isCounter(cur.generation) || cur.generation === 0 || !isId(cur.operationId) ||
+      !isCounter(cur.generation, 1) || !hasEntryFields(cur) ||
       cur.dataFile !== `g${cur.generation}.bin` || !QUEUE_PHASES.has(cur.phase) ||
-      !isId(cur.fileId) || !isId(cur.policy) || !isCounter(cur.size) || !isCounter(cur.attempts) ||
       !cur.localSource || cur.localSource.opfsDataFile !== cur.dataFile ||
       typeof record.createdAt !== 'string' || typeof record.updatedAt !== 'string' ||
-      typeof cur.fileName !== 'string' || typeof cur.mimeType !== 'string' ||
       !Array.isArray(record.holds) || !record.holds.every((hold) =>
         hold && isId(hold.holdId) && isId(hold.operationId) && isCounter(hold.generation)) ||
-      typeof cur.replay?.idempotencyKey !== 'string' || !Array.isArray(cur.replay.retiredKeys) ||
-      !cur.replay.retiredKeys.every((key) => typeof key === 'string')) return { state: 'invalid' };
+      !isValidIdempotencyKey(cur.replay?.idempotencyKey) || !Array.isArray(cur.replay.retiredKeys) ||
+      !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key)) ||
+      (['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase) && !hasStoredUpload(cur)) ||
+      (['verified', 'publishing', 'published'].includes(cur.phase) && cur.verification?.verified !== true)) return { state: 'invalid' };
   if (cur.requires === undefined) cur.requires = { verify: true, publish: true };
-  if (typeof cur.requires?.verify !== 'boolean' || typeof cur.requires.publish !== 'boolean') {
-    return { state: 'invalid' };
-  }
+  if (typeof cur.requires?.verify !== 'boolean' || typeof cur.requires.publish !== 'boolean') return { state: 'invalid' };
   return { state: 'ok', record: record as JournalRecord };
 }
 
 export type PartitionMetaRead =
   { state: 'ok'; meta: PartitionMeta } | { state: 'missing' | 'corrupt' | 'foreign' | 'invalid' };
 
-/** Validates the partition counter and metadata before they can guide recovery. */
 export function decodePartitionMeta(text: string | null, partitionId: string): PartitionMetaRead {
   if (text === null) return { state: 'missing' };
   const meta = parseStoredJson(text) as Partial<PartitionMeta> | null;
   if (!meta || typeof meta.partitionId !== 'string') return { state: 'corrupt' };
-  if (meta.partitionId !== partitionId || (meta.journalVersion !== undefined && meta.journalVersion !== JOURNAL_VERSION)) {
+  if (meta.partitionId !== partitionId || (meta.journalVersion !== undefined && meta.journalVersion !== JOURNAL_VERSION))
     return { state: 'foreign' };
-  }
-  if (!isCounter(meta.lastGeneration) || !isCounter(meta.revision ?? 0) ||
+  const { lastGeneration, revision = 0 } = meta;
+  if (!isCounter(lastGeneration) || !isCounter(revision) ||
       (meta.epoch !== undefined && typeof meta.epoch !== 'string') ||
       ![meta.migrated, meta.migratedKeys].every((ids) => ids === undefined ||
         (Array.isArray(ids) && ids.every((id) => typeof id === 'string'))) ||
       (meta.tombstones !== undefined && (!Array.isArray(meta.tombstones) || !meta.tombstones.every((tombstone) =>
-        tombstone && isId(tombstone.entryId) && isCounter(tombstone.generation) &&
+        tombstone && isId(tombstone.entryId) && isCounter(tombstone.generation, 1) && tombstone.generation <= lastGeneration &&
         tombstone.entry?.entryId === tombstone.entryId && tombstone.entry.generation === tombstone.generation &&
+        typeof tombstone.removedAt === 'string' && typeof tombstone.entry.createdAt === 'string' &&
+        typeof tombstone.entry.updatedAt === 'string' && hasEntryFields(tombstone.entry) &&
+        Array.isArray(tombstone.entry.holds) && hasStoredUpload(tombstone.entry) &&
+        tombstone.entry.verification?.verified === true &&
         tombstone.entry.phase === 'published' && tombstone.entry.state === 'published')))) return { state: 'invalid' };
   return { state: 'ok', meta: {
-    journalVersion: JOURNAL_VERSION, partitionId, lastGeneration: meta.lastGeneration,
+    journalVersion: JOURNAL_VERSION, partitionId, lastGeneration,
     migrated: meta.migrated ?? [], migratedKeys: meta.migratedKeys ?? [], tombstones: meta.tombstones ?? [],
-    revision: meta.revision ?? 0, epoch: meta.epoch ?? '',
+    revision, epoch: meta.epoch ?? '',
   } };
 }
 

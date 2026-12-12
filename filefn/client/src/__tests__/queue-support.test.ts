@@ -12,6 +12,7 @@ import {
   partitionIdentity,
   positionOf,
   publicationResult,
+  snapshot,
   verificationOutcome,
   type JournalRecord,
 } from '../offline/queue-support.js';
@@ -38,6 +39,17 @@ const journal = {
   holds: [{ holdId: 'test-hold', generation: 7, operationId: 'test-operation', admission: true }],
 } satisfies JournalRecord;
 
+const publishedJournal: JournalRecord = {
+  ...journal,
+  current: {
+    ...journal.current,
+    phase: 'published',
+    upload: { fileId: journal.current.fileId, versionId: 'test-version' },
+    verification: { verified: true, byHook: true },
+    publication: {},
+  },
+};
+
 describe('durable queue state', () => {
   it('reads a known journal and defaults older journals to both hooks', () => {
     expect(decodeJournal(JSON.stringify(journal), partitionId, identity)).toEqual({ state: 'ok', record: journal });
@@ -47,12 +59,26 @@ describe('durable queue state', () => {
     });
   });
 
+  it.each(['', 'a'.repeat(513)])('accepts a policy name carried over from a legacy upload (%#)', (policy) => {
+    const record = { ...journal, current: { ...journal.current, policy } };
+    expect(decodeJournal(JSON.stringify(record), partitionId, identity)).toEqual({ state: 'ok', record });
+  });
+
+  it('recognizes a published generation and rejects conflicting verification states', () => {
+    expect(decodeJournal(JSON.stringify(publishedJournal), partitionId, identity)).toEqual({
+      state: 'ok', record: publishedJournal,
+    });
+    const rejected = { ...publishedJournal.current, phase: 'verified', verification: { verified: false, byHook: true } };
+    expect(decodeJournal(JSON.stringify({ ...journal, current: rejected }), partitionId, identity)).toEqual({ state: 'invalid' });
+  });
+
   it.each([
     [null, 'missing'],
     ['{', 'corrupt'],
     [JSON.stringify({ ...journal, holds: [null] }), 'invalid'],
     [JSON.stringify({ ...journal, current: { ...journal.current, dataFile: 'g8.bin' } }), 'invalid'],
     [JSON.stringify({ ...journal, current: { ...journal.current, phase: 'unknown' } }), 'invalid'],
+    [JSON.stringify({ ...journal, current: { ...journal.current, policy: undefined } }), 'invalid'],
     [JSON.stringify({ ...journal, journalVersion: 2 }), 'foreign'],
     [JSON.stringify({ ...journal, binding: { ...journal.binding, principal: null } }), 'foreign'],
     [JSON.stringify({ ...journal, binding: { ...journal.binding, principal: { ...partition.principal, tenantId: 'blue' } } }), 'foreign'],
@@ -67,6 +93,15 @@ describe('durable queue state', () => {
     expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: 7 }), partitionId)).toEqual({
       state: 'ok', meta: { ...meta, ...defaults, revision: 0, epoch: '' },
     });
+  });
+
+  it('accepts tombstones written from a complete published snapshot', () => {
+    const entry = snapshot(publishedJournal);
+    const tombstone = { entryId: entry.entryId, generation: entry.generation, removedAt: timestamp, entry };
+    const meta = { partitionId, lastGeneration: entry.generation, tombstones: [tombstone] };
+    expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toMatchObject({ state: 'ok', meta });
+    const incomplete = { ...tombstone, entry: { entryId: entry.entryId, generation: entry.generation, phase: 'published', state: 'published' } };
+    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [incomplete] }), partitionId)).toEqual({ state: 'invalid' });
   });
 
   it.each([
