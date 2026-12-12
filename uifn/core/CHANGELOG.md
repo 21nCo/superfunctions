@@ -2,8 +2,7 @@
 
 ## 0.0.28
 
-- Scroll-area thumbs now travel across the free track: the thumb transform scales the scroll fraction to the track space left beside the thumb, so at the end of the scroll the thumb's trailing edge meets the track's instead of stopping one thumb length in.
-- Release alongside @uifn/registry 0.0.28 so the uifn front door matches both.
+- Release alongside @uifn/registry 0.0.28 so the uifn front door matches both; no behaviour change.
 
 ## 0.0.27
 

@@ -19,3 +19,11 @@
 .catalog-status-badge:is([data-status="degraded"], [data-status="failed"]) {
   color: color-mix(in srgb, #dc2626 62%, var(--catalog-ink));
 }
+
+/* The disabled pager button sits inside the scrolling table root, where an opacity layer re-rasterizes
+   by a step between captures; it is muted with mixed colours instead of opacity. */
+.catalog-table-pagination button:disabled {
+  border-color: color-mix(in srgb, var(--catalog-line-strong) 50%, var(--catalog-panel));
+  color: color-mix(in srgb, var(--catalog-ink) 50%, var(--catalog-panel));
+  opacity: 1;
+}

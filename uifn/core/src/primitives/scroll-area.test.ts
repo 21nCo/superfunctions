@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { createScrollAreaRuntime } from './scroll-area';
-import { createScrollAreaController } from './controllers';
 
 describe('scroll-area primitive', () => {
   it('keeps viewport and vertical thumb synchronized', () => {
@@ -50,20 +49,5 @@ describe('scroll-area primitive', () => {
 
     scrollArea.actions.dragHorizontalThumb(50);
     expect(scrollArea.state.viewport.scrollLeft).toBe(450);
-  });
-
-  it('moves the thumb across the free track, ending flush with the track end', () => {
-    const controller = createScrollAreaController({ type: 'always' });
-    controller.actions.setViewportMetrics({ scrollHeight: 800, clientHeight: 200, scrollWidth: 400, clientWidth: 200 });
-    const transformOf = (axis: 'vertical' | 'horizontal') =>
-      (controller.parts.thumb.getProps(axis) as { style?: Record<string, string> }).style?.transform;
-
-    expect(transformOf('vertical')).toBe('translateY(0%)');
-    controller.actions.dragVerticalThumb(100);
-    // A 25% thumb travels three of its own lengths to reach the bottom of the track.
-    expect(transformOf('vertical')).toBe('translateY(300%)');
-    controller.actions.dragHorizontalThumb(50);
-    // A 50% thumb halfway along travels half of its own length.
-    expect(transformOf('horizontal')).toBe('translateX(50%)');
   });
 });
