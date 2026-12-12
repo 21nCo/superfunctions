@@ -92,5 +92,6 @@ dialog.update({ value: 'invalid' });
 
 const combobox = createComboboxController({ items: ['apple'], filter: (item, query) => item.label.startsWith(query) });
 combobox.update({ filter: undefined });
+combobox.update({ filter: (item, query) => item.textValue.toLowerCase().startsWith(query) });
 // @ts-expect-error Combobox has no virtualization option; windowed rendering is not implemented.
 createComboboxController({ virtualization: { enabled: true } });
