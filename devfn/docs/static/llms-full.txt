@@ -382,7 +382,7 @@ Structured argv checks inspect XML element and attribute names outside quoted at
 - [Configuration contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/configuration.md): every manifest field, port, process, service, profile and policy.
 - [Security contract](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/security.md): manifest trust, secrets, local exposure and ownership.
 - [Migration guide](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/migration.md): adopt DevFn without losing existing scripts, outputs or Compose data.
-- [CLI](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/cli.md): the main `devfn` commands and flags; `npx devfn --help` lists them all.
+- [CLI](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/cli.md): the main `devfn` commands and flags; with `@devfn/cli` installed, `npx devfn --help` lists them all.
 - [Core](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/core.md): lifecycle plans, receipts and rollback.
 - [Ports](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/ports.md): machine-local port leases.
 - [Processes](https://github.com/21nCo/superfunctions/blob/dev/devfn/docs/content/docs/reference/processes.md): native process supervision, logs and readiness.
