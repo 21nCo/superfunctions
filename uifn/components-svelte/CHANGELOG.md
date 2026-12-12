@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.27
+
+- Depend on @uifn/components 0.0.21 for the styled data display components.
+
 ## 0.0.26
 
 - Use @uifn/svelte with the Combobox `filter` fix.
