@@ -230,6 +230,19 @@ async function dom002(): Promise<BrowserVectorResult> {
   root.dispatchEvent(nested);
   root.removeEventListener('keydown', dispatchNested);
   invariant(traces.pop() === 'popover:escape' && nested.defaultPrevented, 'a nested keydown released the escape fallback');
+  // An Escape a handler dispatches while another is in flight, with a layer still open, keeps its own fallback.
+  const outer = key('Escape', { cancelable: true });
+  let inner: KeyboardEvent | null = null;
+  const forwardEscape = (event: Event) => {
+    if (event !== outer) return;
+    inner = key('Escape', { cancelable: true });
+    document.body.dispatchEvent(inner);
+  };
+  window.addEventListener('keydown', forwardEscape);
+  root.dispatchEvent(outer);
+  window.removeEventListener('keydown', forwardEscape);
+  invariant(traces.pop() === 'popover:escape' && traces.pop() === 'popover:escape', 'both escapes did not reach the layer');
+  invariant(outer.defaultPrevented && inner!.defaultPrevented, 'a nested escape disarmed the outer escape fallback');
   // A synthetic Escape stopped before the window never vetoes the dialog's own later close request. Opening the modal
   // moves focus, which dismisses the other layers as focus-outside; those traces are not part of this check.
   const tracedBeforeModal = traces.length;

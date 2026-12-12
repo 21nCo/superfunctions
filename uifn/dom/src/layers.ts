@@ -221,14 +221,15 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
   // handlers still see an uncanceled keydown; the close request is processed after dispatch. A
   // handler that stops the keydown keeps it from the window, so the cancel event of the dialog
   // that receives the close request around the keydown's target is canceled instead, and only that
-  // dialog's. Both listeners end with the task that dispatched the keydown.
-  let releasePendingEscape: (() => void) | null = null;
+  // dialog's. Both listeners end with the task that dispatched the keydown. Each keydown keeps its own pair, so an
+  // Escape a handler dispatches while another is in flight never disarms the outer one.
+  const pendingEscapes = new Map<Event, () => void>();
   // The keydown's composed path reaches through open shadow roots; a closed one hides its dialog from it, so the
   // layer's own element is walked out instead. Resolve it before the layer dismisses, which may detach that element.
   const closeRequestTarget = (event: Event, layer: LayerRecord) =>
     (event.composedPath() as Node[]).find(receivesCloseRequest) ?? closeRequestDialog(resolveElement(layer));
   const consumeNativeEscape = (event: Event, resolved: HTMLDialogElement | null) => {
-    releasePendingEscape?.();
+    pendingEscapes.get(event)?.();
     // Only a real key press makes a close request; a script's synthetic Escape must not veto a later requestClose().
     const dialog = event.isTrusted ? resolved : null;
     const target = scope.window;
@@ -236,7 +237,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       target.removeEventListener('keydown', cancelKey);
       dialog?.removeEventListener('cancel', cancelRequest);
       target.clearTimeout(timer);
-      if (releasePendingEscape === release) releasePendingEscape = null;
+      if (pendingEscapes.get(event) === release) pendingEscapes.delete(event);
     };
     // Another keydown dispatched from a handler while this Escape is in flight leaves both listeners armed for it.
     const cancelKey = (next: Event) => {
@@ -252,7 +253,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
     target.addEventListener('keydown', cancelKey);
     dialog?.addEventListener('cancel', cancelRequest);
     const timer = target.setTimeout(release, 0);
-    releasePendingEscape = release;
+    pendingEscapes.set(event, release);
   };
 
   const onPointerDown = (rawEvent: Event) => {
@@ -399,7 +400,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       if (destroyed) return;
       destroyed = true;
       pendingTouch = null;
-      releasePendingEscape?.();
+      for (const release of [...pendingEscapes.values()]) release();
       for (const layer of [...layers]) {
         layer.destroyed = true;
         layer.branches.clear();
