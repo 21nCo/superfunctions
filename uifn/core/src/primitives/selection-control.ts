@@ -62,6 +62,9 @@ export interface UIFnNormalizedSelectionItem {
   readonly group?: string;
 }
 
+/** Decides whether an item stays visible for a non-empty query in an editable primitive (Combobox). */
+export type UIFnSelectionFilter = (item: UIFnNormalizedSelectionItem, query: string) => boolean;
+
 export interface UIFnSelectionInputs<TItem = UIFnSelectionItemInput> {
   readonly items?: readonly TItem[];
   readonly itemAdapter?: UIFnSelectionItemAdapter<TItem>;
@@ -319,6 +322,17 @@ function createIds(config: UIFnSelectionPrimitiveConfig, env: UIFnEnvironment): 
   });
 }
 
+function visibleKeys(
+  items: readonly UIFnNormalizedSelectionItem[],
+  query: string,
+  filter: UIFnSelectionFilter | undefined,
+  locale: string,
+): string[] {
+  if (filter) return items.filter((item) => filter(item, query)).map((item) => item.id);
+  const matcher = createLocaleMatcher(locale);
+  return items.filter((item) => matcher.includes(item.textValue, query)).map((item) => item.id);
+}
+
 function eventValue(event?: UIFnPartEvent): string {
   if (typeof event?.value === 'string') return event.value;
   const target = event?.currentTarget as { value?: unknown } | null | undefined;
@@ -336,7 +350,7 @@ function itemArgument(
 
 export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItemInput>(
   config: UIFnSelectionPrimitiveConfig,
-  inputs: UIFnSelectionInputs<TItem> = {},
+  inputs: UIFnSelectionInputs<TItem> & { readonly filter?: UIFnSelectionFilter } = {},
   env: UIFnEnvironment = {},
 ): UIFnSelectionController<TItem> {
   const contentPart = config.contentPart ?? 'content';
@@ -354,6 +368,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
   let intrinsicDisabled = inputs.disabled ?? false;
+  // Read the caller's filter on each recompute: adapters pass a live inputs proxy, and update() can replace it.
+  let filterOverride: { readonly filter: UIFnSelectionFilter | undefined } | null = null;
+  const currentFilter = (): UIFnSelectionFilter | undefined => (filterOverride ? filterOverride.filter : inputs.filter);
   let fieldsetDisabled = false;
   const registrationCounts = new Map<string, number>();
   const dynamicallyRegistered = new Set<string>();
@@ -376,7 +393,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (formValues.some((value) => value === '[object Object]')) failSerialization({ reason: 'implicit-object-string' });
     const query = base.inputValue;
     const visible = config.editable && query
-      ? items.filter((item) => createLocaleMatcher(base.locale).includes(item.textValue, query)).map((item) => item.id)
+      ? visibleKeys(items, query, currentFilter(), base.locale)
       : items.map((item) => item.id);
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);
@@ -1103,6 +1120,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (next.open !== undefined) actions.syncOpen(next.open);
       if (next.inputValue !== undefined) actions.syncInputValue(next.inputValue, next.syncSequence);
       if (next.disabled !== undefined) intrinsicDisabled = next.disabled;
+      const filterChanged = 'filter' in next;
+      if (filterChanged) filterOverride = { filter: (next as { readonly filter?: UIFnSelectionFilter }).filter };
       const patchable: Partial<UIFnSelectionState> = {
         ...(next.disabled !== undefined ? { disabled: intrinsicDisabled || fieldsetDisabled } : {}),
         ...(next.readOnly !== undefined ? { readOnly: next.readOnly } : {}),
@@ -1115,7 +1134,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
-      if (Object.keys(patchable).length > 0) patch(patchable);
+      if (Object.keys(patchable).length > 0 || filterChanged) patch(patchable);
     },
     destroy: store.destroy,
   });

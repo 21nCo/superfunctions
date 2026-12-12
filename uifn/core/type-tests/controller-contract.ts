@@ -1,4 +1,5 @@
 import {
+  createComboboxController,
   createDialogController,
   type UIFnController,
   type UIFnEvent,
@@ -13,6 +14,8 @@ import { createCombobox, StateMachine } from '../src/index';
 import type { StateMachine as RemovedStateMachine } from '@uifn/core/state';
 // @ts-expect-error Primitive implementation subpaths are intentionally absent.
 import type { SelectModel as RemovedSelectModel } from '@uifn/core/primitives/select';
+// @ts-expect-error The virtualization options type was removed with the prop.
+import type { ComboboxVirtualizationOptions as RemovedComboboxVirtualizationOptions } from '../src/index';
 // @ts-expect-error Process-global ID state was intentionally removed.
 import { generateId as removedGlobalGenerateId } from '../src/index';
 
@@ -20,6 +23,7 @@ void createCombobox;
 void (undefined as unknown as StateMachine);
 void (undefined as unknown as RemovedStateMachine);
 void (undefined as unknown as RemovedSelectModel);
+void (undefined as unknown as RemovedComboboxVirtualizationOptions);
 void removedGlobalGenerateId;
 
 interface State {
@@ -85,3 +89,8 @@ const dialog = createDialogController();
 dialog.update({ open: true });
 // @ts-expect-error Dialog inputs do not have an arbitrary value field.
 dialog.update({ value: 'invalid' });
+
+const combobox = createComboboxController({ items: ['apple'], filter: (item, query) => item.label.startsWith(query) });
+combobox.update({ filter: undefined });
+// @ts-expect-error Combobox has no virtualization option; windowed rendering is not implemented.
+createComboboxController({ virtualization: { enabled: true } });
