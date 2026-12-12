@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Use @uifn/solid with the Combobox `filter` fix.
+
 ## 0.0.25
 
 - Align exact UIfn dependencies with the styled selection follow-ups.

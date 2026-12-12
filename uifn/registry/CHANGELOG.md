@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.27
+
+- Keep the scoped and bare UIfn front doors aligned with the Combobox filter fix.
+
 ## 0.0.26
 
 - Pin generated presets to the styled selection follow-up versions.

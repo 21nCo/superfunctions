@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.
+
 ## 0.0.25
 
 - Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom.

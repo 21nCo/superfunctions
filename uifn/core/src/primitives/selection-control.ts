@@ -62,6 +62,9 @@ export interface UIFnNormalizedSelectionItem {
   readonly group?: string;
 }
 
+/** Decides whether an item stays visible for a non-empty query in an editable primitive (Combobox). */
+export type UIFnSelectionFilter = (item: UIFnNormalizedSelectionItem, query: string) => boolean;
+
 export interface UIFnSelectionInputs<TItem = UIFnSelectionItemInput> {
   readonly items?: readonly TItem[];
   readonly itemAdapter?: UIFnSelectionItemAdapter<TItem>;
@@ -319,6 +322,17 @@ function createIds(config: UIFnSelectionPrimitiveConfig, env: UIFnEnvironment): 
   });
 }
 
+function visibleKeys(
+  items: readonly UIFnNormalizedSelectionItem[],
+  query: string,
+  filter: UIFnSelectionFilter | undefined,
+  locale: string,
+): string[] {
+  if (filter) return items.filter((item) => filter(item, query)).map((item) => item.id);
+  const matcher = createLocaleMatcher(locale);
+  return items.filter((item) => matcher.includes(item.textValue, query)).map((item) => item.id);
+}
+
 function eventValue(event?: UIFnPartEvent): string {
   if (typeof event?.value === 'string') return event.value;
   const target = event?.currentTarget as { value?: unknown } | null | undefined;
@@ -336,7 +350,7 @@ function itemArgument(
 
 export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItemInput>(
   config: UIFnSelectionPrimitiveConfig,
-  inputs: UIFnSelectionInputs<TItem> = {},
+  inputs: UIFnSelectionInputs<TItem> & { readonly filter?: UIFnSelectionFilter } = {},
   env: UIFnEnvironment = {},
 ): UIFnSelectionController<TItem> {
   const contentPart = config.contentPart ?? 'content';
@@ -354,6 +368,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
   let intrinsicDisabled = inputs.disabled ?? false;
+  // Read the caller's filter on each recompute: adapters pass a live inputs proxy, and update() can replace it.
+  let filterOverride: { readonly filter: UIFnSelectionFilter | undefined } | null = null;
+  const currentFilter = (): UIFnSelectionFilter | undefined => (filterOverride ? filterOverride.filter : inputs.filter);
   let fieldsetDisabled = false;
   const registrationCounts = new Map<string, number>();
   const dynamicallyRegistered = new Set<string>();
@@ -376,7 +393,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (formValues.some((value) => value === '[object Object]')) failSerialization({ reason: 'implicit-object-string' });
     const query = base.inputValue;
     const visible = config.editable && query
-      ? items.filter((item) => createLocaleMatcher(base.locale).includes(item.textValue, query)).map((item) => item.id)
+      ? visibleKeys(items, query, currentFilter(), base.locale)
       : items.map((item) => item.id);
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);
@@ -1095,6 +1112,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     getState: store.getState,
     subscribe: store.subscribe,
     update(next) {
+      // Install a replacement filter first, so a recompute triggered by the same update never runs the old one.
+      const filterChanged = 'filter' in next;
+      if (filterChanged) filterOverride = { filter: (next as { readonly filter?: UIFnSelectionFilter }).filter };
       if (next.itemAdapter !== undefined) adapter = next.itemAdapter;
       if (next.items !== undefined) actions.setItems(next.items);
       if (next.value !== undefined) actions.syncValue(next.value, next.syncSequence);
@@ -1116,6 +1136,13 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
       if (Object.keys(patchable).length > 0) patch(patchable);
+      else if (filterChanged) {
+        // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
+        // Compare against the queued tail: a subscriber can swap filters while an earlier update is still queued.
+        const current = store.getQueuedState();
+        const recomputed = materialize(current);
+        if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
+      }
     },
     destroy: store.destroy,
   });
