@@ -1,0 +1,23 @@
+datafn/docs/content/docs/documentation/apple/setup.mdx
+  s_359c3ff55da2d5::t_f20bbe34142d1a 36
+datafn/docs/content/docs/quickstart/swift.mdx
+  s_359c3ff55da2d5::t_db5ee5b2dcc017 38
+datafn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_11d2e3cdbb923c 8295,21429
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a7912fbf607d23828b79bf269d754d1bb9d4a7d4",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

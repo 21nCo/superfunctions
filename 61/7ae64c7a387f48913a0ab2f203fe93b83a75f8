@@ -1,0 +1,23 @@
+mdfn/docs/content/docs/index.md
+  s_b503e284e07aa8::t_5fd37363e4f9e4 8
+mdfn/docs/content/docs/reference/index.md
+  s_b503e284e07aa8::t_261cb6c6debda2 6
+mdfn/docs/static/llms-full.txt
+  s_b503e284e07aa8::t_c91a7735e45754 101,817
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "617ae64c7a387f48913a0ab2f203fe93b83a75f8",
+  "prompts": {},
+  "sessions": {
+    "s_b503e284e07aa8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "56cc11bd-7548-438f-9d58-93aeb7da8529",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

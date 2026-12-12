@@ -1,0 +1,21 @@
+mdfn/dom/src/input-rules.test.ts
+  s_1e97dbb2fa188d::t_7be7d8d0b04eb7 121-123
+mdfn/dom/src/input-rules.ts
+  s_1e97dbb2fa188d::t_403c48481a3009 38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70a05d21ab596b8d6351b4df18bb5439dad6c0e7",
+  "prompts": {},
+  "sessions": {
+    "s_1e97dbb2fa188d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5942692-f63d-4b7e-b137-584475ab9c9c",
+        "model": "unknown"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

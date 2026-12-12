@@ -1,0 +1,36 @@
+uifn/svelte/lib/generated/combobox/definition.ts
+  s_c4842ccd1485f2::t_5c89c86ed21d44 13
+uifn/evidence/generated/phase-11/phase-11-react-compounds.json
+  s_c4842ccd1485f2::t_13b8499e7e378b 7
+uifn/evidence/generated/phase-12/phase-12-svelte-compounds.json
+  s_c4842ccd1485f2::t_1e76a56bc94193 7
+uifn/react/src/generated/combobox.tsx
+  s_c4842ccd1485f2::t_81815b3f200125 26
+uifn/solid/src/generated/combobox.tsx
+  s_c4842ccd1485f2::t_122d96d8beb9d4 23
+uifn/evidence/generated/phase-13/phase-13-solid-compounds.json
+  s_c4842ccd1485f2::t_b06ea0bab60e05 7
+scripts/uifn-adapter-dom-bindings.mjs
+  s_c4842ccd1485f2::t_20d2c3393b994e 44
+uifn/svelte/lib/internal/dom-binding-plan.ts
+  s_c4842ccd1485f2::t_20d2c3393b994e 58
+uifn/react/src/__tests__/select-portal-context.test.tsx
+  s_c4842ccd1485f2::t_20d2c3393b994e 278,286,293
+  s_c4842ccd1485f2::t_b0bc01e2810d73 292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66688da821260cad7b748424f250fb3f3c9e3582",
+  "prompts": {},
+  "sessions": {
+    "s_c4842ccd1485f2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26859-a197-7813-9ba2-3be4f3e5cee9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    }
+  }
+}

@@ -1,0 +1,23 @@
+filefn/client/src/client.ts
+  s_81dd229befe288::t_203e0b827afd48 697
+filefn/client/src/download-descriptor.ts
+  s_81dd229befe288::t_c201138264e6ef 5,7-11,31-34,51,87-89,97-106,108
+filefn/client/tests/download-descriptor.test.ts
+  s_81dd229befe288::t_e72ab32af159a9 211-220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7384edfa26d25862b4292a2f52324278914dfbb0",
+  "prompts": {},
+  "sessions": {
+    "s_81dd229befe288": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6713df1c-c443-4afa-a882-be63e1b352d0",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

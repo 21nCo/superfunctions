@@ -1,0 +1,37 @@
+uifn/examples/browser-qa/src/runner.mjs
+  s_cd5ecc270a168b::t_4dd161907013a3 33-36,41,47,1384-1385,1476,1479,1504,1506
+uifn/examples/browser-qa/src/filters.mjs
+  s_cd5ecc270a168b::t_4dd161907013a3 20,36,42,47-48
+uifn/examples/README.md
+  s_cd5ecc270a168b::t_0ec47144199ab6 55-56
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_cd5ecc270a168b::t_8820f6220cdd68 420-434,449-454,467-470
+  s_cd5ecc270a168b::t_c655961e73660c 151-158,160-163,170,175,337
+uifn/examples/svelte-workbench/src/styles.css
+  s_cd5ecc270a168b::t_3ca51523263bff 7-16
+  s_cd5ecc270a168b::t_afe69a6a19a855 17-21
+uifn/examples/svelte-workbench/src/CatalogComponentFixture.svelte
+  s_cd5ecc270a168b::t_23c693a6d2bb47 33-34,237,240,246,255
+.github/workflows/uifn-browser.yml
+  s_cd5ecc270a168b::t_0ec47144199ab6 159-162
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_cd5ecc270a168b::t_47e795b5812daf 2913-2941,20403-20570
+uifn/examples/browser-qa/src/assertions/visual.test.mjs
+  s_cd5ecc270a168b::t_fdd666cfbed45c 3,181-208
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f55bad9f45ab2bdc50ce35822755515e6538d0e",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

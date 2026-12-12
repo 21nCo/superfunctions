@@ -1,0 +1,21 @@
+devfn/config/package.json
+  s_559719232d4f5d::t_709dbe109893fe 18
+devfn/core/test/task-lifecycle.test.ts
+  s_559719232d4f5d::t_a60533c0428ade 580-582,614
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fd59ee845069dd71111d5814e553c9671cc796dd",
+  "prompts": {},
+  "sessions": {
+    "s_559719232d4f5d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26956-5aea-7213-bd61-b31a5eac48a6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

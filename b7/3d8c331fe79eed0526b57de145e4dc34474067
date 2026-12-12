@@ -1,0 +1,62 @@
+datafn/server/package.json
+  s_f89c997a71697c::t_4f0952c6000dc2 3
+datafn/server/src/server.ts
+  s_f89c997a71697c::t_97fa58d83cdc78 14-15,252-254,259-265,296,807,1761-1767,1774,2032,2056-2063,2068-2071,2364,2376
+  s_f89c997a71697c::t_cfc4eec3cc8711 1553
+  s_f89c997a71697c::t_7d61d0ca86ea31 2036
+datafn/server/src/routes/sync.ts
+  s_f89c997a71697c::t_125f9da8953993 50-54,101,165-169,223,308,470,580-584,631
+  s_f89c997a71697c::t_4f0952c6000dc2 9,273,275-283,502
+  s_f89c997a71697c::t_cfc4eec3cc8711 297
+  s_f89c997a71697c::t_0ef23ddf76fb53 472
+datafn/server/src/execution/transact.ts
+  s_f89c997a71697c::t_97fa58d83cdc78 7,66,199
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_f89c997a71697c::t_ddaa327383e7f4 1-52,54-104,106-113
+  s_f89c997a71697c::t_d1db6e3103df1c 53,105
+datafn/server/src/execution/sync/push.ts
+  s_f89c997a71697c::t_cfc4eec3cc8711 272,1394,1447,1449
+datafn/server/src/routes/mutation.ts
+  s_f89c997a71697c::t_97fa58d83cdc78 15,60-64,176-178
+  s_f89c997a71697c::t_81c1d8183d7e95 180
+datafn/server/src/routes/query.ts
+  s_f89c997a71697c::t_97fa58d83cdc78 13,594,656,788,937,975,1012,1068
+  s_f89c997a71697c::t_e2067e7b315df6 977
+datafn/server/src/routes/transact.ts
+  s_f89c997a71697c::t_97fa58d83cdc78 5,41-45,120,125-127,170
+datafn/server/src/kv-key-access.ts
+  s_f89c997a71697c::t_67139a887f973e 1-33,35-41,43,45-47,49-63,65-66,68-70,72-74,77-84,86-88,90-103
+  s_f89c997a71697c::t_4f0952c6000dc2 48
+  s_f89c997a71697c::t_fdc8e6b4cd6bc9 34,42,44,64,67,71,75-76,85,89
+datafn/server/src/routes/search.ts
+  s_f89c997a71697c::t_125f9da8953993 12,184-188,412,417,425
+datafn/server/src/ws.ts
+  s_f89c997a71697c::t_cfc4eec3cc8711 15-16,30-31,70,105,332-333,398,521-524
+datafn/admin/package.json
+  s_f89c997a71697c::t_4f0952c6000dc2 3,41
+datafn/server/src/execution/sync/pull.ts
+  s_f89c997a71697c::t_4f0952c6000dc2 884
+  s_f89c997a71697c::t_125f9da8953993 18-19,750,767,776,786,839,907,910,991,1101,1214,1218,1253-1255,1275-1277
+datafn/server/src/index.ts
+  s_f89c997a71697c::t_97fa58d83cdc78 40,44
+datafn/server/src/execution/sync/change-tracking.ts
+  s_f89c997a71697c::t_cfc4eec3cc8711 202-207,245,610
+package-lock.json
+  s_f89c997a71697c::t_c274b24b941e7a 10556,10559,12380
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b73d8c331fe79eed0526b57de145e4dc34474067",
+  "prompts": {},
+  "sessions": {
+    "s_f89c997a71697c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2694c-3e21-76f2-8913-839164592475",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

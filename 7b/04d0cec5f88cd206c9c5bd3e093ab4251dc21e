@@ -1,0 +1,39 @@
+uifn/patterns/package.json
+  s_cd5ecc270a168b::t_02554511206a35 24
+mdfn/examples/solid/package.json
+  s_cd5ecc270a168b::t_02554511206a35 15
+uifn/components/CHANGELOG.md
+  s_cd5ecc270a168b::t_02554511206a35 3-6
+superconsole/package.json
+  s_cd5ecc270a168b::t_02554511206a35 30
+uifn/components/package.json
+  s_cd5ecc270a168b::t_02554511206a35 3
+uifn/components-svelte/package.json
+  s_cd5ecc270a168b::t_02554511206a35 21
+mdfn/examples/react/package.json
+  s_cd5ecc270a168b::t_02554511206a35 15
+uifn/components-react/package.json
+  s_cd5ecc270a168b::t_02554511206a35 19
+uifn/components-solid/package.json
+  s_cd5ecc270a168b::t_02554511206a35 19
+uifn/create/package.json
+  s_cd5ecc270a168b::t_02554511206a35 28
+mdfn/examples/svelte/package.json
+  s_cd5ecc270a168b::t_02554511206a35 16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b04d0cec5f88cd206c9c5bd3e093ab4251dc21e",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

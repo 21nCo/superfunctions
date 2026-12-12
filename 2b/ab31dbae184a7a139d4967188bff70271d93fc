@@ -1,0 +1,21 @@
+devfn/cli/src/index.ts
+  s_a9f007505d4204::t_1550597b9185c2 457-458,460
+devfn/cli/test/bin-symlink.test.ts
+  s_a9f007505d4204::t_c1b8644e0afb0d 25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2bab31dbae184a7a139d4967188bff70271d93fc",
+  "prompts": {},
+  "sessions": {
+    "s_a9f007505d4204": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc996b26-f530-440d-8d36-443b57de19e8",
+        "model": "unknown"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

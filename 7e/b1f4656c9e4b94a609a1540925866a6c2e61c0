@@ -1,0 +1,26 @@
+uifn/dom/browser/adapters/long-popups.spec.ts
+  s_d75d219d24cc68::t_f0d19d55baa3eb 58-70
+uifn/react/src/internal/compound.tsx
+  s_d75d219d24cc68::t_34c890ba54302a 26-27,521-522,525-533,600-608,610,614,618,620,623-629,631-637
+  s_d75d219d24cc68::t_4e666ed23d84ff 611-613,615-617
+uifn/react/src/__tests__/select-portal-context.test.tsx
+  s_d75d219d24cc68::t_89aa2b58cb61a1 72-114
+uifn/dom/src/popup.ts
+  s_d75d219d24cc68::t_c393916a26d912 83-90,178,190,207-208,219,251-254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7eb1f4656c9e4b94a609a1540925866a6c2e61c0",
+  "prompts": {},
+  "sessions": {
+    "s_d75d219d24cc68": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f5c9ca0d-5ef6-42a2-8eeb-d5868282b7cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

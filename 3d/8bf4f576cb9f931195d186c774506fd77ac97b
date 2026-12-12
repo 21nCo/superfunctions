@@ -1,0 +1,19 @@
+uifn/react/src/internal/compound.tsx
+  s_c4842ccd1485f2::t_a4022dfddb490f 557-573,630-636
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3d8bf4f576cb9f931195d186c774506fd77ac97b",
+  "prompts": {},
+  "sessions": {
+    "s_c4842ccd1485f2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26859-a197-7813-9ba2-3be4f3e5cee9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+uifn/core/src/primitives/selection-control.ts
+  s_ade3b09ff8fdc0::t_c61a8d7c9ea0cc 65-67,325-335,353,371-373,396,1123-1124,1137
+uifn/adapter-kit/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 24
+uifn/core/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 3
+uifn/solid/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 50
+uifn/core/type-tests/controller-contract.ts
+  s_ade3b09ff8fdc0::t_45c3f74b6942e3 26
+  s_ade3b09ff8fdc0::t_4033ed02e610a2 2,92-96
+  s_ade3b09ff8fdc0::t_0de3b5dbedafeb 17-18
+uifn/dom/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 28
+uifn/svelte/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 58
+uifn/core/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_91181e014f1b88 3,6
+  s_ade3b09ff8fdc0::t_f19e9bcb64e81d 4-5
+uifn/bare/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 30
+uifn/shell/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 23
+uifn/core/src/primitives/combobox.ts
+  s_ade3b09ff8fdc0::t_c61a8d7c9ea0cc 6-10
+uifn/core/src/__tests__/combobox-filter.test.ts
+  s_ade3b09ff8fdc0::t_699d4c6d4df915 2,30
+  s_ade3b09ff8fdc0::t_b58faae434a577 1,3-29,31-74
+uifn/react/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "733d7d6d1acf064e5d1290854a3ca60f8742c7cb",
+  "prompts": {},
+  "sessions": {
+    "s_ade3b09ff8fdc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6be9e5ea-0941-4f46-9621-7d343da4e149",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

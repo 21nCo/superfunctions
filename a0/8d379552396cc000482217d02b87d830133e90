@@ -1,0 +1,32 @@
+uifn/components/styles.css
+  s_cd5ecc270a168b::t_deabce4a5b8ae9 1927-1928,4474,4477,4507-4511
+  s_cd5ecc270a168b::t_6ad0d9edd32ba4 4512-4513
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_cd5ecc270a168b::t_c6303b663a2d35 447-449,451-461
+uifn/docs/generated/docs-coverage.json
+  s_cd5ecc270a168b::t_9628a6e8233772 33462-33463
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_cd5ecc270a168b::t_deabce4a5b8ae9 190-194,217-219
+  s_cd5ecc270a168b::t_33bc9625be2586 7
+uifn/registry/generated/delivery-manifest.json
+  s_cd5ecc270a168b::t_9628a6e8233772 3393-3394,3398-3399
+uifn/components/src/styles.css
+  s_cd5ecc270a168b::t_c8b0ce3c3dd76f 1927-1928,4474,4477,4507-4511
+  s_cd5ecc270a168b::t_ad6359c488ca2d 4512-4513
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a08d379552396cc000482217d02b87d830133e90",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

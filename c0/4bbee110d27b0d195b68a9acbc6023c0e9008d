@@ -1,0 +1,33 @@
+uifn/core/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_d4da05b445c5b0 6
+uifn/core/src/__tests__/combobox-filter.test.ts
+  s_ade3b09ff8fdc0::t_7e701e817cb45b 1,67-95
+  s_ade3b09ff8fdc0::t_a60340b89715bf 96
+uifn/core/src/primitives/selection-control.ts
+  s_ade3b09ff8fdc0::t_5dd1240a651882 1115-1117,1138-1144
+uifn/react/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_d4da05b445c5b0 5
+uifn/core/src/controller.ts
+  s_ade3b09ff8fdc0::t_6f762515178e33 251-266,269-276
+  s_ade3b09ff8fdc0::t_6a6d63c4972cbd 267-268,433
+uifn/react/src/internal/compound.tsx
+  s_ade3b09ff8fdc0::t_5dd1240a651882 164-166,356-360
+uifn/react/src/__tests__/combobox-filter.test.tsx
+  s_ade3b09ff8fdc0::t_7d504535e8708b 1-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c04bbee110d27b0d195b68a9acbc6023c0e9008d",
+  "prompts": {},
+  "sessions": {
+    "s_ade3b09ff8fdc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6be9e5ea-0941-4f46-9621-7d343da4e149",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,40 @@
+uifn/solid/src/generated/combobox.tsx
+  s_c4842ccd1485f2::t_d9c293d9511cef 23
+scripts/uifn-adapter-dom-bindings.mjs
+  s_c4842ccd1485f2::t_ee57079bbb405e 44
+uifn/evidence/generated/phase-13/phase-13-solid-compounds.json
+  s_c4842ccd1485f2::t_d9c293d9511cef 7
+uifn/dom/src/adapter-bindings.ts
+  s_c4842ccd1485f2::t_ee57079bbb405e 120-121,138,146
+uifn/dom/src/popup.ts
+  s_c4842ccd1485f2::t_ee57079bbb405e 28-29,126
+uifn/react/src/__tests__/select-portal-context.test.tsx
+  s_c4842ccd1485f2::t_eb6c32bb9dd9f1 297
+  s_c4842ccd1485f2::t_ee57079bbb405e 266,270-275,277-278,294-296
+uifn/react/src/generated/combobox.tsx
+  s_c4842ccd1485f2::t_d9c293d9511cef 26
+uifn/svelte/lib/internal/dom-binding-plan.ts
+  s_c4842ccd1485f2::t_ee57079bbb405e 58
+uifn/evidence/generated/phase-12/phase-12-svelte-compounds.json
+  s_c4842ccd1485f2::t_d9c293d9511cef 7
+uifn/evidence/generated/phase-11/phase-11-react-compounds.json
+  s_c4842ccd1485f2::t_d9c293d9511cef 7
+uifn/svelte/lib/generated/combobox/definition.ts
+  s_c4842ccd1485f2::t_d9c293d9511cef 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9469a055de9f0ed81d7d9d7f160d1a0bdb6b86f4",
+  "prompts": {},
+  "sessions": {
+    "s_c4842ccd1485f2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26859-a197-7813-9ba2-3be4f3e5cee9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

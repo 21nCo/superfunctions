@@ -1,0 +1,21 @@
+.github/workflows/probefn-macos-helper.yml
+  s_cc1b39a4e371af::t_a11faf6faacccf 85-86
+probefn/macos-helper/scripts/build.sh
+  s_cc1b39a4e371af::t_c1d18adcde05e4 22-25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7139d42fa4d05d3baf8c9f1ee093b240dd93f8fc",
+  "prompts": {},
+  "sessions": {
+    "s_cc1b39a4e371af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "31b352a6-9d33-4c9e-92ec-83166828caa6",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

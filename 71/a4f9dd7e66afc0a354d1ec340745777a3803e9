@@ -1,0 +1,33 @@
+reviewfn/cli/test/cli.test.ts
+  s_0aae5fbad01412::t_7aaf47c267bcb3 8-9,54-66,229,241-242
+reviewfn/cli/test/fixtures/rev37-isolated.mjs
+  s_0aae5fbad01412::t_a5f26de5bc2a89 26,50-53,57-59
+reviewfn/cli/test/rev37-isolated.contract.test.mjs
+  s_0aae5fbad01412::t_8c89afc4596357 67-72,81-97
+reviewfn/cli/src/execution.ts
+  s_91e25af45a5070::t_a320052a352116 15,84-86,269-279,391-395,397,400-401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "71a4f9dd7e66afc0a354d1ec340745777a3803e9",
+  "prompts": {},
+  "sessions": {
+    "s_0aae5fbad01412": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d6be3c3-f71c-4198-9f89-60776fd4b0b9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    },
+    "s_91e25af45a5070": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26462-5673-7ad1-b8c8-55681d3befec",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

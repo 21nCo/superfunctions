@@ -1,0 +1,41 @@
+apifn/docs/content/docs/index.md
+  s_359c3ff55da2d5::t_a0754528f6ffbc 12
+apifn/docs/content/docs/reference/overview.md
+  s_359c3ff55da2d5::t_c7bc853267521f 36
+apifn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_673567aa84f568 136,1657
+catchfn/docs/content/docs/index.md
+  s_359c3ff55da2d5::t_fb70e7dd246856 11
+catchfn/docs/content/docs/patching-and-stop.md
+  s_359c3ff55da2d5::t_af2b5cd0b6bc9d 2
+catchfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_8b9c848656d1a4 59,93
+catchfn/docs/static/llms.txt
+  s_359c3ff55da2d5::t_b7d68cdc0c2da6 11
+clifn/docs/content/docs/index.md
+  s_359c3ff55da2d5::t_add8a4aeaf5f7c 6
+clifn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_e3ff7f79fd3b16 375
+plugfn/docs/content/docs/index.md
+  s_359c3ff55da2d5::t_34f519fcb6d8f3 12
+plugfn/docs/content/docs/provider-readiness.md
+  s_359c3ff55da2d5::t_4f1675f007e947 6
+plugfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_bee47dce004390 190,234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "99f9594a8bd437412d630b5b98edf199d81cf39c",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

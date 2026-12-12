@@ -1,0 +1,21 @@
+authfn/docs/static/llms-full.txt
+  s_d1592bb7aedd25::t_b3f811791feb64 10095
+authfn/docs/content/docs/reference/changelog.md
+  s_d1592bb7aedd25::t_b3f811791feb64 18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "275af2e94977ab462898d50da8890c49b484a4c8",
+  "prompts": {},
+  "sessions": {
+    "s_d1592bb7aedd25": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2684e-8312-7cc0-8df8-214290d3582f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
