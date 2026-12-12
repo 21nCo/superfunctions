@@ -220,13 +220,13 @@ it('retries stopping a dev server whose start failed before any session state wa
 });
 
 const cappedFiller = "console.log('x'.repeat(2000))";
-const cappedServerSource = (linesBeforeReady: number) => `
+const cappedServerSource = (linesBeforeReady: number, keepFilling = true) => `
 import { createServer } from 'node:http';
 const server = createServer((_req, res) => { res.end('ok'); });
 server.listen(0, '127.0.0.1', () => {
   ${linesBeforeReady > 0 ? `for (let i = 0; i < ${linesBeforeReady}; i += 1) ${cappedFiller};` : ''}
   console.log('  Local:   http://127.0.0.1:' + server.address().port + '/');
-  setInterval(() => ${cappedFiller}, 5);
+  ${keepFilling ? `setInterval(() => ${cappedFiller}, 5);` : 'setInterval(() => {}, 1000);'}
 });`;
 
 async function cappedFixture(fillBeforeReady: boolean) {
@@ -275,8 +275,9 @@ it('stops a session whose dev-server output filled the run cap and records that 
   expect(manifest.endedAt).toBeTruthy();
   // The owner was released: a restart is refused only because the run's cap is used up. The restarted server prints
   // 5 lines (about 10 KB) before it is ready: more than the few KB the first session left, but far under a fresh cap,
-  // so the refusal comes from the used-up cap and does not depend on how fast the server fills it.
-  await writeFile(path.join(root, 'server.mjs'), cappedServerSource(5));
+  // so the refusal comes from the used-up cap and does not depend on how fast the server fills it. It prints nothing
+  // after that, so a reset quota could not be refused by later output.
+  await writeFile(path.join(root, 'server.mjs'), cappedServerSource(5, false));
   await expect(startSessionFromConfig(new ProbefnRuntime(root), { configPath: 'config.mjs', sessionId: 'full', runId: 'full' }))
     .rejects.toMatchObject({ code: 'E_STORAGE_CAP_EXCEEDED' });
 });
