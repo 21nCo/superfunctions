@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createPixelMask, matchesShapePixels, readChromeMask } from "./visual.mjs";
+import { createPixelMask, inspectVisualDom, matchesShapePixels, readChromeMask } from "./visual.mjs";
 
 // A small stand-in for a full-viewport overlay capture: a topbar strip and a
 // sidebar column of workbench chrome, plus a popover surface with a border,
@@ -231,4 +231,17 @@ test("fixture captures still count one-step differences on flat pixels and large
   assert.equal(matchesShapePixels(stepPixels(reference, fillPoints(65)), reference, true), false);
   assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(6), 2), reference, true), true);
   assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(65), 2), reference, true), false);
+});
+
+test("clipping counts overflow before the scroll origin, which scrolling can't reveal", async () => {
+  const node = (left, right, extra) => ({ getBoundingClientRect: () => ({ left, right, x: left, top: 0, y: 0, bottom: 50, width: right - left, height: 50 }), offsetWidth: right - left, offsetHeight: 50, clientLeft: 0, clientTop: 0, clientWidth: right - left, clientHeight: 50, scrollWidth: right - left, scrollHeight: 50, scrollLeft: 0, scrollTop: 0, childNodes: [], tagName: "DIV", getAttribute: () => null, closest: () => null, ...extra });
+  const root = node(0, 300, { scrollWidth: 400, overflowX: "auto", closest: () => root });
+  globalThis.window = { innerWidth: 300, innerHeight: 600, getComputedStyle: (el) => ({ overflowX: el.overflowX ?? "visible", overflowY: "visible", position: "static", direction: "ltr", getPropertyValue: () => "" }) };
+  const shown = async (child) => {
+    globalThis.document = { documentElement: { scrollHeight: 600 }, body: { scrollHeight: 600 }, querySelectorAll: (selector) => (selector.startsWith("[data-uifn-component]") ? [root, child] : []) };
+    return (await inspectVisualDom({ evaluate: async (fn, args) => fn(args) })).clipping.ok;
+  };
+  assert.deepEqual([await shown(node(0, 400, { parentElement: root })), await shown(node(-100, 400, { parentElement: root }))], [true, false]);
+  delete globalThis.window;
+  delete globalThis.document;
 });

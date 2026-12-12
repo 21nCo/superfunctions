@@ -363,7 +363,7 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   };
 }
 
-async function inspectVisualDom(page, foregroundSelector) {
+export async function inspectVisualDom(page, foregroundSelector) {
   return await page.evaluate((foreground) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
@@ -481,6 +481,15 @@ async function inspectVisualDom(page, foregroundSelector) {
           const bounds = clipBounds(inner);
           if (innerStyle.overflowX !== "visible" && cutsX(rect, bounds)) scrollsX = false;
           if (innerStyle.overflowY !== "visible" && cutsY(rect, bounds)) scrollsY = false;
+        }
+        // Scrolling only reveals the scroll range, which starts at the scroll origin (the inline end in RTL).
+        if (scroller && (scrollsX || scrollsY)) {
+          const range = clipBounds(scroller);
+          const sx = (range.right - range.left) / (scroller.clientWidth || 1), sy = (range.bottom - range.top) / (scroller.clientHeight || 1);
+          const startX = range.left - (scroller.scrollLeft - (scrollerStyle.direction === "rtl" ? scroller.clientWidth - scroller.scrollWidth : 0)) * sx;
+          const startY = range.top - scroller.scrollTop * sy;
+          if (cutsX(rect, { left: startX, right: startX + scroller.scrollWidth * sx })) scrollsX = false;
+          if (cutsY(rect, { top: startY, bottom: startY + scroller.scrollHeight * sy })) scrollsY = false;
         }
         if (scroller && (scrollsX || scrollsY)) {
           for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
