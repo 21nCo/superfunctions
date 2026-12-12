@@ -82,5 +82,6 @@ jobs:
         # Needs Accessibility permission for the runner. If it is not granted the script prints
         # "fixture-flow: DEFERRED" and the flow is left to the acceptance issue; any other failure fails the job.
         run: |
-          open probefn/macos-helper/fixture/ProbeFnFixture.app || true
+          # Register the bundle id with LaunchServices so the helper's launch finds the app; the flow starts the only instance.
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f probefn/macos-helper/fixture/ProbeFnFixture.app
           node probefn/macos-helper/scripts/fixture-flow.mjs probefn/bare

@@ -19,6 +19,10 @@ build() { # <process.arch name> <swift arch name>
     echo "expected $swift_arch but $bin is $found" >&2
     exit 1
   fi
+  if [ -L "$out/$node_arch" ]; then
+    echo "$out/$node_arch is a symlink; refusing to stage into it" >&2
+    exit 1
+  fi
   mkdir -p "$out/$node_arch"
   rm -f "$out/$node_arch/probefn-macos-helper"
   cp "$bin" "$out/$node_arch/probefn-macos-helper"
