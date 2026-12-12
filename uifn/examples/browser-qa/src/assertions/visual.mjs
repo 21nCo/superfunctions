@@ -462,25 +462,33 @@ async function inspectVisualDom(page, foregroundSelector) {
         // The axis must also have a real scroll range, and nothing between the box and the scroller may clip it first.
         let scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "") && scroller.scrollWidth > scroller.clientWidth + 1;
         let scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "") && scroller.scrollHeight > scroller.clientHeight + 1;
+        // A clipping box's clip bounds: its padding box, with client* layout pixels scaled into the same viewport
+        // space as getBoundingClientRect.
+        const clipBounds = (node) => {
+          const box = node.getBoundingClientRect();
+          const scaleX = node.offsetWidth ? box.width / node.offsetWidth : 1;
+          const scaleY = node.offsetHeight ? box.height / node.offsetHeight : 1;
+          const left = box.left + node.clientLeft * scaleX;
+          const top = box.top + node.clientTop * scaleY;
+          return { left, top, right: left + node.clientWidth * scaleX, bottom: top + node.clientHeight * scaleY };
+        };
+        const cutsX = (inner, outer) => inner.left < outer.left - 0.5 || inner.right > outer.right + 0.5;
+        const cutsY = (inner, outer) => inner.top < outer.top - 0.5 || inner.bottom > outer.bottom + 0.5;
+        // A wrapper between the box and the scroller that actually cuts the box clips it for good.
         for (let inner = element.parentElement; scroller && inner && inner !== scroller; inner = inner.parentElement) {
           const innerStyle = window.getComputedStyle(inner);
-          if (innerStyle.overflowX !== "visible") scrollsX = false;
-          if (innerStyle.overflowY !== "visible") scrollsY = false;
+          if (innerStyle.overflowX === "visible" && innerStyle.overflowY === "visible") continue;
+          const bounds = clipBounds(inner);
+          if (innerStyle.overflowX !== "visible" && cutsX(rect, bounds)) scrollsX = false;
+          if (innerStyle.overflowY !== "visible" && cutsY(rect, bounds)) scrollsY = false;
         }
         if (scroller && (scrollsX || scrollsY)) {
-          const shown = scrollerRect;
           for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
             const outerStyle = window.getComputedStyle(outer);
-            const outerRect = outer.getBoundingClientRect();
-            // client* sizes are untransformed layout pixels; scale them into the same viewport space as the rects.
-            const scaleX = outer.offsetWidth ? outerRect.width / outer.offsetWidth : 1;
-            const scaleY = outer.offsetHeight ? outerRect.height / outer.offsetHeight : 1;
-            const left = outerRect.left + outer.clientLeft * scaleX;
-            const top = outerRect.top + outer.clientTop * scaleY;
-            const right = left + outer.clientWidth * scaleX;
-            const bottom = top + outer.clientHeight * scaleY;
-            if (/^(hidden|clip)$/.test(outerStyle.overflowX) && (shown.left < left - 0.5 || shown.right > right + 0.5)) scrollsX = false;
-            if (/^(hidden|clip)$/.test(outerStyle.overflowY) && (shown.top < top - 0.5 || shown.bottom > bottom + 0.5)) scrollsY = false;
+            if (!/^(hidden|clip)$/.test(outerStyle.overflowX) && !/^(hidden|clip)$/.test(outerStyle.overflowY)) continue;
+            const bounds = clipBounds(outer);
+            if (/^(hidden|clip)$/.test(outerStyle.overflowX) && cutsX(scrollerRect, bounds)) scrollsX = false;
+            if (/^(hidden|clip)$/.test(outerStyle.overflowY) && cutsY(scrollerRect, bounds)) scrollsY = false;
           }
         }
         const shownRect = scrollerRect ? {
