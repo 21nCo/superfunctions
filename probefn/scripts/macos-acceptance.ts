@@ -1,107 +1,148 @@
 // Owner acceptance run for the macOS backend (PROBE-33): drives a real app by accessibility identifier through the
 // packaged helper and keeps the evidence (report, action log, screenshots, helper version and architecture).
 //
+//   npx turbo run build --filter=@probefn/workspace...
 //   sh macos-helper/fixture/build-app.sh && sh macos-helper/scripts/build.sh
 //   npm run test:macos-acceptance -- [--helper <path>] [--fixture-app <path>] [--flow <file.json>] [--out <dir>]
 //
-// The process that runs this needs the macOS Accessibility permission (Screen Recording for screenshots). Without it
-// the helper answers `permission_denied` and the script says so and exits 2 instead of reporting a failure.
-// With --flow it also runs that flow file (JSON, same shape as the YAML flows; for example the Subset Breaks flow)
-// against the app it names.
+// The process that runs this needs the macOS Accessibility permission (Screen Recording for screenshots). Without
+// one, the helper answers `permission_denied`: the script names the missing permission and exits 2 instead of
+// reporting a failure. With --flow it also runs that flow file (JSON, same shape as the YAML flows; for example the
+// Subset Breaks flow) against the app it names.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { ArtifactStore } from '../packages/storage/src/index.js';
-import { isProbefnError } from '../packages/contracts/src/index.js';
-import { runMacosFlow, MACOS_HELPER_PROTOCOL_VERSION } from '../packages/core/src/index.js';
+// Everything comes from the package entry points, so error classes are the ones `runMacosFlow` throws.
+import { isProbefnError } from '@probefn/contracts/errors';
+import { MACOS_HELPER_PROTOCOL_VERSION, runMacosFlow } from '@probefn/core';
+import { ArtifactStore } from '@probefn/storage';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { values } = parseArgs({ options: {
   helper: { type: 'string' }, 'fixture-app': { type: 'string' }, flow: { type: 'string' }, out: { type: 'string' },
 } });
 
+const FIXTURE = 'dev.probefn.fixture';
+const ARTIFACT_ROOT = 'artifacts';
 const arch = process.arch;
 const helperPath = path.resolve(values.helper ?? path.join(root, 'bare', 'macos-helper', arch, 'probefn-macos-helper'));
 const fixtureApp = path.resolve(values['fixture-app'] ?? path.join(root, 'macos-helper', 'fixture', 'ProbeFnFixture.app'));
 const outDir = path.resolve(values.out ?? path.join(os.tmpdir(), `probefn-macos-acceptance-${Date.now()}`));
-for (const [label, file] of [['helper', helperPath]] as const) {
+for (const [label, file] of [['helper', helperPath], ['fixture app', fixtureApp]] as const) {
   if (!existsSync(file)) { console.error(`acceptance: no ${label} at ${file}; build it first (see the header of this script)`); process.exit(1); }
 }
 
-const fixtureFlow = (expected: string, extra: object[] = []) => ({
+const fixtureFlow = (expected: string) => ({
   version: 1,
-  target: { kind: 'macos-app', bundleId: 'dev.probefn.fixture' },
+  target: { kind: 'macos-app', bundleId: FIXTURE },
   steps: [
+    // The helper returns from launch before the window exists.
+    { command: 'app.wait', identifier: 'name-field', condition: 'exists', timeoutMs: 10000 },
     { command: 'app.type', identifier: 'name-field', text: 'Ada' },
     { command: 'app.click', identifier: 'greet-button' },
     { command: 'app.wait', identifier: 'greeting-label', condition: 'valueEquals', expected, timeoutMs: 1500 },
     { command: 'app.screenshot', name: 'greeted' },
-    ...extra,
     { command: 'app.quit' },
     { command: 'report.export', format: 'markdown' },
   ],
 });
+const WAIT_STEP = 3; // index of the expectation in fixtureFlow
+const quitFlow = { version: 1, target: { kind: 'macos-app', bundleId: FIXTURE, attach: true }, steps: [{ command: 'app.quit' }] };
 
-const repoRoot = await mkdtemp(path.join(os.tmpdir(), 'probefn-acceptance-repo-'));
-const artifactStore = new ArtifactStore({ repoRoot });
-const evidence: Record<string, unknown> = {
-  helperPath, arch,
-  helperArchitectures: execFileSync('lipo', ['-archs', helperPath], { encoding: 'utf8' }).trim(),
-  helperProtocol: MACOS_HELPER_PROTOCOL_VERSION,
-  macos: execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim(),
-  runs: [] as unknown[],
-};
+type Outcome = 'passed' | 'failed' | 'accessibility_denied' | 'screen_recording_denied';
+interface RunRecord { name: string; outcome: Outcome; expected: string; ok: boolean; sessionId: string; runId: string; details: unknown }
 
-type Outcome = 'passed' | 'failed' | 'permission_denied';
-async function run(name: string, flow: unknown, expect: 'passed' | 'failed'): Promise<Outcome> {
-  const stamp = `${name}-${Date.now()}`;
-  const ids = { sessionId: `sess_${stamp}`, runId: `run_${stamp}` };
-  let outcome: Outcome = 'passed';
-  let details: unknown;
-  try {
-    const result = await runMacosFlow({ repoRoot, artifactStore, flow, helperPath, ...ids });
-    details = { reportPath: result.reportPath, actionSinkPath: result.actionSinkPath, steps: result.steps.length };
-  } catch (error) {
-    if (!isProbefnError(error)) throw error;
-    outcome = error.code === 'E_MACOS_PERMISSION_DENIED' ? 'permission_denied' : 'failed';
-    details = { code: error.code, ...(error.details as object) };
+let counter = 0;
+let exitCode = 0;
+let repoRoot: string | undefined;
+const records: RunRecord[] = [];
+const evidence: Record<string, unknown> = { helperPath, arch, helperProtocol: MACOS_HELPER_PROTOCOL_VERSION, runs: records };
+
+async function main() {
+  evidence.helperArchitectures = execFileSync('lipo', ['-archs', helperPath], { encoding: 'utf8' }).trim();
+  evidence.macos = execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim();
+  repoRoot = await mkdtemp(path.join(os.tmpdir(), 'probefn-acceptance-repo-'));
+  const artifactStore = new ArtifactStore({ repoRoot, artifactRoot: ARTIFACT_ROOT });
+
+  // `expect` is what a healthy run does: the flow passes, or fails at the expectation step with a helper timeout.
+  async function run(name: string, flow: unknown, expect: 'passed' | 'wait-timeout'): Promise<RunRecord> {
+    const id = `acceptance${++counter}`; // ids never come from file names
+    const ids = { sessionId: `sess_${id}`, runId: `run_${id}` };
+    let outcome: Outcome = 'passed';
+    let ok = expect === 'passed';
+    let details: unknown = {};
+    try {
+      const result = await runMacosFlow({ repoRoot: repoRoot!, artifactStore, flow, helperPath, ...ids });
+      details = { reportPath: result.reportPath, actionSinkPath: result.actionSinkPath, steps: result.steps.length };
+    } catch (error) {
+      if (!isProbefnError(error)) throw error;
+      const d = (error.details ?? {}) as Record<string, unknown>;
+      details = { code: error.code, ...d };
+      if (error.code === 'E_MACOS_PERMISSION_DENIED') outcome = d.request === 'screenshot' ? 'screen_recording_denied' : 'accessibility_denied';
+      else outcome = 'failed';
+      ok = outcome === 'failed' && expect === 'wait-timeout' && error.code === 'E_ACTION_SETTLE_TIMEOUT' && d.failedStep === WAIT_STEP;
+    }
+    const record: RunRecord = { name, outcome, expected: expect, ok, ...ids, details };
+    records.push(record);
+    console.log(`acceptance: ${name}: ${outcome}${ok ? '' : ' (UNEXPECTED)'}`);
+    return record;
   }
-  (evidence.runs as unknown[]).push({ name, expected: expect, outcome, ...ids, details });
-  console.log(`acceptance: ${name}: ${outcome}${outcome === expect ? '' : ' (UNEXPECTED)'}`);
-  return outcome;
+
+  // Close a fixture an earlier run left running; "nothing to close" is the normal answer.
+  const closeFixture = () => run('close-fixture', quitFlow, 'passed').then(record => record.outcome === 'accessibility_denied' ? record : undefined, () => undefined);
+
+  try {
+    // Register the build under test, so the bundle id cannot resolve to another copy.
+    execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', fixtureApp]);
+    records.length = 0; // the stale-fixture probe is not evidence
+    const denied = await closeFixture();
+    records.length = 0;
+    if (denied) { exitCode = 2; return reportDenied(denied.outcome); }
+
+    const passing = await run('fixture-pass', fixtureFlow('Hello, Ada!'), 'passed');
+    if (passing.outcome === 'accessibility_denied' || passing.outcome === 'screen_recording_denied') { exitCode = 2; return reportDenied(passing.outcome); }
+    const failing = await run('fixture-fail', fixtureFlow('Goodbye'), 'wait-timeout');
+    if (!passing.ok || !failing.ok) exitCode = 1;
+    if (values.flow) {
+      const record = await run(`flow:${path.basename(values.flow)}`, JSON.parse(await readFile(values.flow, 'utf8')), 'passed');
+      if (record.outcome === 'accessibility_denied' || record.outcome === 'screen_recording_denied') { exitCode = 2; reportDenied(record.outcome); } else if (!record.ok) exitCode = 1;
+    }
+  } finally {
+    // A failing flow stops before app.quit, and so can a throw: leave no fixture behind, and fail if one stays.
+    const before = records.length;
+    await closeFixture();
+    records.splice(before); // cleanup attempts are not evidence
+    const left = (() => { try { return execFileSync('/usr/bin/pgrep', ['-fl', 'ProbeFnFixture'], { encoding: 'utf8' }).trim(); } catch { return ''; } })(); // pgrep exits 1 for no match
+    if (left) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
+  }
 }
 
-let exitCode = 0;
+function reportDenied(outcome: Outcome) {
+  const what = outcome === 'screen_recording_denied' ? 'Screen Recording' : 'Accessibility';
+  console.error(`acceptance: ${what} permission is not granted to this process; grant it and run again`);
+}
+
 try {
-  if (existsSync(fixtureApp)) {
-    // Make the bundle id resolvable without installing the fixture.
-    execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', fixtureApp]);
-  }
-  const passing = await run('fixture-pass', fixtureFlow('Hello, Ada!'), 'passed');
-  if (passing === 'permission_denied') {
-    console.error('acceptance: Accessibility permission is not granted to this process; grant it and run again');
-    exitCode = 2;
-  } else {
-    const failing = await run('fixture-fail', fixtureFlow('Goodbye', []), 'failed');
-    // The failing flow stops before app.quit: close what it left running.
-    await run('fixture-cleanup', { version: 1, target: { kind: 'macos-app', bundleId: 'dev.probefn.fixture', attach: true }, steps: [{ command: 'app.quit' }] }, 'passed').catch(() => undefined);
-    if (passing !== 'passed' || failing !== 'failed') exitCode = 1;
-  }
-  if (values.flow && exitCode === 0) {
-    const document = JSON.parse(await readFile(values.flow, 'utf8'));
-    if ((await run(`flow-${path.basename(values.flow)}`, document, 'passed')) !== 'passed') exitCode = 1;
-  }
+  await main();
+} catch (error) {
+  console.error(`acceptance: ${error instanceof Error ? error.message : String(error)}`);
+  exitCode = 1;
 } finally {
-  await mkdir(outDir, { recursive: true });
-  await writeFile(path.join(outDir, 'acceptance.json'), `${JSON.stringify(evidence, null, 2)}\n`);
-  // Keep the run artifacts (reports, event logs, screenshots) with the summary.
-  await import('node:fs/promises').then(fs => fs.cp(path.resolve(repoRoot, artifactStore.getArtifactRoot()), path.join(outDir, 'artifacts'), { recursive: true }).catch(() => undefined));
-  await rm(repoRoot, { recursive: true, force: true });
-  console.log(`acceptance: evidence in ${outDir}`);
+  // Keep the run artifacts with the summary; a failed export fails the run. Paths in acceptance.json are relative to --out.
+  try {
+    await mkdir(outDir, { recursive: true });
+    await writeFile(path.join(outDir, 'acceptance.json'), `${JSON.stringify(evidence, null, 2)}\n`);
+    if (repoRoot && existsSync(path.join(repoRoot, ARTIFACT_ROOT))) await cp(path.join(repoRoot, ARTIFACT_ROOT), path.join(outDir, ARTIFACT_ROOT), { recursive: true });
+    console.log(`acceptance: evidence in ${outDir}`);
+  } catch (error) {
+    console.error(`acceptance: could not write the evidence to ${outDir}: ${error instanceof Error ? error.message : String(error)}`);
+    exitCode ||= 1;
+  }
+  if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
 }
 process.exit(exitCode);

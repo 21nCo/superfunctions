@@ -41,13 +41,16 @@ or `E_MACOS_HELPER_TIMEOUT`.
 ## Acceptance run on a real Mac
 
 `npm run test:macos-acceptance` (from `probefn/`) drives the fixture app through the packaged helper: one flow whose
-`app.wait` expectation passes and one whose expectation fails. Build the fixture and the helper first
+`app.wait` expectation passes and one whose expectation fails. Build the workspace packages
+(`npx turbo run build --filter=@probefn/workspace...`), the fixture and the helper first
 (`sh macos-helper/fixture/build-app.sh`, `sh macos-helper/scripts/build.sh`), and grant the macOS Accessibility
 permission (and Screen Recording, for `app.screenshot`) to the terminal or host that runs it. Options: `--helper`,
 `--fixture-app`, `--out`, and `--flow <file.json>` to also run another flow file (JSON, same shape as the YAML flows) against
 the app it names, for example the Subset Breaks flow once its accessibility identifiers exist.
 
 It writes `acceptance.json` (helper architecture, helper protocol version, macOS version, and each run's outcome) and the
-run artifacts (reports, `events/actions.ndjson`, screenshots) to `--out`. It exits 0 when the passing flow passes and
-the failing one fails as expected, 1 on any other outcome, and 2 when Accessibility is not granted. The fixture is
-quit at the end; a failing flow leaves it running, so the script closes it with an attach flow.
+run artifacts (reports, `events/actions.ndjson`, screenshots, under `artifacts/`; the paths in `acceptance.json` are
+relative to `--out`) to `--out`. It exits 0 when the passing flow passes and the failing one fails as expected (a
+helper timeout at its `app.wait` step), 1 on any other outcome, and 2 when a permission is missing (the message names
+Accessibility or Screen Recording). The fixture is closed before the first run and after the last, and the run fails
+if one is still running.
