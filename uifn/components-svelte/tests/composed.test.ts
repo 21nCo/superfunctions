@@ -372,13 +372,45 @@ describe('composed Combobox input binding', () => {
   });
 
   it('shows the label once the items for a preset value load', async () => {
-    render(ComboboxValueHarness, { initial: 'grace', loaded: false });
+    render(ComboboxValueHarness, { initial: 'grace', loaded: 'none' });
     await settle();
     expect(field().value).toBe('');
     await fireEvent.click(screen.getByTestId('load'));
     await settle();
     expect(bound()).toBe('grace');
     expect(field().value).toBe('Grace Hopper');
+  });
+
+  it('keeps empty text the app set when the items for a preset value load', async () => {
+    render(ComboboxValueHarness, { initial: 'grace', initialText: '', loaded: 'none' });
+    await settle();
+    await fireEvent.click(screen.getByTestId('load'));
+    await settle();
+    expect(field().value).toBe('');
+  });
+
+  it('drops the old label when the app picks an item that has not loaded, then shows the new one', async () => {
+    render(ComboboxValueHarness, { initial: 'ada', loaded: 'ada' });
+    await settle();
+    expect(field().value).toBe('Ada Lovelace');
+    await fireEvent.click(screen.getByTestId('pick-grace'));
+    await settle();
+    expect(field().value).toBe('');
+    await fireEvent.click(screen.getByTestId('load'));
+    await settle();
+    expect(field().value).toBe('Grace Hopper');
+  });
+
+  it('follows a renamed item the user chose', async () => {
+    render(ComboboxValueHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show options' }));
+    await settle();
+    await fireEvent.click(screen.getByRole('option', { name: 'Grace Hopper' }));
+    await settle();
+    await fireEvent.click(screen.getByTestId('rename'));
+    await settle();
+    expect(field().value).toBe('Rear Admiral Hopper');
   });
 
   it('follows a renamed chosen item and clears its new label with the value', async () => {

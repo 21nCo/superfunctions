@@ -93,28 +93,32 @@
     ? { inputValue: inputValue ?? '' }
     : { defaultInputValue: labelOf(effectiveValue) ?? '' });
 
-  // The field shows the chosen item's label when the selection changes without new text in the same update: an
-  // initial or app-set value, or the non-nullable default. A field that still shows the chosen item's label (or is
-  // empty) follows that label when the item arrives later or is renamed, and is cleared with the selection. Text the
-  // app sets alongside a new value, and text the user typed, are kept.
+  // The field follows the selection while it shows no app text or the text this wrapper last supplied: it takes
+  // the chosen item's label when the selection changes without new text in the same update (an initial or app-set
+  // value, or the non-nullable default), when that item loads later or is renamed, and is emptied when the selection
+  // is cleared or moves to an item that has not loaded. Text the app sets, alongside a value or on its own, and text
+  // the user types are kept.
   let seenValue: string | null | undefined;
-  let seenLabel: string | undefined;
   let seenInput: string | undefined;
+  let supplied: string | undefined;
   $effect.pre(() => {
     const next = effectiveValue;
     const nextLabel = labelOf(next);
     const text = inputValue;
     untrack(() => {
       if (text === seenInput) {
-        const shown = text ?? '';
-        const showsChosen = shown === (seenLabel ?? '');
+        const following = text === undefined || text === supplied;
         let nextText: string | undefined;
-        if (next !== seenValue) nextText = next == null ? (showsChosen ? '' : undefined) : nextLabel;
-        else if (next != null && nextLabel !== seenLabel && showsChosen) nextText = nextLabel;
-        if (nextText !== undefined && nextText !== shown) inputValue = nextText;
+        if (next !== seenValue) nextText = next == null ? (following ? '' : undefined) : nextLabel ?? (following ? '' : undefined);
+        else if (following && nextLabel !== undefined) nextText = nextLabel;
+        if (nextText !== undefined && nextText !== (text ?? '')) {
+          inputValue = nextText;
+          supplied = nextText;
+        }
       }
+      // A label the core committed for a chosen item counts as supplied, so a later rename still follows it.
+      if (nextLabel !== undefined && inputValue === nextLabel) supplied = nextLabel;
       seenValue = next;
-      seenLabel = nextLabel;
       seenInput = inputValue;
     });
   });

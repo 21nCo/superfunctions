@@ -3,10 +3,10 @@
   import { Combobox } from '../../src/composed/index.js';
 
   const people = [{ value: 'ada', label: 'Ada Lovelace' }, { value: 'grace', label: 'Grace Hopper' }];
-  let { initial = null, loaded = true }: { initial?: string | null; loaded?: boolean } = $props();
+  let { initial = null, initialText, loaded = 'all' }: { initial?: string | null; initialText?: string; loaded?: 'all' | 'ada' | 'none' } = $props();
   let value = $state<string | null>(untrack(() => initial));
-  let text = $state<string | undefined>();
-  let items = $state(untrack(() => (loaded ? people : [])));
+  let text = $state<string | undefined>(untrack(() => initialText));
+  let items = $state(untrack(() => (loaded === 'all' ? people : loaded === 'ada' ? people.slice(0, 1) : [])));
 </script>
 
 <Combobox {items} bind:value bind:inputValue={text} aria-label="Person" />
