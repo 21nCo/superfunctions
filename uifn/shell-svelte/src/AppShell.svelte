@@ -71,7 +71,8 @@
   // Without a sidebar there is nothing to open over the content, whatever the layout says.
   const sidebarOverlayOpen = $derived(hasSidebar && current.sidebarOverlayOpen);
   const panelColumnOpen = $derived(layout.hasRightPanel ? current.rightPanelOpen : localPanelOpen);
-  const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen : panelColumnOpen));
+  // The rendered sidebar overlay always wins over the sheet, in the same update that shows it.
+  const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen && !sidebarOverlayOpen : panelColumnOpen));
   const sheetShown = $derived(current.narrow && panelOpen);
   const overlayShown = $derived(sidebarOverlayOpen || sheetShown);
 

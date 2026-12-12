@@ -508,6 +508,7 @@ describe('AppShell', () => {
     await tick();
     expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
     expect(sidebarRoot().hidden).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
   });
 
   it('creates and destroys its own layout when none is given', async () => {
