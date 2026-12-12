@@ -101,6 +101,18 @@ describe("markdown input rules in the visual editor", () => {
     expect(linked.markdown()).toContain("[docs](https://example.test/x)");
   });
 
+  it("keeps pending marks the user toggled and leaves selections and escaped markers alone", () => {
+    const pending = mount();
+    pending.type("*a **b*");
+    pending.type("*");
+    pending.type(" c");
+    expect(marksOf(pending.view, "b")).toEqual(["strong"]);
+    expect(marksOf(pending.view, " c")).toEqual([]);
+    const escaped = mount();
+    escaped.type("*\\*");
+    expect(escaped.view.state.doc.textContent).toBe("*\\*");
+  });
+
   it("does not format across inline code or inside table cells", () => {
     const code = mount();
     code.type("`a*b`");

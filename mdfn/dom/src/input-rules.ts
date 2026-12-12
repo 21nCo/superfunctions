@@ -7,9 +7,9 @@ export { undoInputRule };
 
 const { nodes, marks } = mdfnSchema;
 // The character before an opening marker: none, or something that is neither a marker, an escape nor (for `_`) a word character.
-const before = (character: string, word = false): string => `(^|[^${character}${word ? "\\p{L}\\p{N}_" : ""}\\\\])`;
+const before = (character: string, word = false): string => `(^|[^${character}${word ? "\\p{L}\\p{N}\\p{M}_" : ""}\\\\])`;
 // Text that starts and ends with a non-space character, and does not end in an escape, so `a * b * c` and `*a\*` are not emphasis.
-const inner = (character: string): string => `([^${character}\\s](?:[^${character}]*[^${character}\\s\\\\])?)`;
+const inner = (character: string): string => `([^${character}\\s\\\\]|[^${character}\\s](?:[^${character}]*[^${character}\\s\\\\]))`;
 const markPattern = (character: string, count: number, word = false): RegExp => {
   const marker = `[${character}]`.repeat(count);
   return new RegExp(`${before(character, word)}${marker}${inner(character)}${marker}$`, "u");
@@ -27,9 +27,13 @@ function touchesCode(state: EditorState, from: number, to: number): boolean {
 function markRule(pattern: RegExp, mark: MarkType, markerLength: number): InputRule {
   const rule = new InputRule(pattern, (state, match, start, end): Transaction | null => {
     const [, prefix] = match;
+    // A selection being replaced is left to the editor.
+    if (!state.selection.empty) return null;
     const $end = state.doc.resolve(end);
+    // The marks in effect where the user is typing: pending marks win over the character before the caret.
+    const effective = state.storedMarks ?? $end.marks();
     // Inside an existing mark of the same kind the characters stay literal.
-    if ($end.marks().some((existing) => existing.type === mark)) return null;
+    if (effective.some((existing) => existing.type === mark)) return null;
     if (touchesCode(state, start, end)) return null;
     const open = start + prefix.length;
     const closeFrom = end - (markerLength - 1);
@@ -43,7 +47,7 @@ function markRule(pattern: RegExp, mark: MarkType, markerLength: number): InputR
     const tr = state.tr.delete(closeFrom, end).delete(open, contentFrom);
     tr.addMark(open, open + (closeFrom - contentFrom), mark.create());
     // Text typed next continues outside the mark.
-    return tr.setStoredMarks($end.marks());
+    return tr.setStoredMarks(effective);
   }, { inCodeMark: false });
   return rule;
 }
@@ -62,6 +66,7 @@ function outsideTables(rule: InputRule): InputRule {
 function taskRule(): InputRule {
   return new InputRule(/^\[([ xX])\]\s$/, (state, match, start, end): Transaction | null => {
     const $start = state.doc.resolve(start);
+    if (touchesCode(state, start, end)) return null;
     // Only the first paragraph of a list item can become a task.
     if ($start.depth < 2 || $start.node(-1).type !== nodes.list_item || $start.index(-1) !== 0) return null;
     return state.tr.delete(start, end).setNodeMarkup($start.before(-1), undefined, { ...$start.node(-1).attrs, checked: match[1] !== " " });
