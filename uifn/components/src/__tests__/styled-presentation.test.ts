@@ -214,7 +214,10 @@ describe('styled presentation contract', () => {
     expect(stillForced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*forced-color-adjust: none;\n\s*background: repeating-linear-gradient\(-45deg, CanvasText/);
     expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
     expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
-    expect(forced).toMatch(/\[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) dashed CanvasText;/);
+    // The invalid marker is an overlay, so it stays on while the focus ring sits inside it.
+    expect(forced).toMatch(/\[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(\[data-uifn-unstyled="true"\]\)\)::after \{\n\s*position: absolute;\n\s*inset: 0;\n\s*border: var\(--uifn-border-width-strong, 2px\) dashed CanvasText;/);
+    expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:focus-visible'))
+      .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -2);');
     // The scrolling table root is not a containing block, so absolutely placed cell menus keep their own.
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="root"]')).not.toContain('position:');
     expect(forced).toMatch(/:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) solid Highlight;/);

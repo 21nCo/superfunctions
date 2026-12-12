@@ -445,8 +445,8 @@ async function inspectVisualDom(page, foregroundSelector) {
         if (scroller && escapesClip(element, scroller)) scroller = null;
         const scrollerRect = scroller?.getBoundingClientRect();
         // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good. Scrolling
-        // can't reveal what an outer clipping ancestor cuts off either, so an axis counts only while the scroller is
-        // shown whole along it.
+        // can't reveal what an outer hidden or clipped ancestor cuts off either (at its padding box), so an axis counts
+        // only while the scroller is shown whole along it there. Outer scrollers can still bring it into view.
         const scrollerStyle = scroller ? window.getComputedStyle(scroller) : undefined;
         let scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "");
         let scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "");
@@ -455,8 +455,12 @@ async function inspectVisualDom(page, foregroundSelector) {
           for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
             const outerStyle = window.getComputedStyle(outer);
             const outerRect = outer.getBoundingClientRect();
-            if (outerStyle.overflowX !== "visible" && (shown.left < outerRect.left - 0.5 || shown.right > outerRect.right + 0.5)) scrollsX = false;
-            if (outerStyle.overflowY !== "visible" && (shown.top < outerRect.top - 0.5 || shown.bottom > outerRect.bottom + 0.5)) scrollsY = false;
+            const left = outerRect.left + outer.clientLeft;
+            const top = outerRect.top + outer.clientTop;
+            const right = left + outer.clientWidth;
+            const bottom = top + outer.clientHeight;
+            if (/^(hidden|clip)$/.test(outerStyle.overflowX) && (shown.left < left - 0.5 || shown.right > right + 0.5)) scrollsX = false;
+            if (/^(hidden|clip)$/.test(outerStyle.overflowY) && (shown.top < top - 0.5 || shown.bottom > bottom + 0.5)) scrollsY = false;
           }
         }
         const shownRect = scrollerRect ? {
