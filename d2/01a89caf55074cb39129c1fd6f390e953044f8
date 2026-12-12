@@ -1,0 +1,88 @@
+uifn/adapter-kit/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 24
+  s_ade3b09ff8fdc0::t_754f89eedd5ac5 3
+uifn/adapter-kit/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_53e4b386cbadbf 3-6
+uifn/svelte/package.json
+  s_ade3b09ff8fdc0::t_aca86a31356e99 3,57,59
+  s_ade3b09ff8fdc0::t_91181e014f1b88 58
+uifn/svelte/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_f9106109848ccb 3-6
+uifn/components-solid/package.json
+  s_ade3b09ff8fdc0::t_024aa31dcf79c8 19
+  s_ade3b09ff8fdc0::t_f8c170fbdc78a0 3
+uifn/core/type-tests/controller-contract.ts
+  s_ade3b09ff8fdc0::t_45c3f74b6942e3 26
+  s_ade3b09ff8fdc0::t_4033ed02e610a2 2,92-96
+  s_ade3b09ff8fdc0::t_0de3b5dbedafeb 17-18
+uifn/core/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 3
+uifn/bare/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 30
+uifn/solid/package.json
+  s_ade3b09ff8fdc0::t_163427331df2c1 3,49,51
+  s_ade3b09ff8fdc0::t_91181e014f1b88 50
+uifn/react/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_f5801104e6efd7 3-6
+uifn/components-react/package.json
+  s_ade3b09ff8fdc0::t_89c3388dc9955d 19
+  s_ade3b09ff8fdc0::t_8a814cf8b115eb 3
+uifn/core/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_91181e014f1b88 3,6
+  s_ade3b09ff8fdc0::t_f19e9bcb64e81d 4-5
+uifn/core/src/primitives/combobox.ts
+  s_ade3b09ff8fdc0::t_c61a8d7c9ea0cc 6-10
+uifn/shell/package.json
+  s_ade3b09ff8fdc0::t_91181e014f1b88 23
+uifn/components-svelte/package.json
+  s_ade3b09ff8fdc0::t_729f296b533863 21
+  s_ade3b09ff8fdc0::t_7ca6691b07454d 3
+uifn/create/package.json
+  s_ade3b09ff8fdc0::t_282968f9f82b0f 31
+  s_ade3b09ff8fdc0::t_f7f02572988fe2 27
+uifn/react/package.json
+  s_ade3b09ff8fdc0::t_534191da9633ba 3,44,46
+  s_ade3b09ff8fdc0::t_91181e014f1b88 45
+uifn/core/src/primitives/selection-control.ts
+  s_ade3b09ff8fdc0::t_c61a8d7c9ea0cc 65-67,325-335,353,371-373,396,1123-1124,1137
+uifn/dom/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_75d3b2ed86b4ca 3-6
+uifn/core/src/__tests__/combobox-filter.test.ts
+  s_ade3b09ff8fdc0::t_b58faae434a577 1,3-29,31-74
+  s_ade3b09ff8fdc0::t_699d4c6d4df915 2,30
+uifn/solid/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_9926cbd25fedee 3-6
+uifn/dom/package.json
+  s_ade3b09ff8fdc0::t_06603a2f27893c 3
+  s_ade3b09ff8fdc0::t_91181e014f1b88 28
+mdfn/components-react/package.json
+  s_ade3b09ff8fdc0::t_a4cc3c98b34926 5
+mdfn/components-solid/package.json
+  s_ade3b09ff8fdc0::t_4fb03e5bc7f6d1 5
+mdfn/components-svelte/package.json
+  s_ade3b09ff8fdc0::t_f7235fac88603d 5
+superconsole/package.json
+  s_ade3b09ff8fdc0::t_6e1a090fcfa6f6 31
+uifn/components-react/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_bb60adc265324d 3-6
+uifn/components-solid/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_823bd159ebc5b8 3-6
+uifn/components-svelte/CHANGELOG.md
+  s_ade3b09ff8fdc0::t_73483035f0f705 3-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d201a89caf55074cb39129c1fd6f390e953044f8",
+  "prompts": {},
+  "sessions": {
+    "s_ade3b09ff8fdc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6be9e5ea-0941-4f46-9621-7d343da4e149",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
