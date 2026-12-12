@@ -56,7 +56,7 @@ async function waitFixtureGone(ms = 10000): Promise<boolean> {
   return !fixtureRunning();
 }
 
-const fixtureFlow = (expected: string) => ({
+const fixtureFlow = (expected: string, greetedFirst = false) => ({
   version: 1,
   target: { kind: 'macos-app', bundleId: FIXTURE },
   steps: [
@@ -64,13 +64,15 @@ const fixtureFlow = (expected: string) => ({
     { command: 'app.wait', identifier: 'name-field', condition: 'exists', timeoutMs: 10000 },
     { command: 'app.type', identifier: 'name-field', text: 'Ada' },
     { command: 'app.click', identifier: 'greet-button' },
+    // The negative run first proves the greeting is there, so its timeout is about the expected value only.
+    ...(greetedFirst ? [{ command: 'app.wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Hello, Ada!', timeoutMs: 1500 }] : []),
     { command: 'app.wait', identifier: 'greeting-label', condition: 'valueEquals', expected, timeoutMs: 1500 },
     { command: 'app.screenshot', name: 'greeted' },
     { command: 'app.quit' },
     { command: 'report.export', format: 'markdown' },
   ],
 });
-const WAIT_STEP = 3; // index of the expectation in fixtureFlow
+const WAIT_STEP = 4; // index of the failing expectation in the negative flow (fixtureFlow with greetedFirst)
 const quitFlow = { version: 1, target: { kind: 'macos-app', bundleId: FIXTURE, attach: true }, steps: [{ command: 'app.quit' }] };
 
 type Outcome = 'passed' | 'failed' | 'accessibility_denied' | 'screen_recording_denied';
@@ -80,7 +82,7 @@ let counter = 0;
 let exitCode = 0;
 let repoRoot: string | undefined;
 const records: RunRecord[] = [];
-const evidence: Record<string, unknown> = { helperPath, arch, helperProtocol: MACOS_HELPER_PROTOCOL_VERSION, runs: records };
+const evidence: Record<string, unknown> = { helperPath, arch, helperProtocolRequired: MACOS_HELPER_PROTOCOL_VERSION, runs: records };
 
 async function main() {
   evidence.helperArchitectures = execFileSync('lipo', ['-archs', helperPath], { encoding: 'utf8' }).trim();
@@ -125,15 +127,15 @@ async function main() {
     // The close attempt only matters when it was denied: keep the record then, drop it otherwise.
     records.length = 0;
 
-    for (const [name, expected, flow] of [['fixture-pass', 'passed', fixtureFlow('Hello, Ada!')], ['fixture-fail', 'wait-timeout', fixtureFlow('Goodbye')]] as const) {
+    for (const [name, expected, flow] of [['fixture-pass', 'passed', fixtureFlow('Hello, Ada!')], ['fixture-fail', 'wait-timeout', fixtureFlow('Goodbye', true)]] as const) {
       const record = await run(name, flow, expected);
       if (isDenied(record)) { exitCode = 2; return reportDenied(record.outcome); }
       if (!record.ok) exitCode ||= 1;
       // The next flow must start from a fresh fixture: a failing flow stops before app.quit.
       const kept = records.length;
       const closed = await closeFixture();
+      if (closed && isDenied(closed)) { exitCode = 2; return reportDenied(closed.outcome); } // the record stays as evidence
       records.length = kept;
-      if (closed && isDenied(closed)) { exitCode = 2; return reportDenied(closed.outcome); }
       if (!(await waitFixtureGone())) throw new Error(`the fixture did not exit after ${name}`);
     }
     if (values.flow) {
@@ -145,9 +147,11 @@ async function main() {
     if (fixtureRunning()) {
       const before = records.length;
       const closed = await closeFixture();
-      records.splice(before);
-      if (closed && isDenied(closed)) { exitCode = 2; reportDenied(closed.outcome); }
-      else if (!(await waitFixtureGone())) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
+      if (closed && isDenied(closed)) { exitCode = 2; reportDenied(closed.outcome); } // the record stays as evidence
+      else {
+        records.splice(before);
+        if (!(await waitFixtureGone())) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
+      }
     }
   }
 }
