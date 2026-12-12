@@ -485,7 +485,8 @@ function blankLinePad(left: string, right: string, eol: string): string {
 }
 
 function listMarker(region: string): "-" | "*" | "+" | undefined {
-  const match = /^[ \t]*([-*+])[ \t]/m.exec(region);
+  // The marker may sit behind a quote prefix (`> * item`).
+  const match = /^[ \t>]*([-*+])[ \t]/m.exec(region);
   return match ? (match[1] as "-" | "*" | "+") : undefined;
 }
 

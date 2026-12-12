@@ -21,6 +21,10 @@ describe("@mdfn/markdown", () => {
     const fresh = { ...list, source: { from: 0, to: 0, raw: "", dirty: true } };
     const result = serializeMarkdown({ document: { type: "doc" as const, schemaVersion: 1, content: [fresh] }, originalSource: "" });
     expect(result.markdown.trim()).toBe("- one\n- two");
+    const quoted = "> * one\n";
+    const quotedParsed = parseMarkdown(quoted);
+    const quotedEdited = { ...quotedParsed.document.content[0], source: { ...quotedParsed.document.content[0].source!, dirty: true } };
+    expect(serializeMarkdown({ document: { ...quotedParsed.document, content: [quotedEdited] }, originalSource: quoted }).markdown).toBe(quoted);
     const original = "+ one\n";
     const parsed = parseMarkdown(original);
     const edited = { ...parsed.document.content[0], source: { ...parsed.document.content[0].source!, dirty: true } };
