@@ -82,7 +82,6 @@
   items={selectionItems}
   value={effectiveValue}
   open={open ?? false}
-  {placeholder}
   {nullable}
   {name}
   {form}

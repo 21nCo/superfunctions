@@ -24,6 +24,19 @@ describe('composed Select on the server', () => {
     expect(body).toMatch(/<input\b[^>]*name="letter"[^>]*value="z"|<input\b[^>]*value="z"[^>]*name="letter"/);
   });
 
+  it('shows a Select placeholder in its trigger and not as a root attribute', () => {
+    const { body } = render(Select, { props: { items: [{ value: 'a', label: 'Alpha' }], placeholder: 'Pick a letter', 'aria-label': 'Letter' } });
+    const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);
+    expect(trigger?.[1]?.split(/<[^>]*>/).join('').trim()).toBe('Pick a letter');
+    expect(body).not.toMatch(/<div\b[^>]*placeholder=/);
+  });
+
+  it('shows a Combobox placeholder on its input', () => {
+    const { body } = render(Combobox, { props: { items: [{ value: 'a', label: 'Alpha' }], placeholder: 'Search letters', 'aria-label': 'Letter' } });
+    expect(body).toMatch(/<input\b[^>]*placeholder="Search letters"[^>]*role="combobox"|<input\b[^>]*role="combobox"[^>]*placeholder="Search letters"/);
+    expect(body).not.toMatch(/<div\b[^>]*placeholder=/);
+  });
+
   it('renders a Combobox with a value showing the chosen label in its input', () => {
     const { body } = render(Combobox, {
       props: { items: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }], value: 'b', 'aria-label': 'Letter' },

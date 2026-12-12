@@ -147,7 +147,6 @@
   value={effectiveValue}
   {...controlledInput}
   open={open ?? false}
-  {placeholder}
   {nullable}
   {name}
   {form}
@@ -160,7 +159,7 @@
     <Combobox.Label {...recipe}>{label}</Combobox.Label>
   {/if}
   <Combobox.Control {...recipe}>
-    <Combobox.Input {...recipe} aria-label={ariaLabel} />
+    <Combobox.Input {...recipe} {placeholder} aria-label={ariaLabel} />
     <Combobox.Trigger {...recipe} aria-label={triggerLabel} />
   </Combobox.Control>
   <Combobox.Positioner {...recipe}>
