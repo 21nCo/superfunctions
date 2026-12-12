@@ -1,0 +1,385 @@
+/*
+ * UIfn app shell. Gaps follow --uifn-shape-shell-gap and panel corners --uifn-shape-panel-radius,
+ * so the square shape draws boxed panels and the soft and round shapes separated, rounded ones.
+ * Every value below can be overridden through the --uifn-shell-* variables on the root.
+ */
+@layer uifn.components {
+  :where([data-uifn-shell="root"]) {
+    --uifn-shell-gap: var(--uifn-shape-shell-gap, var(--uifn-space-2, .5rem));
+    --uifn-shell-radius: var(--uifn-shape-panel-radius, 0px);
+    --uifn-shell-item-radius: var(--uifn-shape-control-radius, var(--uifn-radius-md, .375rem));
+    --uifn-shell-rail-width: 3.5rem;
+    --uifn-shell-panel-width: 20rem;
+    --uifn-shell-topbar-size: 3.25rem;
+    --uifn-shell-topbar-size-minimal: 2.5rem;
+    --uifn-shell-main-padding: var(--uifn-space-5, 1.25rem);
+    --uifn-shell-bg: var(--uifn-color-surface-canvas, var(--uifn-color-surface-sunken, color-mix(in srgb, Canvas 94%, CanvasText)));
+    --uifn-shell-surface: var(--uifn-color-surface-raised, Canvas);
+    --uifn-shell-border: var(--uifn-color-border-default, color-mix(in srgb, CanvasText 28%, Canvas));
+    --uifn-shell-fg: var(--uifn-color-text-primary, CanvasText);
+    --uifn-shell-fg-muted: var(--uifn-color-text-secondary, color-mix(in srgb, CanvasText 72%, Canvas));
+    --uifn-shell-item-hover: color-mix(in srgb, var(--uifn-shell-fg) 7%, transparent);
+    --uifn-shell-item-current-bg: var(--uifn-color-accent-subtle, color-mix(in srgb, Highlight 16%, Canvas));
+    --uifn-shell-item-current-fg: var(--uifn-color-accent-text, var(--uifn-shell-fg));
+    --uifn-shell-focus-ring: var(--uifn-color-focus-ring, Highlight);
+    --uifn-shell-overlay-width: min(var(--uifn-shell-sidebar-width, 16rem), calc(100vw - 2 * var(--uifn-shell-gap) - 3rem));
+    position: relative;
+    display: flex;
+    gap: var(--uifn-shell-gap);
+    box-sizing: border-box;
+    block-size: var(--uifn-shell-block-size, 100dvh);
+    padding: var(--uifn-shell-gap);
+    overflow: hidden;
+    background: var(--uifn-shell-bg);
+    color: var(--uifn-shell-fg);
+    font-family: var(--uifn-typography-family-sans, ui-sans-serif, system-ui, sans-serif);
+    font-size: var(--uifn-typography-size-md, .875rem);
+    line-height: var(--uifn-typography-lineHeight-normal, 1.45);
+  }
+
+  :where([data-uifn-shell="root"] *, [data-uifn-shell="root"] *::before, [data-uifn-shell="root"] *::after) {
+    box-sizing: border-box;
+  }
+
+  :where([data-uifn-shell="root"]:has([data-uifn-shell-part="sidebar"][data-resizing])) {
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  :where(
+    [data-uifn-shell-part="sidebar-slot"],
+    [data-uifn-shell-part="topbar-slot"]
+  ) {
+    display: contents;
+  }
+
+  :where([data-uifn-shell-part="frame"]) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uifn-shell-gap);
+    min-inline-size: 0;
+    min-block-size: 0;
+  }
+
+  :where([data-uifn-shell-part="body"]) {
+    display: flex;
+    flex: 1;
+    gap: var(--uifn-shell-gap);
+    min-block-size: 0;
+  }
+
+  :where(
+    [data-uifn-shell-part="sidebar-nav"],
+    [data-uifn-shell-part="topbar"],
+    [data-uifn-shell-part="main"],
+    [data-uifn-shell-part="panel"]
+  ) {
+    border: var(--uifn-border-width-default, 1px) solid var(--uifn-shell-border);
+    border-radius: var(--uifn-shell-radius);
+    background: var(--uifn-shell-surface);
+  }
+
+  :where([data-uifn-shell-part="main"]) {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: auto;
+    padding: var(--uifn-shell-main-padding);
+  }
+
+  :where([data-uifn-shell-part="main"], [data-uifn-shell-part="panel"], [data-uifn-shell-part="sidebar-nav"]):focus {
+    outline: none;
+  }
+
+  :where([data-uifn-shell-part="main"], [data-uifn-shell-part="panel"]):focus-visible {
+    outline: 2px solid var(--uifn-shell-focus-ring);
+    outline-offset: -2px;
+  }
+
+  :where([data-uifn-shell-part="panel"]) {
+    flex: none;
+    inline-size: var(--uifn-shell-panel-width);
+    overflow: auto;
+    padding: var(--uifn-space-4, 1rem);
+  }
+
+  /* Skip link: hidden until focused. */
+  :where([data-uifn-shell-part="skip-link"]) {
+    position: absolute;
+    z-index: 60;
+    inset-block-start: var(--uifn-shell-gap);
+    inset-inline-start: var(--uifn-shell-gap);
+    padding: var(--uifn-space-2, .5rem) var(--uifn-space-3, .75rem);
+    border-radius: var(--uifn-shell-item-radius);
+    background: var(--uifn-color-accent-solid, Highlight);
+    color: var(--uifn-color-accent-contrast, HighlightText);
+    font-weight: var(--uifn-typography-weight-medium, 500);
+    text-decoration: none;
+  }
+
+  :where([data-uifn-shell-part="skip-link"]:not(:focus)),
+  :where([data-uifn-shell="root"] [data-visually-hidden]) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  :where([data-uifn-shell-part="skip-link"]):focus-visible {
+    outline: 2px solid var(--uifn-shell-focus-ring);
+    outline-offset: 2px;
+  }
+
+  /* Sidebar */
+  :where([data-uifn-shell-part="sidebar"]) {
+    position: relative;
+    display: flex;
+    flex: none;
+    inline-size: var(--uifn-shell-sidebar-width, 16rem);
+  }
+
+  :where([data-uifn-shell-part="sidebar"][data-state="collapsed"]) {
+    inline-size: var(--uifn-shell-rail-width);
+  }
+
+  :where([data-uifn-shell-part="sidebar-nav"]) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uifn-space-3, .75rem);
+    min-inline-size: 0;
+    padding: var(--uifn-space-2, .5rem);
+    overflow: auto;
+  }
+
+  :where([data-uifn-shell-part="sidebar-content"]) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uifn-space-4, 1rem);
+  }
+
+  :where([data-uifn-shell-part="sidebar-section"]) {
+    display: grid;
+    gap: var(--uifn-space-1, .25rem);
+  }
+
+  :where([data-uifn-shell-part="sidebar-section-label"]) {
+    padding-inline: var(--uifn-space-2, .5rem);
+    color: var(--uifn-shell-fg-muted);
+    font-size: var(--uifn-typography-size-xs, .75rem);
+    font-weight: var(--uifn-typography-weight-medium, 500);
+  }
+
+  :where([data-uifn-shell-part="sidebar-list"]) {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  :where([data-uifn-shell-part="sidebar-item"]) {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+    inline-size: 100%;
+    min-block-size: 2rem;
+    margin: 0;
+    padding-inline: var(--uifn-space-2, .5rem);
+    border: 0;
+    border-radius: var(--uifn-shell-item-radius);
+    background: transparent;
+    color: var(--uifn-shell-fg);
+    font: inherit;
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+    text-align: start;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  :where([data-uifn-shell-part="sidebar-item"]:hover:not(:disabled)) {
+    background: var(--uifn-shell-item-hover);
+  }
+
+  :where([data-uifn-shell-part="sidebar-item"][data-current]) {
+    background: var(--uifn-shell-item-current-bg);
+    color: var(--uifn-shell-item-current-fg);
+    font-weight: var(--uifn-typography-weight-medium, 500);
+  }
+
+  :where([data-uifn-shell-part="sidebar-item"]:disabled) {
+    color: var(--uifn-color-text-disabled, GrayText);
+    cursor: not-allowed;
+  }
+
+  :where([data-uifn-shell-part="sidebar-item"]):focus-visible {
+    outline: 2px solid var(--uifn-shell-focus-ring);
+    outline-offset: -2px;
+  }
+
+  :where([data-uifn-shell-part="sidebar-item-icon"]) {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+  }
+
+  :where([data-uifn-shell-part="sidebar-item-icon"] svg) {
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+
+  :where([data-uifn-shell-part="sidebar-item-label"]) {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Collapsed icon rail */
+  :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item"]) {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item-badge"]) {
+    display: none;
+  }
+
+  :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item"][data-badge])::after {
+    content: "";
+    position: absolute;
+    inset-block-start: .375rem;
+    inset-inline-end: .5rem;
+    inline-size: .375rem;
+    block-size: .375rem;
+    border-radius: 50%;
+    background: var(--uifn-color-accent-solid, Highlight);
+  }
+
+  :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-section"] + [data-uifn-shell-part="sidebar-section"]) {
+    padding-block-start: var(--uifn-space-3, .75rem);
+    border-block-start: var(--uifn-border-width-default, 1px) solid var(--uifn-shell-border);
+  }
+
+  /* Resize handle, centred on the gap after the sidebar */
+  :where([data-uifn-shell-part="resize-handle"]) {
+    position: absolute;
+    z-index: 1;
+    inset-block: 0;
+    inset-inline-end: calc(-.5 * var(--uifn-shell-gap) - 4px);
+    inline-size: 8px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  :where([data-uifn-shell-part="resize-handle"])::after {
+    content: "";
+    position: absolute;
+    inset-block: var(--uifn-space-2, .5rem);
+    inset-inline-start: 3px;
+    inline-size: 2px;
+    border-radius: 1px;
+    background: transparent;
+  }
+
+  :where([data-uifn-shell-part="resize-handle"]:hover, [data-uifn-shell-part="sidebar"][data-resizing] [data-uifn-shell-part="resize-handle"])::after {
+    background: var(--uifn-shell-border);
+  }
+
+  :where([data-uifn-shell-part="resize-handle"]):focus-visible {
+    outline: none;
+  }
+
+  :where([data-uifn-shell-part="resize-handle"]:focus-visible)::after {
+    background: var(--uifn-shell-focus-ring);
+  }
+
+  /* Top bar */
+  :where([data-uifn-shell-part="topbar"]) {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+    min-block-size: var(--uifn-shell-topbar-size);
+    padding-inline: var(--uifn-space-2, .5rem);
+  }
+
+  :where([data-uifn-shell-part="topbar"][data-mode="minimal"]) {
+    min-block-size: var(--uifn-shell-topbar-size-minimal);
+  }
+
+  :where([data-uifn-shell-part="topbar-title"]) {
+    overflow: hidden;
+    font-size: var(--uifn-typography-size-md, .875rem);
+    font-weight: var(--uifn-typography-weight-semibold, 600);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :where([data-uifn-shell-part="topbar-content"]) {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+    min-inline-size: 0;
+  }
+
+  :where([data-uifn-shell-part="topbar-actions"]) {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--uifn-space-1, .25rem);
+    margin-inline-start: auto;
+  }
+
+  /* Narrow screens: the sidebar and the panel open over the content. */
+  :where([data-uifn-shell-part="scrim"]) {
+    position: fixed;
+    z-index: 40;
+    inset: 0;
+    background: var(--uifn-color-overlay-scrim, rgb(15 23 42 / 48%));
+  }
+
+  :where([data-uifn-shell="root"][data-narrow] [data-uifn-shell-part="sidebar"]:not([hidden])) {
+    position: fixed;
+    z-index: 50;
+    inset-block: var(--uifn-shell-gap);
+    inset-inline-start: var(--uifn-shell-gap);
+    inline-size: var(--uifn-shell-overlay-width);
+  }
+
+  :where([data-uifn-shell-part="panel"][data-sheet]) {
+    position: fixed;
+    z-index: 50;
+    inset-block: var(--uifn-shell-gap);
+    inset-inline-end: var(--uifn-shell-gap);
+    inline-size: min(var(--uifn-shell-panel-width), calc(100vw - 2 * var(--uifn-shell-gap) - 3rem));
+  }
+
+  :where(
+    [data-uifn-shell="root"][data-narrow] [data-uifn-shell-part="sidebar"]:not([hidden]) [data-uifn-shell-part="sidebar-nav"],
+    [data-uifn-shell-part="panel"][data-sheet]
+  ) {
+    box-shadow: var(--uifn-elevation-shadow-overlay, 0 28px 90px rgb(15 23 42 / 24%));
+  }
+
+  :where([data-uifn-shell="root"][data-narrow]) {
+    --uifn-shell-main-padding: var(--uifn-space-4, 1rem);
+  }
+
+  /* A closed sidebar or panel stays out of the layout, whatever display the rules above give it. */
+  :where([data-uifn-shell-part][hidden]) {
+    display: none !important;
+  }
+}

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createPixelMask, inspectVisualDom, matchesShapePixels, readChromeMask } from "./visual.mjs";
+import path from "node:path";
+import { createPixelMask, inspectVisualDom, matchesShapePixels, readChromeMask, shapeReferencePath } from "./visual.mjs";
 
 // A small stand-in for a full-viewport overlay capture: a topbar strip and a
 // sidebar column of workbench chrome, plus a popover surface with a border,
@@ -244,4 +245,14 @@ test("clipping counts overflow before the scroll origin, which scrolling can't r
   assert.deepEqual([await shown(node(0, 400, { parentElement: root })), await shown(node(-100, 400, { parentElement: root }))], [true, false]);
   delete globalThis.window;
   delete globalThis.document;
+});
+
+test("the app shell page keeps a reference per theme, size and square or soft shape", () => {
+  const key = { framework: "svelte", family: "shell", slug: "app-shell", route: "/shell", state: "default", theme: "dark", viewport: { width: 390, height: 844 }, shape: "square" };
+  assert.equal(path.basename(shapeReferencePath(key)), "app-shell-dark-390x844-square.png");
+  assert.equal(path.basename(shapeReferencePath({ ...key, theme: "light", viewport: { width: 1280, height: 900 }, shape: "soft" })), "app-shell-light-1280x900-soft.png");
+  assert.equal(shapeReferencePath({ ...key, shape: "round" }), undefined);
+  assert.equal(shapeReferencePath({ ...key, viewport: { width: 768, height: 1024 } }), undefined);
+  assert.equal(shapeReferencePath({ ...key, framework: "react" }), undefined);
+  assert.equal(shapeReferencePath({ ...key, captureSelector: ".fixture-grid" }), undefined);
 });

@@ -81,8 +81,15 @@ function createRobustHashes(image) {
   });
 }
 
-function shapeReferencePath(key) {
+export function shapeReferencePath(key) {
   if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
+  // The app shell page is captured whole in the square and soft shapes.
+  if (key.framework === "svelte" && key.family === "shell") {
+    const size = `${key.viewport?.width}x${key.viewport?.height}`;
+    if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape === "round" || key.captureSelector || key.variant !== undefined) return;
+    if (size !== "1280x900" && size !== "390x844") return;
+    return path.join(shapeReferenceDirectory, `${key.slug}-${key.theme}-${size}-${key.shape}.png`);
+  }
   if (key.framework !== "svelte" || key.family !== "component" || key.state !== "themes") return;
   if (key.slug !== "tabs" || isFixtureCaptureOfShapeReference(key)) {
     if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape !== "soft") return;

@@ -1,0 +1,54 @@
+{
+  "name": "@uifn/shell-svelte",
+  "version": "0.1.0-experimental.1",
+  "description": "Svelte app shell for UIfn: AppShell, Sidebar, TopBar and side panels",
+  "type": "module",
+  "main": "dist/index.js",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "svelte": "./dist/index.js",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "svelte": "./dist/index.js", "import": "./dist/index.js", "default": "./dist/index.js" },
+    "./styles.css": "./dist/styles.css"
+  },
+  "scripts": {
+    "build": "svelte-package -i src -o dist --tsconfig ./tsconfig.json",
+    "test": "vitest run",
+    "lint": "svelte-check --tsconfig ./tsconfig.json",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json",
+    "prepack": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@uifn/components-svelte": "0.0.29",
+    "@uifn/shell": "0.1.0-experimental.7",
+    "@uifn/svelte": "0.0.31"
+  },
+  "peerDependencies": { "svelte": ">=5.20.0 <6" },
+  "devDependencies": {
+    "@sveltejs/package": "^2.5.8",
+    "@sveltejs/vite-plugin-svelte": "^7.2.0",
+    "@testing-library/svelte": "^5.3.1",
+    "jsdom": "^27.0.1",
+    "svelte": "5.56.10",
+    "svelte-check": "4.7.6",
+    "typescript": "^5.0.0",
+    "vitest": "^4.1.10"
+  },
+  "sideEffects": ["**/*.svelte", "**/*.css"],
+  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "author": "21n",
+  "license": "MIT",
+  "engines": { "node": ">=20 <23" },
+  "repository": { "type": "git", "url": "git+https://github.com/21nCo/superfunctions.git", "directory": "uifn/shell-svelte" },
+  "publishConfig": { "access": "public", "tag": "experimental" },
+  "uifn": {
+    "status": "experimental",
+    "layer": "shell-framework",
+    "framework": "svelte",
+    "schemaVersion": 1,
+    "sourcePolicy": "clean-room",
+    "releaseLane": "experimental",
+    "stableBlocking": false,
+    "versionPolicy": "independent"
+  }
+}

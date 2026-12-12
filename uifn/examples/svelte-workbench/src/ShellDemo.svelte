@@ -1,0 +1,249 @@
+<script lang="ts">
+  import { Button, ButtonLabel } from "@uifn/components-svelte/button";
+  import {
+    AppShell,
+    PanelToggle,
+    Sidebar,
+    SidebarItem,
+    SidebarSection,
+    TopBar,
+    createShellLayout,
+    type ShellLayoutOptions,
+  } from "@uifn/shell-svelte";
+  import { catalogThemeStyle } from "@uifn/examples-shared";
+
+  let { theme, shape }: { theme: string; shape?: string } = $props();
+
+  // ?sidebar=collapsed|hidden and ?topbar=minimal show the other layouts.
+  const query = new URLSearchParams(window.location.search);
+  const sidebarMode = query.get("sidebar");
+  const options: ShellLayoutOptions = {
+    sidebar: {
+      width: 248,
+      mode: sidebarMode === "collapsed" || sidebarMode === "hidden" ? sidebarMode : "open",
+    },
+    rightPanel: { open: true },
+    topBar: query.get("topbar") === "minimal" ? "minimal" : "full",
+  };
+  const layout = createShellLayout(options);
+  $effect(() => () => layout.destroy());
+
+  const themeStyle = $derived(
+    Object.entries(catalogThemeStyle(theme)).map(([property, value]) => `${property}: ${value}`).join("; "),
+  );
+
+  const messages = [
+    { id: "m1", from: "Release bot", subject: "Build 412 is ready for review", time: "09:12", unread: true },
+    { id: "m2", from: "Design review", subject: "Updated spacing for the settings page", time: "08:47", unread: true },
+    { id: "m3", from: "Support", subject: "Customer asked about export limits", time: "Yesterday", unread: true },
+    { id: "m4", from: "Planning", subject: "Next cycle starts on Monday", time: "Yesterday", unread: false },
+    { id: "m5", from: "Security", subject: "Quarterly access review", time: "Mon", unread: false },
+  ];
+  let selected = $state("m1");
+  const selectedMessage = $derived(messages.find((message) => message.id === selected) ?? messages[0]);
+</script>
+
+{#snippet glyph(path: string)}
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d={path} /></svg>
+{/snippet}
+
+{#snippet sidebar()}
+  <Sidebar label="Primary">
+    {#snippet header()}
+      <div class="shell-demo-workspace"><span aria-hidden="true">W</span><strong>Workspace</strong></div>
+    {/snippet}
+    <SidebarSection>
+      <SidebarItem label="Home" href="#home">{#snippet icon()}{@render glyph("M2.5 7.5 8 3l5.5 4.5V13h-11z")}{/snippet}</SidebarItem>
+      <SidebarItem label="Inbox" href="#inbox" current badge={3} badgeLabel="3 unread">{#snippet icon()}{@render glyph("M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5 4 3.5h8l1.5 6v3h-11z")}{/snippet}</SidebarItem>
+      <SidebarItem label="My tasks" href="#tasks">{#snippet icon()}{@render glyph("m3 8 2.5 2.5L13 3M3 13h10")}{/snippet}</SidebarItem>
+    </SidebarSection>
+    <SidebarSection label="Projects">
+      <SidebarItem label="Roadmap" href="#roadmap">{#snippet icon()}{@render glyph("M3 3v10h10M5.5 10l2.5-3 2 2L13 5")}{/snippet}</SidebarItem>
+      <SidebarItem label="Releases" href="#releases" badge="New">{#snippet icon()}{@render glyph("M8 2.5v8m-3-3 3 3 3-3M3 13.5h10")}{/snippet}</SidebarItem>
+      <SidebarItem label="Reports" href="#reports">{#snippet icon()}{@render glyph("M4 13V8m4 5V3m4 10V6")}{/snippet}</SidebarItem>
+    </SidebarSection>
+    {#snippet footer()}
+      <SidebarSection>
+        <SidebarItem label="Settings" href="#settings">{#snippet icon()}{@render glyph("M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM8 1.5v2m0 9v2M1.5 8h2m9 0h2")}{/snippet}</SidebarItem>
+      </SidebarSection>
+    {/snippet}
+  </Sidebar>
+{/snippet}
+
+{#snippet topbar()}
+  <TopBar title="Inbox">
+    <span class="shell-demo-crumb">3 unread</span>
+    {#snippet actions()}
+      <Button variant="primary" size="sm"><ButtonLabel>New message</ButtonLabel></Button>
+      <PanelToggle />
+    {/snippet}
+  </TopBar>
+{/snippet}
+
+{#snippet panel()}
+  <h2 class="shell-demo-panel-title">{selectedMessage.subject}</h2>
+  <dl class="shell-demo-details">
+    <dt>From</dt><dd>{selectedMessage.from}</dd>
+    <dt>Received</dt><dd>{selectedMessage.time}</dd>
+    <dt>Status</dt><dd>{selectedMessage.unread ? "Unread" : "Read"}</dd>
+  </dl>
+{/snippet}
+
+<div
+  class="shell-demo"
+  style={themeStyle}
+  data-uifn-workbench="svelte"
+  data-uifn-loaded="true"
+  data-uifn-theme={theme}
+  data-uifn-shape={shape}
+>
+  <AppShell {layout} {sidebar} {topbar} {panel} panelLabel="Message details" mainLabel="Inbox">
+    <h1 class="shell-demo-title">Inbox</h1>
+    <p class="shell-demo-lede">Messages from your projects and teams.</p>
+    <ul class="shell-demo-list">
+      {#each messages as message (message.id)}
+        <li>
+          <button
+            type="button"
+            class="shell-demo-message"
+            aria-pressed={selected === message.id}
+            onclick={() => (selected = message.id)}
+          >
+            <span class="shell-demo-from">{message.from}</span>
+            <span class="shell-demo-subject">{message.subject}</span>
+            <span class="shell-demo-time">{message.time}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </AppShell>
+</div>
+
+<style>
+  .shell-demo {
+    min-block-size: 100dvh;
+    background: var(--uifn-color-surface-canvas);
+    color: var(--uifn-color-text-primary);
+  }
+
+  .shell-demo-workspace {
+    display: flex;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+    min-block-size: 2rem;
+    padding-inline: var(--uifn-space-2, .5rem);
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+  }
+
+  .shell-demo-workspace span {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    border-radius: var(--uifn-shape-control-radius, .25rem);
+    background: var(--uifn-color-accent-solid);
+    color: var(--uifn-color-accent-contrast);
+    font-size: .6875rem;
+    font-weight: 600;
+  }
+
+  :global([data-uifn-shell-part="sidebar"][data-state="collapsed"]) .shell-demo-workspace strong {
+    display: none;
+  }
+
+  .shell-demo-crumb {
+    color: var(--uifn-color-text-secondary);
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+  }
+
+  .shell-demo-title {
+    margin: 0;
+    font-size: var(--uifn-typography-size-xl, 1.25rem);
+  }
+
+  .shell-demo-lede {
+    margin: var(--uifn-space-1, .25rem) 0 var(--uifn-space-4, 1rem);
+    color: var(--uifn-color-text-secondary);
+  }
+
+  .shell-demo-list {
+    display: grid;
+    gap: var(--uifn-space-1, .25rem);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .shell-demo-message {
+    display: grid;
+    grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr) auto;
+    gap: var(--uifn-space-3, .75rem);
+    inline-size: 100%;
+    padding: var(--uifn-space-2, .5rem) var(--uifn-space-3, .75rem);
+    border: 1px solid transparent;
+    border-radius: var(--uifn-shape-control-radius, .375rem);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .shell-demo-message[aria-pressed="true"] {
+    border-color: var(--uifn-color-border-default);
+    background: var(--uifn-color-surface-sunken);
+  }
+
+  .shell-demo-message:focus-visible {
+    outline: 2px solid var(--uifn-color-focus-ring);
+    outline-offset: -2px;
+  }
+
+  .shell-demo-from {
+    font-weight: 600;
+  }
+
+  .shell-demo-subject {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .shell-demo-time {
+    color: var(--uifn-color-text-secondary);
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+  }
+
+  @media (width < 768px) {
+    .shell-demo-message {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .shell-demo-subject {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+  }
+
+  .shell-demo-panel-title {
+    margin: 0 0 var(--uifn-space-3, .75rem);
+    font-size: var(--uifn-typography-size-md, .875rem);
+  }
+
+  .shell-demo-details {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--uifn-space-2, .5rem) var(--uifn-space-4, 1rem);
+    margin: 0;
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+  }
+
+  .shell-demo-details dt {
+    color: var(--uifn-color-text-secondary);
+  }
+
+  .shell-demo-details dd {
+    margin: 0;
+  }
+</style>
