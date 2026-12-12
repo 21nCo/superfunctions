@@ -540,11 +540,20 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     });
   };
 
+  // A controlled owner commits a requested open state later, so several handlers of one event (a dismissing layer
+  // and the input both handling one Escape) would each ask again. The same request is made once until the owner
+  // syncs its state or the task ends.
+  let requestedOpen: boolean | null = null;
   const setOpen = (next: boolean, sync = false) => {
+    if (sync) requestedOpen = null;
     const state = store.getState();
     if (state.open === next) return;
-    if (openControlled && !sync) inputs.onOpenChange?.(next);
-    else patch({ open: next });
+    if (openControlled && !sync) {
+      if (requestedOpen === next) return;
+      requestedOpen = next;
+      setTimeout(() => { if (requestedOpen === next) requestedOpen = null; }, 0);
+      inputs.onOpenChange?.(next);
+    } else patch({ open: next });
     if (!sync && !openControlled) inputs.onOpenChange?.(next);
   };
 

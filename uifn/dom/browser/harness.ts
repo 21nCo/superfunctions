@@ -241,7 +241,7 @@ async function dom002(): Promise<BrowserVectorResult> {
   window.addEventListener('keydown', forwardEscape);
   root.dispatchEvent(outer);
   window.removeEventListener('keydown', forwardEscape);
-  invariant(traces.pop() === 'popover:escape' && traces.pop() === 'popover:escape', 'both escapes did not reach the layer');
+  invariant(traces.splice(-2).join() === 'popover:escape,popover:escape', 'both escapes did not reach the layer');
   invariant(outer.defaultPrevented && inner!.defaultPrevented, 'a nested escape disarmed the outer escape fallback');
   // A synthetic Escape stopped before the window never vetoes the dialog's own later close request. Opening the modal
   // moves focus, which dismisses the other layers as focus-outside; those traces are not part of this check.
