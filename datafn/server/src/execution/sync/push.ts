@@ -1392,7 +1392,11 @@ export async function executePush(
 
     const notificationTarget = isKvResource(mut.resource) &&
       (mut.operation === "share" || mut.operation === "unshare")
-      ? { resource: mut.resource, id: mut.scope !== "resource" && typeof mut.id === "string" ? mut.id : null }
+      ? {
+        resource: mut.resource,
+        id: mut.scope !== "resource" && typeof mut.id === "string" ? mut.id : null,
+        ...(mut.scope === "resource" ? { resourceWide: true as const } : {}),
+      }
       : undefined;
     // FIX-REL-011: When transactions are supported, wrap operation + change tracking atomically
     if (hasTransaction) {

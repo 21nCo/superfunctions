@@ -6,6 +6,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { receiptMatchesTarget, withRevisionTarget } from "../execution/idempotency.js";
+import { INTERNAL_TABLE_SCHEMAS } from "../execution/internal-tables.js";
 import { createDatafnServer, type DatafnServer, type DatafnServerConfig } from "../server.js";
 
 const scope = { kvKeys: { read: ["a", "b"], write: ["a", "b"] } };
@@ -129,8 +130,10 @@ describe("KV key authorization", () => {
 
     const scopedClient = { send: vi.fn() };
     const normalClient = { send: vi.fn() };
+    const emptyClient = { send: vi.fn() };
     server.websocketHandler.addClient(scopedClient, { namespace, kvReadKeys: ["a"] });
     server.websocketHandler.addClient(normalClient, { namespace });
+    server.websocketHandler.addClient(emptyClient, { namespace, kvReadKeys: [] });
 
     const grant = {
       resource: "kv", version: 1, clientId: a.clientId, operation: "share",
@@ -147,7 +150,7 @@ describe("KV key authorization", () => {
       clientId: a.clientId,
       mutations: [{ ...grant, scope: "resource", mutationId: "test-grant-resource" }],
     }, false);
-    expect(scopedClient.send).not.toHaveBeenCalled();
+    expect(scopedClient.send).toHaveBeenCalledOnce();
     const cursor = beforeGrant.nextCursor;
     const global = await call("pull", { clientId: a.clientId, cursor });
     expect(global.changes).toEqual([
@@ -159,9 +162,24 @@ describe("KV key authorization", () => {
 
     await call("push", {
       clientId: a.clientId,
+      mutations: [{ ...grant, operation: "unshare", scope: "resource", mutationId: "test-revoke-resource" }],
+    }, false);
+    expect(scopedClient.send).toHaveBeenCalledTimes(2);
+    expect(emptyClient.send).not.toHaveBeenCalled();
+    const afterRevoke = await call("pull", { clientId: a.clientId, cursor: global.nextCursor });
+    expect(afterRevoke.changes).toEqual([
+      expect.objectContaining({ resource: "kv", id: a.id, op: "delete", reason: "revoked" }),
+    ]);
+
+    await call("push", {
+      clientId: a.clientId,
       mutations: [{ ...grant, id: a.id, mutationId: "test-grant-visible-key" }],
     }, false);
-    expect(scopedClient.send).toHaveBeenCalledOnce();
+    expect(scopedClient.send).toHaveBeenCalledTimes(3);
+    const afterRecordGrant = await call("pull", { clientId: a.clientId, cursor: afterRevoke.nextCursor });
+    expect(afterRecordGrant.changes).toEqual([
+      expect.objectContaining({ resource: "kv", id: a.id, reason: "grant_backfill" }),
+    ]);
   });
 
   it("rejects a receipt for a different record and avoids comparing write-only values on insert", async () => {
@@ -257,6 +275,10 @@ describe("KV key authorization", () => {
     const sqlite = new Database(":memory:");
     sqliteConnections.push(sqlite);
     sqlite.exec("CREATE TABLE kv (id TEXT COLLATE NOCASE PRIMARY KEY, value TEXT)");
+    const columns = INTERNAL_TABLE_SCHEMAS.__datafn_changes.map(({ name, type, primaryKey }) =>
+      `${name} ${type}${name === "resource" ? " COLLATE RTRIM" : ""}${primaryKey ? " PRIMARY KEY" : ""}`,
+    );
+    sqlite.exec(`CREATE TABLE __datafn_changes (${columns.join(", ")})`);
     sqlite.prepare("INSERT INTO kv (id, value) VALUES (?, ?)").run("kv:A", '"private"');
     const kv = sqliteTable("kv", {
       id: text("id").primaryKey(),
@@ -278,6 +300,11 @@ describe("KV key authorization", () => {
     const pulled = await call("pull", { clientId: legacyWrite.clientId, cursor: "0" });
     expect(pulled.changes).toEqual([]);
     expect(pulled.nextCursor).not.toBeNull();
+    const aliasCursor = { clientId: legacyWrite.clientId, cursors: { "kv ": "0" } };
+    const canonical = await call("pull", aliasCursor);
+    expect(canonical).toMatchObject({ records: {}, cursors: { "kv ": pulled.nextCursor } });
+    expect(JSON.stringify(canonical)).not.toContain("updated");
+    expect(JSON.stringify(await call("pull", aliasCursor, false))).toContain("updated");
 
     const inspector = await serve({
       database: db,

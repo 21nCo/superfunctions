@@ -194,7 +194,7 @@ export interface ChangeEntryInput {
  */
 const preparedNamespaces = new WeakMap<object, Set<string>>();
 
-export type ChangeNotificationTarget = { resource: string; id: string | null };
+export type ChangeNotificationTarget = { resource: string; id: string | null; resourceWide?: true };
 export type ChangeNotification = (seq: number, namespace: string, target: ChangeNotificationTarget) => void;
 
 /**

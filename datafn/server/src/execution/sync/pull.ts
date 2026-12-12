@@ -3,7 +3,7 @@
  */
 
 import type { DatafnErrorCode, DatafnSchema } from "../../core-types.js";
-import type { Adapter } from "@superfunctions/db";
+import type { Adapter, WhereClause } from "@superfunctions/db";
 import type { SequenceStore } from "./sequence-store.js";
 import { ChangeTrackingService, type ChangeEntry } from "./change-tracking.js";
 import {
@@ -15,7 +15,7 @@ import {
   wireChange,
   withoutUncertifiedRevision,
 } from "../revisions.js";
-import { canReadKv } from "../../kv-key-access.js";
+import { canReadKv, isKvModel } from "../../kv-key-access.js";
 import { KV_RESOURCE_NAME, readRowRevision, withoutRowRevision } from "@datafn/core";
 import { isPrivateShareableResource, resolveAccessLevel } from "../../validation/authz.js";
 import {
@@ -152,6 +152,11 @@ function syncRecordId(resource: string, value: unknown): string | null {
   return resource === KV_RESOURCE_NAME
     ? (typeof value === "string" && value.length > 0 ? value : null)
     : normalizeNonEmptyString(value);
+}
+
+function canReadChange(kvReadIds: ReadonlySet<string> | undefined, change: ChangeEntry): boolean {
+  return canReadKv(kvReadIds, change.resource, change.id) &&
+    (change.record?.id === undefined || canReadKv(kvReadIds, change.resource, change.record.id));
 }
 
 function isGrantActive(row: Record<string, unknown>): boolean {
@@ -317,14 +322,19 @@ async function materializeGrantBackfill(
 
   if (grant.resourceId) {
     if (!canReadKv(kvReadIds, grant.resourceType, grant.resourceId)) return [];
+    const scopedKv = kvReadIds !== undefined && isKvModel(grant.resourceType);
+    const where: WhereClause[] = [{ field: "id", operator: "eq", value: grant.resourceId }];
+    if (scopedKv && db.capabilities.operations.exactStringEquality) {
+      where.push({ field: "id", operator: "eq_exact", value: grant.resourceId });
+    }
     const record = await db.findOne({
       model: grant.resourceType,
-      where: [{ field: "id", operator: "eq", value: grant.resourceId }],
+      where,
       namespace: grantNamespace,
     });
     if (
       record &&
-      (grant.resourceType !== KV_RESOURCE_NAME || record.id === grant.resourceId) &&
+      (!scopedKv || record.id === grant.resourceId) &&
       await hasActorRecordAccess(db, schema, grant.resourceType, grant.resourceId, actorId, grantNamespace)
     ) {
       out.push({
@@ -856,7 +866,7 @@ async function executePullGlobalCursor(
 
   const feedChanges: ChangeEntry[] = [];
   for (const change of rawChanges) {
-    if (!canReadKv(kvReadIds, change.resource, change.id)) continue;
+    if (!canReadChange(kvReadIds, change)) continue;
     if (isFeedResource(change.resource)) {
       feedChanges.push(change);
       continue;
@@ -901,7 +911,6 @@ async function executePullGlobalCursor(
     // DATA-41: a complete row carries its revision as `$rev`; `rev` is the
     // record's revision after any change that recorded one.
     const wire = wireChange(schema, change.resource, change, pairable(change));
-    if (wire.record?.id !== undefined && !canReadKv(kvReadIds, change.resource, wire.record.id)) continue;
     visibleChanges.push({
       serverSeq: change.serverSeq,
       resource: change.resource,
@@ -1119,7 +1128,9 @@ async function executePullCanonical(
   } = mergeCanonicalChangeStreamsBounded(allResourceChanges, limit);
 
   for (const { resource, change } of limitedChanges) {
-    if (!canReadKv(kvReadIds, resource, change.id)) continue;
+    // Internal CRUD uses ordinary equality. A cursor can select a collating
+    // alias, but only the stored resource identifies the change for policy.
+    if (kvReadIds !== undefined && (resource !== change.resource || !canReadChange(kvReadIds, change))) continue;
     if (resource.startsWith("join_") && !isDataResourceKey(resource, schema)) {
       if (!joins[resource]) {
         joins[resource] = { upsert: [], delete: [] };

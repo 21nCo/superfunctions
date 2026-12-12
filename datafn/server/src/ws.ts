@@ -13,7 +13,7 @@
  */
 
 import type { ChangeNotificationTarget } from "./execution/sync/change-tracking.js";
-import { canReadKv, kvKeyIds } from "./kv-key-access.js";
+import { canReadKv, isKvModel, kvKeyIds } from "./kv-key-access.js";
 
 export interface WebSocketClient {
   send(data: string): void;
@@ -522,10 +522,17 @@ export class WebSocketManager {
       },
     });
     let sent = 0;
+    const change = targeting?.change;
     for (const client of recipients) {
       const kvReadIds = this.clientKvReadIds.get(client);
-      if (kvReadIds && (!targeting?.change || !canReadKv(kvReadIds, targeting.change.resource, targeting.change.id))) {
-        continue;
+      if (kvReadIds) {
+        if (!change) continue;
+        // A resource-wide grant or revoke can affect any allowed key.
+        if (change.resourceWide && isKvModel(change.resource)) {
+          if (!kvReadIds.size) continue;
+        } else if (!canReadKv(kvReadIds, change.resource, change.id)) {
+          continue;
+        }
       }
       const ticket = this.routeTickets.get(client);
       if (ticket && ticket.expiresAt <= ticket.now()) {
