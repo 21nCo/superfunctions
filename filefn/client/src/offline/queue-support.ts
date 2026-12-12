@@ -231,18 +231,18 @@ export function decodePartitionMeta(text: string | null, partitionId: string): P
   if (!isCounter(lastGeneration) || !isCounter(revision) ||
       (meta.epoch !== undefined && typeof meta.epoch !== 'string') ||
       ![meta.migrated, meta.migratedKeys].every((ids) => ids === undefined ||
-        (Array.isArray(ids) && ids.every((id) => typeof id === 'string'))) ||
-      (meta.tombstones !== undefined && (!Array.isArray(meta.tombstones) || !meta.tombstones.every((tombstone) =>
-        tombstone && isId(tombstone.entryId) && isCounter(tombstone.generation, 1) && tombstone.generation <= lastGeneration &&
-        tombstone.entry?.entryId === tombstone.entryId && tombstone.entry.generation === tombstone.generation &&
-        typeof tombstone.removedAt === 'string' && typeof tombstone.entry.createdAt === 'string' &&
-        typeof tombstone.entry.updatedAt === 'string' && hasEntryFields(tombstone.entry) &&
-        Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every((hold) => matchesHoldGeneration(hold, tombstone.generation)) &&
-        tombstone.entry.verification?.verified === true && hasStoredUpload(tombstone.entry) &&
-        tombstone.entry.phase === 'published' && tombstone.entry.state === 'published')))) return { state: 'invalid' };
+        (Array.isArray(ids) && ids.every((id) => typeof id === 'string')))) return { state: 'invalid' };
+  const tombstones = Array.isArray(meta.tombstones) ? meta.tombstones.filter((tombstone) =>
+    tombstone && isId(tombstone.entryId) && isCounter(tombstone.generation, 1) && tombstone.generation <= lastGeneration &&
+    tombstone.entry?.entryId === tombstone.entryId && tombstone.entry.generation === tombstone.generation &&
+    typeof tombstone.removedAt === 'string' && typeof tombstone.entry.createdAt === 'string' &&
+    typeof tombstone.entry.updatedAt === 'string' && hasEntryFields(tombstone.entry) &&
+    Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every((hold) => matchesHoldGeneration(hold, tombstone.generation)) &&
+    tombstone.entry.verification?.verified === true && hasStoredUpload(tombstone.entry) &&
+    tombstone.entry.phase === 'published' && tombstone.entry.state === 'published') : [];
   return { state: 'ok', meta: {
     journalVersion: JOURNAL_VERSION, partitionId, lastGeneration,
-    migrated: meta.migrated ?? [], migratedKeys: meta.migratedKeys ?? [], tombstones: meta.tombstones ?? [],
+    migrated: meta.migrated ?? [], migratedKeys: meta.migratedKeys ?? [], tombstones,
     revision, epoch: meta.epoch ?? '',
   } };
 }

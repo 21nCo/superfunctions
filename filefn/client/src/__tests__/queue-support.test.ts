@@ -121,25 +121,31 @@ describe('durable queue state', () => {
     });
   });
 
-  it('accepts tombstones written from a complete published snapshot', () => {
+  it('keeps committed metadata and valid tombstones when some snapshots are malformed', () => {
     const entry = snapshot(publishedJournal);
     const tombstone = { entryId: entry.entryId, generation: entry.generation, removedAt: timestamp, entry };
-    const meta = { partitionId, lastGeneration: entry.generation, tombstones: [tombstone] };
-    expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toMatchObject({ state: 'ok', meta });
     const incomplete = { ...tombstone, entry: { entryId: entry.entryId, generation: entry.generation, phase: 'published', state: 'published' } };
-    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [incomplete] }), partitionId)).toEqual({ state: 'invalid' });
     const brokenHold = { ...tombstone, entry: { ...entry, holds: [null] } };
-    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [brokenHold] }), partitionId)).toEqual({ state: 'invalid' });
     const staleHold = { holdId: 'test-hold', generation: entry.generation - 1 };
     const staleTombstone = { ...tombstone, entry: { ...entry, holds: [staleHold] } };
-    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [staleTombstone] }), partitionId)).toEqual({ state: 'invalid' });
+    const meta = {
+      journalVersion: JOURNAL_VERSION, partitionId, lastGeneration: entry.generation + 10,
+      migrated: ['test-legacy-id'], migratedKeys: ['test-legacy-key'], revision: 14, epoch: 'test-epoch',
+      tombstones: [incomplete, null, tombstone, brokenHold, staleTombstone],
+    };
+    expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toEqual({
+      state: 'ok', meta: { ...meta, tombstones: [tombstone] },
+    });
+    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: {} }), partitionId)).toEqual({
+      state: 'ok', meta: { ...meta, tombstones: [] },
+    });
   });
 
   it.each([
     [null, 'missing'],
     ['{', 'corrupt'],
     [JSON.stringify({ partitionId, lastGeneration: -1 }), 'invalid'],
-    [JSON.stringify({ partitionId, lastGeneration: 7, tombstones: [null] }), 'invalid'],
+    [JSON.stringify({ partitionId, lastGeneration: 7, migratedKeys: [null] }), 'invalid'],
     [JSON.stringify({ partitionId, lastGeneration: 7, journalVersion: 2 }), 'foreign'],
     [JSON.stringify({ partitionId: 'other-partition', lastGeneration: 7 }), 'foreign'],
   ])('classifies partition metadata input %#', (text, state) => {
