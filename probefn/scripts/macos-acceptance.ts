@@ -11,7 +11,7 @@
 // Subset Breaks flow) against the app it names.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +35,25 @@ const fixtureApp = path.resolve(values['fixture-app'] ?? path.join(root, 'macos-
 const outDir = path.resolve(values.out ?? path.join(os.tmpdir(), `probefn-macos-acceptance-${Date.now()}`));
 for (const [label, file] of [['helper', helperPath], ['fixture app', fixtureApp]] as const) {
   if (!existsSync(file)) { console.error(`acceptance: no ${label} at ${file}; build it first (see the header of this script)`); process.exit(1); }
+}
+
+if (existsSync(outDir) && (await readdir(outDir).catch(() => ['not a directory'])).length > 0) {
+  console.error(`acceptance: ${outDir} is not empty; give --out a fresh folder so runs cannot mix`);
+  process.exit(1);
+}
+const bundleId = execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(fixtureApp, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
+if (bundleId !== FIXTURE) { console.error(`acceptance: ${fixtureApp} has bundle id ${bundleId}, expected ${FIXTURE}`); process.exit(1); }
+
+/** Whether the fixture process runs (exact process name; pgrep exits 1 for none, anything else is a failed lookup). */
+function fixtureRunning(): boolean {
+  try { execFileSync('/usr/bin/pgrep', ['-x', 'ProbeFnFixture']); return true; } catch (error) {
+    if ((error as { status?: number }).status === 1) return false;
+    throw error;
+  }
+}
+async function waitFixtureGone(ms = 10000): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 250))) if (!fixtureRunning()) return true;
+  return !fixtureRunning();
 }
 
 const fixtureFlow = (expected: string) => ({
@@ -85,7 +104,7 @@ async function main() {
       details = { code: error.code, ...d };
       if (error.code === 'E_MACOS_PERMISSION_DENIED') outcome = d.request === 'screenshot' ? 'screen_recording_denied' : 'accessibility_denied';
       else outcome = 'failed';
-      ok = outcome === 'failed' && expect === 'wait-timeout' && error.code === 'E_ACTION_SETTLE_TIMEOUT' && d.failedStep === WAIT_STEP;
+      ok = outcome === 'failed' && expect === 'wait-timeout' && error.code === 'E_ACTION_SETTLE_TIMEOUT' && d.failedStep === WAIT_STEP && typeof d.reportPath === 'string';
     }
     const record: RunRecord = { name, outcome, expected: expect, ok, ...ids, details };
     records.push(record);
@@ -93,32 +112,41 @@ async function main() {
     return record;
   }
 
-  // Close a fixture an earlier run left running; "nothing to close" is the normal answer.
-  const closeFixture = () => run('close-fixture', quitFlow, 'passed').then(record => record.outcome === 'accessibility_denied' ? record : undefined, () => undefined);
+  const isDenied = (record: RunRecord) => record.outcome === 'accessibility_denied' || record.outcome === 'screen_recording_denied';
+  // Close a fixture an earlier run left running; "nothing to close" (a failed attach) is the normal answer.
+  const closeFixture = () => run('close-fixture', quitFlow, 'passed').catch(() => undefined);
 
   try {
     // Register the build under test, so the bundle id cannot resolve to another copy.
     execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', fixtureApp]);
-    records.length = 0; // the stale-fixture probe is not evidence
-    const denied = await closeFixture();
+    const stale = await closeFixture();
+    if (stale && isDenied(stale)) { exitCode = 2; return reportDenied(stale.outcome); }
+    if (!(await waitFixtureGone())) throw new Error('a fixture left running by an earlier run did not exit');
+    // The close attempt only matters when it was denied: keep the record then, drop it otherwise.
     records.length = 0;
-    if (denied) { exitCode = 2; return reportDenied(denied.outcome); }
 
-    const passing = await run('fixture-pass', fixtureFlow('Hello, Ada!'), 'passed');
-    if (passing.outcome === 'accessibility_denied' || passing.outcome === 'screen_recording_denied') { exitCode = 2; return reportDenied(passing.outcome); }
-    const failing = await run('fixture-fail', fixtureFlow('Goodbye'), 'wait-timeout');
-    if (!passing.ok || !failing.ok) exitCode = 1;
+    for (const [name, expected, flow] of [['fixture-pass', 'passed', fixtureFlow('Hello, Ada!')], ['fixture-fail', 'wait-timeout', fixtureFlow('Goodbye')]] as const) {
+      const record = await run(name, flow, expected);
+      if (isDenied(record)) { exitCode = 2; return reportDenied(record.outcome); }
+      if (!record.ok) exitCode ||= 1;
+      // The next flow must start from a fresh fixture: a failing flow stops before app.quit.
+      const kept = records.length;
+      await closeFixture();
+      records.length = kept;
+      if (!(await waitFixtureGone())) throw new Error(`the fixture did not exit after ${name}`);
+    }
     if (values.flow) {
       const record = await run(`flow:${path.basename(values.flow)}`, JSON.parse(await readFile(values.flow, 'utf8')), 'passed');
-      if (record.outcome === 'accessibility_denied' || record.outcome === 'screen_recording_denied') { exitCode = 2; reportDenied(record.outcome); } else if (!record.ok) exitCode = 1;
+      if (isDenied(record)) { exitCode = 2; reportDenied(record.outcome); } else if (!record.ok) exitCode ||= 1;
     }
   } finally {
-    // A failing flow stops before app.quit, and so can a throw: leave no fixture behind, and fail if one stays.
-    const before = records.length;
-    await closeFixture();
-    records.splice(before); // cleanup attempts are not evidence
-    const left = (() => { try { return execFileSync('/usr/bin/pgrep', ['-fl', 'ProbeFnFixture'], { encoding: 'utf8' }).trim(); } catch { return ''; } })(); // pgrep exits 1 for no match
-    if (left) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
+    // A throw can leave the fixture running: leave none behind, and fail if one stays.
+    if (fixtureRunning()) {
+      const before = records.length;
+      await closeFixture();
+      records.splice(before);
+      if (!(await waitFixtureGone())) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
+    }
   }
 }
 
