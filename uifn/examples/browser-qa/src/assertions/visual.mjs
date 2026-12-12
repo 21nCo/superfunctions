@@ -148,25 +148,31 @@ const chromeMaskSurfaceMargin = 48;
 const maxMaskedChromePixels = 1024;
 const maxFlatChromePixels = 32;
 
-export async function readChromeMask(page, surfaceSelector) {
-  return await page.evaluate(({ selectors, surface, margin }) => {
+// An element capture (captureSelector) starts at that element's box, so the
+// regions are moved into its coordinates. On phones the sticky topbar overlaps
+// the top of a fixture capture and its backdrop re-rasterizes the same way.
+export async function readChromeMask(page, surfaceSelector, captureSelector) {
+  return await page.evaluate(({ selectors, surface, margin, capture }) => {
+    const origin = capture ? document.querySelector(capture)?.getBoundingClientRect() : undefined;
+    const dx = origin ? origin.left : 0;
+    const dy = origin ? origin.top : 0;
     const toRect = (box, grow = 0) => ({
-      x: Math.floor(box.left - grow),
-      y: Math.floor(box.top - grow),
-      right: Math.ceil(box.right + grow),
-      bottom: Math.ceil(box.bottom + grow),
+      x: Math.floor(box.left - dx - grow),
+      y: Math.floor(box.top - dy - grow),
+      right: Math.ceil(box.right - dx + grow),
+      bottom: Math.ceil(box.bottom - dy + grow),
     });
     const regions = selectors
       .flatMap((selector) => Array.from(document.querySelectorAll(selector)))
       .map((node) => node.getBoundingClientRect())
       .filter((box) => box.width > 0 && box.height > 0)
       .map((box) => toRect(box));
-    const exclusions = Array.from(document.querySelectorAll(surface))
+    const exclusions = (surface ? Array.from(document.querySelectorAll(surface)) : [])
       .map((node) => node.getBoundingClientRect())
       .filter((box) => box.width > 0 && box.height > 0)
       .map((box) => toRect(box, margin));
     return { regions, exclusions };
-  }, { selectors: chromeMaskSelectors, surface: surfaceSelector, margin: chromeMaskSurfaceMargin });
+  }, { selectors: chromeMaskSelectors, surface: surfaceSelector, margin: chromeMaskSurfaceMargin, capture: captureSelector });
 }
 
 function fillMask(mask, width, height, rects, value) {
@@ -328,7 +334,7 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   const reference = key.shape ? readShapeReference(key, screenshot, expectedHash) : undefined;
   const validReference = !key.shape || Boolean(reference);
   const exactMatch = validReference && expectedHash === hash;
-  const mask = reference && !key.captureSelector ? createPixelMask(reference.width, reference.height, key.chromeMask) : undefined;
+  const mask = reference ? createPixelMask(reference.width, reference.height, key.chromeMask) : undefined;
   const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference, Boolean(key.captureSelector), mask);
   return {
     ok: !requireBaseline || exactMatch || robustMatch || pixelMatch,
@@ -411,6 +417,21 @@ async function inspectVisualDom(page, foregroundSelector) {
           range.detach();
           return boxes;
         });
+        // A component part that scrolls its own content (a table root, a scroll-area viewport) clips that
+        // content by design, so clipping is judged on the part of the box its scroller shows.
+        let scroller = element.parentElement?.closest("[data-uifn-part]") ?? null;
+        while (scroller) {
+          const scrollStyle = window.getComputedStyle(scroller);
+          if (/^(auto|scroll)$/.test(scrollStyle.overflowX) || /^(auto|scroll)$/.test(scrollStyle.overflowY)) break;
+          scroller = scroller.parentElement?.closest("[data-uifn-part]") ?? null;
+        }
+        const scrollerRect = scroller?.getBoundingClientRect();
+        const shownRect = scrollerRect ? {
+          x: Math.max(rect.x, scrollerRect.x),
+          y: Math.max(rect.y, scrollerRect.y),
+          right: Math.min(rect.right, scrollerRect.right),
+          bottom: Math.min(rect.bottom, scrollerRect.bottom),
+        } : rect;
         return {
           index,
           selector: element.getAttribute("data-uifn-component") || element.getAttribute("data-uifn-part") || element.getAttribute("data-uifn-pattern") || element.getAttribute("data-uifn-sf") || element.getAttribute("data-uifn-scenario") || element.tagName.toLowerCase(),
@@ -425,6 +446,12 @@ async function inspectVisualDom(page, foregroundSelector) {
             right: Math.round(rect.right),
             bottom: Math.round(rect.bottom),
           },
+          shownBox: {
+            x: Math.round(shownRect.x),
+            y: Math.round(shownRect.y),
+            right: Math.round(shownRect.right),
+            bottom: Math.round(shownRect.bottom),
+          },
           themeVars: readThemeVars(element),
         };
       });
@@ -437,10 +464,10 @@ async function inspectVisualDom(page, foregroundSelector) {
     const visibleViewportElements = elements.filter(intersectsViewport);
     const offscreenCount = elements.length - visibleViewportElements.length;
     const clipped = visibleViewportElements.filter((entry) =>
-      entry.box.x < -8 ||
-      (!pageCanScrollVertically && entry.box.y < -8) ||
-      entry.box.right > viewport.width + 8 ||
-      (!pageCanScrollVertically && entry.box.bottom > viewport.height + 8) ||
+      entry.shownBox.x < -8 ||
+      (!pageCanScrollVertically && entry.shownBox.y < -8) ||
+      entry.shownBox.right > viewport.width + 8 ||
+      (!pageCanScrollVertically && entry.shownBox.bottom > viewport.height + 8) ||
       entry.box.width <= 0 ||
       entry.box.height <= 0
     );

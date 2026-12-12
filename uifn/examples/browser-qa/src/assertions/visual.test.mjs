@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createPixelMask, matchesShapePixels } from "./visual.mjs";
+import { createPixelMask, matchesShapePixels, readChromeMask } from "./visual.mjs";
 
 // A small stand-in for a full-viewport overlay capture: a topbar strip and a
 // sidebar column of workbench chrome, plus a popover surface with a border,
@@ -177,4 +177,32 @@ test("mask rectangles are clamped to the image", () => {
   assert.equal(mask[4 * width + 10], 1);
   assert.equal(mask[9 * width + width - 1], 1);
   assert.equal(mask[10 * width], 0);
+});
+
+test("chrome regions are read in the element capture's coordinates", async () => {
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const nodes = {
+    "[data-uifn-workbench] [data-catalog-topbar]": [box(0, 0, 390, 58.4)],
+    "[data-uifn-workbench] [data-catalog-sidebar]": [box(0, 0, 0, 0)],
+    "[data-uifn-workbench] .catalog-page-header": [],
+    ".fixture-grid": [box(16, 10.5, 374, 682)],
+  };
+  const element = (rect) => ({ getBoundingClientRect: () => rect });
+  globalThis.document = {
+    querySelectorAll: (selector) => (nodes[selector] ?? []).map(element),
+    querySelector: (selector) => nodes[selector]?.map(element)[0] ?? null,
+  };
+  try {
+    const page = { evaluate: async (fn, args) => fn(args) };
+    assert.deepEqual(await readChromeMask(page, undefined, ".fixture-grid"), {
+      regions: [{ x: -16, y: -11, right: 374, bottom: 48 }],
+      exclusions: [],
+    });
+    // Full-page overlay captures keep viewport coordinates.
+    const overlay = await readChromeMask(page, ".fixture-grid");
+    assert.deepEqual(overlay.regions, [{ x: 0, y: 0, right: 390, bottom: 59 }]);
+    assert.deepEqual(overlay.exclusions, [{ x: -32, y: -38, right: 422, bottom: 730 }]);
+  } finally {
+    delete globalThis.document;
+  }
 });

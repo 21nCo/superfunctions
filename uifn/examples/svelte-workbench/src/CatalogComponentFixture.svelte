@@ -30,7 +30,8 @@
   let tagsValue = $state(["item-1", "item-2"]);
   let tableQuery = $state("");
   let tablePage = $state(0);
-  let selectedDeployments = $state<string[]>([]);
+  // One row starts selected so the styled selected-row state is visible in the fixture.
+  let selectedDeployments = $state<string[]>(catalogDeploymentRows.slice(1, 2).map((row) => row.id));
   const tablePageSize = 4;
   const filteredDeployments = $derived(catalogDeploymentRows.filter((row) => (
     `${row.environment} ${row.release} ${row.status} ${row.region}`.toLowerCase().includes(tableQuery.toLowerCase())
@@ -233,16 +234,16 @@
             <TableHeader>
               <TableRow value="header">
                 <TableHead value="select"><input type="checkbox" aria-label="Select visible deployments" checked={allVisibleDeploymentsSelected} onchange={(event) => toggleVisibleDeployments(event.currentTarget.checked)} /></TableHead>
-                <TableHead value="environment">Environment</TableHead>
+                <TableHead value="environment" aria-sort="ascending">Environment</TableHead>
                 <TableHead value="release">Release</TableHead>
                 <TableHead value="status">Status</TableHead>
-                <TableHead value="updated">Updated</TableHead>
+                <TableHead value="updated" aria-sort="none">Updated</TableHead>
                 <TableHead value="action"><span class="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {#each visibleDeployments as deployment (deployment.id)}
-                <TableRow value={deployment.id}>
+                <TableRow value={deployment.id} data-selected={selectedDeployments.includes(deployment.id) ? "true" : undefined}>
                   <TableCell value={`${deployment.id}-select`}><input type="checkbox" aria-label={`Select ${deployment.environment}`} checked={selectedDeployments.includes(deployment.id)} onchange={(event) => toggleDeployment(deployment.id, event.currentTarget.checked)} /></TableCell>
                   <TableCell value={`${deployment.id}-environment`}><strong>{deployment.environment}</strong><span class="catalog-table-region">{deployment.region}</span></TableCell>
                   <TableCell value={`${deployment.id}-release`}><code>{deployment.release}</code></TableCell>
@@ -251,7 +252,7 @@
                   <TableCell value={`${deployment.id}-action`}><a class="catalog-table-action" href={`#deployment-${deployment.id}`}>Inspect</a></TableCell>
                 </TableRow>
               {:else}
-                <TableRow value="empty"><TableCell value="empty" colspan="6"><div class="catalog-table-empty"><strong>No deployments found</strong><span>Try another environment, release, status, or region.</span></div></TableCell></TableRow>
+                <TableRow value="empty"><TableCell value="empty" colspan="6" data-state="empty"><div class="catalog-table-empty"><strong>No deployments found</strong><span>Try another environment, release, status, or region.</span></div></TableCell></TableRow>
               {/each}
             </TableBody>
             <TableFooter>
