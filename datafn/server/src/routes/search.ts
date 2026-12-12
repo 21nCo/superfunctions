@@ -9,6 +9,7 @@ import {
 } from "@datafn/core";
 import type { SearchProvider } from "../search-provider.js";
 import type { DatafnLogger } from "../logger.js";
+import { scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { okResponse, errorResponse } from "../http/errors.js";
 import { executeCrossResourceSearch } from "../execution/search/cross-resource.js";
@@ -180,7 +181,11 @@ export function createSearchHandler(
   logger?: DatafnLogger,
 ) {
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
-  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
+  return async (
+    req: Request,
+    ctx?: { parsedBody?: unknown },
+    options?: { kvAccess?: KvKeyAccess },
+  ): Promise<Response> => {
     const parseResult = await getBodyFromContext(req, ctx);
     if (!parseResult.ok) {
       return errorResponse(parseResult.error);
@@ -404,11 +409,12 @@ export function createSearchHandler(
         signal: req.signal,
       };
 
+      const readDb = scopeKvReads(db, options?.kvAccess?.readIds);
       const results = searchProvider
         ? await executeCrossResourceSearch(
             searchParams,
             searchProvider,
-            db,
+            readDb,
             validatedSchema,
             namespace,
             logger,
@@ -416,7 +422,7 @@ export function createSearchHandler(
           )
         : await executeDbNativeCrossResourceSearch(
             searchParams,
-            db,
+            readDb,
             validatedSchema,
             namespace,
             logger,

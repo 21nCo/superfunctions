@@ -15,7 +15,8 @@ import {
   wireChange,
   withoutUncertifiedRevision,
 } from "../revisions.js";
-import { readRowRevision, withoutRowRevision } from "@datafn/core";
+import { canReadKv } from "../../kv-key-access.js";
+import { KV_RESOURCE_NAME, readRowRevision, withoutRowRevision } from "@datafn/core";
 import { isPrivateShareableResource, resolveAccessLevel } from "../../validation/authz.js";
 import {
   canonicalizeActorPrincipal,
@@ -746,6 +747,7 @@ export async function executePull(
   namespace: string,
   sequenceStore?: SequenceStore,
   maxPullLimit?: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PullResult> {
   // Validate clientId (common to both protocols)
   if (!request.clientId || typeof request.clientId !== "string") {
@@ -762,7 +764,7 @@ export async function executePull(
   }
 
   if (isGlobalCursorPull(request)) {
-    return executePullGlobalCursor(request, schema, db, namespace, sequenceStore);
+    return executePullGlobalCursor(request, schema, db, namespace, sequenceStore, kvReadIds);
   }
   return executePullCanonical(
     request as PullRequestCanonical,
@@ -771,6 +773,7 @@ export async function executePull(
     namespace,
     sequenceStore,
     maxPullLimit,
+    kvReadIds,
   );
 }
 
@@ -780,6 +783,7 @@ async function executePullGlobalCursor(
   db: Adapter,
   namespace: string,
   sequenceStore?: SequenceStore,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PullResultGlobalCursor> {
   if (typeof request.cursor !== "string" || !validateCursor(request.cursor)) {
     return {
@@ -832,6 +836,7 @@ async function executePullGlobalCursor(
 
   const feedChanges: ChangeEntry[] = [];
   for (const change of rawChanges) {
+    if (!canReadKv(kvReadIds, change.resource, change.id)) continue;
     if (isFeedResource(change.resource)) {
       feedChanges.push(change);
       continue;
@@ -876,6 +881,7 @@ async function executePullGlobalCursor(
     // DATA-41: a complete row carries its revision as `$rev`; `rev` is the
     // record's revision after any change that recorded one.
     const wire = wireChange(schema, change.resource, change, pairable(change));
+    if (wire.record?.id !== undefined && !canReadKv(kvReadIds, change.resource, wire.record.id)) continue;
     visibleChanges.push({
       serverSeq: change.serverSeq,
       resource: change.resource,
@@ -898,9 +904,10 @@ async function executePullGlobalCursor(
       requestedResources: null,
     });
     if (feedEffects.actorFeed.length > 0) {
-      actorFeed = feedEffects.actorFeed;
+      actorFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
     }
     for (const synthetic of feedEffects.visibilityChanges) {
+      if (!canReadKv(kvReadIds, synthetic.resource, synthetic.id)) continue;
       visibleChanges.push({
         serverSeq: synthetic.serverSeq,
         resource: synthetic.resource,
@@ -981,6 +988,7 @@ async function executePullCanonical(
   namespace: string,
   sequenceStore?: SequenceStore,
   maxPullLimit?: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PullResultCanonical> {
   if (!request.cursors || typeof request.cursors !== "object") {
     return {
@@ -1090,6 +1098,7 @@ async function executePullCanonical(
   } = mergeCanonicalChangeStreamsBounded(allResourceChanges, limit);
 
   for (const { resource, change } of limitedChanges) {
+    if (!canReadKv(kvReadIds, resource, change.id)) continue;
     if (resource.startsWith("join_") && !isDataResourceKey(resource, schema)) {
       if (!joins[resource]) {
         joins[resource] = { upsert: [], delete: [] };
@@ -1202,10 +1211,11 @@ async function executePullCanonical(
     });
 
     if (feedEffects.actorFeed.length > 0) {
-      actorFeed = feedEffects.actorFeed;
+      actorFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
     }
 
     for (const synthetic of feedEffects.visibilityChanges) {
+      if (!canReadKv(kvReadIds, synthetic.resource, synthetic.id)) continue;
       if (!records[synthetic.resource]) {
         records[synthetic.resource] = [];
       }
@@ -1240,7 +1250,9 @@ async function executePullCanonical(
     const byId = new Map<string, Record<string, unknown>>();
     const coalesced = new Map<string, Array<Record<string, unknown>>>();
     for (const record of records[resource]) {
-      const id = normalizeNonEmptyString(record.id);
+      const id = resource === KV_RESOURCE_NAME && kvReadIds
+        ? (typeof record.id === "string" && kvReadIds.has(record.id) ? record.id : null)
+        : normalizeNonEmptyString(record.id);
       if (!id) {
         continue;
       }
@@ -1260,7 +1272,9 @@ async function executePullCanonical(
     const byId = new Map<string, Record<string, unknown>>();
     const coalesced = new Map<string, Array<Record<string, unknown>>>();
     for (const record of merged[resource]) {
-      const id = normalizeNonEmptyString(record.id);
+      const id = resource === KV_RESOURCE_NAME && kvReadIds
+        ? (typeof record.id === "string" && kvReadIds.has(record.id) ? record.id : null)
+        : normalizeNonEmptyString(record.id);
       if (!id) {
         continue;
       }

@@ -12,6 +12,8 @@
  * REL-007: Native WS ping/pong heartbeat; dead connections closed automatically
  */
 
+import { canReadKv, kvKeyIds } from "./kv-key-access.js";
+
 export interface WebSocketClient {
   send(data: string): void;
   close?(code?: number, reason?: string): void;
@@ -25,6 +27,8 @@ export interface WebSocketClient {
  */
 export interface WsAuthContext {
   namespace: string;
+  /** Read keys from the authenticated client's host policy. Empty denies all KV notifications. */
+  kvReadKeys?: readonly string[];
   /** Set only by the validated regional handshake. */
   routeTicket?: { id: string; expiresAt: number; now?: () => number };
   /** Optional actor identity for principal-targeted invalidation. */
@@ -63,6 +67,7 @@ type Message =
 
 export interface CursorBroadcastTargeting {
   affectedPrincipals?: string[];
+  change?: { resource: string; id: string };
 }
 
 export interface CursorBroadcastResult {
@@ -97,6 +102,7 @@ export class WebSocketManager {
    * Reverse mapping: client → known principalIds for O(1) targeted index cleanup.
    */
   private clientPrincipals = new Map<WebSocketClient, Set<string>>();
+  private clientKvReadIds = new Map<WebSocketClient, ReadonlySet<string>>();
   private routeTickets = new Map<WebSocketClient, { id: string; expiresAt: number; now: () => number; timer: ReturnType<typeof setTimeout> }>();
   private clientPlacement = new Map<WebSocketClient, { regionId?: string; epoch?: number }>();
   /** Monotonic namespace fence generation closes the validation/registration race. */
@@ -323,6 +329,8 @@ export class WebSocketManager {
       nsSet = new Set();
       this.namespaceClients.set(namespace, nsSet);
     }
+    const { kvReadKeys } = authContext;
+    if (kvReadKeys !== undefined) this.clientKvReadIds.set(client, kvKeyIds(kvReadKeys));
     nsSet.add(client);
     // SEC-002: Server-derived namespace locked in at connection time
     this.clientNamespace.set(client, namespace);
@@ -387,6 +395,7 @@ export class WebSocketManager {
       this.clientNamespace.delete(client);
     }
     this.clientPlacement.delete(client);
+    this.clientKvReadIds.delete(client);
     this.pendingPong.delete(client);
   }
 
@@ -509,6 +518,10 @@ export class WebSocketManager {
     });
     let sent = 0;
     for (const client of recipients) {
+      const kvReadIds = this.clientKvReadIds.get(client);
+      if (kvReadIds && (!targeting?.change || !canReadKv(kvReadIds, targeting.change.resource, targeting.change.id))) {
+        continue;
+      }
       const ticket = this.routeTickets.get(client);
       if (ticket && ticket.expiresAt <= ticket.now()) {
         this.expireRouteClient(client);

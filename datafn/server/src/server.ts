@@ -11,7 +11,8 @@ import type {
   DatafnSchema,
 } from "@datafn/core/types";
 import type { SearchProvider } from "./search-provider.js";
-import { parseDatafnRequest, collectStructuralResourceSelectors, validateSchema, ensureBuiltinKv, ensureBuiltinTemporal, isNamespaced } from "@datafn/core";
+import { kvKeyIds, type DatafnKvKeyAllowlist, type KvKeyAccess } from "./kv-key-access.js";
+import { parseDatafnRequest, collectStructuralResourceSelectors, validateSchema, ensureBuiltinKv, KV_RESOURCE_NAME, ensureBuiltinTemporal, isNamespaced } from "@datafn/core";
 import {
   createObservabilityMiddleware,
   createRouter,
@@ -248,10 +249,20 @@ function normalizePluginAuthorizationError(
   };
 }
 
+/** true retains resource-level access. An allowlist further restricts KV. */
+export type DatafnAuthorizationResult = boolean | { kvKeys: DatafnKvKeyAllowlist };
+
 /**
  * Runtime configuration for a DataFn HTTP server.
  */
 export interface DatafnServerConfig<TContext = any> {
+  /**
+   * Attest that the configured storage compares KV IDs exactly, including
+   * writes and uniqueness. Enable only after verifying its adapter, column
+   * type and collation. Without this, scoped KV writes are refused.
+   */
+  databaseSupportsExactKvIds?: true;
+
   /** DataFn schema used to validate resources, relations, fields, permissions, and generated routes at startup. */
   schema: DatafnSchema;
 
@@ -282,7 +293,7 @@ export interface DatafnServerConfig<TContext = any> {
       | "reconcile"
       | "search",
     payload: unknown,
-  ) => Promise<boolean> | boolean;
+  ) => Promise<DatafnAuthorizationResult> | DatafnAuthorizationResult;
 
   /** Static context or request-scoped context factory passed to authorization, namespace resolution, route handlers, and hooks. */
   context?: TContext | ((request: Request) => Promise<TContext> | TContext);
@@ -793,6 +804,7 @@ interface PostWriteRead {
 
 /** The handler options of a push (its reader) or of a push's read-back (its probe). */
 type PostWriteHandlerOptions = { readPostWriteRows?: PostWriteRowReader; postWriteReadProbe?: PostWriteReadProbe };
+type AuthorizedHandlerOptions = PostWriteHandlerOptions & { kvAccess?: KvKeyAccess };
 
 /**
  * Reads a read-back response's JSON body. Ready chunks resume in microtasks
@@ -1538,7 +1550,7 @@ export async function createDatafnServer<TContext = any>(
     idempotencyStore,
     plugins,
     sequenceStore,
-    (seq, namespace) => wsManager.broadcastCursor(String(seq), namespace),
+    (seq, namespace, change) => wsManager.broadcastCursor(String(seq), namespace, { change }),
     timingEmitter,
     {
       maxIdLength: limits.maxIdLength,
@@ -1746,13 +1758,20 @@ export async function createDatafnServer<TContext = any>(
     multiRegionRuntime?.placement?.assertionHeader ?? DATAFN_ROUTING_ASSERTION_HEADER,
   );
 
+  // REST delegates to a second handler with a new context.
+  const restKvAccess = new WeakMap<object, KvKeyAccess>();
+  // A relation can mutate KV indirectly through cascades or expose an
+  // endpoint through join metadata. A scoped policy is for standalone KV.
+  const hasKvRelations = validatedSchema.relations?.some((relation) =>
+    [relation.from, relation.to].flat().some((resource) => resource.toLowerCase() === KV_RESOURCE_NAME),
+  );
   // LOW-001: withAuth returns a handler with signature compatible with Route<TContext>.handler
   const withAuthUnannounced = (
     action: DataFnAction,
     handler: (
       req: Request,
       ctx: TContext & { parsedBody?: unknown },
-      options?: { readPostWriteRows?: PostWriteRowReader; postWriteReadProbe?: PostWriteReadProbe },
+      options?: AuthorizedHandlerOptions,
     ) => Promise<Response> | Response,
     origin: "http" | "executor" = "http",
     rest = false,
@@ -2010,10 +2029,11 @@ export async function createDatafnServer<TContext = any>(
           });
         }
 
+        let kvAccess: KvKeyAccess | undefined;
         // Check authorization if configured - only called AFTER successful JSON parse
         if (config.authorize) {
           const authorized = await config.authorize(enrichedCtx, action, structuralPayload);
-          if (!authorized) {
+          if (!authorized || (authorized !== true && (!authorized.kvKeys || hasKvRelations))) {
             await emitDataFnEvent({
               domain: "datafn",
               type: "datafn.authorization.denied",
@@ -2033,11 +2053,22 @@ export async function createDatafnServer<TContext = any>(
               ),
             });
           }
+          if (authorized !== true) {
+            kvAccess = {
+              readIds: kvKeyIds(authorized.kvKeys.read),
+              writeIds: kvKeyIds(authorized.kvKeys.write),
+              exactStorage: config.databaseSupportsExactKvIds === true,
+            };
+            if (rest) restKvAccess.set(enrichedCtx as object, kvAccess);
+          }
         }
 
         // DATA-41: a push gets the reader of its post-write rows; a push's
         // own read-back gets its probe (see PostWriteReads.handlerOptions).
-        const handlerOptions = postWriteReads.handlerOptions(req, action, postWriteRead, Boolean(verifyHttpPlacement));
+        const handlerOptions = {
+          ...postWriteReads.handlerOptions(req, action, postWriteRead, Boolean(verifyHttpPlacement)),
+          kvAccess,
+        };
         return completeDatafnResponse({
           action,
           request: req,
@@ -2330,7 +2361,7 @@ export async function createDatafnServer<TContext = any>(
       const res = await mutationHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: m,
-      });
+      }, { kvAccess: ctx && restKvAccess.get(ctx as object) });
       const env = await res.json() as { ok: boolean; error?: unknown; result?: unknown };
       if (!env.ok) throw env.error;
       return env.result;
@@ -2342,7 +2373,7 @@ export async function createDatafnServer<TContext = any>(
       const res = await queryHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: q,
-      });
+      }, { kvAccess: ctx && restKvAccess.get(ctx as object) });
       const env = await res.json() as { ok: boolean; error?: unknown; result?: unknown };
       if (!env.ok) throw env.error;
       return env.result;

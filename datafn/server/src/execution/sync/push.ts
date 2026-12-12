@@ -269,7 +269,7 @@ export async function executePush(
   idempotencyStore: IdempotencyStore,
   namespace: string,
   sequenceStore?: SequenceStore,
-  onChange?: (seq: number, namespace: string) => void,
+  onChange?: import("./change-tracking.js").ChangeNotification,
   actorId?: string,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
@@ -1391,7 +1391,7 @@ export async function executePush(
       let mutationRevision: DatafnPushRevision | undefined;
       let mutationRecorded: ChangeEntryInput[] = [];
       const mutationResourceSeqs: Record<string, number> = {};
-      const pendingChangeEvents: number[] = [];
+
       try {
         await (db as any).transaction(async (txAdapter: Adapter) => {
           // DATA-41: the write's own statements decide which revisions it raises.
@@ -1431,7 +1431,6 @@ export async function executePush(
               seq,
             );
             recorded.push({ serverSeq: seq, resource: change.resource, id: change.id, op, record });
-            pendingChangeEvents.push(seq);
           }
           // DATA-41: the mutation is one write: each record it changes gets
           // one revision, on its last change row. Inside the transaction a
@@ -1445,9 +1444,9 @@ export async function executePush(
         for (const [resource, seq] of Object.entries(mutationResourceSeqs)) {
           resourceSeqs[resource] = Math.max(resourceSeqs[resource] || 0, seq);
         }
-        for (const seq of pendingChangeEvents) {
+        for (const change of mutationRecorded) {
           try {
-            onChange?.(seq, namespace);
+            onChange?.(change.serverSeq, namespace, change);
           } catch (error) {
             // The transaction has already committed; notification failures
             // must not report the durable mutation as rolled back.

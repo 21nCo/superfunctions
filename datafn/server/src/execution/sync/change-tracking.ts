@@ -199,6 +199,12 @@ const preparedNamespaces = new WeakMap<object, Set<string>>();
    * (e.g., a distributed atomic store). Otherwise, uses the database
  * with CAS retry loop.
  */
+export type ChangeNotification = (
+  seq: number,
+  namespace: string,
+  change: Pick<ChangeEntryInput, "resource" | "id">,
+) => void;
+
 export class ChangeTrackingService {
   private metaEnsured = false;
   private changesEnsured = false;
@@ -236,7 +242,7 @@ export class ChangeTrackingService {
     private db: Adapter,
     readonly namespace: string = "datafn",
     private sequenceStore?: SequenceStore,
-    private onChange?: (seq: number, namespace: string) => void,
+    private onChange?: ChangeNotification,
     private logger?: DatafnLogger,
     metaEnsured = false,
     changesEnsured = false,
@@ -601,7 +607,7 @@ export class ChangeTrackingService {
     // Fire onChange callbacks after all writes succeed
     if (this.onChange) {
       for (const params of entries) {
-        this.onChange(params.serverSeq, this.namespace);
+        this.onChange(params.serverSeq, this.namespace, params);
       }
     }
   }

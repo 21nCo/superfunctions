@@ -1,0 +1,113 @@
+import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { kvId } from "@datafn/core";
+import { memoryAdapter } from "@superfunctions/db/adapters";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDatafnServer, type DatafnServer, type DatafnServerConfig } from "../server.js";
+
+const scope = { kvKeys: { read: ["a", "b"], write: ["a", "b"] } };
+const query = { resource: "kv", version: 1, select: ["id", "value"] };
+
+const makeWrite = (key: string, value: string) => ({
+  resource: "kv",
+  version: 1,
+  operation: "merge",
+  clientId: "test-client",
+  mutationId: `test-write-${key}-${value}`,
+  id: kvId(key),
+  record: { value },
+});
+
+describe("KV key authorization", () => {
+  const servers: DatafnServer[] = [];
+  const sqliteConnections: Database.Database[] = [];
+
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((server) => server.close()));
+    for (const database of sqliteConnections.splice(0)) database.close();
+  });
+
+  async function serve(
+    options: Partial<DatafnServerConfig<{ scoped: boolean }>> = {},
+  ) {
+    const server = await createDatafnServer<{ scoped: boolean }>({
+      schema: { resources: [] },
+      database: memoryAdapter(),
+      databaseSupportsExactKvIds: true,
+      context: (request) => ({ scoped: request.headers.get("x-test-scoped") === "yes" }),
+      authorize: (context) => context.scoped ? scope : true,
+      ...options,
+    });
+    servers.push(server);
+    const send = (route: string, body: unknown, scoped = true) =>
+      server.router.handle(new Request(`http://localhost/datafn/${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-scoped": scoped ? "yes" : "no" },
+        body: JSON.stringify(body),
+      }));
+    const call = async (route: string, body: unknown, scoped = true) => {
+      const response = await send(route, body, scoped);
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { result: any }).result;
+    };
+    return { server, send, call };
+  }
+
+  it("scopes query, transact, clone, pull and WebSocket notifications with exact keys", async () => {
+    const { server, send, call } = await serve();
+    const scopedClient = { send: vi.fn() };
+    const fullClient = { send: vi.fn() };
+    expect(server.websocketHandler.addClient(scopedClient, { namespace: "datafn", kvReadKeys: ["a", "b"] })).toBe(true);
+    expect(server.websocketHandler.addClient(fullClient, { namespace: "datafn" })).toBe(true);
+
+    const a = makeWrite("a", "alpha");
+    const b = makeWrite("b", "bravo");
+    const c = makeWrite("c", "charlie");
+    await call("push", { clientId: a.clientId, mutations: [c] }, false);
+    expect(scopedClient.send).not.toHaveBeenCalled();
+    expect(fullClient.send).toHaveBeenCalledOnce();
+    await call("push", { clientId: a.clientId, mutations: [a] });
+    expect(scopedClient.send).toHaveBeenCalledOnce();
+    await call("mutation", b);
+    expect((await send("mutation", makeWrite("A", "alias"))).status).toBe(403);
+    expect((await send("push", { clientId: c.clientId, mutations: [c] })).status).toBe(403);
+
+    const mixed = { steps: [{ mutation: makeWrite("a", "should-not-write") }, { mutation: c }] };
+    for (const atomic of [true, false]) {
+      expect((await send("transact", { ...mixed, atomic })).status).toBe(403);
+    }
+    const visible = [{ id: a.id, value: "alpha" }, { id: b.id, value: "bravo" }];
+    expect((await call("query", { ...query, count: true })).count).toBe(2);
+    expect((await call("query", query)).data).toEqual(visible);
+    expect((await call("query", query, false)).data).toEqual([...visible, { id: c.id, value: "charlie" }]);
+    expect(JSON.stringify(await call("transact", { steps: [{ query }] }))).not.toContain(c.id);
+    expect((await call("clone", { clientId: a.clientId, tables: ["kv"] })).data.kv).toEqual(visible);
+    const globalPull = await call("pull", { clientId: a.clientId, cursor: "0" });
+    expect(globalPull.changes.map((change: { id: string }) => change.id)).toEqual([a.id, b.id]);
+    const canonicalPull = await call("pull", { clientId: a.clientId, cursors: { kv: "0" } });
+    expect(JSON.stringify(canonicalPull)).not.toContain(c.id);
+    expect(JSON.stringify(canonicalPull)).toContain(a.id);
+    expect(JSON.stringify(canonicalPull)).toContain(b.id);
+  });
+
+  it("omits a collation alias from reads and refuses all scoped writes without exact storage attestation", async () => {
+    const sqlite = new Database(":memory:");
+    sqliteConnections.push(sqlite);
+    sqlite.exec("CREATE TABLE kv (id TEXT COLLATE NOCASE PRIMARY KEY, value TEXT)");
+    sqlite.prepare("INSERT INTO kv (id, value) VALUES (?, ?)").run("kv:A", '"private"');
+    const kv = sqliteTable("kv", {
+      id: text("id").primaryKey(),
+      value: text("value", { mode: "json" }),
+    });
+    const db = drizzleAdapter({ db: drizzle(sqlite, { schema: { kv } }), dialect: "sqlite" });
+    const { send, call } = await serve({ database: db, databaseSupportsExactKvIds: undefined, rowLevelNamespace: false });
+    // SQLite resolves the lower-case filter to the stored upper-case row.
+    const byId = { ...query, filters: { id: "kv:a" }, count: true };
+    expect((await call("query", byId, false)).data).toEqual([{ id: "kv:A", value: "private" }]);
+    expect(await call("query", byId)).toMatchObject({ data: [], count: 0 });
+    expect((await send("mutation", makeWrite("a", "must-not-overwrite"))).status).toBe(403);
+    expect((await call("query", byId, false)).data).toEqual([{ id: "kv:A", value: "private" }]);
+  });
+});
