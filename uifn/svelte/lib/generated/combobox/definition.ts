@@ -10,5 +10,5 @@ export const ComboboxDefinition: SveltePrimitiveDefinition<ComboboxProps> = {
   inputNames: ["value","defaultValue","inputValue","items","multiple","name","disabled","readOnly","required"],
   contextKey: Symbol('uifn.Combobox'),
   createController: createComboboxController as never,
-  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","fallbackTrigger":"input","reference":["control","input","trigger"],"insideParts":["clear"],"matchReferenceWidth":true,"highlight":{"stateKey":"highlightedItem","part":"item"}})],
+  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","fallbackTrigger":"input","reference":["control","input","trigger"],"insideParts":["label","input","clear"],"matchReferenceWidth":true,"highlight":{"stateKey":"highlightedItem","part":"item"}})],
 };

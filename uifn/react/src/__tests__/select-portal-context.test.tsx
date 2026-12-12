@@ -275,6 +275,7 @@ it.each([true, false])('keeps a triggerless Combobox open on internal pointer in
   );
   await act(async () => root!.render(
     <Combobox defaultOpen defaultInputValue="Alpha" items={items}>
+      <Combobox.Label>Role</Combobox.Label>
       {withControl ? <Combobox.Control>{controls}</Combobox.Control> : controls}
       <Combobox.Positioner data-testid="positioner">
         <Combobox.Content><Combobox.Item value="alpha">Alpha</Combobox.Item></Combobox.Content>
@@ -282,12 +283,14 @@ it.each([true, false])('keeps a triggerless Combobox open on internal pointer in
     </Combobox>,
   ));
   const clear = host.querySelector<HTMLButtonElement>('[data-testid="clear"]')!;
+  const label = host.querySelector('label')!;
   const positioner = host.querySelector('[data-testid="positioner"]')!;
   const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
   const pointerDown = (target: EventTarget) => act(async () => {
     target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }));
   });
-  for (const target of [clear, positioner]) {
+  expect(input.getAttribute('aria-labelledby')).toBe(label.id);
+  for (const target of [label, input, clear, positioner]) {
     await pointerDown(target);
     expect(input.getAttribute('aria-expanded')).toBe('true');
   }
