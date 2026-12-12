@@ -1,10 +1,11 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import type { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionManager } from '@probefn/core';
+import { ArtifactStore } from '@probefn/storage';
 import { DevServerManager } from '@probefn/dev-server';
 import { openPage, ProbefnRuntime, serveMcpServer, startSessionFromConfig, stopSession } from '../src/server.js';
 
@@ -238,35 +239,29 @@ server.listen(0, '127.0.0.1', () => {
   return { root, runtime: new ProbefnRuntime(root) };
 }
 
-async function directoryBytes(dir: string): Promise<number> {
-  let total = 0;
-  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-    const full = path.join(dir, entry.name);
-    total += entry.isDirectory() ? await directoryBytes(full) : (await stat(full).catch(() => ({ size: 0 }))).size;
-  }
-  return total;
-}
-
 async function readStatus(root: string, relative: string): Promise<{ status: string; endedAt?: string }> {
   return JSON.parse(await readFile(path.join(root, relative), 'utf8')) as { status: string; endedAt?: string };
 }
 
 it('stops a session whose dev-server output filled the run cap and records that it ended', async () => {
   const { root, runtime } = await cappedFixture(false);
+  let capRejected = false;
+  const createEventSink = ArtifactStore.prototype.createEventSink;
+  vi.spyOn(ArtifactStore.prototype, 'createEventSink').mockImplementation(function (this: ArtifactStore, ...args: Parameters<ArtifactStore['createEventSink']>) {
+    const sink = createEventSink.apply(this, args);
+    const append = sink.append.bind(sink);
+    vi.spyOn(sink, 'append').mockImplementation(async event => {
+      try { return await append(event); }
+      catch (error) { if ((error as { code?: string }).code === 'E_STORAGE_CAP_EXCEEDED') capRejected = true; throw error; }
+    });
+    return sink;
+  });
   expect((await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'full', runId: 'full' })).ok).toBe(true);
   // Stop the dev server even if the wait below fails (cleanups run last-in first-out, before the folder is removed).
   cleanups.push(async () => { await stopSession(runtime, 'full'); });
-  // Wait until the dev server's output has used up the run cap, instead of sleeping for a fixed time. The server
-  // writes a 2,000-character line every 5 ms, so once the run directory is well past its first lines and has not grown
-  // for a full second, the quota is refusing the next line (the directory stops short of the cap because the quota
-  // also counts the manifest and its finalization reserve).
-  let last = -1; let steady = 0;
-  await vi.waitFor(async () => {
-    const bytes = await directoryBytes(path.join(root, '.artifacts/runs/full'));
-    steady = bytes === last ? steady + 1 : 0; last = bytes;
-    expect(bytes).toBeGreaterThan(40_000);
-    expect(steady).toBeGreaterThanOrEqual(10);
-  }, { timeout: 30_000, interval: 100 });
+  // Wait until the quota has rejected a line of the dev server's output (the run cap is used up), instead of sleeping
+  // for a fixed time.
+  await vi.waitFor(() => expect(capRejected).toBe(true), { timeout: 30_000, interval: 25 });
 
   const stopped = await stopSession(runtime, 'full');
   expect(stopped).toMatchObject({ ok: true, data: { status: 'failed' } });
