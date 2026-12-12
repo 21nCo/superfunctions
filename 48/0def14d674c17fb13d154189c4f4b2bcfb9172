@@ -1,0 +1,19 @@
+mdfn/dom/src/input-rules.ts
+  s_5bfb4897fbfce5::t_4a2f8f024ce763 98,100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "480def14d674c17fb13d154189c4f4b2bcfb9172",
+  "prompts": {},
+  "sessions": {
+    "s_5bfb4897fbfce5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a0697fca-ed7c-409f-ba52-77fa84758b44",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
