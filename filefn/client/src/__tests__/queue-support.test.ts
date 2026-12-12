@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import {
+  absentAt,
+  decodeJournal,
+  decodePartitionMeta,
+  isBefore,
+  isPlainEnvelope,
+  isPublicationCheck,
+  JOURNAL_VERSION,
+  normalizeOfflineQueuePartition,
+  NOT_JSON,
+  partitionIdentity,
+  positionOf,
+  publicationResult,
+  verificationOutcome,
+  type JournalRecord,
+} from '../offline/queue-support.js';
+
+const partition = { serviceId: 'test-file-service', principal: { kind: 'user', principalId: 'alice', tenantId: 'red' } } as const;
+const partitionId = 'test-partition';
+const identity = partitionIdentity(partition);
+const timestamp = '2026-01-01T00:00:00.000Z';
+
+const journal = {
+  journalVersion: JOURNAL_VERSION,
+  binding: { ...partition, partitionId },
+  entryId: 'test-entry', revision: 4, createdAt: timestamp, updatedAt: timestamp,
+  current: {
+    generation: 7, operationId: 'test-operation', dataFile: 'g7.bin', fileId: 'test-file', policy: 'default',
+    fileName: 'test.txt', mimeType: 'text/plain', size: 3, attempts: 0, phase: 'staged',
+    localSource: {
+      mode: 'local-object-url', opfsDataFile: 'g7.bin', kind: 'binary', previewBehavior: 'download-only',
+      fileName: 'test.txt', mimeType: 'text/plain', size: 3,
+    },
+    replay: { idempotencyKey: 'test-replay-key', retiredKeys: [] },
+    requires: { verify: false, publish: true },
+  },
+  holds: [{ holdId: 'test-hold', generation: 7, operationId: 'test-operation', admission: true }],
+} satisfies JournalRecord;
+
+describe('durable queue state', () => {
+  it('reads a known journal and defaults older journals to both hooks', () => {
+    expect(decodeJournal(JSON.stringify(journal), partitionId, identity)).toEqual({ state: 'ok', record: journal });
+    const legacy = { ...journal, current: { ...journal.current, requires: undefined } };
+    expect(decodeJournal(JSON.stringify(legacy), partitionId, identity)).toMatchObject({
+      state: 'ok', record: { current: { requires: { verify: true, publish: true } } },
+    });
+  });
+
+  it.each([
+    [null, 'missing'],
+    ['{', 'corrupt'],
+    [JSON.stringify({ ...journal, holds: [null] }), 'invalid'],
+    [JSON.stringify({ ...journal, current: { ...journal.current, dataFile: 'g8.bin' } }), 'invalid'],
+    [JSON.stringify({ ...journal, current: { ...journal.current, phase: 'unknown' } }), 'invalid'],
+    [JSON.stringify({ ...journal, journalVersion: 2 }), 'foreign'],
+    [JSON.stringify({ ...journal, binding: { ...journal.binding, principal: null } }), 'foreign'],
+    [JSON.stringify({ ...journal, binding: { ...journal.binding, principal: { ...partition.principal, tenantId: 'blue' } } }), 'foreign'],
+  ])('classifies journal input %#', (text, state) => {
+    expect(decodeJournal(text, partitionId, identity)).toEqual({ state });
+  });
+
+  it('keeps revision epochs and normalizes older partition metadata', () => {
+    const meta = { journalVersion: JOURNAL_VERSION, partitionId, lastGeneration: 7, revision: 14, epoch: 'test-epoch' };
+    const defaults = { migrated: [], migratedKeys: [], tombstones: [] };
+    expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toEqual({ state: 'ok', meta: { ...meta, ...defaults } });
+    expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: 7 }), partitionId)).toEqual({
+      state: 'ok', meta: { ...meta, ...defaults, revision: 0, epoch: '' },
+    });
+  });
+
+  it.each([
+    [null, 'missing'],
+    ['{', 'corrupt'],
+    [JSON.stringify({ partitionId, lastGeneration: -1 }), 'invalid'],
+    [JSON.stringify({ partitionId, lastGeneration: 7, tombstones: [null] }), 'invalid'],
+    [JSON.stringify({ partitionId, lastGeneration: 7, journalVersion: 2 }), 'foreign'],
+    [JSON.stringify({ partitionId: 'other-partition', lastGeneration: 7 }), 'foreign'],
+  ])('classifies partition metadata input %#', (text, state) => {
+    expect(decodePartitionMeta(text, partitionId)).toEqual({ state });
+  });
+
+  it('orders generation before revision and absence after the last generation', () => {
+    const staged = positionOf(journal);
+    expect(isBefore(staged, { ...staged, revision: staged.revision + 1 })).toBe(true);
+    expect(isBefore(staged, absentAt(staged.generation))).toBe(true);
+    expect(isBefore(absentAt(staged.generation), { generation: staged.generation + 1, revision: 0 })).toBe(true);
+    expect(isBefore(staged, staged)).toBe(false);
+  });
+
+  it('binds identity to service and principal and freezes a detached snapshot', () => {
+    const input = { ...partition, principal: { ...partition.principal, tenantId: 'red' as string } };
+    const binding = normalizeOfflineQueuePartition(input);
+    input.principal.tenantId = 'blue';
+    expect(Object.isFrozen(binding.principal)).toBe(true);
+    expect(partitionIdentity(binding)).toBe(identity);
+    expect(partitionIdentity(input)).not.toBe(identity);
+    expect(partitionIdentity({ ...partition, serviceId: 'other-service' })).not.toBe(identity);
+    expect(partitionIdentity({ ...partition, principal: { kind: 'guest', namespace: 'alice' } })).not.toBe(identity);
+  });
+});
+
+describe('callback outcomes', () => {
+  it.each([undefined, null, { verified: 'true' }, { verified: true, reason: 'no' }, { verified: false, reason: 0 }])(
+    'refuses invalid verification outcome %#', (value) => expect(verificationOutcome(value)).toBeNull(),
+  );
+
+  it('accepts only an explicit verification decision', () => {
+    expect(verificationOutcome({ verified: true })).toEqual({ verified: true });
+    expect(verificationOutcome({ verified: false })).toEqual({ verified: false, reason: '' });
+    expect(verificationOutcome({ verified: false, reason: 'policy' })).toEqual({ verified: false, reason: 'policy' });
+  });
+
+  it.each([
+    null, [], { published: false }, { result: { count: Infinity } }, { result: [undefined] },
+    { result: new Date(timestamp) }, { result: { get value() { throw new Error('getter must not run'); } } },
+  ])('refuses a publication outcome that cannot be committed as exact JSON (%#)', (value) => {
+    expect(publicationResult(value)).toBe(NOT_JSON);
+  });
+
+  it('copies publication data and rejects a result on a negative check', () => {
+    const value = { published: true, result: { tags: ['test-tag'] } };
+    const stored = publicationResult(value);
+    expect(stored).toEqual({ result: value.result });
+    expect(stored).not.toBe(value);
+    value.result.tags.push('new-tag');
+    expect(stored).toEqual({ result: { tags: ['test-tag'] } });
+    expect(publicationResult(undefined)).toEqual({});
+    expect(isPublicationCheck({ published: false })).toBe(true);
+    expect(isPublicationCheck({ published: false, result: undefined })).toBe(false);
+    expect(isPlainEnvelope({ get published() { throw new Error('getter must not run'); } })).toBe(false);
+  });
+});
