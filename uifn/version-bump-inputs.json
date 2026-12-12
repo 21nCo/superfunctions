@@ -50,6 +50,17 @@
     },
     "@uifn/components-solid": {},
     "@uifn/registry": {
+      "inputs": {
+        "uifn/components/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/components-react/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/components-solid/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/components-svelte/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/react/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/recipes/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/solid/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/svelte/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
+        "uifn/theme/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins."
+      },
       "excluded": {
         "catalog": "Hook, pattern and sf catalog JSON for the experimental lanes, read by scripts/generate-uifn-phase-17.mjs (which writes storybook workbenches and docs) and verify-uifn-* scripts. Not in files and src does not import it.",
         "generated": "Repository copies written by scripts/generate-uifn-phase-16.mjs and the release-signing workflow (scripts/sign-uifn-registry-kms.mjs). The shipped copies are src/generated/*.ts, which count. Not in files and src does not import it.",

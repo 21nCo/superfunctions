@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.27
+
+- `createComboboxController({ filter })` now decides which items stay visible for a non-empty query (`filter(item, query)` replaces the default locale-aware `includes` matcher; an empty query still shows every item). Breaking: the unimplemented `virtualization` prop and the `ComboboxVirtualizationOptions` type are removed from `ComboboxProps`.
+- `controller.update()` with a function or `undefined` input (a new `filter`, a removed prop) now notifies subscribers: its change metadata names functions instead of failing to serialize them.
+
 ## 0.0.26
 
 - Keep the scoped and bare UIfn front doors aligned with the styled selection follow-ups release.
