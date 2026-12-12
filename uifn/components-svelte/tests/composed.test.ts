@@ -230,6 +230,7 @@ describe('composed Dialog', () => {
     expect(screen.getByTestId('open').textContent).toBe('open');
     expect(dialog.textContent).toContain('Update your details.');
     expect(dialog.textContent).toContain('Body text');
+    await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await settle();
     expect(screen.getByTestId('open').textContent).toBe('closed');
@@ -368,6 +369,38 @@ describe('composed Combobox input binding', () => {
     await fireEvent.click(screen.getByTestId('clear'));
     await settle();
     expect(field().value).toBe('');
+  });
+
+  it('shows the label once the items for a preset value load', async () => {
+    render(ComboboxValueHarness, { initial: 'grace', loaded: false });
+    await settle();
+    expect(field().value).toBe('');
+    await fireEvent.click(screen.getByTestId('load'));
+    await settle();
+    expect(bound()).toBe('grace');
+    expect(field().value).toBe('Grace Hopper');
+  });
+
+  it('follows a renamed chosen item and clears its new label with the value', async () => {
+    render(ComboboxValueHarness, { initial: 'grace' });
+    await settle();
+    await fireEvent.click(screen.getByTestId('rename'));
+    await settle();
+    expect(field().value).toBe('Rear Admiral Hopper');
+    await fireEvent.click(screen.getByTestId('clear'));
+    await settle();
+    expect(field().value).toBe('');
+  });
+
+  it('keeps typed text when the chosen item is renamed', async () => {
+    render(ComboboxValueHarness, { initial: 'grace' });
+    await settle();
+    field().value = 'gra';
+    await fireEvent.input(field());
+    await settle();
+    await fireEvent.click(screen.getByTestId('rename'));
+    await settle();
+    expect(field().value).toBe('gra');
   });
 
   it('keeps text the app sets together with a new value', async () => {

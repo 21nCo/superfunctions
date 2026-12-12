@@ -12,6 +12,18 @@ describe('composed Select on the server', () => {
     expect(body).toMatch(/<input\b[^>]*name="letter"[^>]*value="b"|<input\b[^>]*value="b"[^>]*name="letter"/);
   });
 
+  it('defaults a non-nullable Select to the first enabled item in the order its groups render', () => {
+    const { body } = render(Select, {
+      props: {
+        items: [{ value: 'x', label: 'Ex', group: 'One', disabled: true }, { value: 'y', label: 'Why', group: 'Two' }, { value: 'z', label: 'Zed', group: 'One' }],
+        nullable: false,
+        name: 'letter',
+        'aria-label': 'Letter',
+      },
+    });
+    expect(body).toMatch(/<input\b[^>]*name="letter"[^>]*value="z"|<input\b[^>]*value="z"[^>]*name="letter"/);
+  });
+
   it('renders a Combobox with a value showing the chosen label in its input', () => {
     const { body } = render(Combobox, {
       props: { items: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }], value: 'b', 'aria-label': 'Letter' },

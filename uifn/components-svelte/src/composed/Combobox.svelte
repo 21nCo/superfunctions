@@ -94,20 +94,27 @@
     : { defaultInputValue: labelOf(effectiveValue) ?? '' });
 
   // The field shows the chosen item's label when the selection changes without new text in the same update: an
-  // initial or app-set value, or the non-nullable default. Clearing the selection clears a field that still shows
-  // the old item's label. Text the app sets alongside a new value is kept.
+  // initial or app-set value, or the non-nullable default. A field that still shows the chosen item's label (or is
+  // empty) follows that label when the item arrives later or is renamed, and is cleared with the selection. Text the
+  // app sets alongside a new value, and text the user typed, are kept.
   let seenValue: string | null | undefined;
+  let seenLabel: string | undefined;
   let seenInput: string | undefined;
   $effect.pre(() => {
     const next = effectiveValue;
+    const nextLabel = labelOf(next);
     const text = inputValue;
     untrack(() => {
-      if (next !== seenValue && text === seenInput) {
+      if (text === seenInput) {
         const shown = text ?? '';
-        const nextText = next == null ? (seenValue != null && shown === labelOf(seenValue) ? '' : undefined) : labelOf(next);
+        const showsChosen = shown === (seenLabel ?? '');
+        let nextText: string | undefined;
+        if (next !== seenValue) nextText = next == null ? (showsChosen ? '' : undefined) : nextLabel;
+        else if (next != null && nextLabel !== seenLabel && showsChosen) nextText = nextLabel;
         if (nextText !== undefined && nextText !== shown) inputValue = nextText;
       }
       seenValue = next;
+      seenLabel = nextLabel;
       seenInput = inputValue;
     });
   });

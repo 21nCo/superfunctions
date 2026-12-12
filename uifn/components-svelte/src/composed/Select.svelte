@@ -57,7 +57,7 @@
 
   // A non-nullable Select starts on its first enabled item: rendered from the first pass (also on the server),
   // and written to the binding once mounted.
-  const effectiveValue = $derived(value ?? (nullable ? null : items.find((entry) => !entry.disabled)?.value ?? null));
+  const effectiveValue = $derived(value ?? (nullable ? null : sections.flatMap((section) => section.items).find((entry) => !entry.disabled)?.value ?? null));
   $effect.pre(() => {
     if (value == null && effectiveValue != null) value = effectiveValue;
   });
