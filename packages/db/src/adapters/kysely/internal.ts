@@ -73,7 +73,7 @@ function buildWhereClause(
   return { fragment: combined, empty: false };
 }
 
-function getKyselySql(): any {
+export function getKyselySql(): typeof import('kysely').sql {
   if (!kyselySql) {
     throw new Error(
       `kysely is required as a peerDependency to use Kysely internal CRUD helpers${kyselyImportError ? `: ${String(kyselyImportError)}` : ''}`,

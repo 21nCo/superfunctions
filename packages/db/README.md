@@ -121,6 +121,36 @@ if (adapter.capabilities.operations.batch) {
 }
 ```
 
+### Exact text filters
+
+Use `operator: 'eq_exact'` with a well-formed string to compare stored text byte for
+byte, including case, accents, Unicode normalization forms, and trailing spaces.
+Check `adapter.capabilities.operations.exactStringEquality === true` before using
+this operator. It works with `findOne`, `findMany`, `count`, `update`, `updateMany`,
+`delete`, and `deleteMany`, including inside supported transactions.
+
+```typescript
+await adapter.updateMany({
+  model: 'records',
+  where: [{ field: 'id', operator: 'eq_exact', value: 'Café' }],
+  data: { status: 'archived' },
+});
+```
+
+| Adapter | Exact text support |
+| --- | --- |
+| Memory | String fields |
+| Drizzle and Kysely on PostgreSQL | `text` and `varchar` columns |
+| Drizzle and Kysely on SQLite | Values stored with SQLite's TEXT storage class |
+| Drizzle and Kysely on MySQL | Unsupported |
+| Prisma | Unsupported |
+
+Built-in adapters reject exact filters when the capability is unavailable.
+`upsert` rejects the operator because conflicts follow the unique index's
+equality rules. Ordinary `eq` keeps its existing comparison semantics. When
+the row-level namespace wrapper receives an exact text filter, it also compares
+the supplied namespace exactly.
+
 ### Namespace Isolation
 
 Scope records by the `namespace` supplied on each operation:
