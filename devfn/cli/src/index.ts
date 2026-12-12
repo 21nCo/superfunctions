@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { createOutput, createScaffold, redactValue } from "@clifn/core";
 import {
@@ -450,5 +450,18 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   }
 }
 
-const direct = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (direct) process.exitCode = await runCli(process.argv.slice(2));
+/** True when this module is the process entry point, including when npm starts it through a bin symlink. */
+async function isEntryPoint(): Promise<boolean> {
+  const entry = process.argv[1];
+  // Node's eval modes (-e, -p) put the first user argument in argv[1]; it is data, not a script.
+  if (!entry || process.execArgv.some((flag) => /^(-e|-p|-pe|--eval|--print)(=|$)/.test(flag))) return false;
+  const self = fileURLToPath(import.meta.url);
+  if (path.resolve(entry) === self) return true;
+  try {
+    return (await realpath(entry)) === (await realpath(self));
+  } catch {
+    return false;
+  }
+}
+
+if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));

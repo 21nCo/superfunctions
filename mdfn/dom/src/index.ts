@@ -497,4 +497,4 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
 }
 
 export { mdfnSchema, documentToProseMirror, proseMirrorToDocument } from "./schema";
-export const MDFN_DOM_VERSION = "0.1.1" as const;
+export const MDFN_DOM_VERSION = "0.1.2" as const;
