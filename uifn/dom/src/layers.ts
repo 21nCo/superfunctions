@@ -198,6 +198,18 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
     }
   };
 
+  // An Escape that dismissed a layer must not also act as a native close request (a modal <dialog>
+  // around an inline popup would close too). Cancel it once it has finished bubbling, so element
+  // handlers still see an uncanceled keydown; the close request is processed after dispatch.
+  const consumeNativeEscape = (event: Event) => {
+    const target = scope.window;
+    const cancel = (next: Event) => {
+      target.removeEventListener('keydown', cancel);
+      if (next === event) next.preventDefault();
+    };
+    target.addEventListener('keydown', cancel);
+  };
+
   const onPointerDown = (rawEvent: Event) => {
       const event = rawEvent as PointerEvent;
       const layer = topLayer('pointer');
@@ -254,6 +266,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       trace('escape', layer, { canceled: escape.defaultPrevented });
       if (layer.options.dismissOnEscape !== false && !escape.defaultPrevented) {
         layer.options.onDismiss?.('escape', event);
+        consumeNativeEscape(event);
       }
     }, true),
   ];

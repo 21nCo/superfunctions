@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28
+
+- Pin generated source installs to the updated popup packages.
+
 ## 0.0.27
 
 - Keep the scoped and bare UIfn front doors aligned with the Combobox filter fix.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.27
+
+- Align exact UIfn dependencies with the popup fixes.
+
 ## 0.0.26
 
 - Use @uifn/react with the Combobox `filter` fix.

@@ -98,4 +98,31 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect(input).toHaveValue('Option 1');
     await unmountAdapterScenario(page);
   });
+
+  test(`${framework} Combobox without a Trigger closes on Escape before its native modal does`, async ({ page }) => {
+    await mountAdapterScenario(page, framework, 'long-popups');
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      dialog.id = 'escape-modal';
+      const scenario = document.getElementById('scenario-root')!;
+      scenario.before(dialog);
+      dialog.append(scenario);
+      dialog.showModal();
+    });
+    const modalOpen = () => page.evaluate(() => (document.getElementById('escape-modal') as HTMLDialogElement).open);
+    const input = page.getByRole('combobox', { name: 'Long combobox' });
+    await input.focus();
+    await page.keyboard.type('Option');
+    const list = await controlledList(page, input);
+    await expect(list).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(list).toBeHidden();
+    expect(await modalOpen()).toBe(true);
+    await expect(input).toBeFocused();
+
+    await page.keyboard.press('Escape');
+    await expect.poll(modalOpen).toBe(false);
+    await unmountAdapterScenario(page);
+  });
 }
