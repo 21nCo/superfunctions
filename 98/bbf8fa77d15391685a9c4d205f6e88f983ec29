@@ -1,0 +1,21 @@
+reviewfn/cli/src/execution.ts
+  s_e2293f0226dfa4::t_58120f7b893255 192,279-283,419-421
+reviewfn/cli/test/cli.test.ts
+  s_e2293f0226dfa4::t_1c72fe030ff499 58-59,61,63,68-78,80,82-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "98bbf8fa77d15391685a9c4d205f6e88f983ec29",
+  "prompts": {},
+  "sessions": {
+    "s_e2293f0226dfa4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26650-2222-7522-964b-69470173805c",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+authfn/core/src/core/regions.ts
+  s_2573c5cebc809d::t_6729dac38fb8b0 277
+authfn/docs/content/docs/plugins/multi-region.md
+  s_2573c5cebc809d::t_ec3b55b42b92db 116
+authfn/docs/static/llms-full.txt
+  s_2573c5cebc809d::t_c32a61b1abfee2 6196
+authfn/python/authfn/plugins/multi_region.py
+  s_2573c5cebc809d::t_4ff24f295c62b5 210
+authfn/python/tests/test_multi_region.py
+  s_2573c5cebc809d::t_5d080418be2309 999
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8694b9eef2a1ab7039584012ca67d4db12d32d8f",
+  "prompts": {},
+  "sessions": {
+    "s_2573c5cebc809d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "452fe873-5db0-4d86-90df-e65597985acf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

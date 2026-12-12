@@ -1,0 +1,27 @@
+datafn/docs/content/docs/ai-resources/mcp.mdx
+  s_359c3ff55da2d5::t_abad1150a295f5 8,28
+datafn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_05ec4caa435d31 402,422
+searchfn/docs/content/docs/ai-resources/cursor.mdx
+  s_359c3ff55da2d5::t_01ef44b7d00436 33
+searchfn/docs/content/docs/ai-resources/skills.mdx
+  s_359c3ff55da2d5::t_f5a3b94122c6b4 11
+searchfn/docs/public/llms-full.txt
+  s_359c3ff55da2d5::t_a62fd902bd188b 143,236
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "00efec8b4d4cca4245bbd25ef78f3e2f6ad48ae9",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

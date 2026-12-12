@@ -1,0 +1,46 @@
+uifn/core/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3
+uifn/bare/CHANGELOG.md
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3-6
+uifn/svelte/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 58
+  s_d75d219d24cc68::t_fc2b70fda3a431 57
+uifn/shell/CHANGELOG.md
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3-6
+uifn/bare/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3,30
+uifn/react/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 45
+  s_d75d219d24cc68::t_80d30884b53d0c 44
+uifn/adapter-kit/CHANGELOG.md
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3-6
+uifn/shell/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3,23
+uifn/solid/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 50
+  s_d75d219d24cc68::t_1be4ccff720a52 49
+uifn/dom/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 28
+uifn/adapter-kit/package.json
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3,24
+uifn/core/CHANGELOG.md
+  s_d75d219d24cc68::t_ac2d27c4eb0d3c 3-6
+package-lock.json
+  s_d75d219d24cc68::t_8597040403b98f 74691,74694,74905,74908,77443,78128,78706-78707,79465,79468,79486-79487,81532-81533
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29fab5de6a6ebb866eeca921b1cb4bb50f5dda21",
+  "prompts": {},
+  "sessions": {
+    "s_d75d219d24cc68": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f5c9ca0d-5ef6-42a2-8eeb-d5868282b7cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

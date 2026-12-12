@@ -1,0 +1,19 @@
+uifn/dom/src/popup.ts
+  s_d75d219d24cc68::t_fd04c409644b1f 107-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c3b4755578fd2e8a5bd3900b60acd45122118c57",
+  "prompts": {},
+  "sessions": {
+    "s_d75d219d24cc68": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f5c9ca0d-5ef6-42a2-8eeb-d5868282b7cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

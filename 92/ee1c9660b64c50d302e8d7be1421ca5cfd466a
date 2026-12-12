@@ -1,0 +1,21 @@
+authfn/docs/content/docs/plugins/multi-region.md
+  s_a54a6f673bf50b::t_32a3a778f853ea 116
+authfn/docs/static/llms-full.txt
+  s_a54a6f673bf50b::t_77e401b39daf9d 6196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "92ee1c9660b64c50d302e8d7be1421ca5cfd466a",
+  "prompts": {},
+  "sessions": {
+    "s_a54a6f673bf50b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "20e908cd-d010-4964-80fc-0fc93402c60e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

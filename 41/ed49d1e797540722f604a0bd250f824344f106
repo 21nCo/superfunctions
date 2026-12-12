@@ -1,0 +1,23 @@
+reviewfn/cli/src/execution.ts
+  s_91e25af45a5070::t_8d828f1a3ab7a4 79-80,84,126,135,220,257,288,294,299,330,389-390,395,400-401
+reviewfn/cli/test/cli.test.ts
+  s_91e25af45a5070::t_7ffd83ff64a848 155-165
+reviewfn/cli/test/rev37-isolated.contract.test.mjs
+  s_91e25af45a5070::t_f34f5b8ad67029 98-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41ed49d1e797540722f604a0bd250f824344f106",
+  "prompts": {},
+  "sessions": {
+    "s_91e25af45a5070": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26462-5673-7ad1-b8c8-55681d3befec",
+        "model": "unknown"
+      },
+      "human_author": "Sadhana <thysadhana@gmail.com>"
+    }
+  }
+}

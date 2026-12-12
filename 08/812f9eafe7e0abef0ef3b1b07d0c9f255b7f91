@@ -1,0 +1,73 @@
+apifn/docs/content/docs/index.md
+  s_862c731a88f75c::t_c47f3442919a2a 12-16
+apifn/docs/static/llms-full.txt
+  s_862c731a88f75c::t_fbff5a34c8fd53 136-140
+catchfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_2e754abbb36162 15-32
+catchfn/docs/static/llms-full.txt
+  s_862c731a88f75c::t_cceeb7278cca6f 63-80
+clifn/docs/content/docs/index.md
+  s_862c731a88f75c::t_9e0b9f7558ade0 6-12
+clifn/docs/static/llms-full.txt
+  s_862c731a88f75c::t_ab544798931502 375-381
+devfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_90e7fc299730d3 10-13
+devfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_a14732cb995e06 67-70
+extfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_3263a00e2ffaf3 12-15
+extfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_547371006e0f24 131-134
+iconfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_dd896fe8fe52be 10-13
+iconfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_db5319d6568a60 287-290
+langfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_3a44a5f6172ed5 12-15
+langfn/docs/static/llms-full.txt
+  s_e2dd5d15c94189::t_2a4f1b1574680d 214-217
+logfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_1dd857d3d1d4cc 25-32
+memoryfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_00bc88d259ec5a 8-11
+watchfn/docs/content/docs/index.md
+  s_862c731a88f75c::t_0ac3a74c17b10b 14-18
+watchfn/docs/static/llms-full.txt
+  s_359c3ff55da2d5::t_96723ebfaedefc 121-126
+logfn/docs/static/llms-full.txt
+  s_862c731a88f75c::t_7479536a7a3cc5 56-64
+memoryfn/docs/static/llms-full.txt
+  s_862c731a88f75c::t_da96a9e2576d9f 192-195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08812f9eafe7e0abef0ef3b1b07d0c9f255b7f91",
+  "prompts": {},
+  "sessions": {
+    "s_359c3ff55da2d5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6cb03a6-7023-4886-8dc5-9b64f5d198d6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_862c731a88f75c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d351a0d1-c583-491d-b387-bfeb89531860",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_e2dd5d15c94189": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c483830-400e-47d7-8a5d-6b9df44c47b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

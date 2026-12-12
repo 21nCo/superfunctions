@@ -1,0 +1,2117 @@
+scripts/docs-site/rails/page.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 5,19-20,40,43-44
+memoryfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,7-8
+apifn/collections/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 37
+memoryfn/docs/content/docs/http.md
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+mdfn/docs/content/docs/reference/ai.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-35
+probefn/packages/visual-baselines/test/compare.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-337
+mailfn/docs/content/docs/administration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6-9,11-14
+probefn/packages/storage/test/durable-quota.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-166
+reviewfn/context-composio/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+scripts/docs-site/blog.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 29-32,36-37
+devfn/docs/content/docs/reference/processes.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6
+searchfn/docs/content/docs/recipes/hybrid-local-remote.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 94
+mailfn/docs/content/docs/reference/mcp.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/analyzers/test/design.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-532
+mcpfn/docs/content/docs/reference/architecture.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,162-448
+  s_81435663ad4446::t_24e595a3683705 449
+authfn/docs/content/docs/examples/password-sessions.md
+  s_81435663ad4446::t_0ab900f16fa2ce 62
+probefn/packages/session-reporter/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+apifn/docs/content/docs/python.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8-15
+hostfn/docs/app/api/search/route.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-7
+plugfn/docs/content/docs/operations.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8-14,16,18-20
+langfn/docs/content/docs/prompts-and-structured.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+apifn/snippets/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 34
+billfn/core/src/__tests__/webhook-job-receipt-hold.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-296
+datafn/docs/content/docs/quickstart/flask.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 16,19-20,50,53-58,63
+filefn/docs/content/docs/quickstart/hono.md
+  s_81435663ad4446::t_0ab900f16fa2ce 30
+filefn/docs/content/docs/recipes/image-uploads.md
+  s_81435663ad4446::t_0ab900f16fa2ce 56
+memoryfn/docs/content/docs/storage.md
+  s_81435663ad4446::t_0ab900f16fa2ce 33
+botfn/slack-core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 29
+devfn/docs/content/docs/reference/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1
+datafn/docs/content/docs/documentation/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 103
+iconfn/docs/content/docs/svg-sprites.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+mdfn/docs/content/docs/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 2,14
+probefn/packages/mcp-server/test/schema-compatibility.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-27
+probefn/test/fixtures/vite-secret-leak/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-55
+mdfn/docs/content/docs/reference/extensions.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-48
+secfn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 62
+filefn/docs/content/docs/quickstart/swift.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8,12-13,15,18
+mcpfn/docs/content/docs/reference/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,67
+secfn/docs/content/docs/reference/server.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9
+probefn/packages/visual-baselines/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-12
+authfn/docs/src/routes/docs/admin/super-console/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+logfn/docs/src/routes/docs/development/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+filefn/docs/content/docs/core-concepts/policies.md
+  s_81435663ad4446::t_0ab900f16fa2ce 32
+scripts/docs-site/BlogIndex.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 2-5,18
+authfn/docs/content/docs/admin/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+filefn/docs/content/docs/features/grants.md
+  s_81435663ad4446::t_0ab900f16fa2ce 20
+devfn/docs/content/docs/reference/ports.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+mailfn/docs/content/docs/reference/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/session-reporter/test/reporter.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-461
+probefn/packages/mcp-server/test/sdk-writer-ownership.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-51
+probefn/packages/mcp-server/src/tools/session.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-77
+probefn/test/fixtures/vite-overflow/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+clifn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+probefn/packages/analyzers/src/correlation/root-cause.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-158
+filefn/python/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 5
+searchfn/docs/content/docs/ai-resources/claude.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 13,37,41
+extfn/docs/content/docs/reference/scan.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9,21-22,82,88,94,113-115
+probefn/test/fixtures/vite-secret-leak/flows/leak.yaml
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+probefn/packages/visual-baselines/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-235
+probefn/packages/visual-baselines/src/baseline-registry.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-351
+clifn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-24
+hostfn/cli/front-door.template.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1134-1135
+filefn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+authfn/docs/content/docs/examples/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 23,27,30-31
+packages/http-next/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 46
+datafn/docs/app/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 3-4,26-27
+filefn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 15,32,35,47
+hostfn/docs/content/docs/documentation/advanced/file-sync.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+clifn/docs/content/docs/built-with-clifn.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,13,15
+probefn/packages/core/test/auth-storage-ownership.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-37
+probefn/packages/core/test/checkpoints.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-218
+plugfn/docs/src/routes/docs/reference/readiness/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+scripts/docs-site/dependency-owner.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 23
+probefn/packages/mcp-server/src/schema.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-10
+clifn/core/tests/native-value.done.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-77
+iconfn/docs/content/docs/check-icon-usage-in-source-files.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-250
+filefn/docs/content/docs/adapters/db.md
+  s_81435663ad4446::t_0ab900f16fa2ce 15
+iconfn/docs/content/docs/local-svg-sets.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+memoryfn/typescript/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 69
+packages/docs-theme/tests/theme.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 5,11,16,37,45-67,141-163
+secfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 11,13,18-23,26
+botfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+plugfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-10,12-22
+probefn/test/repository.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-24
+iconfn/docs/content/docs/pick-icons-from-installed-sets.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+authfn/docs/content/docs/reference/changelog.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8,40
+probefn/packages/contracts/src/errors.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-81
+sendfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,9,12-16,22-28,30,33-62
+datafn/docs/content/docs/documentation/direct-regional-sync.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 148,179
+packages/http-sveltekit/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 47
+mcpfn/docs/content/docs/reference/inspector.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_81435663ad4446::t_0ab900f16fa2ce 99,103
+searchfn/client/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 57
+catchfn/typescript/front-door.template.md
+  s_81435663ad4446::t_0ab900f16fa2ce 84
+probefn/packages/mcp-server/test/mcp-server.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-593
+scripts/docs-site/origin.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 56
+plugfn/docs/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 27
+mdfn/docs/content/docs/integrations.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8-15
+plugfn/examples/example-01/backend/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 78
+clifn/core/src/auth/session-lock.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-6,8-9,11-12,15-17,19-32,35-40,43,45-47,49,52-67,70-75,77-82,85-87,89-106,108-117
+probefn/test/fixtures/vite-auth/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+packages/cli/src/utils/auto-discover.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 48-49,73
+probefn/apps/cli/src/commands/checkpoint.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-86
+mailfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-11
+searchfn/docs/app/layout.config.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+probefn/packages/analyzers/src/design/token-drift.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-111
+logfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-13
+memoryfn/docs/content/docs/reference/package-overview.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,18
+mcpfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 14,29-30,36
+probefn/macos-helper/Sources/probefn-macos-helper/AXBackend.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-359
+packages/http-express/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 49
+langfn/docs/content/docs/reference/typescript.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,14
+iconfn/docs/content/docs/svelte-target.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+memoryfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-20
+catchfn/docs/content/docs/time-window-queries.md
+  s_81435663ad4446::t_0ab900f16fa2ce 11-28
+searchfn/docs/app/docs/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1,16
+scripts/verify-uifn-phase-14-compat.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 82-84
+authfn/docs/content/docs/examples/multi-region-routing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 59
+filefn/docs/src/routes/docs/blog/[...slug]/+page.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 2
+plugfn/docs/content/docs/provider-readiness.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,8-42
+mailfn/docs/content/docs/reference/threat-model.md
+  s_81435663ad4446::t_0ab900f16fa2ce 33,35
+filefn/docs/content/docs/features/quota.md
+  s_81435663ad4446::t_0ab900f16fa2ce 21
+authfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 18-23,33,42-43,45
+authfn/docs/content/docs/admin/operator-console.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2,6,8,12,25,27
+mailfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-110,120,129-130,137-138,145,149-159
+mdfn/docs/content/docs/collaboration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+mcpfn/cli/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 64
+devfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8,10-18
+billfn/docs/content/docs/clients/python.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10,13
+iconfn/docs/content/docs/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 5-6,17
+probefn/test/fixtures/vite-hangs/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+packages/docs-theme/src/root.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-26
+scripts/docs-site/inline-code.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-113
+packages/cli/test/helpers/postgres-marker-fixture.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-85
+devfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+datafn/docs/content/docs/ai-resources/codex.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 26-27
+filefn/docs/content/docs/features/processing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 17,109
+billfn/docs/content/docs/production-readiness.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8
+extfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+packages/docs-theme/src/tokens.css
+  s_81435663ad4446::t_0ab900f16fa2ce 86-116
+filefn/docs/content/docs/features/dedup.md
+  s_81435663ad4446::t_0ab900f16fa2ce 14
+probefn/packages/core/test/artifact-identifiers.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-68
+filefn/docs/content/docs/core-concepts/rate-limiting.md
+  s_81435663ad4446::t_0ab900f16fa2ce 43
+probefn/packages/storage/src/event-sink.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-120
+logfn/docs/content/docs/sinks.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/storage/test/writer-ownership.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-76
+apifn/docs/content/docs/reference/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 124
+mdfn/docs/src/routes/docs/verification/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+scripts/docs-site/rails/site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 14-15,105-106,135,201
+secfn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+iconfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+botfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-10,13,16-31,34-36,39-44,46,48-54
+authfn/multi-region/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 369-372
+plugfn/docs/operations/release-gates.md
+  s_81435663ad4446::t_0ab900f16fa2ce 18
+probefn/packages/mcp-server/test/session-lifecycle.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-304
+billfn/python/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 44-45
+probefn/packages/dev-server/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-36
+authfn/docs/content/docs/ai-resources/llms-txt.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8,10-11,15,21,23
+probefn/packages/session-reporter/src/report-json.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-521
+iconfn/docs/content/docs/configuration-and-generation.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+datafn/docs/content/docs/documentation/apple/setup.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10,12-13,16,22,28,36,39
+probefn/packages/browser-runner/test/scratch-cleanup.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-221
+mailfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 11,13,16-19,21-24,55,77,107,121,128,131-235,245,254-255,262-263,270,274-284,291,294-298,300-302,304-309,323,330-331,333,335-345,347,349-380,398,405,436,459,474,483,508,524,527-532,539,555,569,597,604,622,680,682,710,724
+probefn/packages/visual-baselines/src/pixel-diff.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-78
+botfn/github-integration/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 30
+apifn/docs/content/docs/reference/overview.md
+  s_81435663ad4446::t_0ab900f16fa2ce 24,28,36,232
+hostfn/docs/content/docs/cli/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+memoryfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6-10
+probefn/packages/dev-server/test/process-lifecycle.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-296
+hostfn/docs/content/docs/documentation/deployment/overview.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8,26,41,45,47,59,66,72,81,93,103
+package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 37-38,193,196
+datafn/docs/content/docs/documentation/sync/revisions.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 19,26,31,140,213
+filefn/docs/content/docs/examples/production.md
+  s_81435663ad4446::t_0ab900f16fa2ce 52
+datafn/docs/app/docs/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1,17
+filefn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2,6,8-10,17,45,51-58,62,65,78
+searchfn/docs/content/docs/quickstart/flask.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 42
+plugfn/docs/content/docs/reference/client-boundary.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+filefn/docs/content/docs/quickstart/sveltekit.md
+  s_81435663ad4446::t_0ab900f16fa2ce 26,71
+probefn/packages/browser-runner/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+mdfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6,9,24-25,31
+probefn/packages/browser-runner/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+scripts/docs-site/internal-terms.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 2-12,15-18,20-158
+datafn/docs/content/docs/reference/events.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 73
+mcpfn/docs/content/docs/reference/client.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+secfn/docs/content/docs/reference/runtime.md
+  s_81435663ad4446::t_0ab900f16fa2ce 14,22-23
+probefn/packages/core/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+authfn/docs/content/docs/sdk/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 16
+authfn/client/src/regional-client.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 79-83,102,106,117,131,136-144,146-172
+logfn/docs/content/docs/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 6,10
+probefn/packages/browser-runner/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+logfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6-23,27-32
+secfn/docs/content/docs/reference/packages.md
+  s_81435663ad4446::t_0ab900f16fa2ce 11,13
+hostfn/docs/app/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 3-4,32-33
+packages/python-fastapi/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 38-39
+probefn/packages/dev-server/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+mcpfn/docs/content/docs/reference/datafn.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,15-20,67-117,125
+datafn/docs/content/docs/quickstart/starlette.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 16,19-20,53,56-61,66
+probefn/packages/dev-server/src/readiness.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-56
+authfn/python/authfn/plugins/multi_region.py
+  s_81435663ad4446::t_0ab900f16fa2ce 207-232,235,238,241-243
+probefn/packages/contracts/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-5
+billfn/bare/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3,23
+plugfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+mdfn/docs/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+billfn/docs/app/api/search/route.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-7
+iconfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+authfn/docs/content/docs/plugins/password.md
+  s_81435663ad4446::t_0ab900f16fa2ce 47,76-82,178-179
+mdfn/docs/content/docs/source-preservation.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+probefn/bare/scripts/build.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-77
+probefn/packages/browser-runner/test/artifact-quota.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-46
+searchfn/docs/content/docs/ai-resources/skills.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 30
+clifn/docs/content/docs/output-and-diagnostics.md
+  s_81435663ad4446::t_0ab900f16fa2ce 37
+filefn/docs/content/docs/ai-resources/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 13
+probefn/docs/artifacts.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-314
+billfn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+billfn/core/src/service.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 168,2264,2273,2278-2279,2329,2331-2332,2337,2344-2346,2348-2349,2351-2354,2357,2375,2445-2457,2459,5961-5962,5967
+plugfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 15,30-31,37
+probefn/packages/storage/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+searchfn/docs/content/docs/architecture.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+logfn/docs/content/docs/quick-start.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6
+  s_81435663ad4446::t_b0a65fad6dc2ca 7
+billfn/docs/app/docs/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1,17
+hostfn/docs/content/docs/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 8,12,52
+searchfn/docs/content/docs/reference/adapters/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 36
+packages/cli/test/authfn-v4-postgres-marker.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-160
+probefn/packages/analyzers/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-31
+secfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+botfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 13,16,22,38,40,44,51,54-58,61,64-79,82-84,87,89-92,94-102,112-119,121-124,126-128,146,172,174,195,238,248-250,265,272,274-275,281-282,285-286,296,300,302
+datafn/docs/content/docs/reference/changelog.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 8,12-14,93,101
+mailfn/docs/content/docs/reference/facade.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+plugfn/core/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 199,211
+iconfn/docs/content/docs/runnable-examples.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,19-20
+authfn/core/front-door.template.md
+  s_81435663ad4446::t_0ab900f16fa2ce 122
+apifn/cli/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 47
+mdfn/docs/content/docs/reference/contentfn.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8,10-37
+probefn/docs/baselines.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3,5,7,10,13,15-20,23,26-30,33-41,43,45-46,48,50,52-56
+probefn/packages/analyzers/src/design/clipping.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-30
+catchfn/docs/content/docs/patching-details.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-230
+.github/workflows/ci.yml
+  s_81435663ad4446::t_0ab900f16fa2ce 94-97,191,194,211,277,352-356
+packages/files/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 28
+release-packages.json
+  s_81435663ad4446::t_0ab900f16fa2ce 219-220
+authfn/python/authfn/__init__.py
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+extfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+mailfn/docs/content/docs/messages-and-evidence.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+extfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-13,31-34,37
+probefn/scripts/test-report-streaming.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-72
+reviewfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6
+secfn/docs/content/docs/reference/routes.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+sendfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 11,14,18-23,26
+catchfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+authfn/core/src/__tests__/integration-browser.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 474
+apifn/docs/content/docs/diff-and-ci.md
+  s_81435663ad4446::t_0ab900f16fa2ce 9,25-37
+botfn/shared-types/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 32
+probefn/packages/dev-server/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+filefn/docs/content/docs/sdk/python.md
+  s_81435663ad4446::t_0ab900f16fa2ce 12-13
+langfn/docs/content/docs/operations-and-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8-10,12-73
+authfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2,6,8-10,17,41-42,49-54,61
+billfn/docs/app/layout.config.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+scripts/docs-site/code-focus.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-25
+probefn/packages/storage/test/concurrent-caps.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-112
+probefn/test/fixtures/vite-overlay/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-89
+apifn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+filefn/client/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 35
+memoryfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+probefn/test/fixtures/vite-regression/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+botfn/docs/content/docs/admin.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,12
+authfn/python/authfn/http.py
+  s_81435663ad4446::t_0ab900f16fa2ce 1179-1180
+iconfn/docs/content/docs/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+filefn/docs/content/docs/examples/full-demo.md
+  s_81435663ad4446::t_0ab900f16fa2ce 51-59
+clifn/docs/content/docs/reference/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+filefn/docs/content/docs/quickstart/flask.md
+  s_81435663ad4446::t_0ab900f16fa2ce 16-17
+probefn/packages/storage/src/capture-scratch.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-282
+probefn/packages/analyzers/test/correlation-streaming.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-22
+hostfn/docs/content/docs/cli/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 14-15
+searchfn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 47
+searchfn/docs/content/docs/ai-resources/codex.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 13,35,44
+memoryfn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+mdfn/docs/content/docs/reference/core.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8,10-79
+probefn/vitest.browsers.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+scripts/create-uifn-phase-14-compat-evidence.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 41,50,55,58,74,77
+scripts/assert-bare-release.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 569-665
+filefn/server/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 27
+sendfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6-9,11-22
+probefn/apps/cli/src/commands/page.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-383
+authfn/docs/content/docs/sdk/core.md
+  s_81435663ad4446::t_0ab900f16fa2ce 101,117
+reviewfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 6,27,41,43-45,52,55,59,61,73,79-81,83,104,135,168,170,206,209,211-217,219,322,326,381,482,498
+authfn/core/src/core/regions.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 276-295,304
+probefn/apps/cli/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-10
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/Fakes.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-2,4-13,15-25,27-77
+botfn/linear-integration/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 30
+probefn/macos-helper/fixture/Package.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-8
+reviewfn/docs/panel.md
+  s_81435663ad4446::t_0ab900f16fa2ce 39
+botfn/discord-core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 32
+apifn/mock/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 34
+iconfn/docs/content/docs/license-policy.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+packages/cli/src/commands/generate.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6,17,19,25,30-41,46-48,50,54-57,65-67,145-210,215-221,226,229-232,237-257,259-261,263-268,355-356,388,397,443-508,514-524,532-543,545-547,551-636,640-642,644,658,663-665,667,672-674,699-700,702-726,729-751,800-803
+extfn/docs/content/docs/reference/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,47-48,71-72,100-102,131-133,139-146
+probefn/packages/core/test/auth-identifier-preflight.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-20
+catchfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+probefn/packages/storage/test/event-reader.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-47
+langfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7,9,14,17,19
+probefn/packages/core/src/session-state.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-42
+reviewfn/bare/bin/cli.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 13-18,33,37-49,93,114-116,141,143-144
+authfn/password/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 10,16-22,48-49,66,108-109,144-145,218-219,249,255
+scripts/docs-site/rails/docs-config.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 39
+filefn/docs/src/routes/docs/blog/+page.server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 2,5
+billfn/docs/content/docs/server/setup.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 407-408,427-434
+probefn/packages/mcp-server/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+probefn/packages/mcp-server/test/event-integrity.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-41
+devfn/docs/content/docs/reference/core.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/storage/test/caps.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-79
+reviewfn/github/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+searchfn/docs/content/docs/ai-resources/cursor.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6,8,10,27,43,55
+plugfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-19
+probefn/packages/analyzers/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+probefn/packages/browser-runner/src/trace.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-87
+extfn/docs/content/docs/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,9-12
+probefn/packages/visual-baselines/src/semantic-diff.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-181
+memoryfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-12,22
+datafn/docs/content/docs/quickstart/swift.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 12-18,24,30,38,41
+reviewfn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41
+mailfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-29
+searchfn/datafn-provider/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+scripts/docs-site/content.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-18
+clifn/core/tests/fixtures/auth-cli.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-26
+probefn/apps/cli/test/video.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-30
+probefn/packages/storage/test/accounting-database-cap.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-93
+probefn/macos-helper/Sources/ProbeFnMacCore/JSONValue.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3-11,13-16,18-56
+clifn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-7,9
+mdfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+langfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+langfn/docs/content/docs/reference/compatibility.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,13,19-20,24
+billfn/docs/content/docs/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 8-10,17,22-23
+packages/http/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+authfn/python/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 7,55-56
+secfn/docs/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+authfn/docs/content/docs/examples/otp-recovery.md
+  s_81435663ad4446::t_0ab900f16fa2ce 59
+langfn/docs/content/docs/streaming-and-tools.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+memoryfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 6,38,70,79,107,117-121,150,152,178,180,192-196,200-206,259,266,278,280,282,307,313,315,322,325-327,334,337,349,356,358,361,400,449,515
+sendfn/docs/content/docs/webhooks.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+billfn/docs/content/docs/clients/swift.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6,19,22,27,33,39-41,66,87,90,129
+hostfn/docs/content/docs/documentation/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 17
+probefn/packages/visual-baselines/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-35
+sendfn/docs/content/docs/reference/typescript.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6-8,22,241
+searchfn/docs/content/docs/documentation/core/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 7
+authfn/core/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 124
+langfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+probefn/packages/mcp-server/test/start-identifiers.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-14
+langfn/docs/src/routes/docs/reference/release-gate/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+apifn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 82
+probefn/packages/mcp-server/src/tools/report.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-66
+packages/docs-theme/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 13-20,47-48,56-63
+mcpfn/core/src/server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 532,1290,1303-1305,1316-1324,1326-1330,1332-1333,1336-1355,1357-1361,1459,1548,1772-1774,1776,1779-1787
+authfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 7
+apifn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+mdfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 18-23,26
+mcpfn/docs/content/docs/reference/testing-and-ci.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,12-13,148
+clifn/core/src/auth/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-691
+scripts/docs-site/rails/RailsDocsPage.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 11-18,57-58,61-63,80,86-87,96,98-100,112,131,135,138,141,220-222
+  s_81435663ad4446::t_719196f0fac907 223
+extfn/docs/content/docs/integrations.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8
+probefn/test/fixtures/vite-token-drift/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-84
+apifn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+langfn/docs/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/analyzers/src/design/shared.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-297
+authfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+mdfn/docs/content/docs/reference/components-react.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-65
+billfn/docs/content/docs/server/routes.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 70
+plugfn/docs/src/routes/docs/reference/release-gates/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+filefn/docs/content/docs/admin/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,8,30
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_81435663ad4446::t_0ab900f16fa2ce 137,139-145
+authfn/docs/content/docs/plugins/api-keys.md
+  s_81435663ad4446::t_0ab900f16fa2ce 82
+authfn/docs/content/docs/quickstart/swift.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8,15,18-19,23-25,36,51,64-73,76,83,86-87,89,97,112-113
+probefn/packages/storage/test/fixtures/event-crash-child.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-47
+reviewfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 12-13,17-22,25
+probefn/packages/storage/src/session-ownership.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-154
+sendfn/docs/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,21
+mdfn/docs/content/docs/review-and-sidecar.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-28
+probefn/packages/browser-runner/test/browser-runner.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-676
+searchfn/docs/content/docs/recipes/datafn-integration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 130,151
+authfn/docs/content/docs/adapters/database/drizzle.md
+  s_81435663ad4446::t_0ab900f16fa2ce 196-240
+langfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 13,28-29,35
+probefn/packages/core/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+authfn/core/src/__tests__/sqlite/suite.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 16,80-83,88,90,93,125-133,177-196
+probefn/packages/dev-server/test/dev-server-manager.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-264
+datafn/docs/components/mdx/mermaid.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-3
+iconfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,8,14
+plugfn/CHANGELOG.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3-7,10-11
+plugfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6-7
+devfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 24,26,36,39-41,43-48,53,60,63,65,67-75,89,91,105,124,126,142,156,163,168-169,171-184,206,349,352,381,384-392,420,441,444,474,527
+langfn/typescript/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 93
+probefn/scripts/verify-distribution.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-119
+authfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 38,123-124,324-368,480,1093-1094,1098-1099,1103,1191,1271-1272,1277,1279,1283,1296,1298,1465,1467-1468,1472,1478,1480,1492,1694,2657-2658,2900,3291,3293-3299,4018,4045,4049,4052-4053,4132,4195,4261,4319,4487,5126,5131,5133-5135,5142,5166-5167,5174-5179,5186,5285,6198,6409,6462,6491-6497,6593-6594,6759,6820,6835,8094,8101,8104-8105,8109-8111,8122,8137,8150-8159,8162,8169,8172-8173,8175,8183,8198-8199,8415,9186,9437-9438,9440,9443,9598,9606,9614,9633,9638,9658,9678,9685,9709,9756,9765,9767,9771,9774,9903,10084,10116,10141,10207-10208,10212,10524-10525,11385,11401,11476,11705,11868,11873,11875,11877,11883,11886-11887,11902-11903,11905,11909,11915,11917-11918,11920-11921,11923,11925-11927,11930-11932,11937-11938,11940-11941,11944-11951,11953-11954,11956-11958,11962,11971-11972,11976-11977,12002-12007,12009,12014-12018,12021,12024,12027-12030,12036
+logfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+probefn/packages/analyzers/src/design/touch-targets.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+packages/cli/src/__tests__/generate-command.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 4,8-9,11-15,54-65,81-92,174,198-202,229-245,252,256-268,340-1832
+probefn/packages/browser-runner/test/action-settlement.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-157
+authfn/docs/src/routes/docs/blog/[...slug]/+page.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 2
+probefn/packages/visual-baselines/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+searchfn/docs/content/docs/documentation/apple/setup.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9,11-12,18-20,25
+datafn/docs/content/docs/documentation/server/setup.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 21-22,24,32,154-156,189
+  s_81435663ad4446::t_2679c3a07aec99 190
+memoryfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+plugfn/docs/content/docs/cli-and-admin.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,8-9
+extfn/docs/content/docs/runtime.md
+  s_81435663ad4446::t_0ab900f16fa2ce 18
+hostfn/docs/content/docs/documentation/getting-started/first-deploy.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 54
+authfn/docs/content/docs/sdk/swift.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2,6,8,10,16,19-20,35-36,38,42,48,50-51,53-54,56,58-60,63-65,70-71,73-74,77,79-87,89-91,95,104-105,109-110,135-140,142,147-151,154,157,160-163,169
+devfn/docs/content/docs/reference/proxy.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+mcpfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 76
+billfn/docs/content/docs/recipes/multi-region-workers.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 12,94-98,101-102,104-107,149,155,255,443,465-466,469,472,479,524,526,538,553,558,568,572
+extfn/docs/content/docs/operations-and-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+langfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+probefn/scripts/installed-event-journal-consumer.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-63
+filefn/docs/content/docs/sdk/swift.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9,11,14-16
+memoryfn/docs/content/docs/reference/storage-lifecycle.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,45
+probefn/packages/browser-runner/test/chromium-network.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-378
+clifn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,24-25,31
+scripts/docs-site/rails/RailsShell.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 14,33-34,60,66-74,77-78,96-103
+probefn/apps/cli/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-39
+datafn/docs/public/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 146,158
+plugfn/docs/content/docs/security-boundaries.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+filefn/docs/content/docs/features/rate-limiting.md
+  s_81435663ad4446::t_0ab900f16fa2ce 111
+secfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+authfn/python/tests/test_multi_region.py
+  s_81435663ad4446::t_0ab900f16fa2ce 244,256-267,952-1089
+clifn/docs/content/docs/completion.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+authfn/docs/content/docs/api/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+packages/cli/src/utils/authfn-marker-schema.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-233
+hostfn/cli/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1134-1135
+authfn/python/authfn/plugins/placement_context.py
+  s_81435663ad4446::t_0ab900f16fa2ce 46,451-456,491-492,575-576
+memoryfn/docs/content/docs/operations-and-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,15,17,19
+devfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-25
+datafn/docs/content/docs/documentation/apple/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 48,51-52
+probefn/macos-helper/Sources/ProbeFnMacCore/Protocol.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-204
+datafn/svelte/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 39
+mdfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,8-18
+packages/db/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 118
+.conduct/pr-204-remediation-ledger.md
+  s_81435663ad4446::t_0ab900f16fa2ce 4,17
+probefn/packages/browser-runner/test/browser-engine-matrix.acceptance.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-65
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 93,322
+hostfn/docs/content/docs/documentation/advanced/health-checks.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 87
+searchfn/docs/components/mdx/mermaid.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-3
+probefn/scripts/test-event-streaming.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-43
+datafn/docs/app/layout.config.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+clifn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+probefn/test/fixtures/vite-console-error/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-88
+memoryfn/docs/scripts/generate-llms.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 21
+reviewfn/docs/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+plugfn/python/CONTRIBUTING.md
+  s_81435663ad4446::t_0ab900f16fa2ce 17-18,405
+filefn/docs/content/docs/reference/routes.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8,77,80
+  s_81435663ad4446::t_e44db499ea7a27 81
+apifn/docs/content/docs/reference/react.md
+  s_81435663ad4446::t_0ab900f16fa2ce 131
+plugfn/docs/content/docs/python.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,12
+mcpfn/docs/content/docs/reference/auth.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,67,69-73,75,77
+clifn/docs/content/docs/reference/exports.md
+  s_81435663ad4446::t_0ab900f16fa2ce 19,33-56
+  s_81435663ad4446::t_e95a73bdb88f53 57
+probefn/macos-helper/fixture/build-app.sh
+  s_81435663ad4446::t_0ab900f16fa2ce 1-27
+catchfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-13,28
+clifn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 97,99,109,111,161,359,370,375,383-384,389,625,632,813,827-851,859,862-863,865
+iconfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 13,71,110,137,150,188,192-193,195,198,200,206,208-215,217,219,222-270,273,275-289,291,298,327,383,418,462,478-479,486,504
+reviewfn/harness-codex/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+probefn/packages/session-reporter/test/report-streaming.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-157
+apifn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9,16
+extfn/docs/content/docs/configuration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 31
+probefn/test/fixtures/invalid-browser/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3-13
+datafn/docs/public/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 46,136-137,1080,1186,1193-1194,1263-1264,1266,1280,1367,1370,1372,1537,1562-1567,1570-1574,1577,1579-1585,7918,7921-7922,8269,8271-8272,8275,8281,8287,8295,8298,9172-9176,9312,9314,9316-9319,9321-9324,9326-9329,12748,12779,14645-14646,14729-14739,15327,15349,16519-16520,16522,16530,16652-16654,16687-16688,19116,19123,19128,19237,19310,20006,20022,20025,20032-20037,20047,20055,20063,20071,20079,20087,20188,20638,20649,20652-20653,20683,20686-20691,20696,20761,20764-20765,20795,20798-20803,20808,21137,21170,21173-21174,21207,21210-21215,21220,21420-21426,21432,21438,21446,21449,21856,22413,22642,24096,24100-24102,24181,24189,27400
+mailfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+sendfn/docs/content/docs/idempotency.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-7,9-49
+probefn/packages/storage/test/sink-identifiers.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-35
+botfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+scripts/docs-site/rails/tab-anchors.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 5,7
+extfn/docs/content/docs/reference/consumer-host-abstraction.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,143,145,158
+probefn/macos-helper/Package.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-18
+probefn/vitest.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-23
+scripts/verify-uifn-phase-14-workflow.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 148
+reviewfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,25,31
+mdfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+probefn/packages/core/src/session-manager.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-261
+langfn/docs/content/docs/observability-and-evaluation.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+probefn/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-26
+mdfn/docs/content/docs/reference/components.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8,10-48
+scripts/docs-site/rails/rails.css
+  s_81435663ad4446::t_0ab900f16fa2ce 102-103,109,205,233-238,241-244,262,452-455,460-465,560,581-583,597-598,605-607,610
+filefn/docs/content/docs/quickstart/bun.md
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+probefn/packages/browser-runner/src/actions.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-348
+clifn/docs/content/docs/reference/core-readme.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+extfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 10,12,16
+probefn/apps/cli/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-193
+reviewfn/docs/content/docs/reference/configuration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 27
+probefn/packages/browser-runner/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-13
+mailfn/docs/content/docs/reference/cloudflare.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,18
+authfn/docs/content/docs/recipes/self-hosting-sqlite-d1.md
+  s_81435663ad4446::t_0ab900f16fa2ce 16
+mdfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 1,16,18,30,44-47,51,58,89,94,96,99,101-111,118,121,123-130,137-159,161-167,169-171,178,181-210,217,220-222,224-265,303-326,328-363,365,372-397,399,401,408,411-448,455-456,458-460,462,464-500,507-529,531-537,539,541,548-594,596,598-605,607-624,661-670,672,674-679,682-683,686-698,700-705,708-709,711-716,718,720,722,724,731-736,738-759,761-763,770-777,779-790,792-794,796-807,812,814,817,819-826,833-860,862-871,873,878,880,883,885,913,915,917,919,966,973-996,998,1000-1008,1015-1031,1033,1035-1063,1070,1073-1100,1113,1136,1167,1174-1179,1181-1206,1208-1213,1245,1252-1259,1261-1264,1266-1267,1269-1273,1275-1297,1311,1323-1344,1444,1456,1458,1462-1463,1465,1468,1470-1481,1484-1504
+devfn/docs/content/docs/reference/compose.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/contracts/test/config.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-103
+devfn/docs/content/docs/packages.md
+  s_81435663ad4446::t_0ab900f16fa2ce 15,17
+mdfn/docs/content/docs/reference/registry.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-38
+secfn/docs/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 10,16
+probefn/packages/storage/src/event-page.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-47
+mdfn/docs/content/docs/reference/render.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-51
+reviewfn/evaluation/data6-pr153-baseline.md
+  s_81435663ad4446::t_0ab900f16fa2ce 7
+logfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+clifn/core/tests/fixtures/auth-harness.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-26
+probefn/packages/core/test/auth-profiles.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-578
+billfn/docs/content/docs/troubleshooting.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 82,86
+probefn/packages/storage/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+langfn/docs/content/docs/reference/package-exports.md
+  s_81435663ad4446::t_0ab900f16fa2ce 26
+scripts/docs-site/rails/scroll-tables.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-5,13-14,16-25,29,33-40,42
+mcpfn/docs/content/docs/reference/core.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,223-226,250,253
+apifn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-27
+filefn/docs/content/docs/frameworks/sveltekit.md
+  s_81435663ad4446::t_0ab900f16fa2ce 15
+probefn/packages/storage/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+searchfn/docs/content/docs/documentation/deploy/cloudflare-workers.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10,77
+reviewfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-21
+extfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 13,28-29,35
+filefn/docs/content/docs/api/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+mdfn/docs/content/docs/reference/server.md
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+reviewfn/harness-claude-code/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+mailfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+clifn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2,6,14-15,20
+probefn/test/fixtures/vite-healthy/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-142
+apifn/docs/content/docs/reference/svelte.md
+  s_81435663ad4446::t_0ab900f16fa2ce 112,117
+catchfn/docs/content/docs/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+hostfn/docs/content/docs/cli/routes.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-81
+filefn/docs/content/docs/ai-resources/llms-txt.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,8,10,12-13,17,19
+probefn/apps/cli/src/commands/design.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-125
+langfn/docs/content/docs/workflows.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+apifn/docs/content/docs/reference/sdk.md
+  s_81435663ad4446::t_0ab900f16fa2ce 66
+mdfn/docs/content/docs/testing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-42
+packages/cli/src/__tests__/parse-library-init.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 23-44
+reviewfn/docs/scripts/generate-llms.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+probefn/apps/cli/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+secfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,8-10
+secfn/docs/content/docs/audit-and-rate-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+filefn/docs/content/docs/recipes/document-uploads.md
+  s_81435663ad4446::t_0ab900f16fa2ce 53
+hostfn/docs/content/docs/documentation/concepts/overview.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 56,58
+mdfn/docs/content/docs/reference/examples.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,8-10,12
+probefn/packages/contracts/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-48
+hostfn/docs/app/layout.config.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+sendfn/docs/content/docs/administration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-7,9-24
+mdfn/docs/content/docs/reference/components-solid.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-32
+botfn/persistence/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 48
+filefn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7,22,27
+apifn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+searchfn/docs/public/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 27,51,55,74,96,105,116,118,120,137,153,165,186-187,259,305,948-949,994,999,1015,1026,1135-1137,1151,1928-1929,1931-1932,1938-1940,1945,2520-2521,2524-2525,2970,3263,3330,4803,6657,6766,7037,7146-7147,7151-7152,7155,7861,7882,8130,8207,8698,9126,9450,9579-9580,9850-9856,9862,9878-9883,9889-9894,9904,9906,9911,9916,10644
+probefn/packages/analyzers/src/design/alignment.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+mcpfn/docs/content/docs/testing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 42
+sendfn/docs/content/docs/providers.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8,10,12-100
+datafn/docs/content/docs/examples/apple-webview-host.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 87
+probefn/test/fixtures/vite-console-error/flows/trigger-error.yaml
+  s_81435663ad4446::t_0ab900f16fa2ce 1-13
+mcpfn/docs/content/docs/migration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 12
+clifn/docs/content/docs/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 2
+hostfn/docs/components/mdx/mermaid.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-3
+authfn/docs/content/docs/plugins/social-oauth/apple.md
+  s_81435663ad4446::t_0ab900f16fa2ce 107
+datafn/docs/app/api/search/route.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-7
+probefn/packages/contracts/src/config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-240
+probefn/packages/core/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+authfn/docs/src/routes/docs/blog/+page.server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 2,5
+devfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+probefn/macos-helper/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3-22
+clifn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3,84-87,152-154
+mailfn/docs/content/docs/reference/core.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+mailfn/docs/content/docs/core-and-storage.md
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+probefn/packages/browser-runner/src/event-capture.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-320
+README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 364-366,401-406,423
+sendfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,24-25,31
+filefn/docs/content/docs/recipes/custom-processor.md
+  s_81435663ad4446::t_0ab900f16fa2ce 76
+datafn/docs/content/docs/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 12,37-42,45-49,52,54-60
+memoryfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+scripts/docs-site/runtime.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 43-48,52-53,86-99,104-107,138-139,157-162,390,399-404
+iconfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-20
+plugfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 6,18,23,25,30-31,45,174,181,184-188,190-200,207,210,212-218,220,222-224,229-241,243,245-246,248-261,263-270,280,286,293,341,343,346-347,361,373,385,389,460
+billfn/core/src/__tests__/billfn.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 2125-2132
+mailfn/docs/src/routes/docs/reference/consumers/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+mdfn/examples/shared.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+probefn/packages/mcp-server/src/tools/baseline.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-68
+logfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 18,37-44,46-51,53-54,58-63,134-135,137,259
+botfn/bot-discord/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 50
+logfn/python/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 31-32
+mcpfn/docs/content/docs/reference/testing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,265
+searchfn/docs/content/docs/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9,54,59,75,86
+probefn/packages/core/src/checkpoints.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-257
+secfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,8-10
+reviewfn/testing/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+mcpfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+sendfn/docs/content/docs/http-api.md
+  s_81435663ad4446::t_0ab900f16fa2ce 12
+iconfn/docs/content/docs/pin-and-compare-installed-sets.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/bare/test/bundle.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-55
+apifn/contracts/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 58
+packages/auth/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 39
+probefn/packages/browser-runner/src/video.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-39
+probefn/packages/contracts/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+filefn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 8,16-18,20,27,55,61-68,72,75,88,155,875,880,902,924,1022,1027,1029,1031-1032,1036,1038,1097,1435,2033,2286,2436,2752,3162,3225-3233,3319,3444,3631,3969,4044,4136,4211,4393,5315,5490,5713,5898-5899,6022-6023,6111,6232,6324,6369,6418,6422-6423,6425,6428,6839,6945,7138,7657,7782,8234,8803,8872,8875-8876,9368-9369,9874-9875,9877,9880-9882
+clifn/core/tests/auth-native-value.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-426
+clifn/core/CHANGELOG.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3-10
+probefn/packages/browser-runner/test/actions.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-329
+clifn/core/tests/fixtures/auth-provider.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-242
+langfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-17,30-51,55-63
+probefn/packages/storage/test/capture-scratch.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-186
+secfn/core/src/scanner/reporters.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 49
+authfn/docs/content/docs/plugins/multi-region.md
+  s_81435663ad4446::t_0ab900f16fa2ce 116
+datafn/server/src/__tests__/conformance/spv2-conformance.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 126-131,444,452
+mdfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,8-15
+probefn/bare/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-56
+mcpfn/docs/content/docs/deployment.md
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+reviewfn/evaluation/data6-pr153.json
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+authfn/docs/content/docs/sdk/python.md
+  s_81435663ad4446::t_0ab900f16fa2ce 211
+probefn/packages/storage/src/artifact-store.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-410
+reviewfn/docs/content/docs/reference/panel.md
+  s_81435663ad4446::t_0ab900f16fa2ce 42
+devfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-14
+scripts/docs-site/llms.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 35-54,514,519
+searchfn/docs/content/docs/ai-resources/llms-txt.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 15-16
+probefn/apps/cli/src/output/human.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-25
+probefn/packages/storage/test/run-policy.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-24
+packages/docs-theme/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1,9,14-15
+authfn/docs/content/docs/recipes/admin-tool.md
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+langfn/docs/content/docs/http.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+packages/cli/src/__tests__/schema-index-migrations.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 185,197
+authfn/client/src/types.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 135,141-148
+searchfn/docs/app/api/search/route.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-7
+authfn/docs/content/docs/reference/configuration.md
+  s_81435663ad4446::t_0ab900f16fa2ce 21,87-88,92
+probefn/apps/cli/src/output/json.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-24
+logfn/typescript/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 68
+authfn/docs/content/docs/core-concepts/observability.md
+  s_81435663ad4446::t_0ab900f16fa2ce 60-61
+packages/middleware/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 29
+botfn/bot-slack/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 26,30
+searchfn/docs/content/docs/documentation/python/http-mount.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 17
+authfn/docs/src/routes/docs/blog/+page.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 2
+authfn/docs/content/docs/frameworks/byo.md
+  s_81435663ad4446::t_0ab900f16fa2ce 100
+botfn/docs/content/docs/reference/packages.md
+  s_81435663ad4446::t_0ab900f16fa2ce 9,16,18-19,25-26,29-30
+probefn/packages/core/src/deltas.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-73
+clifn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 38
+datafn/docs/content/docs/recipes/authfn-integration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 161
+langfn/docs/content/docs/reference/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/packages/storage/test/event-streaming.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-113
+scripts/docs-site/vitest.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 29
+probefn/apps/cli/src/commands/auth.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-76
+mcpfn/testing/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 262
+probefn/apps/cli/src/commands/flow.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-58
+searchfn/docs/content/docs/recipes/index-snapshot-restore.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 66
+mcpfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,15-16,18
+.github/workflows/clifn-openapi.yml
+  s_81435663ad4446::t_0ab900f16fa2ce 47-51
+probefn/apps/cli/test/cli.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-350
+billfn/docs/content/docs/getting-started.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 15,18-24,43
+packages/python-sqlalchemy/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 44-45
+scripts/docs-site/rails/RailsTableScroll.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 1-9
+sendfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+packages/storage-azure/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+authfn/core/src/types.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 208-209,286-287,465-472
+extfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+packages/storage-s3/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+apifn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 18,31,44,60-72,120,132-133,140,156,172,197,204,207,209-216,344,481,494,508,1463,1639-1649,1653,1661,1692,1857,2006,2024,2034,2084,2247,2353,2358,2380
+probefn/packages/browser-runner/src/chromium-network.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-439
+packages/storage-local/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+probefn/packages/browser-runner/src/playwright-chromium-protocol.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-69
+botfn/docs/content/docs/discord-bot.md
+  s_81435663ad4446::t_0ab900f16fa2ce 12,14,18
+scripts/docs-site/tab-hash.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 7,20,31,42,52,99-113
+probefn/test/fixtures/vite-secret-leak/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+probefn/packages/storage/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-44
+authfn/core/src/plugin-types.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 8,21-25
+mdfn/docs/content/docs/reference/testing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8,10,12-48
+secfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-22
+packages/http-hono/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 48
+probefn/test/fixtures/absolute-artifact-root/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3-13
+probefn/bare/CHANGELOG.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-7
+probefn/packages/mcp-server/test/flow-continuity.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-141
+devfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,9-11,13-18
+probefn/packages/storage/src/redaction.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-86
+searchfn/docs/content/docs/ai-resources/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 4-11
+probefn/scripts/test-vectors.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-601
+packages/cli/src/utils/schema-diff.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 2,33-53,143-145,202-203,234,240,667-669
+filefn/docs/content/docs/features/policies.md
+  s_81435663ad4446::t_0ab900f16fa2ce 35
+probefn/packages/storage/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+mailfn/docs/content/docs/operations-and-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8-18,20-53
+extfn/docs/consumer-host-abstraction.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,140,142
+packages/docs-theme/src/metadata.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 61-68
+probefn/packages/dev-server/test/process-group-probe.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-45
+searchfn/docs/app/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 3-4,21-22
+probefn/packages/browser-runner/src/confirmation.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-79
+searchfn/docs/content/docs/reference/python.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 22
+devfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+reviewfn/docs/content/docs/operations-and-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6
+clifn/core/src/auth/browser.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-127
+datafn/docs/content/docs/documentation/use-cases/sharing-patterns.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,8,15-20,30,38,46,54,62,70
+probefn/packages/browser-runner/test/vision-ranker.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-273
+billfn/docs/content/docs/server/entitlements-and-quotas.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 40,78
+hostfn/docs/content/docs/documentation/deployment/monorepo.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 359
+probefn/packages/mcp-server/src/server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-2012
+mailfn/docs/content/docs/reference/operations.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,17,45
+hostfn/docs/content/docs/documentation/advanced/administration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,8,10,12,14-19,28,30,32,34
+memoryfn/docs/content/docs/mcp.md
+  s_81435663ad4446::t_0ab900f16fa2ce 47
+packages/storage-r2/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 26
+probefn/tsconfig.base.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-22
+probefn/apps/cli/src/commands/report.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-6,8,10-20,22-36,38-41,43-48,50-57,60-61,63-66,69-71,74-75,77-84,87-88
+probefn/packages/visual-baselines/test/baseline-registry.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-287
+probefn/packages/analyzers/src/design/overflow.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-141
+probefn/packages/contracts/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+plugfn/python/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 57-58
+clifn/core/tests/auth.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-2446
+langfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 13,16-27,40-61,65-73,87,205-228,230-231,233,235-239,251,265,267,277,281,350,357-389,391,393-396,398-400,402-427,441,451,458,464-465,469,476,479-481,511,518,521,529,577,639
+botfn/docs/content/docs/slack-bot.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,10,12
+probefn/apps/cli/src/bin.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 2,4-8
+authfn/docs/content/docs/core-concepts/openapi.md
+  s_81435663ad4446::t_0ab900f16fa2ce 84
+probefn/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3-94
+scripts/docs-site/BlogPost.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 3-5,21
+scripts/docs-site/internal-terms.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-110
+authfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 15,32,35,47
+plugfn/providers/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+datafn/client/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 46
+langfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-10,12-37
+filefn/docs/content/docs/quickstart/fastapi.md
+  s_81435663ad4446::t_0ab900f16fa2ce 18-19
+probefn/packages/storage/test/redaction.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-71
+packages/storage-minio/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+authfn/docs/content/docs/recipes/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 27
+billfn/docs/content/docs/providers/dodo.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,57
+probefn/apps/cli/src/commands/browsers.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-3,5-40,42-49
+clifn/core/src/auth/oauth.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-262
+iconfn/docs/content/docs/component-size-and-stroke.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/test/fixtures/vite-console-error/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-18
+filefn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 19-24,32,38-50
+hostfn/docs/app/docs/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1,16
+probefn/test/fixtures/vite-ambiguous/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-74
+secfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 14,29-30,36
+botfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-18
+mcpfn/core/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 641-644,674,677
+clifn/docs/src/routes/docs/reference/admin/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+probefn/macos-helper/Sources/probefn-macos-helper/main.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-37
+probefn/packages/mcp-server/src/tools/page.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-185
+probefn/packages/storage/src/run-quota.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-343
+searchfn/python/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 33-34
+extfn/docs/content/docs/content-and-background.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+billfn/docs/scripts/check-recipe-types.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 88,101,114,117,156-161,169,359,388,390,394-396,407-409,416-417,424,428,441,479
+clifn/core/src/auth/device.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-81
+probefn/apps/cli/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+probefn/packages/storage/test/session-ownership.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-73
+probefn/packages/browser-runner/test/lifecycle.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-152
+probefn/packages/core/test/fixtures/auth-profile-writer.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-137
+probefn/packages/browser-runner/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-34
+langfn/docs/content/docs/memory-and-rag.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10,12
+probefn/packages/analyzers/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+filefn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+mdfn/docs/content/docs/reference/searchfn.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-33
+plugfn/docs/content/docs/webhooks.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+extfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 16,19-22,60,74,81,84-91,109-112,115,129-137,144,147,149,163,173,214-215,238-239,267-269,298-300,306-313,324,461,463,476,483,489,491,658-659,671-672,732,738,744,763-765,788
+reviewfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+mailfn/docs/content/docs/reference/sendfn.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+authfn/docs/content/docs/recipes/native-mobile-handoff.md
+  s_81435663ad4446::t_0ab900f16fa2ce 64-65,67,70
+plugfn/docs/scripts/generate-llms.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 21
+probefn/.gitignore
+  s_81435663ad4446::t_0ab900f16fa2ce 1-10
+probefn/packages/core/test/video-stream.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-86
+authfn/docs/content/docs/adapters/database/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 38
+authfn/docs/content/docs/plugins/social-oauth/custom-providers.md
+  s_81435663ad4446::t_0ab900f16fa2ce 23,38
+devfn/docs/src/routes/docs/reference/config/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+hostfn/docs/content/docs/cli/deploy.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 31
+probefn/packages/mcp-server/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-41
+searchfn/docs/content/docs/quickstart/fastapi.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+botfn/docs/content/docs/persistence.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,8,29
+catchfn/typescript/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 86
+scripts/verify-mdfn-examples.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 214
+datafn/cli/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 44
+botfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,24-25,31
+datafn/docs/content/docs/quickstart/fastapi.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,16,19-20,50,53-58,63
+probefn/packages/mcp-server/src/tools/auth.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-39
+filefn/docs/content/docs/core-concepts/security.md
+  s_81435663ad4446::t_0ab900f16fa2ce 109
+mdfn/docs/content/docs/reference/overview.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6,8,36,38,40,42
+filefn/docs/content/docs/core-concepts/dedup.md
+  s_81435663ad4446::t_0ab900f16fa2ce 14
+probefn/packages/mcp-server/src/tools/checkpoint.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-55
+probefn/packages/browser-runner/src/vision-ranker.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-63
+plugfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+mcpfn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 41-44
+datafn/docs/content/docs/getting-started.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 52-53,55,69,156,159,161
+mailfn/docs/src/routes/docs/reference/spec/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+billfn/docs/content/docs/reference/schema.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 32
+probefn/packages/browser-runner/src/install.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+authfn/client/src/__tests__/regional-client.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 169-253
+filefn/docs/content/docs/quickstart/nextjs.md
+  s_81435663ad4446::t_0ab900f16fa2ce 27
+mdfn/docs/content/docs/reference/source.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-42
+searchfn/docs/content/docs/quickstart/swift.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10-11,15-16,19
+packages/python-flask/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 37-38
+sendfn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+packages/python-core/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 39-40
+secfn/docs/content/docs/migrations.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10,12
+searchfn/docs/content/docs/quickstart/starlette.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+devfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 14,29-30,36
+reviewfn/docs/content/docs/reference/evaluation.md
+  s_81435663ad4446::t_0ab900f16fa2ce 16,18
+datafn/docs/content/docs/examples/index.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 17,24-25
+probefn/packages/mcp-server/test/resident-session.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-219
+probefn/packages/dev-server/src/cli.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-561
+probefn/packages/session-reporter/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-33
+probefn/packages/storage/test/fixtures/quota-child.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+authfn/docs/content/docs/examples/social-oauth.md
+  s_81435663ad4446::t_0ab900f16fa2ce 54
+reviewfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 17
+searchfn/docs/content/docs/documentation/core-wasm/when-to-use.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10-11,14-15
+probefn/test/fixtures/vite-token-drift/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+secfn/docs/content/docs/operations-and-limits.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+sendfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 13,16-17,19-34,41,44-48,51-58,61-111,118,121,124,127-131,137-140,142-145,148-177,193,200-214,216-217,219,221-246,256-263,265-272,286-302,309-316,318-331,333-335,337,339-406,413-414,416-418,420,424-425,428,430-433,435-441,448,451-454,459,461,464-466,486,615-620,669-670,675,677,680-682,696,915,935
+mdfn/docs/content/docs/reference/components-svelte.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-43
+scripts/docs-site/llms.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 138-148,198,478
+  s_81435663ad4446::t_26e916f700e65c 137
+probefn/packages/storage/test/event-journal.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-144
+probefn/bare/README.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-120
+filefn/viewer/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 33
+packages/docs-theme/src/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 35-59
+probefn/test/fixtures/vite-overflow/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-112
+scripts/bare-cli-shim.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 13-18,33,37-49,93,114-116,141,143-144
+scripts/docs-site/runtime.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 3,9,18,61-66,82-85,87
+billfn/docs/content/docs/architecture.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 84,86,88
+probefn/packages/analyzers/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-197
+probefn/packages/core/src/report-service.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-129
+clifn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+reviewfn/cli/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 29
+probefn/macos-helper/PROTOCOL.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-174
+probefn/packages/mcp-server/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-10
+plugfn/docs/content/docs/reference/meta.json
+  s_81435663ad4446::t_0ab900f16fa2ce 5
+scripts/docs-site/rails.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,136,141-144,157-163,170-184
+probefn/packages/browser-runner/test/semantic-find.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-283
+filefn/docs/src/routes/docs/blog/+page.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 2
+filefn/docs/content/docs/core-concepts/observability.md
+  s_81435663ad4446::t_0ab900f16fa2ce 42
+packages/http-fastify/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 46
+billfn/docs/content/docs/server/administration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6,40,44
+probefn/packages/dev-server/test/process-events.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-29
+sendfn/docs/content/docs/channels.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-38,41-67,70-73
+clifn/core/tests/fixtures/file-keychain.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4,7-47
+iconfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1-81
+mailfn/docs/content/docs/reference/client.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+mcpfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-24
+probefn/packages/analyzers/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+.github/workflows/uifn-phase-14-compat.yml
+  s_81435663ad4446::t_0ab900f16fa2ce 61,100,107-108,143,191,198-199,232,286,293-294,331,369,375-376,424,469,475-476,509,549,555-556,629
+searchfn/docs/content/docs/recipes/reindex-no-downtime.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 70
+packages/storage/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 42
+authfn/docs/content/docs/plugins/native-handoff.md
+  s_81435663ad4446::t_0ab900f16fa2ce 132
+probefn/packages/core/test/auth-profile-permissions.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-339
+probefn/packages/dev-server/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-3
+langfn/docs/content/docs/mcp.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+datafn/docs/content/docs/documentation/client/frameworks.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 20-24,160,162,164-167,169-172,174-177
+probefn/macos-helper/fixture/Sources/ProbeFnFixture/main.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-29
+probefn/packages/browser-runner/src/browser-runner.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-348
+packages/docs-theme/src/mermaid.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-153
+catchfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+billfn/docs/content/docs/server/reconciliation.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6,80
+mailfn/docs/content/docs/reference/testing.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+datafn/docs/content/docs/ai-resources/claude.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 34
+probefn/macos-helper/Sources/ProbeFnMacCore/LineServer.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-37
+probefn/packages/storage/test/artifact-store.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-80
+probefn/packages/storage/test/event-page.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-88
+authfn/core/src/core/passwords.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,31,45-46,49,54,58,91,149,261,279-280,284-311,315-369,371-390,393-403,405,412-430,501,543-547,549-553,555-571,575,577,579,585-590,594-600,725-726,730,739,775-787,789-790
+probefn/packages/session-reporter/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-11
+filefn/docs/content/docs/examples/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 15
+hostfn/docs/content/docs/documentation/advanced/backups.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 10,13-20
+probefn/packages/analyzers/src/design/spacing.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-7,9-17,19-23,25-26,29-35,37-40,43-44,47-51,54-64,66-71,74-80,83-84
+probefn/packages/mcp-server/src/tools/design.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-42
+botfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6-9,11-13,15-22
+reviewfn/docs/content/docs/packages.md
+  s_81435663ad4446::t_0ab900f16fa2ce 14-16,18
+probefn/packages/session-reporter/src/report-markdown.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-101
+apifn/sdk/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 44
+probefn/docs/agent-consumption.md
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3,5-6,8,10,12,14-16,18,20-22,24,26-27,29,31,33,35-115
+probefn/packages/analyzers/src/design/focus.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-45
+mdfn/docs/content/docs/reference/markdown.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-43
+devfn/docs/src/routes/docs/reference/testing/+server.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-4
+probefn/bare/scripts/verify-install.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-59
+probefn/probefn.config.ts.example
+  s_81435663ad4446::t_0ab900f16fa2ce 1-22
+plugfn/docs/providers/github.md
+  s_81435663ad4446::t_0ab900f16fa2ce 171,186,202,219,275,279,298,305
+mcpfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+probefn/apps/cli/src/commands/session.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-188
+probefn/packages/browser-runner/test/video.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-70
+plugfn/docs/content/docs/connections-and-oauth.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10
+mdfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 6,9
+clifn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 17-22,25
+langfn/docs/content/docs/models-and-providers.md
+  s_81435663ad4446::t_0ab900f16fa2ce 6,10
+scripts/docs-site/rails/tab-hash.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 5-6
+probefn/packages/storage/src/event-reader.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-174
+secfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 20,27,30-34,37,40-65,67-114,124,126-128,142,144,158,214,217-221,236,238,252,270,278-279,298-299,450,464,478,480,494,555
+searchfn/docs/content/docs/reference/adapters/sqlite.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6-7
+datafn/docs/content/docs/documentation/security/production-checklist.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 12-13,95-105
+probefn/packages/dev-server/src/dev-server-manager.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-599
+probefn/packages/storage/src/caps.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-89
+billfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+probefn/macos-helper/fixture/.gitignore
+  s_81435663ad4446::t_0ab900f16fa2ce 1
+probefn/test/fixtures/vite-auth/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-55
+probefn/packages/core/src/auth-profiles.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-398
+probefn/packages/contracts/src/manifests.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-58
+memoryfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,24-25,31
+probefn/packages/dev-server/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+mdfn/docs/content/docs/reference/client.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8,10-51
+probefn/packages/session-reporter/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+mcpfn/core/tests/http-session-security.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,49,59,80-86,192-370,550-556,558-562
+probefn/macos-helper/Sources/ProbeFnMacCore/Backend.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1,3-13,15-19,21-26,28-32,34-35,37-70
+scripts/verify-uifn-phase-14-compat.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 24-25,82,191
+plugfn/docs/content/docs/workflows-and-sync.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+mailfn/docs/docsfn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 9,24-25,31
+filefn/docs/content/docs/recipes/workers-authfn-r2-queues.md
+  s_81435663ad4446::t_0ab900f16fa2ce 407
+scripts/docs-site/blog.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 48-56
+authfn/core/src/__tests__/multi-region.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 14,381,1085-1154
+  s_81435663ad4446::t_a49a409f42914f 1155
+authfn/docs/content/docs/core-concepts/architecture.md
+  s_81435663ad4446::t_0ab900f16fa2ce 40
+billfn/docs/components/mdx/mermaid.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 1-3
+packages/cli/src/utils/parse-library-init.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 12,19-22,31-32,35-36,38,45-57,65-87,89,103-213,215-288,292,298,300,302,307,313-314,320,323,326,333,337-340,353-354,356,377,382-386,391,393,406,414,417
+authfn/python/CHANGELOG.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10-14,108-109,112
+catchfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-16
+catchfn/typescript/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 3,46
+probefn/packages/session-reporter/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-36
+mailfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-10,12-14,16-21
+authfn/docs/content/docs/reference/events.md
+  s_81435663ad4446::t_0ab900f16fa2ce 35-36
+datafn/docs/content/docs/quickstart/nextjs.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 144
+mdfn/docs/content/docs/reference/adapter-kit.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-37
+langfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-8
+probefn/test/fixtures/vite-regression/server.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-154
+probefn/packages/browser-runner/src/semantic-find.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-255
+sendfn/docs/content/docs/python.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-10,14-15,18,20-28,30-31
+extfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,9,11
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/RequestHandlerTests.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-441
+iconfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+secfn/docs/content/docs/server.md
+  s_81435663ad4446::t_0ab900f16fa2ce 57
+searchfn/docs/content/docs/reference/changelog.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6-12,18,34-39,45-50,60,62,67,72
+probefn/packages/mcp-server/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-2,4,6,8,10-16,18-41
+filefn/docs/content/docs/recipes/video-uploads.md
+  s_81435663ad4446::t_0ab900f16fa2ce 50
+packages/storage-gcs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 24
+devfn/docs/content/docs/reference/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,8-9,11-24
+probefn/test/fixtures/invalid-timeout/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+probefn/packages/contracts/src/events.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-52
+apifn/svelte/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 68
+datafn/docs/content/docs/documentation/troubleshooting.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 249
+sendfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 7-19
+mdfn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+datafn/docs/content/docs/documentation/server/administration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6,28
+probefn/packages/dev-server/src/process-events.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-81
+probefn/packages/storage/src/event-journal.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-72
+packages/superfunctions/bin/cli.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 13-18,33,37-49,93,114-116,141,143-144
+apifn/docsfn/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 66
+searchfn/docs/content/docs/reference/adapters/postgres.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6
+probefn/packages/core/src/index.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-8
+probefn/test/fixtures/vite-hangs/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-17
+authfn/docs/content/docs/adapters/database/custom.md
+  s_81435663ad4446::t_0ab900f16fa2ce 27,112-113
+probefn/packages/browser-runner/src/action-settlement.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-57
+reviewfn/harness-cli/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 45
+sendfn/docs/content/docs/reference/python.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6-8,28,157-162,211-212
+packages/docs-theme/src/config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-2,9-14,21,24-34,37-38,51
+sendfn/docs/content/docs/reference/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-9
+datafn/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 80
+sendfn/docs/content/docs/persistence-and-events.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10-26
+extfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10-18
+probefn/packages/analyzers/src/design/responsive.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-27
+extfn/docs/scan.md
+  s_81435663ad4446::t_0ab900f16fa2ce 5-6,18-19,79,85,91,110-112
+billfn/docs/app/layout.tsx
+  s_81435663ad4446::t_0ab900f16fa2ce 3-4,23-24
+filefn/docs/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 7
+apifn/react/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 43
+packages/cli/src/utils/generators.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 5,7-10,30,34,47,49,89,94-95,97,144-147,150-151,306-308,310-319,362,374-401,408,411,416-417,424,441,444-445,451,453,456-457,471-472,476,480,493,496,498,508,537,541,543,549,559,567-568,591,684,690-691,695,699-701,703,739-898,919-923,951-955,972-991,1005-1006,1009-1025,1027,1059,1185-1197,1227,1229-1230,1241-1242
+mcpfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 39,49,90,100,118,134,196,198,203,205,210-211,214-218,232,248,255,414,416,702-803,921,985,992,1048,1268-1271,1295,1298,1339,1351-1356,1391,1403-1453,1461,1468,1470,1473,1475-1483,1485,1492,1542,1551-1552,1687,1694,1956,2022,2026,2030,2032,2078
+probefn/macos-helper/Sources/ProbeFnMacCore/RequestHandler.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-302
+catchfn/docs/content/docs/patching-and-stop.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,6-53
+packages/cli/src/utils/introspection.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 6,8-9,21-22,72-401,408,410-411,413,420-423,427,430-432,436-437,442,444-446,451,453-455,459,463,467-470,472-478,481,484,488,499-500,507,509,517-833
+  s_81435663ad4446::t_271ad3ba2d7e17 834
+mdfn/docs/content/docs/reference/facade.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-35
+hostfn/cli/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 59
+mcpfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 2-3,8-9,30
+scripts/docs-site/rails-prebuild.test.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 92
+scripts/docs-site/rails/code-focus.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-18
+probefn/tsconfig.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-51
+probefn/packages/visual-baselines/tsconfig.build.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+filefn/docs/content/docs/recipes/virus-scanning.md
+  s_81435663ad4446::t_0ab900f16fa2ce 75
+probefn/scripts/installed-browser-consumer.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-147
+probefn/macos-helper/Tests/ProbeFnMacCoreTests/LineServerTests.swift
+  s_81435663ad4446::t_0ab900f16fa2ce 1-72
+clifn/core/src/auth/session-store.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-626
+filefn/processing/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 38
+plugfn/python/docs/QUICKSTART.md
+  s_81435663ad4446::t_0ab900f16fa2ce 362
+probefn/packages/visual-baselines/src/baseline-key.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-89
+plugfn/docs/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 10,12-13,17-22,25
+probefn/test/fixtures/vite-healthy/probefn.config.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-16
+secfn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-10,13,16-88,90
+probefn/packages/mcp-server/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-32
+.github/workflows/uifn-browser.yml
+  s_81435663ad4446::t_0ab900f16fa2ce 141-143
+scripts/docs-site/rails/inline-code.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-232
+mdfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 1,7-44
+catchfn/docs/content/docs/packages.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+filefn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_0ab900f16fa2ce 49
+probefn/bare/turbo.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-27
+authfn/python/tests/test_placement_context.py
+  s_81435663ad4446::t_0ab900f16fa2ce 12,404,602-609,619-658,1022,1026-1035
+  s_81435663ad4446::t_9044d95c4b3f4a 1036
+clifn/core/src/auth/native-value.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-69
+probefn/packages/contracts/src/envelopes.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-52
+probefn/packages/storage/src/export-filters.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-92
+logfn/docs/content/docs/entry-points.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8
+datafn/python/pyproject.toml
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+probefn/packages/storage/src/manifest-writer.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-113
+mailfn/docs/content/docs/reference/cli.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3
+plugfn/bare/bin/cli.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 13-18,33,37-49,93,114-116,141,143-144
+.github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  s_81435663ad4446::t_0ab900f16fa2ce 199-203
+logfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+mdfn/docs/content/docs/reference/filefn.md
+  s_81435663ad4446::t_0ab900f16fa2ce 3,6-40
+probefn/packages/core/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-33
+authfn/core/src/__tests__/audit-contained.test.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1,7,15-21,23,26,28-29,45-46,50,61,163,309,314,321,327-329,336,349-351,354-355,481-510,512-515,517-603,605-632,634-698,746-757,763-764,801-805
+  s_81435663ad4446::t_0b0674041e8baa 806
+authfn/docs/content/docs/admin/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 8-9,13-14,18,106
+authfn/docs/static/llms.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 22,62,115
+searchfn/docs/content/docs/documentation/administration.mdx
+  s_81435663ad4446::t_0ab900f16fa2ce 6-8,22
+reviewfn/docs/content/docs/index.md
+  s_81435663ad4446::t_0ab900f16fa2ce 10-12
+authfn/docs/content/docs/recipes/placement-bound-auth-context.md
+  s_81435663ad4446::t_0ab900f16fa2ce 12,20,28,47,52,72,92,99,123,170,179,181,185,188
+memoryfn/docs/content/docs/reference/api.md
+  s_81435663ad4446::t_0ab900f16fa2ce 29
+authfn/docs/content/docs/examples/account-settings.md
+  s_81435663ad4446::t_0ab900f16fa2ce 66
+mailfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_0ab900f16fa2ce 9
+probefn/apps/cli/src/commands/baseline.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-106
+catchfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_0ab900f16fa2ce 56-61,71-79,102,111-114,116-117,119-165,167-177,207,498-514
+  s_81435663ad4446::t_dcdcbe806cd2e8 515
+probefn/packages/browser-runner/src/page-model.ts
+  s_81435663ad4446::t_0ab900f16fa2ce 1-435
+probefn/scripts/installed-scratch-consumer.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-60
+probefn/package.json
+  s_81435663ad4446::t_0ab900f16fa2ce 1-35
+probefn/packages/storage/test/fixtures/scratch-crash-child.mjs
+  s_81435663ad4446::t_0ab900f16fa2ce 1-65
+package-lock.json
+  s_81435663ad4446::t_62a49f834ef376 42-43,404-407,412,427-429,432-434,440,511-522,524-535,537-538,540-544,546,550-552,555-560,563,2045-2048,2060,2070,2072,2080-2082,2085-2087,2093,2118-2182,2251-2262,2264-2275,2277-2278,2280-2284,2286,2290-2292,2295-2300,2303-2321,2366-2382,2426-2451,5226,5229,5258,5373,7543-7546,7551,7566-7568,7571-7573,7579,7610-7668,7709-7720,7722-7733,7735-7736,7738-7742,7744,7748-7750,7753-7758,7761,8711-8714,8719,8734-8736,8739-8741,8747,8778-8836,8877-8888,8890-8901,8903-8904,8906-8910,8912,8916-8918,8921-8926,8929,9155,10019,10035-10037,10132-10135,10140,10155-10157,10160-10162,10168,10199-10257,10298-10309,10311-10322,10324-10325,10327-10331,10333,10337-10339,10342-10347,10350,12897-12900,12905,12920-12922,12925-12927,12933,12964-13022,13063-13074,13076-13087,13089-13090,13092-13096,13098,13102-13104,13107-13112,13115,13581-13584,13589,13604-13606,13609-13611,13617,13642-13700,13741-13752,13754-13765,13767-13768,13770-13774,13776,13780-13782,13785-13790,13793,14285-14288,14298,14310,14312,14340-14342,14345-14347,14353,14384-14448,14549-14560,14562-14573,14575-14576,14578-14582,14584,14588-14590,14593-14598,14601-14619,14664-14680,14724-14749,17585-17588,17593,17608-17610,17613-17615,17621,17652-17710,17751-17762,17764-17775,17777-17778,17780-17784,17786,17790-17792,17795-17800,17803,18600-18603,18608,18623-18625,18628-18630,18636,18667-18725,18766-18777,18779-18790,18792-18793,18795-18799,18801,18805-18807,18810-18815,18818,19535-19538,19543,19558-19560,19563-19565,19571,19602-19660,19701-19712,19714-19725,19727-19728,19730-19734,19736,19740-19742,19745-19750,19753,22155-22158,22163,22178-22180,22183-22185,22191,22222-22280,22321-22332,22334-22345,22347-22348,22350-22354,22356,22360-22362,22365-22370,22373,24787-24790,24795,24811-24813,24816-24818,24824,24855-24913,24954-24965,24967-24978,24980-24981,24983-24987,24989,24993-24995,24998-25003,25006,27396-27399,27404,27420-27422,27425-27427,27433,27464-27522,27563-27574,27576-27587,27589-27590,27592-27596,27598,27602-27604,27607-27612,27615,30033-30036,30041,30057-30059,30062-30064,30070,30101-30159,30200-30211,30213-30224,30226-30227,30229-30233,30235,30239-30241,30244-30249,30252,33972-33974,33978-33979,34027-34029,34032-34039,34041,34045-34047,34057-34105,34118-34129,34131-34133,34136,34142-34144,34147,37100-37108,37811-38030,39374-39417,43731-43740,57402-57405,65767-65768,65770-65777,68859-68862,68867,68883-68885,68888-68890,68896,68927-68985,69026-69037,69039-69050,69052-69053,69055-69059,69061,69065-69067,69070-69075,69078,69284,69301-70044,70176-70179,70184,70200-70202,70205-70207,70213,70244-70302,70343-70354,70356-70367,70369-70370,70372-70376,70378,70382-70384,70387-70392,70395,71379-71420,72494-72497,72502,72518-72520,72523-72525,72531,72562-72620,72661-72672,72674-72685,72687-72688,72690-72694,72696,72700-72702,72705-72710,72713,73130-73133,73138,73154-73156,73159-73161,73167,73198-73256,73297-73308,73310-73321,73323-73324,73326-73330,73332,73336-73338,73341-73346,73349,75974,77680-77683,77688,77703-77705,77708-77710,77716,77747-77805,77846-77857,77859-77870,77872-77873,77875-77879,77881,77885-77887,77890-77895,77898,82676,83447-83450,83455,83470-83472,83475-83477,83483,83514-83572,83613-83624,83626-83637,83639-83640,83642-83646,83648,83652-83654,83657-83662,83665
+probefn/packages/storage/test/__snapshots__/artifact-store.test.ts.snap
+  s_81435663ad4446::t_cd1bcb9e53a9e6 1-54
+probefn/packages/storage/test/__snapshots__/caps.test.ts.snap
+  s_81435663ad4446::t_7f0444887cc352 1-14
+probefn/packages/storage/test/__snapshots__/redaction.test.ts.snap
+  s_81435663ad4446::t_7fb3f327be99ba 1-24
+sendfn/docs/tsconfig.json
+  s_81435663ad4446::t_5009dbc6f31fc9 41-44
+sendfn/docs/turbo.json
+  s_81435663ad4446::t_b4ec0c60e6b083 16
+sendfn/python/README.md
+  s_81435663ad4446::t_6921fa0c604a43 271-272
+sendfn/python/pyproject.toml
+  s_81435663ad4446::t_cbe0018e5a2fd7 76-77
+sendfn/typescript/package.json
+  s_81435663ad4446::t_be8f5f8420ed33 69
+superfunctions.owners.json
+  s_81435663ad4446::t_c224f27cb73f29 31,183
+uifn/bare/CHANGELOG.md
+  s_81435663ad4446::t_95fd0759d2a94e 10
+uifn/bare/bin/cli.mjs
+  s_81435663ad4446::t_2e0fa9300b3298 13-18,33,37-49,93,114-116,141,143-144
+uifn/catalogs/landing/index.html
+  s_81435663ad4446::t_be332ed75c52e6 212
+uifn/components/package.json
+  s_81435663ad4446::t_a7d0f9abb8248c 33
+uifn/docs/content/docs/components/accordion.md
+  s_81435663ad4446::t_1bf2812443a748 1-158
+uifn/docs/content/docs/components/meta.json
+  s_81435663ad4446::t_a7e5df888da702 1-4
+uifn/docs/content/docs/getting-started.md
+  s_81435663ad4446::t_b2cfb3f3e95cd9 1-126
+uifn/docs/content/docs/index.md
+  s_81435663ad4446::t_e9e4a70c23a71e 3,6-7,9-13,15-16,18,20-23
+uifn/docs/content/docs/meta.json
+  s_81435663ad4446::t_0b5874535f406c 3
+uifn/docs/content/docs/packages.md
+  s_81435663ad4446::t_d9de40eedf070f 1-33
+uifn/docs/content/docs/theming.md
+  s_81435663ad4446::t_1539e6e04e326a 1-107
+uifn/docs/content/docs/versioning.md
+  s_81435663ad4446::t_21db6c108fcd4c 2-3,6-33
+uifn/docs/package.json
+  s_81435663ad4446::t_7145882e743194 17-22,25
+uifn/docs/src/lib/rails-site.ts
+  s_81435663ad4446::t_f4f6c8dcc67657 6
+uifn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_659a8c607d4a2d 9
+uifn/docs/src/routes/docs/experimental-products/+server.ts
+  s_81435663ad4446::t_c705aa6d1828f1 1-4
+uifn/docs/src/routes/docs/stable-package-graph/+server.ts
+  s_81435663ad4446::t_ad842a391c594b 1-4
+uifn/docs/src/routes/docs/verification/+server.ts
+  s_81435663ad4446::t_9187c5c99428ae 1-4
+uifn/docs/static/llms-full.txt
+  s_81435663ad4446::t_226e465e7c5d25 10-11,13,16-168,172-173,175,178,180-181,183-189,192,195-196,202-206,212-285,287,289-298,302-303,305,308-362,366-367,369,372-373,375-403,406-455,457,459-473,478-484,486-503,505,507-510
+uifn/docs/static/llms.txt
+  s_81435663ad4446::t_39aa71f40259f9 7-12
+uifn/docs/tsconfig.json
+  s_81435663ad4446::t_d9a61ec92918df 41-44
+uifn/evidence/compatibility/phase-14-trust-policy.json
+  s_81435663ad4446::t_9cac51d2434000 4,6
+uifn/evidence/contracts/ownership.json
+  s_81435663ad4446::t_8995c0a8bf62a3 12
+uifn/examples/README.md
+  s_81435663ad4446::t_8d905c6b079efb 56-57
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_81435663ad4446::t_8773836ff56404 126-200,206-207,210-220,327-328
+uifn/examples/browser-qa/src/assertions/visual.test.mjs
+  s_81435663ad4446::t_b19f42546026bd 1-180
+uifn/examples/browser-qa/src/runner.mjs
+  s_81435663ad4446::t_d484c350520be1 10,1357-1358,1369
+uifn/examples/shared/src/catalog-presentation.ts
+  s_81435663ad4446::t_e7c933aa98fe6d 521
+uifn/theme-tailwind/package.json
+  s_81435663ad4446::t_798fd00ad18e2a 33
+watchfn/docs/content/docs/entry-points.md
+  s_81435663ad4446::t_7347f230e24ad4 3
+watchfn/docs/content/docs/index.md
+  s_81435663ad4446::t_fbe6c854503027 10,12,16-18
+watchfn/docs/content/docs/meta.json
+  s_81435663ad4446::t_5c9203823f04d4 6-7
+watchfn/docs/content/docs/quick-start.md
+  s_81435663ad4446::t_26899145382321 29,34
+watchfn/docs/package.json
+  s_81435663ad4446::t_3ed902e571dd03 17-22,25
+watchfn/docs/src/routes/+error.svelte
+  s_81435663ad4446::t_5c9c2fb06e9b1c 9
+watchfn/docs/src/routes/docs/provenance-and-versions/+server.ts
+  s_81435663ad4446::t_d0a42aed42789e 1-4
+watchfn/docs/static/llms-full.txt
+  s_81435663ad4446::t_cb6430ff0f0e22 93,117,119,123-125,158,163
+watchfn/docs/static/llms.txt
+  s_81435663ad4446::t_a7adb4a9ff13a6 7-10
+watchfn/docs/tsconfig.json
+  s_81435663ad4446::t_20279de0c3f69b 41-44
+watchfn/typescript/package.json
+  s_81435663ad4446::t_e671ca47923c98 90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "119974962f74dda7e02bdbff57de7f0414b8e502",
+  "prompts": {},
+  "sessions": {
+    "s_81435663ad4446": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "106516d4-f375-424c-a42b-ffaab8159006",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

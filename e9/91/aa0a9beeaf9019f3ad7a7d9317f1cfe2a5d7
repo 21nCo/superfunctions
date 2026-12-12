@@ -1,0 +1,28 @@
+clifn/core/CHANGELOG.md
+  h_a39f9495f9ec1d 5
+clifn/core/src/no-follow-write.ts
+  h_a39f9495f9ec1d 1,8,10,13,16,32-33,62-66,125-147,149
+clifn/core/tests/final-symlink-writes.test.ts
+  h_a39f9495f9ec1d 9,27,39-45,109,270,278-303
+clifn/docs/content/docs/automation.md
+  h_a39f9495f9ec1d 20
+clifn/docs/content/docs/configuration.md
+  h_a39f9495f9ec1d 51
+clifn/docs/static/llms-full.txt
+  h_a39f9495f9ec1d 80,284
+devfn/cli/src/index.ts
+  h_a39f9495f9ec1d 2,4,169,181,186-193,213-214,231-235,237-243,245,247-267,292-294
+devfn/cli/test/cli.test.ts
+  h_a39f9495f9ec1d 20,47-50,53,329,336-339,348,361-362
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e991aa0a9beeaf9019f3ad7a7d9317f1cfe2a5d7",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

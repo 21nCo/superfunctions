@@ -1,0 +1,31 @@
+mdfn/markdown/src/markdown.test.ts
+  s_a54a6f673bf50b::t_c2ac6533cd6e8c 117
+mdfn/markdown/src/index.ts
+  s_a54a6f673bf50b::t_c9a8de1f98740a 433,493-495,506,516,539,545,550-553
+mdfn/dom/src/index.ts
+  s_a54a6f673bf50b::t_94a6b820d8e048 216-218,491-495,499
+  s_a54a6f673bf50b::t_78a37a07b9d0b3 11,223-226,356-357
+  s_a54a6f673bf50b::t_2332b7be5e8f24 207-215,358,383-386
+mdfn/dom/src/spans.ts
+  s_a54a6f673bf50b::t_36c3a14e22a205 75-77,79-84,87-94,98,100,104-110,121,129-130
+mdfn/dom/src/dom.test.ts
+  s_a54a6f673bf50b::t_2821908d8e34dd 659-713,716-723
+  s_a54a6f673bf50b::t_b870bf4bd3f372 714-715
+  s_a54a6f673bf50b::t_c2ac6533cd6e8c 4,343-346,486-503,640,644
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fed32a028d7f72617f1a1640b1ad51ac44c18c0e",
+  "prompts": {},
+  "sessions": {
+    "s_a54a6f673bf50b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "20e908cd-d010-4964-80fc-0fc93402c60e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

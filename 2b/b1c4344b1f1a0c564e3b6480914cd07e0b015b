@@ -1,0 +1,38 @@
+.github/workflows/clifn-openapi.yml
+  s_039171ccb1fd3e::t_6dbd802687fc0e 38,41-44,59-64,66-69
+clifn/core/src/no-follow-write.ts
+  s_039171ccb1fd3e::t_074238e84822e2 21,72-76,115,125,128,130-134,136,165,172,178-194,221,244
+clifn/core/src/windows-file.mjs
+  s_b7b5a31a9f4d57::t_32c7278f7b0873 2,60-64,93-96
+devfn/cli/test/cli.test.ts
+  s_039171ccb1fd3e::t_70b3682a9768a8 382
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2bb1c4344b1f1a0c564e3b6480914cd07e0b015b",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_039171ccb1fd3e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ff6dd525-c1cd-4963-873f-5bd54d9c5d22",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b7b5a31a9f4d57": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4d1e39bc-1602-4dc9-ad69-a8f38a13e6a7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

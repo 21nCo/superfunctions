@@ -1,0 +1,28 @@
+.github/workflows/clifn-openapi.yml
+  s_51c34e0222b937::t_b68a4a0a90e860 63,65-67
+clifn/core/tests/scaffold.test.ts
+  s_51c34e0222b937::t_25fe4718366ee6 22,80
+devfn/cli/test/cli.test.ts
+  s_51c34e0222b937::t_4c4272f4972fc8 384
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37b19679f3188e250f407b59fca3dbd032581812",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_51c34e0222b937": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2a7beaa-fdfb-4d23-a6cd-4dea4999f409",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
