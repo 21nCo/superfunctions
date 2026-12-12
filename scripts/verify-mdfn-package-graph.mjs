@@ -21,8 +21,12 @@ const frameworkPeerNames = { react: ["react", "react-dom"], svelte: ["svelte"], 
 // from the workspace UIfn manifest, which only describes the installed adapter while
 // its version equals the MdFn pin.
 function uifnComponentsAdapter(framework) {
-  const manifest = JSON.parse(readFileSync(path.join(root, "uifn", `components-${framework}`, "package.json"), "utf8"));
-  return { name: manifest.name, version: manifest.version, peers: Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, manifest.peerDependencies?.[name]])) };
+  const manifestPath = path.join(root, "uifn", `components-${framework}`, "package.json");
+  let manifest;
+  try { manifest = JSON.parse(readFileSync(manifestPath, "utf8")); } catch (error) { return { error: "MDFN_GRAPH_UIFN_MANIFEST_INVALID", detail: { manifest: path.relative(root, manifestPath), message: error.message } }; }
+  const missing = frameworkPeerNames[framework].filter((name) => typeof manifest.peerDependencies?.[name] !== "string");
+  if (missing.length) return { error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { dependency: manifest.name, missing } };
+  return { name: manifest.name, version: manifest.version, peers: Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, manifest.peerDependencies[name]])) };
 }
 const allowedLayers = {
   core: [],
@@ -97,13 +101,19 @@ function checkFrameworkPlacement(node, manifest, report = fail, componentsAdapte
     return;
   }
   let expected = frameworkPeers[framework];
+  // null: the expected ranges are unknown (the workspace UIfn manifest does not describe
+  // the installed adapter), so only the framework peer names are checked.
   if (node.layer === "components-adapter") {
     const uifn = componentsAdapter(framework);
-    const pinned = manifest.dependencies?.[uifn.name];
-    if (pinned !== uifn.version) report("MDFN_GRAPH_UIFN_PIN_DRIFT", { package: node.name, dependency: uifn.name, pinned, workspace: uifn.version });
-    expected = uifn.peers;
+    const pinned = uifn.error ? undefined : manifest.dependencies?.[uifn.name];
+    if (uifn.error) report(uifn.error, { package: node.name, ...uifn.detail });
+    else if (pinned !== uifn.version) report("MDFN_GRAPH_UIFN_PIN_DRIFT", { package: node.name, dependency: uifn.name, pinned, workspace: uifn.version });
+    expected = uifn.error || pinned !== uifn.version ? null : uifn.peers;
   }
-  if (json(peers) !== json(expected)) report(node.layer === "components-adapter" ? "MDFN_GRAPH_COMPONENTS_PEERS_WIDER" : "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected, actual: peers });
+  if (expected === null) {
+    expected = Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, peers[name]]));
+    if (frameworkPeerNames[framework].some((name) => typeof peers[name] !== "string")) report("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected: frameworkPeerNames[framework], actual: peers });
+  } else if (json(peers) !== json(expected)) report(node.layer === "components-adapter" ? "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH" : "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected, actual: peers });
   if (manifest.mdfn?.framework !== framework) report("MDFN_GRAPH_FRAMEWORK_METADATA_INVALID", { package: node.name, expected: framework, actual: manifest.mdfn?.framework });
   for (const peer of Object.keys(expected)) {
     if (manifest.dependencies?.[peer]) report("MDFN_GRAPH_FRAMEWORK_RUNTIME_DEPENDENCY", { package: node.name, dependency: peer });
@@ -252,9 +262,10 @@ checkLayerEdge({ name: "fixture-core", layer: "core" }, { name: "fixture-browser
 checkExactInternalVersion("fixture", "dependencies", "@mdfn/core", "^0.1.0", "0.1.0", capture("MDFN_GRAPH_INTERNAL_VERSION_MISMATCH"));
 checkFrameworkPlacement({ name: "@mdfn/react" }, { peerDependencies: { react: "*" }, dependencies: { react: "18" }, devDependencies: {}, mdfn: { framework: "react" } }, capture("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID"));
 const fixtureUifnSvelte = () => ({ name: "@uifn/components-svelte", version: "0.0.2", peers: { svelte: ">=5.20.0 <6" } });
-checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_WIDER"), fixtureUifnSvelte);
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH"), fixtureUifnSvelte);
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PIN_DRIFT"), fixtureUifnSvelte);
-for (const required of ["MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_WIDER", "MDFN_GRAPH_UIFN_PIN_DRIFT"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: {}, dependencies: {}, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PEER_MISSING"), () => ({ error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { missing: ["svelte"] } }));
+for (const required of ["MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH", "MDFN_GRAPH_UIFN_PIN_DRIFT", "MDFN_GRAPH_UIFN_PEER_MISSING"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
 
 if (failures.length) {
   console.error(JSON.stringify({ ok: false, failures }, null, 2));
