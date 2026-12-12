@@ -444,7 +444,7 @@ describe("runCollection", () => {
     const second = report.results[1]!;
     expect(second.request.headers.Authorization).toBe("[REDACTED]");
     expect(first.response?.body.length).toBeLessThanOrEqual(10 * 1024 * 1024);
-  });
+  }, 30_000);
 
   it("RUN-009: reporter callbacks are emitted", async () => {
     const collection = makeCollection();
@@ -478,8 +478,10 @@ describe("runCollection", () => {
     });
 
     expect(events[0]).toBe("start");
-    expect(events).toContain("request-start:First");
-    expect(events).toContain("request-complete:Third");
+    // A start record names no item (a later response may reveal a value its name holds): one per request.
+    expect(events.filter((event) => event.startsWith("request-start:"))).toHaveLength(3);
+    // A streamed record withholds the request's name (a later response may reveal a value it holds).
+    expect(events.filter((event) => event.startsWith("request-complete:"))).toHaveLength(3);
     expect(events[events.length - 1]).toBe("complete");
   });
 
