@@ -254,13 +254,16 @@ async function readStatus(root: string, relative: string): Promise<{ status: str
 it('stops a session whose dev-server output filled the run cap and records that it ended', async () => {
   const { root, runtime } = await cappedFixture(false);
   expect((await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'full', runId: 'full' })).ok).toBe(true);
-  // Wait until the dev server's output has used up the run cap (the run directory stops growing at the cap),
-  // instead of sleeping for a fixed time.
+  // Stop the dev server even if the wait below fails (cleanups run last-in first-out, before the folder is removed).
+  cleanups.push(async () => { await stopSession(runtime, 'full'); });
+  // Wait until the dev server's output has used up the run cap, instead of sleeping for a fixed time. Each stored
+  // line is over 2,000 bytes, so once the run directory is within 2,000 bytes of the cap the next line cannot fit
+  // and its append is rejected; the directory then stops growing.
   let last = -1; let steady = 0;
   await vi.waitFor(async () => {
     const bytes = await directoryBytes(path.join(root, '.artifacts/runs/full'));
     steady = bytes === last ? steady + 1 : 0; last = bytes;
-    expect(bytes).toBeGreaterThan(40_000);
+    expect(bytes).toBeGreaterThan(65_536 - 2_000);
     expect(steady).toBeGreaterThanOrEqual(3);
   }, { timeout: 30_000, interval: 100 });
 
