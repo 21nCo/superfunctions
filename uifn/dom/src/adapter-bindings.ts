@@ -117,6 +117,11 @@ export interface UIFnAdapterPopupParts {
   readonly reference: readonly string[];
   /** Size the popup to the reference element's width. */
   readonly matchReferenceWidth?: boolean;
+  /**
+   * The state key holding the highlighted option's value and the value-scoped part that renders
+   * it, so the popup keeps that option in view while the keyboard moves the highlight.
+   */
+  readonly highlight?: { readonly stateKey: string; readonly part: string };
 }
 
 export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIFnAdapterDomBinding {
@@ -138,6 +143,12 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       portalManagedExternally,
       placement: 'bottom-start',
       matchReferenceWidth: parts.matchReferenceWidth === true,
+      getHighlightedElement: parts.highlight
+        ? () => {
+          const key = controller.getState()[parts.highlight!.stateKey];
+          return key === null || key === undefined ? null : bridge.getElement(parts.highlight!.part, String(key));
+        }
+        : undefined,
       getOpen: (state: AnyRecord) => state.open === true,
       setOpen: (next: boolean) => (setOpen as (value: boolean) => void)(next),
     }));

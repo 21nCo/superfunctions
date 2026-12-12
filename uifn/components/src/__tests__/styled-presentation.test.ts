@@ -179,7 +179,7 @@ describe('styled presentation contract', () => {
   it('lets an explicit size prop win over any density without changing nested controls', () => {
     const shared = declarationsFor('[data-uifn-component="radio-group"]\n  )');
     expect(shared).toContain('--uifn-selection-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, var(--uifn-control-block-size)));');
-    const sizedRules = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, selectors]) => /\)\[data-uifn-part="root"\]\[data-uifn-size="(?:sm|md|lg)"\]/.test(selectors));
+    const sizedRules = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, selectors]) => /\):is\(\[data-uifn-part="root"\], \[data-uifn-part="positioner"\], \[data-uifn-part="content"\], \[data-uifn-portal-id\]\)\[data-uifn-size="(?:sm|md|lg)"\]/.test(selectors));
     expect(sizedRules).toHaveLength(3);
     for (const [, , body] of sizedRules) {
       expect(body).toContain('--uifn-selection-size-override: var(--uifn-control-size-');
@@ -189,6 +189,77 @@ describe('styled presentation contract', () => {
     expect(reset).toBeGreaterThan(0);
     expect(reset).toBeLessThan(sourceStyles.indexOf('--uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);'));
     expect(sourceStyles.slice(sourceStyles.indexOf('@layer uifn.preferences {'))).not.toContain('selection-size-override');
+  });
+
+  it('keeps the size of a root on its portalled popup rows', () => {
+    // @uifn/dom copies the owning root's data-uifn-size (and the nearest data-uifn-density) onto a portalled node.
+    for (const size of ['sm', 'md', 'lg']) {
+      const body = declarationsFor(`):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="${size}"]`);
+      expect(body).toContain(`--uifn-selection-size-override: var(--uifn-control-size-${size}`);
+    }
+    expect(declarationsFor('[data-uifn-density="compact"]')).toContain('--uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);');
+  });
+
+  it('draws one field border and one focus ring with a wrapper between the control and its trigger or input', () => {
+    const takeover = declarationsFor('[data-uifn-component="select"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) [data-uifn-component="select"][data-uifn-part="trigger"],\n    [data-uifn-component="combobox"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) [data-uifn-component="combobox"][data-uifn-part="input"]\n  )');
+    expect(takeover).toContain('border: 0;');
+    const ring = declarationsFor('[data-uifn-component="select"][data-uifn-part="control"]:has([data-uifn-component="select"][data-uifn-part="trigger"]:focus-visible)');
+    expect(ring).toContain('outline: max(2px, var(--uifn-border-width-strong, 2px)) solid');
+    expect(declarationsFor('[data-uifn-component="combobox"][data-uifn-part="control"]:has([data-uifn-component="combobox"][data-uifn-part="input"]:focus-visible)')).toBe(ring);
+    const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'));
+    expect(section).not.toMatch(/\[data-uifn-part="control"\][^,{]*(?::has\()?> \[data-uifn-component="(?:select|combobox)"\]\[data-uifn-part="(?:trigger|input)"\]/);
+  });
+
+  it('shows selected and checked labels in the accent foreground when primary text matches the subtle accent fill', () => {
+    // Custom palette: primary text and the subtle accent fill are both #111111; the paired accent text is #ffffff.
+    const palette: Record<string, string> = {
+      '--uifn-color-text-primary': '#111111',
+      '--uifn-color-accent-subtle': '#111111',
+      '--uifn-color-accent-text': '#ffffff',
+    };
+    const variable = (name: string) => sourceStyles.match(new RegExp(`\\n\\s*${name}: ([^;]+);`))?.[1];
+    const resolve = (value: string): string => {
+      const reference = value.trim().match(/^var\((--[\w-]+)(?:, (.+))?\)$/);
+      if (!reference) return value.trim();
+      const [, name, fallback] = reference;
+      if (palette[name]) return palette[name];
+      const declared = variable(name);
+      return resolve(declared ?? fallback!);
+    };
+    const luminance = (hex: string) => {
+      const [r, g, b] = hex.slice(1).match(/../g)!.map(pair => {
+        const channel = parseInt(pair, 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (first: string, second: string) => {
+      const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+      return (light + 0.05) / (dark + 0.05);
+    };
+    const checkedRow = declarationsFor('[data-uifn-component="radio-group"][data-uifn-part="item"]:has([data-uifn-component="radio-group"][data-uifn-part="itemControl"][aria-checked="true"])');
+    const selectedOption = sourceStyles.match(/\):where\(\[aria-selected="true"\], \[data-state="checked"\]\) \{([^}]+)\}/)?.[1] ?? '';
+    for (const block of [checkedRow, selectedOption]) {
+      const background = resolve(block.match(/(?<![\w-])background: ([^;]+);/)![1]);
+      const foreground = resolve(block.match(/(?<![\w-])color: ([^;]+);/)![1]);
+      expect(background).toBe('#111111');
+      expect(foreground).toBe('#ffffff');
+      expect(contrast(foreground, background)).toBeGreaterThanOrEqual(4.5);
+    }
+    // Select.ItemText would otherwise keep the component's primary text colour.
+    expect(declarationsFor('[data-uifn-component="select"][data-uifn-part="itemText"]')).toContain('color: inherit;');
+  });
+
+  it('keeps the disabled border on a checkbox or radio whose root is disabled while hovered', () => {
+    const hover = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .find(([selectors, , body]) => selectors.includes(':hover') && selectors.includes('[data-uifn-part="itemControl"]') && body.includes('border-color: var(--uifn-component-accent);'));
+    expect(hover).toBeDefined();
+    const disabledRoot = ':hover:not([aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))';
+    for (const root of [
+      '[data-uifn-component="checkbox"][data-uifn-part="root"]',
+      '[data-uifn-component="checkbox-group"][data-uifn-part="item"]',
+      '[data-uifn-component="radio-group"][data-uifn-part="item"]',
+    ]) expect(hover![1]).toContain(`${root}${disabledRoot} `);
   });
 
   it('wraps and truncates tab and toggle labels in a narrow track instead of scrolling them out of view', () => {
@@ -207,7 +278,7 @@ describe('styled presentation contract', () => {
       .map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, '').trim());
     expect(removed).toHaveLength(1);
     const items = removed[0].replace(/^:where\(|\):where\(:hover, :focus-visible\)$/g, '').split(',').map(item => item.trim());
-    for (const item of items) expect(item).toMatch(/\[data-uifn-part="control"\]:not\(\[data-uifn-unstyled="true"\]\) > \[data-uifn-component="(?:select|combobox)"\]\[data-uifn-part="(?:trigger|input)"\]$/);
+    for (const item of items) expect(item).toMatch(/\[data-uifn-part="control"\]:not\(\[data-uifn-unstyled="true"\]\) \[data-uifn-component="(?:select|combobox)"\]\[data-uifn-part="(?:trigger|input)"\]$/);
   });
 
   it('keeps a standalone select trigger or combobox input drawn as a field', () => {
@@ -230,8 +301,13 @@ describe('styled presentation contract', () => {
   it('scopes every descendant part selector in the selection section to its component', () => {
     const section = sourceStyles.slice(sourceStyles.indexOf('Selection and navigation controls'), sourceStyles.indexOf('public escape hatch'))
       .replace(/\/\*[\s\S]*?\*\//g, '');
+    // A part selector inside an :is() list that follows a component group is qualified by that group.
+    const insideQualifiedList = (index: number) => {
+      const open = section.lastIndexOf('):is(', index);
+      return open >= 0 && !/[()]/.test(section.slice(open + 5, index));
+    };
     const unscoped = [...section.matchAll(/(?<![\])"\w])\[data-uifn-part="[\w-]+"\]/g)]
-      .filter(match => section[match.index - 1] !== ')')
+      .filter(match => section[match.index - 1] !== ')' && !insideQualifiedList(match.index))
       .map(match => section.slice(Math.max(0, match.index - 80), match.index + 40));
     expect(unscoped).toEqual([]);
   });

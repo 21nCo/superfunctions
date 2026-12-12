@@ -122,6 +122,8 @@ The controller is deterministic and DOM access is adapter-owned. Render the same
 
 Use the compound root `Combobox` or named parts shown above. Import `@uifn/components/styles.css` once, then override tokens or low-specificity part selectors in a later CSS layer.
 
+The styled `ComboboxItemIndicator` is a 1rem icon slot that draws its own check. Text children, including the default glyph, are hidden; `svg` or `img` children replace the drawn check, and an `unstyled` indicator keeps whatever you render.
+
 Stable data attributes:
 
 - `data-uifn-component="combobox"` on all styled parts; stable.

@@ -10,5 +10,5 @@ export const AutocompleteDefinition: SveltePrimitiveDefinition<AutocompleteProps
   inputNames: ["value","defaultValue","items","filter","disabled","readOnly"],
   contextKey: Symbol('uifn.Autocomplete'),
   createController: createAutocompleteController as never,
-  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"input","reference":["control","input","trigger"],"matchReferenceWidth":true})],
+  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"input","reference":["control","input","trigger"],"matchReferenceWidth":true,"highlight":{"stateKey":"highlightedItem","part":"item"}})],
 };

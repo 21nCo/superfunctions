@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Align the front-door package with @uifn/core and @uifn/registry 0.0.26.
+
 ## 0.0.25
 
 - Align exact UIfn dependencies with the styled selection and navigation update.

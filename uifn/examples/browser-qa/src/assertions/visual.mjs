@@ -64,6 +64,8 @@ function visualBaselineKey(key = {}) {
     key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
     key.shape,
     isFixtureCaptureOfShapeReference(key) ? "fixture-grid" : undefined,
+    // A capture of the same route in another state, such as a selection popup held open.
+    key.variant,
   ].filter(Boolean).join("|");
 }
 
@@ -86,7 +88,9 @@ function shapeReferencePath(key) {
     if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape !== "soft") return;
     const size = `${key.viewport?.width}x${key.viewport?.height}`;
     if (size !== "1280x900" && size !== "390x844") return;
-    return path.join(shapeReferenceDirectory, `${key.slug}-${key.theme}-${size}-soft.png`);
+    if (key.variant !== undefined && !/^[a-z][a-z-]*$/.test(key.variant)) return;
+    const name = key.variant ? `${key.slug}-${key.variant}` : key.slug;
+    return path.join(shapeReferenceDirectory, `${name}-${key.theme}-${size}-soft.png`);
   }
   return path.join(shapeReferenceDirectory, `${key.theme}-${key.shape}.png`);
 }
@@ -518,6 +522,7 @@ export async function assertVisual(page, key = {}) {
       theme: key.theme,
       viewport: key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
       shape: key.shape,
+      ...(key.variant ? { variant: key.variant } : {}),
     },
     screenshotBytes: buffer.length,
     screenshotHash: hash,
