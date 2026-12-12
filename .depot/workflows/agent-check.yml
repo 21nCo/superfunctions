@@ -20,7 +20,8 @@ name: Agent check (Depot CI trial)
 # whose head is another repository, so a fork's pull request can never start it.
 #
 # remote-check (dot-agents) also sends automatic checks here when Instabox and E2B can't take them. It writes the exact
-# command to .depot/agent-check.command (`{"nonce": "<uuid>", "argv": [...]}`; git-ignored, never committed). With that
+# command to .depot/agent-check.command (`{"nonce": "<uuid>", "argv": [...]}`; git-ignored, never committed, and marked
+intent-to-add with `git add -N -f` in a private copy of the index so the patch carries it anyway). With that
 # file the job prints `REMOTE_CHECK_COMMAND nonce=<nonce> argv=<JSON argv>`, runs the argv directly (no shell) after the
 # dependency setup instead of the package selection below, and fails with its exit status. remote-check counts the run
 # only when that line carries its own nonce and argv. The next line is the opt-in remote-check looks for.
@@ -112,6 +113,7 @@ jobs:
             const payload = JSON.stringify({ nonce, argv });
             fs.writeFileSync(require("node:path").join(process.env.RUNNER_TEMP, "agent-check-command.json"), payload, { flag: "wx" });
             // The run step executes the copy only if it still has these bytes.
+            if (fs.existsSync(".depot/agent-check.filters")) console.log("::warning::.depot/agent-check.filters is ignored: the exact command runs instead");
             out("digest=" + require("node:crypto").createHash("sha256").update(payload).digest("hex"));
             out("present=true");
           '
