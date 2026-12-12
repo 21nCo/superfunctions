@@ -1,9 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import type { BillFnReconciliationJob, BillFnWebhookReceipt } from '../types.js';
 import {
+  acknowledgeNextDelivery,
   expectRefundReceiptSettled,
   failsRunRecord,
   REFUND_RECEIPT_LEASE as receiptLease,
+  rejectRead,
   releasesReceipt,
   settleRefundReceiptAfterLease,
   setupPartialRefundReceipt
@@ -77,13 +79,12 @@ it('refuses to acknowledge an ended run claim even if a legacy pending job with 
   const where = (id: string) => [{ field: 'id', operator: 'eq' as const, value: id }];
 
   // Model an existing collision from before the separator was reserved for run claims.
-  const original = await env.queue.claim(queueName, { leaseMs: receiptLease });
-  await env.queue.ack(original!.id, { attempt: original!.attempt });
+  const original = await acknowledgeNextDelivery(env.queue, queueName, receiptLease);
   await env.db.updateMany({
     model: 'reconciliationJobs', namespace: 'billfn', where: where(delivery!.id),
     data: { status: 'failed', attempts: 1 }
   });
-  await env.queue.enqueue(queueName, { ...original!.payload, jobId: claimId }, { delayMs: 2 * receiptLease });
+  await env.queue.enqueue(queueName, { ...original.payload, jobId: claimId }, { delayMs: 2 * receiptLease });
   await env.db.create({
     model: 'reconciliationJobs', namespace: 'billfn', data: { ...delivery!, id: claimId }
   });
@@ -121,15 +122,14 @@ it.each([false, true])('uses the original history receipt conflict when release 
 it('preserves the inline run error with no queue and retries until the receipt lease can be taken again', async () => {
   const env = await setup(false);
   const primary = new Error('test refund lookup failed');
-  env.hooks.afterFindOne = (args) => {
-    if (args.model === 'refundLedgers') throw primary;
-  };
+  const restoreRead = rejectRead(env, 'refundLedgers', primary);
   rejectCleanup(env);
 
   await expect(env.redeliverForError()).resolves.toBe(primary);
   expectCleanupFailed(env);
   await expectHeldUnprocessedReceipt(env);
 
+  restoreRead();
   await settleRefundReceiptAfterLease(env, { redeliver: true, runWorker: false });
 });
 
@@ -139,11 +139,13 @@ it('returns a retryable conflict if the pending owner releases its claim during 
   await env.deliver();
   env.hooks.afterFindOne = async (args) => {
     if (args.model !== 'reconciliationJobs') return;
-    env.hooks.afterFindOne = (read) => {
-      if (read.model === 'refundLedgers') throw primary;
-    };
-    await expect(env.worker.runNext()).rejects.toBe(primary);
     env.hooks.afterFindOne = undefined;
+    const restoreRead = rejectRead(env, 'refundLedgers', primary);
+    try {
+      await expect(env.worker.runNext()).rejects.toBe(primary);
+    } finally {
+      restoreRead();
+    }
   };
 
   await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
@@ -161,11 +163,9 @@ it('acknowledges a handed-off queue claim and a processed receipt without schedu
   await expect(env.deliver()).resolves.toMatchObject(duplicate);
   expect(await env.queue.size(queueName)).toBe(1);
 
-  env.hooks.afterFindOne = (args) => {
-    if (args.model === 'reconciliationJobs') throw new Error('test owner lookup failed');
-  };
+  const restoreRead = rejectRead(env, 'reconciliationJobs', new Error('test owner lookup failed'));
   await expect(env.redeliverForError()).resolves.toMatchObject(heldReceipt);
-  env.hooks.afterFindOne = undefined;
+  restoreRead();
   await expect(env.worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
   await expect(env.deliver()).resolves.toMatchObject(duplicate);
   expect(await env.queue.size(queueName)).toBe(0);

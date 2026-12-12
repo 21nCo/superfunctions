@@ -18,6 +18,7 @@ import {
   HISTORY_END,
   REFUND_RECEIPT_LEASE,
   SUBJECT,
+  acknowledgeNextDelivery,
   expectRefundReceiptSettled,
   failsRunRecord,
   pauseStoreCall,
@@ -4849,8 +4850,7 @@ describe('queued refund events that meet a conflict', () => {
     if (kind !== 'history') await env.deliver([event]);
     if (kind === 'webhook-replay') {
       // The earlier delivery ended before applying the event. Replay its receipt once the claim expires.
-      const delivery = (await queue.claim(queueName, { leaseMs: jobLease }))!;
-      await queue.ack(delivery.id, { attempt: delivery.attempt });
+      await acknowledgeNextDelivery(queue, queueName, jobLease);
       advance(jobLease);
       const target = { provider: 'dodo' as const, providerEventId: event.providerEventId };
       if (idless) {
@@ -5048,8 +5048,7 @@ describe('queued refund events that meet a conflict', () => {
   async function loseInitialHistoryMessage({ queue, worker, advance }: QueuedRefundFixture) {
     await expect(worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
     advance(settlementDelay);
-    const message = (await queue.claim(queueName, { leaseMs: jobLease }))!;
-    await queue.ack(message.id, { attempt: message.attempt });
+    const message = await acknowledgeNextDelivery(queue, queueName, jobLease);
     return message.payload;
   }
 

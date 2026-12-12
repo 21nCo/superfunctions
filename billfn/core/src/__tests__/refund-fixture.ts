@@ -268,6 +268,21 @@ export async function setupPartialRefundReceipt(eventId: string, queued = true) 
 
 type PartialRefundReceipt = Awaited<ReturnType<typeof setupPartialRefundReceipt>>;
 
+export async function acknowledgeNextDelivery(queue: MemoryQueueAdapter<BillFnQueuedJob>, queueName: string, leaseMs: number) {
+  const message = await queue.claim(queueName, { leaseMs });
+  if (!message) throw new Error(`Expected a delivery on ${queueName}`);
+  await queue.ack(message.id, { attempt: message.attempt });
+  return message;
+}
+
+export function rejectRead({ hooks }: { hooks: StoreHooks }, model: string, error: Error) {
+  const previous = hooks.afterFindOne;
+  hooks.afterFindOne = (args) => {
+    if (args.model === model) throw error;
+  };
+  return () => { hooks.afterFindOne = previous; };
+}
+
 export function rejectJobWrite(env: PartialRefundReceipt['env'], matches: (args: DbArgs) => boolean) {
   env.hooks.beforeUpdateMany = (args) => {
     if (args.model === 'reconciliationJobs' && matches(args)) throw new Error('test job write unavailable');
