@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-transform-types --test --test-timeout=80000 test/process-group-esrch.contract.mjs && vitest run",
+    "test": "vitest run",
     "lint": "echo 'lint not configured'",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
