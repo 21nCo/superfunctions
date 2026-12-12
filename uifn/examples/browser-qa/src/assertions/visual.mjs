@@ -425,6 +425,24 @@ async function inspectVisualDom(page, foregroundSelector) {
           if (/^(auto|scroll)$/.test(scrollStyle.overflowX) || /^(auto|scroll)$/.test(scrollStyle.overflowY)) break;
           scroller = scroller.parentElement?.closest("[data-uifn-part]") ?? null;
         }
+        // A fixed box, or an absolute one whose containing block sits outside the scroller, escapes its clip
+        // (a popup rendered inside a table cell, say), so it is judged on its whole box.
+        const escapesClip = (node, clip) => {
+          for (let current = node; current && current !== clip;) {
+            const position = window.getComputedStyle(current).position;
+            if (position === "fixed") return true;
+            if (position !== "absolute") {
+              current = current.parentElement;
+              continue;
+            }
+            let block = current.parentElement;
+            while (block && block !== clip && window.getComputedStyle(block).position === "static") block = block.parentElement;
+            if (block === clip) return window.getComputedStyle(clip).position === "static";
+            current = block;
+          }
+          return false;
+        };
+        if (scroller && escapesClip(element, scroller)) scroller = null;
         const scrollerRect = scroller?.getBoundingClientRect();
         const shownRect = scrollerRect ? {
           x: Math.max(rect.x, scrollerRect.x),

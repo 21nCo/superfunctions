@@ -107,6 +107,7 @@ Stable data attributes:
 
 CSS variables:
 
+- `--uifn-border-width-strong` (shared)
 - `--uifn-card-padding` (component)
 - `--uifn-color-accent-border` (shared)
 - `--uifn-color-accent-subtle` (shared)

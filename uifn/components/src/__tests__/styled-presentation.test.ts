@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
-const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
 // Transition lists name the animated properties and their easing keyword.
 const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
@@ -93,9 +93,12 @@ describe('styled presentation contract', () => {
 
   it('keeps the column header sticky and draws the sort direction without a font glyph', () => {
     const header = declarationsFor('[data-uifn-component="table"][data-uifn-part="header"] [data-uifn-component="table"][data-uifn-part="head"]');
-    expect(header).toContain('position: sticky;');
-    expect(header).toContain('inset-block-start: 0;');
     expect(header).toContain('background: var(--uifn-component-bg-muted);');
+    expect(header).not.toContain('position: sticky;');
+    // Only the first header row sticks, so stacked header rows never share an offset.
+    const sticky = declarationsFor('[data-uifn-component="table"][data-uifn-part="header"] > [data-uifn-component="table"][data-uifn-part="row"]:first-child > [data-uifn-component="table"][data-uifn-part="head"]');
+    expect(sticky).toContain('position: sticky;');
+    expect(sticky).toContain('inset-block-start: 0;');
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="table"]')).toContain('border-collapse: separate;');
     const chevron = sourceStyles.match(/\[aria-sort="none"\][^{]*::after \{([^}]*)\}/)?.[1] ?? '';
     expect(chevron).toContain('content: "";');
@@ -117,6 +120,13 @@ describe('styled presentation contract', () => {
     // Selection is declared after hover, so a hovered selected row keeps its fill.
     expect(sourceStyles.indexOf('background: var(--uifn-data-selected-bg);\n    color: var(--uifn-data-selected-fg);'))
       .toBeGreaterThan(sourceStyles.indexOf('background: var(--uifn-data-hover-bg);'));
+    // Parts set their own foreground, so cells inherit the row's selected or disabled colour explicitly.
+    expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"]), [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"])'))
+      .toContain('color: inherit;');
+    // An unstyled row draws no selection marker.
+    for (const marker of sourceStyles.match(/[^\n]*:first-child(?::dir\(rtl\))?\) \{\n    box-shadow: inset[^\n]*data-selected-border/g) ?? []) {
+      expect(marker).toContain(':not([data-uifn-unstyled="true"]) > ');
+    }
     const numeric = declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"]:is([data-numeric]:not([data-numeric="false"]), [data-align="end"])');
     expect(numeric).toContain('text-align: end;');
     expect(numeric).toContain('font-variant-numeric: tabular-nums;');
@@ -170,7 +180,9 @@ describe('styled presentation contract', () => {
       .toContain('background: var(--uifn-component-danger);');
     expect(sourceStyles).toMatch(/@keyframes uifn-progress-indeterminate \{\n  from \{\n    margin-inline-start: -40%;/);
     const reduced = sourceStyles.slice(sourceStyles.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(reduced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n      inline-size: 100%;\n      animation: none !important;/);
+    expect(reduced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n      inline-size: 100%;\n      margin-inline-start: 0;\n      animation: none !important;\n      background: repeating-linear-gradient\(-45deg, var\(--uifn-component-accent\) 0 \.375rem, transparent \.375rem \.75rem\);/);
+    // The steady range keeps full strength so it clears 3:1 against the track.
+    expect(reduced.slice(0, reduced.indexOf('@media (forced-colors: active)'))).not.toContain('opacity:');
     // Slider keeps its own track and range rules.
     expect(declarationsFor('[data-uifn-component="slider"][data-uifn-part="range"]')).toContain('background: var(--uifn-component-accent);');
   });
@@ -191,6 +203,13 @@ describe('styled presentation contract', () => {
     expect(forced).toContain('background: CanvasText;');
     expect(forced).toContain('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"]');
     expect(forced).toContain('background: Highlight;');
+    // Focus on a Highlight fill switches to HighlightText, disabled rows read as GrayText and selected cards keep a marker.
+    const focus = forced.match(/:where\(\n([^{]*:focus-visible\n)\s*\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline-color: HighlightText;/);
+    expect(focus?.[1]).toContain('[data-uifn-component="table"][data-uifn-part="row"]');
+    expect(focus?.[1]).toContain('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"]');
+    expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
+    expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
+    expect(forced).toMatch(/:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) solid Highlight;/);
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {

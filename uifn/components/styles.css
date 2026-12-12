@@ -3018,14 +3018,18 @@
   }
 
   :where([data-uifn-component="table"][data-uifn-part="header"] [data-uifn-component="table"][data-uifn-part="head"]) {
-    position: sticky;
-    z-index: 1;
-    inset-block-start: 0;
     background: var(--uifn-component-bg-muted);
     color: var(--uifn-component-fg-muted);
     font-size: var(--uifn-typography-size-xs, .75rem);
     letter-spacing: .04em;
     text-transform: uppercase;
+  }
+
+  /* Only the first header row sticks: stacked header rows would otherwise pile up at the same offset. */
+  :where([data-uifn-component="table"][data-uifn-part="header"] > [data-uifn-component="table"][data-uifn-part="row"]:first-child > [data-uifn-component="table"][data-uifn-part="head"]) {
+    position: sticky;
+    z-index: 1;
+    inset-block-start: 0;
   }
 
   :where([data-uifn-component="table"][data-uifn-part="head"][aria-sort]) {
@@ -3118,17 +3122,22 @@
     color: var(--uifn-data-selected-fg);
   }
 
-  :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):first-child) {
+  :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):first-child) {
     box-shadow: inset var(--uifn-border-width-strong, 2px) 0 0 0 var(--uifn-data-selected-border);
   }
 
-  :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):first-child:dir(rtl)) {
+  :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):first-child:dir(rtl)) {
     box-shadow: inset calc(var(--uifn-border-width-strong, 2px) * -1) 0 0 0 var(--uifn-data-selected-border);
   }
 
   :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
     cursor: not-allowed;
+  }
+
+  /* Every part sets its own foreground, so cells inherit the selected or disabled row colour explicitly. */
+  :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"]), [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"])) {
+    color: inherit;
   }
 
   :where([data-uifn-component="table"]:is([data-uifn-part="row"], [data-uifn-part="head"], [data-uifn-part="cell"]):focus-visible) {
@@ -4443,11 +4452,13 @@
       transition-duration: .001ms !important;
     }
 
-    /* Without motion an indeterminate progress shows a steady, faint full-width range instead of a parked segment. */
+    /* Without motion an indeterminate progress shows a steady striped full-width range instead of a parked segment;
+       the stripes keep full contrast against the track and don't read as a finished bar. */
     :where([data-uifn-component="progress"][data-uifn-part="range"][data-state="indeterminate"]:not([data-uifn-unstyled="true"])) {
       inline-size: 100%;
+      margin-inline-start: 0;
       animation: none !important;
-      opacity: .45;
+      background: repeating-linear-gradient(-45deg, var(--uifn-component-accent) 0 .375rem, transparent .375rem .75rem);
     }
   }
 
@@ -4549,6 +4560,29 @@
 
     :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):where(:not([data-uifn-unstyled="true"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):not([data-uifn-unstyled="true"])) {
       color: HighlightText;
+    }
+
+    /* A focus ring drawn on a Highlight fill would vanish, so it switches to HighlightText there. */
+    :where(
+      [data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):focus-visible,
+      [data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):focus-visible,
+      [data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"], [data-selected]:not([data-selected="false"])):focus-visible
+    ):where(:not([data-uifn-unstyled="true"])) {
+      outline-color: HighlightText;
+    }
+
+    :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])):where(:not([data-uifn-unstyled="true"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):not([data-uifn-unstyled="true"])) {
+      color: GrayText;
+    }
+
+    /* Selected cards keep a marker: forced colors drop the inset shadow and recolour the border. */
+    :where([data-uifn-component="card"][data-uifn-part="root"]:is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"]), [data-selected]:not([data-selected="false"]))):where(:not([data-uifn-unstyled="true"])) {
+      border-color: Highlight;
+    }
+
+    :where([data-uifn-component="card"][data-uifn-part="root"]:is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"]), [data-selected]:not([data-selected="false"])):not(:focus-visible)):where(:not([data-uifn-unstyled="true"])) {
+      outline: var(--uifn-border-width-strong, 2px) solid Highlight;
+      outline-offset: calc(var(--uifn-border-width-strong, 2px) * -1);
     }
   }
 }

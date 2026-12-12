@@ -35,7 +35,8 @@
   const tablePageSize = 4;
   const filteredDeployments = $derived(catalogDeploymentRows.filter((row) => (
     `${row.environment} ${row.release} ${row.status} ${row.region}`.toLowerCase().includes(tableQuery.toLowerCase())
-  )));
+    // The Environment header announces an ascending sort, so the rows follow it.
+  )).sort((first, second) => first.environment.localeCompare(second.environment)));
   const tablePageCount = $derived(Math.max(1, Math.ceil(filteredDeployments.length / tablePageSize)));
   const safeTablePage = $derived(Math.min(tablePage, tablePageCount - 1));
   const visibleDeployments = $derived(filteredDeployments.slice(safeTablePage * tablePageSize, (safeTablePage + 1) * tablePageSize));
