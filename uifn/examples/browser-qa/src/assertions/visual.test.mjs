@@ -206,3 +206,29 @@ test("chrome regions are read in the element capture's coordinates", async () =>
     delete globalThis.document;
   }
 });
+
+// Pixels on the popover's one-pixel border (a reference edge) and inside its flat fill.
+function stepPixels(source, points, delta = 1) {
+  const data = Buffer.from(source.data);
+  for (const [x, y] of points) {
+    const offset = (y * width + x) * 4;
+    data[offset] = Math.max(0, data[offset] - delta);
+  }
+  return { width, height, data };
+}
+const borderPoints = (count) => Array.from({ length: count }, (_, index) => [popover.x + 10 + (index % 100), index < 100 ? popover.y : popover.bottom - 1]);
+const fillPoints = (count) => Array.from({ length: count }, (_, index) => [popover.x + 12 + (index % 90), popover.y + 12 + Math.floor(index / 90)]);
+
+test("fixture captures absorb bounded one-step differences on reference edges", () => {
+  const reference = capture();
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(150)), reference, true), true);
+  // Without the edge allowance the same noise exceeds the 64-pixel budget.
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(150)), reference, false), false);
+});
+
+test("fixture captures still count one-step differences on flat pixels and larger edge changes", () => {
+  const reference = capture();
+  assert.equal(matchesShapePixels(stepPixels(reference, fillPoints(65)), reference, true), false);
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(6), 2), reference, true), true);
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(65), 2), reference, true), false);
+});

@@ -217,6 +217,7 @@ describe('styled presentation contract', () => {
     // The invalid marker is a border, so it stays on while the focus ring sits inside it and positioning is untouched.
     expect(forced).toMatch(/\[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*border: var\(--uifn-border-width-strong, 2px\) dashed CanvasText;\n\s*\}/);
     expect(sourceStyles).not.toMatch(/aria-invalid="true"\][^{]*\{[^}]*position: relative/);
+    expect(forced).toMatch(/> \[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*border-color: HighlightText;/);
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:focus-visible'))
       .toContain('outline-offset: calc((max(2px, .125rem) + var(--uifn-border-width-strong, 2px)) * -1);');
     // The scrolling table root is not a containing block, so absolutely placed cell menus keep their own.

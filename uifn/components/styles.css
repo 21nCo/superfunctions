@@ -4515,6 +4515,11 @@
       border: var(--uifn-border-width-strong, 2px) dashed CanvasText;
     }
 
+    /* On a selected row's Highlight fill the dashed border uses HighlightText, like the row's text. */
+    :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:not([data-uifn-unstyled="true"])) {
+      border-color: HighlightText;
+    }
+
     /* Selected cards keep a marker: forced colors drop the inset shadow and recolour the border. */
     :where([data-uifn-component="card"][data-uifn-part="root"]:is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"]), [data-selected]:not([data-selected="false"]))):where(:not([data-uifn-unstyled="true"])) {
       border-color: Highlight;

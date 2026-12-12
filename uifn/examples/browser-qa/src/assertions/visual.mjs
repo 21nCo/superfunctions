@@ -207,11 +207,18 @@ function isNearReferenceEdge(image, offset) {
   return false;
 }
 
+// Fixture captures re-rasterize anti-aliased curves (pill badges, status
+// dots) by one channel step between runs: up to about 95 such pixels in the
+// data display table. One-step differences on a reference edge are left out
+// up to this bound; flat pixels and larger changes keep the ordinary budgets.
+const maxFixtureEdgeRoundingPixels = 256;
+
 export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   // The full-viewport Chromium captures showed up to 70 changed pixels, all
   // within four channel values. Allow eight extra one-step differences there.
   let changedPixels = 0;
   let roundingPixels = 0;
+  let edgeRoundingPixels = 0;
   let edgePixels = 0;
   let maskedPixels = 0;
   let flatMaskedPixels = 0;
@@ -232,6 +239,10 @@ export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
     if (maxDelta > 4) {
       edgePixels += 1;
       if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
+    }
+    if (isFixtureCapture && maxDelta === 1 && edgeRoundingPixels < maxFixtureEdgeRoundingPixels && hasReferenceEdge(expected, offset)) {
+      edgeRoundingPixels += 1;
+      continue;
     }
     if (!isFixtureCapture && maxDelta === 1 && roundingPixels < 8) roundingPixels += 1;
     else if (maxDelta) changedPixels += 1;
@@ -448,8 +459,14 @@ async function inspectVisualDom(page, foregroundSelector) {
         // can't reveal what an outer hidden or clipped ancestor cuts off either (at its padding box), so an axis counts
         // only while the scroller is shown whole along it there. Outer scrollers can still bring it into view.
         const scrollerStyle = scroller ? window.getComputedStyle(scroller) : undefined;
-        let scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "");
-        let scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "");
+        // The axis must also have a real scroll range, and nothing between the box and the scroller may clip it first.
+        let scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "") && scroller.scrollWidth > scroller.clientWidth + 1;
+        let scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "") && scroller.scrollHeight > scroller.clientHeight + 1;
+        for (let inner = element.parentElement; scroller && inner && inner !== scroller; inner = inner.parentElement) {
+          const innerStyle = window.getComputedStyle(inner);
+          if (innerStyle.overflowX !== "visible") scrollsX = false;
+          if (innerStyle.overflowY !== "visible") scrollsY = false;
+        }
         if (scroller && (scrollsX || scrollsY)) {
           const shown = scrollerRect;
           for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
