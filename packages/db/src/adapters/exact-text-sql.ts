@@ -13,8 +13,11 @@ export function exactTextSql<T>(
       // Limit the comparison to variable-length text. For example, casting
       // a padded char(n) to text discards trailing spaces.
       const hex = Array.from(utf8.encode(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      // SQL_ASCII can store arbitrary bytes. Compare those bytes directly
+      // so an unrelated non-UTF-8 row cannot abort the predicate.
       return sql`(pg_typeof(${column}) IN ('text'::regtype, 'varchar'::regtype)
-        AND convert_to(${column}::text, 'UTF8') = decode(${hex}, 'hex'))`;
+        AND convert_to(${column}::text, CASE current_setting('server_encoding')
+          WHEN 'SQL_ASCII' THEN 'SQL_ASCII'::name ELSE 'UTF8'::name END) = decode(${hex}, 'hex'))`;
     }
     case 'sqlite':
       // Comparing blobs avoids both text collation and numeric coercion.

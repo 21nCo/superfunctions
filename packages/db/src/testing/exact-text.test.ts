@@ -38,13 +38,20 @@ function openSqlite(orm: 'Drizzle' | 'Kysely'): Fixture {
   return { adapter: kyselyAdapter({ db, dialect: 'sqlite', schema: { records: model } }), close: () => db.destroy() };
 }
 
-async function openPostgres(orm: 'Drizzle' | 'Kysely') {
-  const pool = createPool();
+async function openPostgres(orm: 'Drizzle' | 'Kysely', { database, icu = true }: {
+  database?: string;
+  icu?: boolean;
+} = {}) {
+  const pool = createPool(database);
   const table = `sf_exact_${randomUUID().replaceAll('-', '')}`;
   const collation = `${table}_ci`;
+  const collate = icu ? ` COLLATE ${collation}` : '';
   try {
-    await pool.query(`CREATE COLLATION ${collation} (provider = icu, locale = 'und-u-ks-level1', deterministic = false);
-      CREATE TABLE ${table} (id TEXT COLLATE ${collation}, __ns TEXT COLLATE ${collation}, label TEXT)`);
+    const createCollation = icu
+      ? `CREATE COLLATION ${collation} (provider = icu, locale = 'und-u-ks-level1', deterministic = false);`
+      : '';
+    await pool.query(`${createCollation}
+      CREATE TABLE ${table} (id TEXT${collate}, __ns TEXT${collate}, label TEXT)`);
     const { drizzle } = await import('drizzle-orm/node-postgres');
     const db = drizzle(pool, { schema: {
       records: pgTable(table, { id: pgText('id'), __ns: pgText('__ns'), label: pgText('label') }),
@@ -58,7 +65,8 @@ async function openPostgres(orm: 'Drizzle' | 'Kysely') {
       adapter, pool, table,
       async close() {
         try {
-          await pool.query(`DROP TABLE ${table}; DROP COLLATION ${collation}`);
+          const dropCollation = icu ? ` DROP COLLATION ${collation};` : '';
+          await pool.query(`DROP TABLE ${table};${dropCollation}`);
         } finally {
           await pool.end();
         }
@@ -225,6 +233,37 @@ describe.skipIf(!connectionString)('Postgres replacement race', () => {
     }
   }, 12_000);
 });
+
+it.skipIf(!connectionString)('compares SQL_ASCII text in the presence of non-UTF-8 stored bytes', async () => {
+  const admin = createPool();
+  const database = `sf_exact_ascii_${randomUUID().replaceAll('-', '')}`;
+  let created = false;
+  try {
+    await admin.query(`CREATE DATABASE ${database} TEMPLATE template0
+      ENCODING 'SQL_ASCII' LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE 'C'`);
+    created = true;
+    for (const orm of ['Drizzle', 'Kysely'] as const) {
+      const { adapter, pool, table, close } = await openPostgres(orm, { database, icu: false });
+      try {
+        await pool.query(`INSERT INTO ${table} (id) VALUES
+          ('valid'), (convert_from(decode('e9', 'hex'), 'SQL_ASCII'))`);
+        const scope = { model, where: [exact('valid')] };
+        expect(await adapter.count(scope)).toBe(1);
+        expect(await adapter.updateMany({ ...scope, data: { label: 'updated' } })).toBe(1);
+        expect(await adapter.deleteMany(scope)).toBe(1);
+        expect(await adapter.count({ model })).toBe(1);
+      } finally {
+        await close();
+      }
+    }
+  } finally {
+    try {
+      if (created) await admin.query(`DROP DATABASE ${database}`);
+    } finally {
+      await admin.end();
+    }
+  }
+}, 15_000);
 
 it.each([
   ['Prisma', (delegate: object) => prismaAdapter({ prisma: { records: delegate }, provider: 'postgresql', modelMap: { records: model } })],
