@@ -7,13 +7,13 @@
  * the self-hosting guide does, and inspects the tables through the raw driver.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
-import { authFnPasswordPlugin } from '@authfn/password';
+import { authFnPasswordPlugin, type PasswordPluginConfig } from '@authfn/password';
 import { drizzleAdapter } from '../../../../../packages/db/src/adapters/drizzle/index.js';
-import { authfn, authFnPlugins, type AuthFnPasswordHashCost, type AuthFnServer } from '../../index.js';
+import { authfn, authFnPlugins, type AuthFnServer } from '../../index.js';
 import { migrationStatements } from './fixture.js';
 
 // Counts constant-time comparisons so the OTP case can tell how many codes
@@ -80,12 +80,12 @@ export function describeAuthFnSqliteConformance(
       auth = createServer();
     });
 
-    function createServer(passwordHashCost?: AuthFnPasswordHashCost): AuthFnServer {
+    function createServer(passwordConfig?: PasswordPluginConfig): AuthFnServer {
       // Wired the way docs/recipes/self-hosting-sqlite-d1 shows, plus the scope
       // registry the API-key tests request scopes from.
       const authApp = authfn({
         scopes: { bookmarks: ['read', 'write'] },
-        plugins: authFnPlugins(authFnPasswordPlugin({ passwordHashCost }), authFnApiKeyPlugin())
+        plugins: authFnPlugins(authFnPasswordPlugin(passwordConfig), authFnApiKeyPlugin())
       });
       return authApp.createServer({
         database: drizzleAdapter({ db: harness.db, dialect: 'sqlite' })
@@ -181,7 +181,7 @@ export function describeAuthFnSqliteConformance(
 
     it('upgrades an existing legacy password when it signs in on the updated server', async () => {
       const updatedServer = auth;
-      auth = createServer('legacy');
+      auth = createServer({ passwordHashCost: 'legacy' });
       const email = 'legacy@example.com';
       const { userId } = await signUp(email);
       const previous = await passwordCredential(userId);
@@ -194,6 +194,33 @@ export function describeAuthFnSqliteConformance(
       const upgraded = await passwordCredential(userId);
       expect(upgraded.id).toBe(previous.id);
       expect(String(upgraded.password_hash)).toMatch(/^scrypt\$16384\$8\$5\$/);
+    });
+
+    it.each([
+      ['1,025 ASCII bytes', 'a'.repeat(1025)],
+      ['a multibyte password over 1,024 bytes', 'é'.repeat(513)]
+    ])('verifies %s only with compatibility enabled and leaves the hash intact', async (_label, password) => {
+      const email = 'legacy@example.com';
+      const { userId } = await signUp(email);
+      const salt = Buffer.from('test-password!!!').toString('base64url');
+      const digest = scryptSync(password, salt, 64).toString('base64url');
+      await harness.all('UPDATE authfn_password_credentials SET password_hash = ? WHERE user_id = ? RETURNING id',
+        `scrypt$16384$8$1$${salt}$${digest}`, userId);
+      const previous = await passwordCredential(userId);
+      const path = '/sign-in/password';
+      const body = { email, password };
+
+      expect((await call('POST', path, { body })).status).toBe(400);
+      auth = createServer({ allowLegacyLongPasswords: true });
+      const wrong = await call('POST', path, { body: { email, password: password + 'x' } });
+      expect(wrong.status).toBe(401);
+      expect(wrong.body.error.code).toBe('AUTHFN_INVALID_CREDENTIALS');
+      expect(await passwordCredential(userId)).toEqual(previous);
+
+      const response = await call('POST', path, { body });
+      expect(response.status).toBe(200);
+      expect(readSignedIn(response).userId).toBe(userId);
+      expect(await passwordCredential(userId)).toEqual(previous);
     });
 
     it('rejects a second sign-up for the same email and keeps a single user row', async () => {

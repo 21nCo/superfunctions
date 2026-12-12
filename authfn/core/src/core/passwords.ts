@@ -49,8 +49,10 @@ const PASSWORD_HASH_SALT_BYTES = 16;
 /** Node's default scrypt memory ceiling, including room for overhead. */
 const PASSWORD_HASH_MAXMEM_BYTES = 32 * 1024 * 1024;
 const MIN_PASSWORD_LENGTH = 12;
-/** UTF-8 byte cap enforced before any scrypt work. */
+/** Default password and absolute password-write limit in UTF-8 bytes. */
 export const AUTHFN_PASSWORD_MAX_BYTES = 1024;
+/** Opt-in verification limit. The HTTP body limit still includes JSON framing. */
+export const AUTHFN_LEGACY_PASSWORD_MAX_BYTES = 64 * 1024;
 /** How many password requests can run scrypt at once. Further requests wait. */
 export const AUTHFN_PASSWORD_KDF_CONCURRENCY = 4;
 const MAX_PENDING_PASSWORD_OPERATIONS = 16;
@@ -94,6 +96,11 @@ export interface PasswordPolicyOptions {
   purpose?: 'sign-up' | 'reset-password' | 'update-password';
   request?: Request;
   environment?: AuthFnEnvironment;
+}
+
+export interface PasswordSignInOptions extends PasswordPolicyOptions {
+  /** Permit verifying existing over-limit passwords. Defaults to false. */
+  allowLegacyLongPasswords?: boolean;
 }
 
 export interface HaveIBeenPwnedPasswordCheckerOptions {
@@ -271,11 +278,15 @@ async function linkPasswordCredentialForExistingUser(
 export async function signInWithPassword(
   config: AuthFnRuntimeConfig,
   input: PasswordSignInInput,
-  options: PasswordPolicyOptions = {}
+  options: PasswordSignInOptions = {}
 ): Promise<PasswordSignInResult> {
   const email = normalizeEmail(input.email);
-  assertPasswordInput(email, input.password);
-  assertPasswordByteLimit(input.password);
+  const password = input.password;
+  assertPasswordInput(email, password);
+  const byteLimit = options.allowLegacyLongPasswords === true
+    ? AUTHFN_LEGACY_PASSWORD_MAX_BYTES
+    : AUTHFN_PASSWORD_MAX_BYTES;
+  const passwordBytes = assertPasswordByteLimit(password, byteLimit);
   const writeCost = options.passwordHashCost === undefined ? 'current' : options.passwordHashCost;
   assertPasswordHashCost(writeCost);
 
@@ -283,7 +294,6 @@ export async function signInWithPassword(
   const credential = user ? await getPasswordCredentialByUserId(config, user.id) : null;
   const stored = credential ? parseStoredPasswordHash(credential.passwordHash) : null;
   const signal = options.request?.signal;
-  const password = input.password;
   const freshSalt = randomPasswordSalt();
   const currentHash = stored?.cost === 'current' ? stored : DUMMY_PASSWORD_HASH;
   const legacyHash = stored?.cost === 'legacy' ? stored : DUMMY_PASSWORD_HASH;
@@ -313,7 +323,8 @@ export async function signInWithPassword(
   }
 
   const needsEmailVerification = options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt;
-  const upgradeAttempted = stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification;
+  const upgradeAttempted = passwordBytes <= AUTHFN_PASSWORD_MAX_BYTES
+    && stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification;
   let upgradeFailureReported = false;
   let upgradedHash: string | undefined;
   if (upgradeAttempted) {
@@ -612,16 +623,17 @@ export function assertPasswordWithinLimits(password: string): void {
   assertPasswordByteLimit(password);
 }
 
-function assertPasswordByteLimit(password: string): void {
+function assertPasswordByteLimit(password: string, maxBytes = AUTHFN_PASSWORD_MAX_BYTES): number {
   if (typeof password !== 'string') {
     throw new AuthFnValidationError('Password must be a string', { field: 'password' });
   }
-  if (password.length > AUTHFN_PASSWORD_MAX_BYTES || Buffer.byteLength(password, 'utf8') > AUTHFN_PASSWORD_MAX_BYTES) {
-    throw new AuthFnValidationError(`Password must be at most ${AUTHFN_PASSWORD_MAX_BYTES} bytes`, {
-      field: 'password',
-      maxBytes: AUTHFN_PASSWORD_MAX_BYTES
-    });
+  // A UTF-16 code unit takes at least one UTF-8 byte. Skip scanning input
+  // whose code-unit length already exceeds the ceiling.
+  const byteLength = password.length > maxBytes ? password.length : Buffer.byteLength(password, 'utf8');
+  if (byteLength > maxBytes) {
+    throw new AuthFnValidationError(`Password must be at most ${maxBytes} bytes`, { field: 'password', maxBytes });
   }
+  return byteLength;
 }
 
 function assertPasswordInput(email: string, password: string): void {

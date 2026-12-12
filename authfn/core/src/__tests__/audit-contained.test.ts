@@ -5,9 +5,11 @@ import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 const scryptProbe = vi.hoisted(() => ({
   calls: 0,
   parallelism: [] as number[],
+  options: [] as import('node:crypto').ScryptOptions[],
   inFlight: 0,
   maxInFlight: 0,
-  delayMs: 0
+  delayMs: 0,
+  pause: undefined as Promise<void> | undefined
 }));
 
 vi.mock('node:crypto', async (importOriginal) => {
@@ -21,12 +23,17 @@ vi.mock('node:crypto', async (importOriginal) => {
   ) => {
     scryptProbe.calls += 1;
     scryptProbe.parallelism.push(options.p ?? 1);
+    scryptProbe.options.push(options);
     scryptProbe.inFlight += 1;
     scryptProbe.maxInFlight = Math.max(scryptProbe.maxInFlight, scryptProbe.inFlight);
     const run = () => actual.scrypt(password, salt, length, options, (error, key) => {
       scryptProbe.inFlight -= 1;
       callback(error, key);
     });
+    if (scryptProbe.pause) {
+      void scryptProbe.pause.then(run);
+      return undefined;
+    }
     if (scryptProbe.delayMs > 0) {
       setTimeout(run, scryptProbe.delayMs);
       return undefined;
@@ -40,6 +47,7 @@ import { authFnPasswordPlugin } from '@authfn/password';
 import type { AuthFnDeliveryRequest, AuthFnRuntimeConfig } from '../index.js';
 import { AuthFnInternalError } from '../core/errors.js';
 import {
+  AUTHFN_LEGACY_PASSWORD_MAX_BYTES,
   AUTHFN_PASSWORD_KDF_CONCURRENCY,
   AUTHFN_PASSWORD_MAX_BYTES,
   createPasswordCredential,
@@ -161,9 +169,11 @@ describe('authfn contained audit fixes', () => {
   beforeEach(() => {
     scryptProbe.calls = 0;
     scryptProbe.parallelism = [];
+    scryptProbe.options = [];
     scryptProbe.inFlight = 0;
     scryptProbe.maxInFlight = 0;
     scryptProbe.delayMs = 0;
+    scryptProbe.pause = undefined;
   });
 
   it('rejects an oversized stream with no Content-Length before the database or scrypt', async () => {
@@ -765,6 +775,108 @@ describe('authfn contained audit fixes', () => {
     await expect(verifyPassword(PASSWORD, `scrypt$16384$8$1$${salt}$aa`))
       .rejects.toBeInstanceOf(AuthFnInternalError);
     expect(scryptProbe.calls).toBe(0);
+  });
+
+  it('bounds over-limit sign-in before lookup and uses identical scrypt costs at the ceiling', async () => {
+    const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
+    const config = passwordConfig(tracked.database);
+    const user = await createUser(config, { primaryEmail: LEGACY_EMAIL });
+    await createPasswordCredential(config, { userId: user.id, passwordHash: 'invalid-format' });
+    const options = { allowLegacyLongPasswords: true };
+    const password = 'é'.repeat(AUTHFN_LEGACY_PASSWORD_MAX_BYTES / 2);
+    tracked.reset();
+    await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: password + 'x' }, options))
+      .rejects.toMatchObject({ status: 400, details: { maxBytes: 65_536 } });
+    expect(tracked.count()).toBe(0);
+    expect(scryptProbe.calls).toBe(0);
+
+    for (const email of [LEGACY_EMAIL, 'missing@example.com']) {
+      const start = scryptProbe.calls;
+      await expect(signInWithPassword(config, { email, password }, options))
+        .rejects.toMatchObject({ status: 401, code: 'AUTHFN_INVALID_CREDENTIALS' });
+      expect(scryptProbe.options.slice(start)).toEqual([
+        { N: 16384, r: 8, p: 5, maxmem: 32 * 1024 * 1024 },
+        { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 }
+      ]);
+    }
+  });
+
+  it('shares the scrypt queue and honors queued and active cancellation for over-limit sign-in', async () => {
+    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const input = { email: 'missing@example.com', password: 'a'.repeat(AUTHFN_LEGACY_PASSWORD_MAX_BYTES) };
+    const attempt = (request: Request) => signInWithPassword(config, input, {
+      allowLegacyLongPasswords: true,
+      request
+    });
+    let resume!: () => void;
+    scryptProbe.pause = new Promise<void>((resolve) => { resume = resolve; });
+    const activeAbort = new AbortController();
+    const queuedAbort = new AbortController();
+    const active = Array.from({ length: AUTHFN_PASSWORD_KDF_CONCURRENCY - 1 }, () => hashPassword(PASSWORD));
+    const url = 'https://account.example.com/auth/sign-in/password';
+    const activeRequest = new Request(url, { signal: activeAbort.signal });
+    const canceledActive = expect(attempt(activeRequest)).rejects.toMatchObject({ name: 'AbortError' });
+    const queuedRequest = new Request(url, { signal: queuedAbort.signal });
+    const listen = vi.spyOn(queuedRequest.signal, 'addEventListener');
+    const canceledQueued = expect(attempt(queuedRequest)).rejects.toMatchObject({ name: 'AbortError' });
+    try {
+      await vi.waitFor(() => {
+        expect(scryptProbe.calls).toBe(AUTHFN_PASSWORD_KDF_CONCURRENCY);
+        expect(listen).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+      });
+      queuedAbort.abort();
+      await canceledQueued;
+    } finally {
+      queuedAbort.abort();
+      activeAbort.abort();
+      resume();
+      await Promise.all([...active, canceledActive, canceledQueued]);
+    }
+    expect(scryptProbe.calls).toBe(AUTHFN_PASSWORD_KDF_CONCURRENCY);
+    expect(scryptProbe.maxInFlight).toBe(AUTHFN_PASSWORD_KDF_CONCURRENCY);
+  });
+
+  it('keeps the normal byte limit and current hash format for password writes with compatibility enabled', async () => {
+    const delivery = createDeliveryRecorder();
+    const checker = vi.fn(() => false);
+    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const auth = createTestServer({
+      ...config,
+      plugins: [authFnPasswordPlugin({ allowLegacyLongPasswords: true, compromisedPasswordChecker: checker })],
+      pluginRuntime: { password: { otp: { delivery: delivery.provider } } }
+    });
+    const email = 'existing@example.com';
+    const password = 'é'.repeat(AUTHFN_PASSWORD_MAX_BYTES / 2);
+    const signUp = await auth.router.handle(jsonRequest('/auth/sign-up/password', { email, password }));
+    expect(signUp.status).toBe(200);
+    const { data } = await signUp.json() as { data: { session: { actorId: string } } };
+    const userId = data.session.actorId;
+    const credential = await getPasswordCredentialByUserId(config, userId);
+    const [scheme, n, r, p, salt, digest, ...rest] = credential!.passwordHash.split('$');
+    expect([scheme, n, r, p, rest]).toEqual(['scrypt', '16384', '8', '5', []]);
+    expect(Buffer.from(salt!, 'base64url')).toHaveLength(16);
+    expect(digest).toBe(scryptSync(password, salt!, 64, { N: 16384, r: 8, p: 5 }).toString('base64url'));
+    const signIn = await auth.router.handle(jsonRequest('/auth/sign-in/password', { email, password }));
+    expect(signIn.status).toBe(200);
+
+    const tooLong = password + 'x';
+    const start = scryptProbe.calls;
+    checker.mockClear();
+    const rejectedSignUp = await auth.router.handle(jsonRequest('/auth/sign-up/password', {
+      email: 'new@example.com', password: tooLong
+    }));
+    const rejectedReset = await auth.router.handle(jsonRequest('/auth/password/reset/complete', {
+      email, code: '000000', newPassword: tooLong
+    }));
+    for (const response of [rejectedSignUp, rejectedReset]) {
+      expect(response.status).toBe(400);
+      expect((await errorBody(response)).rest.error.details?.maxBytes).toBe(1024);
+    }
+    await expect(updatePasswordCredential(config, { userId, password: tooLong }))
+      .rejects.toMatchObject({ status: 400, details: { maxBytes: 1024 } });
+    expect(checker).not.toHaveBeenCalled();
+    expect(scryptProbe.calls).toBe(start);
+    await expect(getPasswordCredentialByUserId(config, userId)).resolves.toEqual(credential);
   });
 
   it('keeps the invalid-credentials result for the Python scrypt format', async () => {
