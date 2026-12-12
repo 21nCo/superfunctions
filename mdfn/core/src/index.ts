@@ -11,4 +11,4 @@ export * from "./controller";
 export * from "./editorial";
 
 export const MDFN_SNAPSHOT_VERSION = 1 as const;
-export const MDFN_CORE_VERSION = "0.1.2" as const;
+export const MDFN_CORE_VERSION = "0.1.3" as const;

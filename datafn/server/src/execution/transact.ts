@@ -4,6 +4,7 @@
 
 import type { DatafnErrorCode, DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
+import { scopeKvReads } from "../kv-key-access.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { DFQLMutation } from "./mutation/dfql.js";
 import type { SequenceStore } from "./sync/sequence-store.js";
@@ -62,6 +63,7 @@ export async function executeTransaction(
   plugins: DatafnPlugin[] = [],
   logger?: DatafnLogger,
   allowUnknownResources = true,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<TransactResult> {
   const steps = request.steps;
   const isAtomic = request.atomic !== false; // Default true
@@ -194,7 +196,7 @@ export async function executeTransaction(
     if (step.query) {
       // Create store for query
       const store = await DbDataStore.forQuery(
-        stepDb,
+        scopeKvReads(stepDb, kvReadIds),
         step.query,
         schema,
         namespace,
@@ -236,6 +238,7 @@ export async function executeTransaction(
           ? (sync) => deferredPermissionDirectorySyncs.push(sync)
           : undefined,
         prequeuedUnshareTasks.get(step.mutation),
+        kvReadIds !== undefined,
       );
       // Expose the first error as a top-level `.error` property so that
       // transact callers can access result.results[i].error.code directly
