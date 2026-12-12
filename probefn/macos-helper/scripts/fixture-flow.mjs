@@ -18,21 +18,34 @@ if (!existsSync(helperPath)) {
 }
 
 const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'inherit'] });
-const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+const pending = new Map();
+let closed = false;
+// One reader routes each answer to its request by id, so a late answer to a timed-out request cannot be taken for another's.
+(async () => {
+  for await (const line of createInterface({ input: child.stdout })) {
+    const reply = JSON.parse(line);
+    pending.get(reply.id)?.resolve(reply);
+    pending.delete(reply.id);
+  }
+})().finally(() => {
+  closed = true;
+  for (const waiter of pending.values()) waiter.reject(new Error('helper closed its output'));
+  pending.clear();
+});
 let counter = 0;
 // A helper that stops answering must fail the job instead of hanging it. The deadline sits above the longest wait the
 // helper has on its own (launch 30 s, quit 5 s, wait `timeoutMs`), so the helper's own `timeout` answer wins.
 const MARGIN_MS = 15000;
 const requestTimeoutMs = body => MARGIN_MS + (body.type === 'launch' ? 30000 : body.timeoutMs ?? 5000);
-async function request(body) {
+function request(body) {
   const id = String(++counter);
-  child.stdin.write(`${JSON.stringify({ id, ...body })}\n`);
+  if (closed) return Promise.reject(new Error('helper closed its output'));
   const limit = requestTimeoutMs(body);
-  let timer;
-  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`helper did not answer ${body.type} within ${limit} ms`)), limit); });
-  const next = await Promise.race([lines.next(), deadline]).finally(() => clearTimeout(timer));
-  if (next.done) throw new Error('helper closed its output');
-  return JSON.parse(next.value);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`helper did not answer ${body.type} within ${limit} ms`)); }, limit);
+    pending.set(id, { resolve: reply => { clearTimeout(timer); resolve(reply); }, reject: error => { clearTimeout(timer); reject(error); } });
+    child.stdin.write(`${JSON.stringify({ id, ...body })}\n`);
+  });
 }
 
 function step(name, response, expectOk = true, errorCode) {
@@ -75,7 +88,11 @@ try {
   console.error(`fixture-flow: ${error.message}`);
   exitCode = 1;
 } finally {
-  if (launched) await request({ type: 'quit' }).catch(() => undefined);
+  if (launched) {
+    // A failed or timed-out launch leaves the helper without a session: attach to the fixture by bundle id, then quit it.
+    const attach = await request({ type: 'attach', bundleId: 'dev.probefn.fixture' }).catch(() => undefined);
+    if (attach?.ok) await request({ type: 'quit' }).catch(() => undefined);
+  }
   child.stdin.end();
   child.kill();
 }
