@@ -481,6 +481,35 @@ describe('AppShell', () => {
     void unmount(app);
   });
 
+  it('moves Tab between buttons inside a component in the panel sheet', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    inner.innerHTML = '<button type="button">First</button><button type="button">Second</button>';
+    panel.append(host);
+    const [first, second] = Array.from(inner.querySelectorAll('button'));
+    first.focus();
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, composed: true }));
+    expect(inner.activeElement).toBe(second);
+    host.remove();
+  });
+
+  it('keeps one overlay when a sidebar is added while the layout has it open', async () => {
+    const { layout, rerender } = setup({ narrow: true, withSidebar: false });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    layout.setSidebarOverlayOpen(true);
+    await rerender({ withSidebar: true });
+    await tick();
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(sidebarRoot().hidden).toBe(false);
+  });
+
   it('creates and destroys its own layout when none is given', async () => {
     const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
     const { unmount } = render(OwnLayout);

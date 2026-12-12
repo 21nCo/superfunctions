@@ -88,15 +88,37 @@
     };
   });
 
+  // The sidebar overlay can also appear without a layout change, when a sidebar is added while the layout has it open.
+  $effect(() => {
+    if (sidebarOverlayOpen) untrack(() => { sheetOpen = false; });
+  });
+
   /** Finds one of the shell's own parts, in a document, a shadow root or a detached tree alike. */
   function byId(elementId: string): HTMLElement | null {
     return root?.querySelector<HTMLElement>(`[id="${elementId}"]`) ?? null;
   }
 
-  /** The focused element of the shell's document or shadow root. */
+  /** The focused element of the shell's document or shadow root, followed into nested shadow roots. */
   function activeElement(): HTMLElement | null {
     const node = root?.getRootNode();
-    return node && 'activeElement' in node ? (node.activeElement as HTMLElement | null) : null;
+    let active = node && 'activeElement' in node ? (node.activeElement as HTMLElement | null) : null;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement as HTMLElement;
+    return active;
+  }
+
+  /** Walks up from a node across shadow roots, so focus inside a component in the shell still counts as inside. */
+  function composedAncestors(node: Node | null | undefined): Node[] {
+    const result: Node[] = [];
+    for (let current = node; current; current = current.parentNode ?? (current as ShadowRoot).host ?? null) result.push(current);
+    return result;
+  }
+
+  function within(container: Node | null | undefined, node: Node | null | undefined): boolean {
+    return Boolean(container && node && composedAncestors(node).includes(container));
+  }
+
+  function inHiddenPart(node: Node | null | undefined): boolean {
+    return composedAncestors(node).some((ancestor) => ancestor instanceof HTMLElement && ancestor.hidden);
   }
 
   function lostFocus(active: HTMLElement | null): boolean {
@@ -125,14 +147,14 @@
       const active = activeElement();
       if (previous && !target) {
         const closed = byId(previous);
-        const lost = lostFocus(active) || (closed?.hidden === true && closed.contains(active));
+        const lost = lostFocus(active) || (closed?.hidden === true && within(closed, active));
         if (lost) restoreFocus();
         else returnFocus = undefined;
         return;
       }
       if (!target) return;
       const container = byId(target);
-      if (!returnFocus && active && !lostFocus(active) && !container?.contains(active)) returnFocus = active;
+      if (!returnFocus && active && !lostFocus(active) && !within(container, active)) returnFocus = active;
       const focusTarget = target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
       focusTarget?.focus({ preventScroll: true });
     });
@@ -147,7 +169,7 @@
     void panelOpen;
     untrack(() => {
       const active = activeElement();
-      focusBefore = active && root?.contains(active) ? active : null;
+      focusBefore = active && within(root, active) ? active : null;
     });
   });
   $effect(() => {
@@ -156,7 +178,7 @@
     const before = untrack(() => focusBefore);
     queueMicrotask(() => {
       const active = activeElement();
-      const hidden = active && root?.contains(active) && active.closest('[hidden]');
+      const hidden = active && within(root, active) && inHiddenPart(active);
       const removed = before && !before.isConnected && lostFocus(active);
       if (hidden || removed) main?.focus({ preventScroll: true });
     });

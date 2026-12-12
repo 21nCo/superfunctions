@@ -388,9 +388,9 @@
       outline-offset: -2px;
     }
 
+    /* The current item gets an edge marker, so the focus outline stays a distinct change. */
     :where([data-uifn-shell-part="sidebar-item"][data-current]) {
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
+      border-inline-start: .25rem solid CanvasText;
     }
 
     :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item"][data-badge])::after {
