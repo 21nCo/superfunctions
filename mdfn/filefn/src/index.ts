@@ -278,4 +278,4 @@ export function createMemoryAssetProvider(options: {
   };
 }
 
-export const MDFN_FILEFN_VERSION = "0.1.2" as const;
+export const MDFN_FILEFN_VERSION = "0.1.3" as const;

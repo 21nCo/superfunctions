@@ -232,4 +232,4 @@ export function deterministicFuzzCorpus(seed = 0x4d44464e, cases = 100): readonl
   });
 }
 
-export const MDFN_TESTING_VERSION = "0.1.2" as const;
+export const MDFN_TESTING_VERSION = "0.1.3" as const;

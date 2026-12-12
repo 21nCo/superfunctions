@@ -2,4 +2,4 @@ export { default as MdfnEditor } from "./MdfnEditor.svelte";
 export type { MdfnEditorHandle, MdfnEditorProps } from "./types";
 export { createMdfnStore } from "./store.js";
 
-export const MDFN_SVELTE_VERSION = "0.1.2" as const;
+export const MDFN_SVELTE_VERSION = "0.1.3" as const;

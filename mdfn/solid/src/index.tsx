@@ -182,4 +182,4 @@ export const MdfnEditor: Component<MdfnEditorProps> = (props) => {
   );
 };
 
-export const MDFN_SOLID_VERSION = "0.1.2" as const;
+export const MDFN_SOLID_VERSION = "0.1.3" as const;
