@@ -72,6 +72,12 @@ describe('durable queue state', () => {
     expect(decodeJournal(JSON.stringify({ ...journal, current: rejected }), partitionId, identity)).toEqual({ state: 'invalid' });
   });
 
+  it.each([undefined, '', 'test-publication-attempt'])('requires an attempt identity for publishing (%#)', (publicationAttempt) => {
+    const current = { ...publishedJournal.current, phase: 'publishing', publication: undefined, publicationAttempt };
+    const record = { ...journal, current };
+    expect(decodeJournal(JSON.stringify(record), partitionId, identity).state).toBe(publicationAttempt ? 'ok' : 'invalid');
+  });
+
   it.each([
     [null, 'missing'],
     ['{', 'corrupt'],
@@ -102,6 +108,8 @@ describe('durable queue state', () => {
     expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toMatchObject({ state: 'ok', meta });
     const incomplete = { ...tombstone, entry: { entryId: entry.entryId, generation: entry.generation, phase: 'published', state: 'published' } };
     expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [incomplete] }), partitionId)).toEqual({ state: 'invalid' });
+    const brokenHold = { ...tombstone, entry: { ...entry, holds: [null] } };
+    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [brokenHold] }), partitionId)).toEqual({ state: 'invalid' });
   });
 
   it.each([

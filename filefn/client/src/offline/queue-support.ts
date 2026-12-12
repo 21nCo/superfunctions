@@ -169,13 +169,14 @@ function parseStoredJson(text: string): unknown {
   }
 }
 
-function isCounter(value: unknown, min = 0): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
-}
+const isCounter = (value: unknown, min = 0): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
 
-function isId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= ID_MAX_LENGTH;
-}
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= ID_MAX_LENGTH;
+
+const hasHoldIdentity = (hold: OfflineQueueEntry['holds'][number]): boolean =>
+  Boolean(hold && isId(hold.holdId) && isCounter(hold.generation, 1));
 
 const QUEUE_PHASES: ReadonlySet<unknown> = new Set<OfflineQueuePhase>([
   'staged', 'uploading', 'uploaded', 'verifying', 'verified', 'publishing', 'published', 'rejected', 'failed',
@@ -205,10 +206,10 @@ export function decodeJournal(text: string | null, partitionId: string, identity
   if (!isId(record.entryId) || !isCounter(record.revision) || !cur ||
       !isCounter(cur.generation, 1) || !hasEntryFields(cur) ||
       cur.dataFile !== `g${cur.generation}.bin` || !QUEUE_PHASES.has(cur.phase) ||
-      !cur.localSource || cur.localSource.opfsDataFile !== cur.dataFile ||
+      cur.localSource?.opfsDataFile !== cur.dataFile || (cur.phase === 'publishing' && !isId(cur.publicationAttempt)) ||
       typeof record.createdAt !== 'string' || typeof record.updatedAt !== 'string' ||
       !Array.isArray(record.holds) || !record.holds.every((hold) =>
-        hold && isId(hold.holdId) && isId(hold.operationId) && isCounter(hold.generation)) ||
+        hasHoldIdentity(hold) && isId(hold.operationId)) ||
       !isValidIdempotencyKey(cur.replay?.idempotencyKey) || !Array.isArray(cur.replay.retiredKeys) ||
       !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key)) ||
       (['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase) && !hasStoredUpload(cur)) ||
@@ -237,7 +238,7 @@ export function decodePartitionMeta(text: string | null, partitionId: string): P
         tombstone.entry?.entryId === tombstone.entryId && tombstone.entry.generation === tombstone.generation &&
         typeof tombstone.removedAt === 'string' && typeof tombstone.entry.createdAt === 'string' &&
         typeof tombstone.entry.updatedAt === 'string' && hasEntryFields(tombstone.entry) &&
-        Array.isArray(tombstone.entry.holds) && hasStoredUpload(tombstone.entry) &&
+        Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every(hasHoldIdentity) && hasStoredUpload(tombstone.entry) &&
         tombstone.entry.verification?.verified === true &&
         tombstone.entry.phase === 'published' && tombstone.entry.state === 'published')))) return { state: 'invalid' };
   return { state: 'ok', meta: {
