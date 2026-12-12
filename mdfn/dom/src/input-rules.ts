@@ -95,8 +95,8 @@ export function markdownInputRules(isReadOnly: () => boolean): PmPlugin {
   });
   const props = plugin.props as { handleTextInput?: NonNullable<PmPlugin["props"]["handleTextInput"]> };
   const handleTextInput = props.handleTextInput;
-  // Read-only editors never format typed text; the check is live because `setReadOnly` can flip it.
+  // Read-only editors never format typed text, and typing over a selection is left to the editor; the check is live because `setReadOnly` can flip it.
   // The plugin object itself must stay: the rules store their undo record under it.
-  props.handleTextInput = (view, from, to, text, deflt) => !isReadOnly() && !!handleTextInput?.call(plugin, view, from, to, text, deflt);
+  props.handleTextInput = (view, from, to, text, deflt) => !isReadOnly() && from === to && !!handleTextInput?.call(plugin, view, from, to, text, deflt);
   return plugin;
 }
