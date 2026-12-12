@@ -106,6 +106,10 @@ describe('Combobox filter', () => {
     const projected = { placeholder: 'Choose', toJSON: () => ({ placeholder: 'projected' }) };
     combobox.update(projected as unknown as { placeholder: string });
     expect(metas.at(-1)).toEqual({ placeholder: 'projected' });
+    const prefix = (item: { value: string }, query: string) => item.value.startsWith(query);
+    const withFunction = { placeholder: 'Choose', internalNote: 'private', filter: prefix, toJSON: () => ({ placeholder: 'shown', filter: prefix }) };
+    combobox.update(withFunction as unknown as { placeholder: string });
+    expect(metas.at(-1)).toEqual({ placeholder: 'shown', filter: '[function]' });
     combobox.destroy();
   });
 

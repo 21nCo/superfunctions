@@ -256,11 +256,26 @@ function guardedParts<TParts extends object>(
  * It runs only when the change is published, after the update has applied, and never throws.
  */
 function serializableInputs(inputs: object): unknown {
+  // Start from the inputs' own toJSON() projection when they have one, so fields it leaves out stay out.
+  let source: unknown = inputs;
+  try {
+    const toJSON = (inputs as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') source = toJSON.call(inputs, '');
+  } catch {
+    return '[unserializable]';
+  }
+  if (!source || typeof source !== 'object') {
+    try {
+      return cloneSerializable(source);
+    } catch {
+      return '[unserializable]';
+    }
+  }
   const result: Record<string, unknown> = {};
-  for (const key of Object.keys(inputs)) {
+  for (const key of Object.keys(source)) {
     let value: unknown;
     try {
-      value = (inputs as Record<string, unknown>)[key];
+      value = (source as Record<string, unknown>)[key];
       if (value === undefined) continue;
       result[key] = typeof value === 'function' ? '[function]' : cloneSerializable(value, `$.${key}`);
     } catch {
