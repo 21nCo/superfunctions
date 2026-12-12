@@ -1,0 +1,25 @@
+devfn/cli/test/bin-symlink.test.ts
+  s_a9f007505d4204::t_42a77c0f576017 1-26
+devfn/cli/package.json
+  s_a9f007505d4204::t_09e8eff4e82cc7 3
+devfn/cli/src/index.ts
+  s_a9f007505d4204::t_be72c18e0cd0d1 2,4,453-464
+package-lock.json
+  s_a9f007505d4204::t_25af8973c595ad 12718
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7cd43fa014f644b76b8a4e4db3277ccef28fadb7",
+  "prompts": {},
+  "sessions": {
+    "s_a9f007505d4204": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc996b26-f530-440d-8d36-443b57de19e8",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
