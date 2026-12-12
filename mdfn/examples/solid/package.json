@@ -10,10 +10,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@mdfn/components": "0.1.2",
-    "@mdfn/components-solid": "0.1.2",
+    "@mdfn/components": "0.1.3",
+    "@mdfn/components-solid": "0.1.3",
     "@uifn/components": "0.0.21",
-    "@mdfn/facade": "0.1.2",
+    "@mdfn/facade": "0.1.3",
     "solid-js": "^1.9.13"
   },
   "devDependencies": {
