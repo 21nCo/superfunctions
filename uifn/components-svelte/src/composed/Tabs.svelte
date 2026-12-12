@@ -62,7 +62,8 @@
   function handleValueChange(next: string): void {
     // While a value waits for the root to learn the new tabs, the root's repair of its old value is not a choice.
     if (pending && value !== undefined && enabledValues.includes(value) && next !== value) return;
-    value = next;
+    // With no enabled tab left the root clears its value; the binding goes back to following the default tab.
+    value = next === '' && enabledValues.length === 0 ? undefined : next;
     onValueChange?.(next);
   }
 </script>

@@ -14,6 +14,7 @@ import TabsLoadHarness from './fixtures/TabsLoadHarness.svelte';
 import TabsEditHarness from './fixtures/TabsEditHarness.svelte';
 import IconDialogHarness from './fixtures/IconDialogHarness.svelte';
 import TabsSwapHarness from './fixtures/TabsSwapHarness.svelte';
+import UnsetBindingsHarness from './fixtures/UnsetBindingsHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -398,5 +399,29 @@ describe('composed Tabs with a new selection and new tabs together', () => {
     await fireEvent.click(screen.getByTestId('clear'));
     await settle();
     expect(screen.getAllByRole('tab').map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'false']);
+  });
+});
+
+describe('composed components with unset bindings', () => {
+  it('mount with undefined bound values and keep Tabs following the default after its tabs empty', async () => {
+    render(UnsetBindingsHarness, {});
+    await settle();
+    expect(screen.getByRole('combobox', { name: 'Unset select' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('tab').textContent).toBe('one');
+    await fireEvent.click(screen.getByTestId('empty'));
+    await settle();
+    await fireEvent.click(screen.getByTestId('reload'));
+    await settle();
+    await settle();
+    expect(screen.getByTestId('tab').textContent).toBe('two');
+    expect(screen.getByRole('tab', { name: 'Two' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('names the menu popup after its trigger', async () => {
+    render(UnsetBindingsHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Unset menu' }));
+    await settle();
+    expect(screen.getByRole('menu', { name: 'Unset menu' })).toBeTruthy();
   });
 });

@@ -34,8 +34,8 @@
 
   let {
     items,
-    value = $bindable(null),
-    open = $bindable(false),
+    value = $bindable(),
+    open = $bindable(),
     placeholder,
     nullable = true,
     name,
@@ -81,7 +81,7 @@
   class={className}
   items={selectionItems}
   value={effectiveValue}
-  {open}
+  open={open ?? false}
   {placeholder}
   {nullable}
   {name}

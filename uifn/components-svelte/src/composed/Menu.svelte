@@ -29,7 +29,7 @@
     onSelect,
     trigger,
     'aria-label': ariaLabel,
-    open = $bindable(false),
+    open = $bindable(),
     size,
     variant,
     density,
@@ -66,7 +66,7 @@
   }
 </script>
 
-<Menu.Root {...rest} {...recipe} class={className} items={menuItems} {open} onOpenChange={handleOpenChange}>
+<Menu.Root {...rest} {...recipe} class={className} items={menuItems} open={open ?? false} onOpenChange={handleOpenChange}>
   <Menu.Trigger {...recipe} type="button" aria-label={ariaLabel}>
     {#if typeof trigger === 'function'}
       {@render trigger()}
@@ -75,7 +75,7 @@
     {/if}
   </Menu.Trigger>
   <Menu.Positioner {...recipe}>
-    <Menu.Content {...recipe} onkeydown={handleContentKeydown}>
+    <Menu.Content {...recipe} aria-label={ariaLabel ?? (typeof trigger === 'string' ? trigger : undefined)} onkeydown={handleContentKeydown}>
       {#each sections as section, sectionIndex (section.group ?? null)}
         {#if sectionIndex > 0}
           <Menu.Separator {...recipe} value={`separator-${sectionIndex}`} />

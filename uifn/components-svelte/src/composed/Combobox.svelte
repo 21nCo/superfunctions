@@ -46,9 +46,9 @@
 
   let {
     items,
-    value = $bindable(null),
+    value = $bindable(),
     inputValue = $bindable(),
-    open = $bindable(false),
+    open = $bindable(),
     placeholder,
     nullable = true,
     name,
@@ -109,7 +109,7 @@
   items={selectionItems}
   value={effectiveValue}
   {...controlledInput}
-  {open}
+  open={open ?? false}
   {placeholder}
   {nullable}
   {name}

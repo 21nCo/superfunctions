@@ -25,7 +25,7 @@
 
   let {
     content,
-    open = $bindable(false),
+    open = $bindable(),
     'aria-label': ariaLabel,
     arrow = false,
     size,
@@ -45,7 +45,7 @@
   }
 </script>
 
-<Tooltip.Root {...rest} {...recipe} {open} onOpenChange={handleOpenChange}>
+<Tooltip.Root {...rest} {...recipe} open={open ?? false} onOpenChange={handleOpenChange}>
   <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel}>
     {@render children?.()}
   </Tooltip.Trigger>

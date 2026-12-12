@@ -30,7 +30,7 @@
   let {
     title,
     description,
-    open = $bindable(false),
+    open = $bindable(),
     trigger,
     triggerLabel,
     closeLabel = 'Close',
@@ -52,7 +52,7 @@
   }
 </script>
 
-<Dialog.Root {...rest} {...recipe} {open} onOpenChange={handleOpenChange}>
+<Dialog.Root {...rest} {...recipe} open={open ?? false} onOpenChange={handleOpenChange}>
   {#if trigger !== undefined}
     <Dialog.Trigger {...recipe} type="button" aria-label={triggerLabel}>
       {#if typeof trigger === 'function'}
