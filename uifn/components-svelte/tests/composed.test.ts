@@ -13,6 +13,7 @@ import InputResetHarness from './fixtures/InputResetHarness.svelte';
 import TabsLoadHarness from './fixtures/TabsLoadHarness.svelte';
 import TabsEditHarness from './fixtures/TabsEditHarness.svelte';
 import IconDialogHarness from './fixtures/IconDialogHarness.svelte';
+import TabsSwapHarness from './fixtures/TabsSwapHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -378,5 +379,24 @@ describe('composed Dialog trigger', () => {
     render(IconDialogHarness, {});
     await settle();
     expect(screen.getByRole('button', { name: 'Open settings' })).toBeTruthy();
+  });
+});
+
+describe('composed Tabs with a new selection and new tabs together', () => {
+  it('keeps the app-chosen tab when it arrives with the tabs', async () => {
+    render(TabsSwapHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByTestId('swap'));
+    await settle();
+    expect(screen.getByTestId('bound').textContent).toBe('c');
+    expect(screen.getByRole('tab', { name: 'C' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('clears the selection for an empty value', async () => {
+    render(TabsSwapHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByTestId('clear'));
+    await settle();
+    expect(screen.getAllByRole('tab').map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'false']);
   });
 });

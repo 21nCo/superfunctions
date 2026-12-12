@@ -50,7 +50,9 @@
   $effect(() => {
     rootEnabled = enabledValues;
   });
-  const rootValue = $derived(selected !== undefined && rootEnabled.includes(selected) ? { value: selected } : {});
+  // An empty value clears the selection and goes through at once.
+  const pending = $derived(selected !== undefined && selected !== '' && !rootEnabled.includes(selected));
+  const rootValue = $derived(selected === undefined || pending ? {} : { value: selected });
 
   // The binding follows the default tab once there is one.
   $effect(() => {
@@ -58,6 +60,8 @@
   });
 
   function handleValueChange(next: string): void {
+    // While a value waits for the root to learn the new tabs, the root's repair of its old value is not a choice.
+    if (pending && value !== undefined && enabledValues.includes(value) && next !== value) return;
     value = next;
     onValueChange?.(next);
   }
