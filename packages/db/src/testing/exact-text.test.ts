@@ -173,7 +173,7 @@ it.skipIf(!isBuiltin('node:sqlite'))('rejects an unknown exact column even with 
   }
 });
 
-it('preserves whitespace in exact SQLite column identifiers', async () => {
+it('preserves Kysely field resolution for bare and qualified exact SQLite identifiers', async () => {
   const { adapter, close } = openSqlite('Kysely');
   try {
     await adapter.rawSql!.execute('ALTER TABLE records ADD COLUMN "id " TEXT');
@@ -181,6 +181,10 @@ it('preserves whitespace in exact SQLite column identifiers', async () => {
     const where: WhereClause[] = [{ field: 'id ', operator: 'eq_exact', value: original }];
     expect(await adapter.deleteMany({ model, where })).toBe(0);
     expect(await adapter.count({ model, where: [{ ...where[0], value: 'different' }] })).toBe(1);
+
+    const qualified = { ...where[0], field: 'records.id ', value: original };
+    expect(await adapter.count({ model, where: [{ ...qualified, operator: 'eq' }] })).toBe(1);
+    expect(await adapter.deleteMany({ model, where: [qualified] })).toBe(1);
   } finally {
     await close();
   }

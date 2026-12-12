@@ -71,13 +71,13 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
   switch (operator) {
     case 'eq_exact': {
       const sql = getKyselySql();
-      // Keep the exact identifier spelling when building a qualified reference.
-      let column = sql.id(...field.split('.'));
+      let column = eb.ref(field);
       if (dialect === 'sqlite' && !field.includes('.')) {
         // An unknown unqualified identifier can be interpreted as a string literal.
         const [tableName, alias] = table.split(' as ');
         const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
-        column = sql`${qualifier}.${column}`;
+        // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
+        column = sql`${qualifier}.${sql.id(field)}`;
       }
       return exactTextSql(sql, dialect, column, value);
     }
