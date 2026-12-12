@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.29
+
+- Catalog @uifn/components-svelte 0.0.28 with the composed Svelte components.
+
 ## 0.0.28
 
 - Catalog the @uifn/components 0.0.21 styled data display release and its framework packages.

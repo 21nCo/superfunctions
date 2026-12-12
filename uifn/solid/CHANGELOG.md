@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
 ## 0.0.27
 
 - Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
