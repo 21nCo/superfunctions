@@ -396,6 +396,13 @@ export interface ScrollAreaControllerParts {
 
 export type ScrollAreaController = UIFnController<ScrollAreaState, ScrollAreaActions, ScrollAreaControllerParts, ScrollAreaProps>;
 
+// A translate percentage is measured against the thumb itself, so the scroll fraction is scaled to the
+// track space the thumb can travel: at the end of the scroll the thumb's trailing edge meets the track's.
+function thumbTravelPercent(state: { thumbSizePercent: number; thumbPositionPercent: number }): number {
+  if (state.thumbSizePercent >= 100) return 0;
+  return Math.round((state.thumbPositionPercent * (100 - state.thumbSizePercent) / state.thumbSizePercent) * 1000) / 1000;
+}
+
 export function createScrollAreaController(
   props: ScrollAreaProps = {},
   env: UIFnEnvironment = {}
@@ -490,8 +497,8 @@ export function createScrollAreaController(
             },
             style:
               axis === 'vertical'
-                ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${state.thumbPositionPercent}%)` }
-                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${state.thumbPositionPercent}%)` },
+                ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${thumbTravelPercent(state)}%)` }
+                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${thumbTravelPercent(state)}%)` },
             hidden: !state.visible,
           },
           userProps,

@@ -444,11 +444,15 @@ async function inspectVisualDom(page, foregroundSelector) {
         };
         if (scroller && escapesClip(element, scroller)) scroller = null;
         const scrollerRect = scroller?.getBoundingClientRect();
+        // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good.
+        const scrollerStyle = scroller ? window.getComputedStyle(scroller) : undefined;
+        const scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "");
+        const scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "");
         const shownRect = scrollerRect ? {
-          x: Math.max(rect.x, scrollerRect.x),
-          y: Math.max(rect.y, scrollerRect.y),
-          right: Math.min(rect.right, scrollerRect.right),
-          bottom: Math.min(rect.bottom, scrollerRect.bottom),
+          x: scrollsX ? Math.max(rect.x, scrollerRect.x) : rect.x,
+          y: scrollsY ? Math.max(rect.y, scrollerRect.y) : rect.y,
+          right: scrollsX ? Math.min(rect.right, scrollerRect.right) : rect.right,
+          bottom: scrollsY ? Math.min(rect.bottom, scrollerRect.bottom) : rect.bottom,
         } : rect;
         return {
           index,

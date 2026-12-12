@@ -191,6 +191,9 @@ describe('styled presentation contract', () => {
     const scrollbar = declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden])');
     expect(scrollbar).toContain('display: flex;');
     expect(sourceStyles).not.toMatch(/:where\(\[data-uifn-component="scroll-area"\]\[data-uifn-part="scrollbar"\]\) \{[^}]*display:/);
+    // Native bars are hidden only while a styled custom bar replaces them; an unstyled custom bar keeps them.
+    expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]'))
+      .toContain('scrollbar-width: none;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
       .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);');
     expect(declarationsFor('[data-uifn-component="separator"][data-uifn-part="root"]:is([data-orientation="vertical"], [aria-orientation="vertical"])'))
@@ -206,7 +209,11 @@ describe('styled presentation contract', () => {
     // Focus on a Highlight fill switches to HighlightText, disabled rows read as GrayText and selected cards keep a marker.
     const focus = forced.match(/:where\(\n([^{]*:focus-visible\n)\s*\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline-color: HighlightText;/);
     expect(focus?.[1]).toContain('[data-uifn-component="table"][data-uifn-part="row"]');
-    expect(focus?.[1]).toContain('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"]');
+    // The current page's ring sits outside its fill, on Canvas, so it keeps Highlight.
+    expect(focus?.[1]).not.toContain('pagination');
+    expect(focus?.[1]).toContain(':not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):focus-visible');
+    const stillForced = sourceStyles.slice(sourceStyles.indexOf('@media (forced-colors: active) and (prefers-reduced-motion: reduce)'));
+    expect(stillForced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*forced-color-adjust: none;\n\s*background: repeating-linear-gradient\(-45deg, CanvasText/);
     expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
     expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
     expect(forced).toMatch(/:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) solid Highlight;/);

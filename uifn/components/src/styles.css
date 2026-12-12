@@ -1951,7 +1951,7 @@
     outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);
   }
 
-  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
     scrollbar-width: none;
   }
 
@@ -4562,11 +4562,11 @@
       color: HighlightText;
     }
 
-    /* A focus ring drawn on a Highlight fill would vanish, so it switches to HighlightText there. */
+    /* An inset focus ring drawn on a selected row's Highlight fill would vanish, so it switches to HighlightText there.
+       The current page's ring sits outside its fill, on Canvas, and keeps Highlight. */
     :where(
       [data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):focus-visible,
-      [data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):focus-visible,
-      [data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"], [data-selected]:not([data-selected="false"])):focus-visible
+      [data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):focus-visible
     ):where(:not([data-uifn-unstyled="true"])) {
       outline-color: HighlightText;
     }
@@ -4583,6 +4583,15 @@
     :where([data-uifn-component="card"][data-uifn-part="root"]:is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"]), [data-selected]:not([data-selected="false"])):not(:focus-visible)):where(:not([data-uifn-unstyled="true"])) {
       outline: var(--uifn-border-width-strong, 2px) solid Highlight;
       outline-offset: calc(var(--uifn-border-width-strong, 2px) * -1);
+    }
+  }
+
+  /* Forced colors drop gradient images, so a still indeterminate range would read as a full, finished bar.
+     It keeps its stripes in system colours instead. */
+  @media (forced-colors: active) and (prefers-reduced-motion: reduce) {
+    :where([data-uifn-component="progress"][data-uifn-part="range"][data-state="indeterminate"]:not([data-uifn-unstyled="true"])) {
+      forced-color-adjust: none;
+      background: repeating-linear-gradient(-45deg, CanvasText 0 .375rem, transparent .375rem .75rem);
     }
   }
 }
