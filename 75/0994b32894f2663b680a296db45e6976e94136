@@ -1,0 +1,30 @@
+datafn/server/src/execution/idempotency.ts
+  s_f89c997a71697c::t_7190a795e6a899 27,35-37,44-46,57-59
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_f89c997a71697c::t_25a73c3cb5f08c 116
+  s_f89c997a71697c::t_27fb5fb8af7a0d 8,131-184
+datafn/server/src/kv-key-access.ts
+  s_f89c997a71697c::t_7190a795e6a899 67-72,80
+datafn/server/src/execution/search/native-fallback.ts
+  s_f89c997a71697c::t_e3c6a0371602d2 12-13,108-120,140,152-170,176,188,265-267
+datafn/server/src/routes/query.ts
+  s_f89c997a71697c::t_c44f6e5ce6f90c 13,1137-1139
+datafn/server/src/routes/query/execute.ts
+  s_f89c997a71697c::t_16db5f89de406c 28,318
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "750994b32894f2663b680a296db45e6976e94136",
+  "prompts": {},
+  "sessions": {
+    "s_f89c997a71697c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2694c-3e21-76f2-8913-839164592475",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
