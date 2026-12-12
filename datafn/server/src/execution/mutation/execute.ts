@@ -1662,7 +1662,7 @@ export async function executeMutation(
         await idempotencyStore.set(
           mutation.clientId,
           mutation.mutationId,
-          result,
+          withRevisionTarget(result, mutation),
         );
       }
       return result;

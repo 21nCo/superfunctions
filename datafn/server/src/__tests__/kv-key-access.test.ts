@@ -228,6 +228,23 @@ describe("KV key authorization", () => {
       .toEqual([{ id: kvId("a"), value: "alpha" }]);
   });
 
+  it("replays the same guard refusal when scoped KV storage has no transactions", async () => {
+    const database = memoryAdapter();
+    database.capabilities.transactions!.supported = false;
+    const { call, send } = await serve({ database });
+    await call("mutation", makeWrite("a", "visible"));
+    const guarded = { ...makeWrite("a", "updated"), if: { value: "different" } };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await send("mutation", guarded);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: { code: "CONFLICT", message: "Guard condition not met", details: { path: "if" } },
+      });
+    }
+    expect((await call("query", query)).data).toEqual([{ id: guarded.id, value: "visible" }]);
+  });
+
   it("matches resource-wide receipts without accepting a record-specific request", () => {
     const target = { resource: "notes" };
     const result = { ok: true, mutationId: "test-mutation", affectedIds: [], errors: [], deduped: false };

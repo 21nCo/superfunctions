@@ -564,6 +564,7 @@ export class WebSocketManager {
     this.namespaceUntargetableClients.clear();
     this.clientNamespace.clear();
     this.clientPrincipals.clear();
+    this.clientKvReadIds.clear();
     this.clientPlacement.clear();
     for (const ticket of this.routeTickets.values()) clearTimeout(ticket.timer);
     this.routeTickets.clear();
