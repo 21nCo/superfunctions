@@ -58,6 +58,7 @@ for (const [composition, host] of [['render', 'SECTION'], ['asChild', 'UL']] as 
 for (const [component, role, row] of [
   ['select', 'listbox', 'option'],
   ['combobox', 'listbox', 'option'],
+  ['combobox-inline', 'listbox', 'option'],
   ['menu', 'menu', 'menuitem'],
   ['context-menu', 'menu', 'menuitem'],
 ] as const) {
@@ -72,10 +73,19 @@ for (const [component, role, row] of [
       }, { component, colorScheme });
       const popup = page.getByRole(role);
       await expect(popup).toBeVisible();
-      expect(await popup.evaluate((node) => node.parentElement === document.body)).toBe(true);
-      await expect(popup).toHaveAttribute('data-uifn-portal-size', 'lg');
-      await expect(popup).toHaveAttribute('data-uifn-portal-density', 'compact');
-      await expect(popup.getByRole(row, { name: 'Alpha' })).toHaveCSS('min-block-size', '48px');
+      if (component === 'combobox-inline') {
+        expect(await popup.evaluate((node) => Boolean(node.closest('[data-uifn-density="compact"]')))).toBe(true);
+      } else {
+        expect(await popup.evaluate((node) => node.parentElement === document.body)).toBe(true);
+        await expect(popup).toHaveAttribute('data-uifn-portal-size', 'lg');
+        await expect(popup).toHaveAttribute('data-uifn-portal-density', 'compact');
+      }
+      const option = popup.getByRole(row, { name: 'Alpha' });
+      await expect(option).toHaveCSS('min-block-size', '48px');
+      if (component === 'select') {
+        await expect(page.getByRole('combobox', { name: 'Sized select' })).toHaveCSS('min-block-size', '48px');
+      }
+      if (component === 'context-menu') await expect(option).toHaveCSS('column-gap', '12px');
       expect(await popup.evaluate((node) => getComputedStyle(node).getPropertyValue('--uifn-styled-controls-size').trim())).toBe('2rem');
       expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
     });

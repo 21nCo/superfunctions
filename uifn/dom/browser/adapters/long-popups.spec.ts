@@ -95,6 +95,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expectOptionInView(list, 'Option 1');
     await list.getByRole('option', { name: 'Option 1', exact: true }).click();
     await expect(list).toBeHidden();
+    await expect(input).toHaveValue('Option 1');
     await unmountAdapterScenario(page);
   });
 }

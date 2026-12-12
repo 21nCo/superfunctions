@@ -135,7 +135,7 @@ function setupSizedPopup(component: string): void {
   document.body.append(fixture);
   root = createRoot(fixture);
   const styled = (component: string, part: string) => ({ 'data-uifn-component': component, 'data-uifn-part': part });
-  const items = [{ value: 'alpha', label: 'Alpha' }, { value: 'beta', label: 'Beta' }];
+  const items = [{ value: 'alpha', label: 'Alpha' }];
   root.render(
     <div data-uifn-density="compact">
       {component === 'select' && (
@@ -146,10 +146,10 @@ function setupSizedPopup(component: string): void {
           </Select.Content>
         </Select>
       )}
-      {component === 'combobox' && (
+      {(component === 'combobox' || component === 'combobox-inline') && (
         <Combobox defaultOpen items={items} {...styled('combobox', 'root')} data-uifn-size="lg">
           <Combobox.Input aria-label="Sized combobox" />
-          <Combobox.Trigger>Show options</Combobox.Trigger>
+          {component === 'combobox' && <Combobox.Trigger>Show options</Combobox.Trigger>}
           <Combobox.Content {...styled('combobox', 'content')} aria-label="Combobox options">
             <Combobox.Item value="alpha" {...styled('combobox', 'item')}>Alpha</Combobox.Item>
           </Combobox.Content>
