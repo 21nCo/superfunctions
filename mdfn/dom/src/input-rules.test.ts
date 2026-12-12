@@ -118,6 +118,9 @@ describe("markdown input rules in the visual editor", () => {
     code.type("`a*b`");
     code.type("c*");
     expect(marksOf(code.view, "a*b")).toEqual(["code"]);
+    const adjacent = mount();
+    adjacent.type("`x`*a*");
+    expect(marksOf(adjacent.view, "a")).toEqual(["em"]);
     const heading = mount();
     heading.type("`x` #");
     heading.type(" y");

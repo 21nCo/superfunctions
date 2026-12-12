@@ -34,8 +34,8 @@ function markRule(pattern: RegExp, mark: MarkType, markerLength: number): InputR
     const effective = state.storedMarks ?? $end.marks();
     // Inside an existing mark of the same kind the characters stay literal.
     if (effective.some((existing) => existing.type === mark)) return null;
-    if (touchesCode(state, start, end)) return null;
     const open = start + prefix.length;
+    if (touchesCode(state, open, end)) return null;
     const closeFrom = end - (markerLength - 1);
     const contentFrom = open + markerLength;
     // Inline code holds plain text only.
