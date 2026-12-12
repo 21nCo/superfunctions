@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.29
+
+- Align the core version with the source installer and the UIfn front-door package.
+- A Select or Combobox with a controlled open state asks its owner to close once when several handlers of one event close it, such as a dismissing popup layer and the input both handling one Escape.
+
 ## 0.0.28
 
 - Release alongside @uifn/registry 0.0.28 so the uifn front door matches both; no behaviour change.
