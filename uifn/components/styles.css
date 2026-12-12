@@ -592,6 +592,14 @@
   }
 
   :where(
+    [data-uifn-component="context-menu"]:is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]):not([data-uifn-context-menu-scroll] *)
+  ) {
+    min-block-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, 2.25rem));
+    padding: var(--uifn-selection-padding-block-override, var(--uifn-styled-controls-padding-block, .4rem))
+      var(--uifn-selection-padding-inline-override, var(--uifn-styled-controls-padding-inline, .625rem));
+  }
+
+  :where(
     :is([data-uifn-component="menu"], [data-uifn-component="menubar"], [data-uifn-context-menu-scroll] [data-uifn-component="context-menu"]):is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"])
   ) {
     display: flex;
@@ -2924,7 +2932,7 @@
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
-      [data-uifn-component="menu"], [data-uifn-component="context-menu"]
+      [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]
     )[data-uifn-part="root"]
   ) {
     --uifn-selection-size-override: initial;
@@ -3983,7 +3991,10 @@
     --uifn-password-input-padding-inline: var(--uifn-space-5, 1.25rem);
   }
 
-  :where([data-uifn-density]:is([data-uifn-density="compact"], [data-uifn-density="comfortable"], [data-uifn-density="spacious"])),
+  :where(
+    [data-uifn-density="compact"], [data-uifn-density="comfortable"], [data-uifn-density="spacious"],
+    :is([data-uifn-portal-density="compact"], [data-uifn-portal-density="comfortable"], [data-uifn-portal-density="spacious"]):not([data-uifn-density])
+  ),
   :where(
     [data-uifn-component]:is(
       [data-uifn-component="button"], [data-uifn-component="toggle"], [data-uifn-component="input"],

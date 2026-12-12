@@ -65,7 +65,7 @@ export function readUIFnPortalContext(origin: Element | null, component: string 
 }
 
 /** Write inherited styling defaults without touching attributes owned by the caller. */
-export function syncUIFnPortalContext(element: Element, origin: Element | null): void {
+function syncUIFnPortalContext(element: Element, origin: Element | null): void {
   const context = readUIFnPortalContext(origin, element.getAttribute('data-uifn-component'));
   for (const name of contextAttributes) {
     const attribute = CONTEXT_ATTRIBUTES[name];
@@ -81,11 +81,10 @@ export function observeUIFnPortalContext(element: Element, origin: Element): () 
   sync();
   const Observer = origin.ownerDocument.defaultView?.MutationObserver;
   const observer = Observer && new Observer(sync);
+  observer?.observe(element, { attributeFilter: ['data-uifn-component'] });
+  const sourceAttributes = [...contextAttributes, 'data-uifn-portal-density', 'data-uifn-component', 'data-uifn-part'];
   for (let ancestor: Element | null = origin; observer && ancestor; ancestor = ancestor.parentElement) {
-    observer.observe(ancestor, {
-      attributes: true,
-      attributeFilter: ['data-uifn-size', 'data-uifn-density', 'data-uifn-portal-density'],
-    });
+    observer.observe(ancestor, { attributeFilter: sourceAttributes });
   }
   return () => {
     observer?.disconnect();

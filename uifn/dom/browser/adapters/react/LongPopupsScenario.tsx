@@ -17,7 +17,6 @@ export function LongPopupsScenario() {
       <Combobox items={LONG_POPUP_OPTIONS}>
         <Combobox.Label>Long combobox</Combobox.Label>
         <Combobox.Input />
-        <Combobox.Trigger aria-label="Show long combobox options">▾</Combobox.Trigger>
         <Combobox.Content aria-label="Long combobox options" style={LONG_POPUP_REACT_STYLE}>
           {LONG_POPUP_OPTIONS.map((option) => (
             <Combobox.Item key={option.value} value={option.value}>{option.label}</Combobox.Item>

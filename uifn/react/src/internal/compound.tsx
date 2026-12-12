@@ -22,8 +22,9 @@ import { toReactPartProps } from '../core-props';
 import { Portal } from '../portal';
 import { Slot, composeReactRefs } from '../utils/slot';
 
-export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Combobox', 'Menu', 'ContextMenu']);
+export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
 const PositionerOwner = React.createContext<ReactPrimitiveBridge<any> | null>(null);
+const useClientLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect;
 
 type AnyRecord = Record<string, unknown>;
 type AnyController = UIFnController<AnyRecord, AnyRecord, AnyRecord, AnyRecord>;
@@ -588,7 +589,7 @@ export function ReactPrimitivePart({
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
     (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
-  React.useEffect(() => {
+  useClientLayoutEffect(() => {
     const node = nodeRef.current;
     const origin = bridge.getElement(definition.rootPart);
     if (automaticPortal && node && origin) return observeUIFnPortalContext(node, origin);

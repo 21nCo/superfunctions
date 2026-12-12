@@ -83,6 +83,13 @@ describe('React Select portal context', () => {
     expect(content.getAttribute('data-uifn-density')).toBe('spacious');
   });
 
+  it('inherits size when an existing popup gains its styled component attribute', async () => {
+    const content = await renderSelect({ 'data-uifn-component': '' });
+    expect(content.hasAttribute('data-uifn-portal-size')).toBe(false);
+    await act(async () => root!.render(selectTree('lg', styled('content'), false)));
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('lg');
+  });
+
   it('follows a root size changed while the popup is open', async () => {
     const content = await renderSelect();
     await act(async () => {
@@ -207,7 +214,7 @@ it('installs popup behavior for a Combobox with only an Input', async () => {
     </Combobox>,
   ));
   const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
-  expect(content.parentElement).toBe(document.body);
+  expect(host.contains(content)).toBe(true);
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });

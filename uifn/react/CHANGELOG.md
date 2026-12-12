@@ -2,7 +2,7 @@
 
 ## 0.0.28
 
-- Keep popup size and density in sync with committed ancestor attributes and portal Combobox through React.
+- Keep React-portalled popup size and density in sync with committed ancestor attributes.
 
 ## 0.0.27
 

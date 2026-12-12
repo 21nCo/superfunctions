@@ -143,6 +143,8 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       content: () => bridge.getElement('content'),
       positioner: () => bridge.getElement('positioner'),
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner'),
+      // Input-only compositions keep their popup in place, including inside native dialogs.
+      portalDisabled: bridge.getElement(parts.trigger) === null,
       portalManagedExternally,
       placement: 'bottom-start',
       matchReferenceWidth: parts.matchReferenceWidth === true,

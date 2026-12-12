@@ -514,7 +514,7 @@ async function dom006(): Promise<BrowserVectorResult> {
   const unsizedPortal = createUIFnPortal(scope, { id: 'phase05-unsized-portal', node: unsizedContent, target: root });
   invariant(sizedContent.parentNode === root, 'sized content was not portalled');
   invariant(sizedContent.dataset.uifnPortalSize === 'lg' && sizedContent.dataset.uifnPortalDensity === 'compact', 'portal lost the root size or density');
-  invariant(!unsizedContent.hasAttribute('data-uifn-portal-portal-size') && unsizedContent.dataset.uifnPortalPortalDensity === 'compact', 'portal took an unrelated ancestor size');
+  invariant(!unsizedContent.hasAttribute('data-uifn-portal-size') && unsizedContent.dataset.uifnPortalDensity === 'compact', 'portal took an unrelated ancestor size');
   dense.dataset.uifnDensity = 'spacious';
   sizedPortal.refreshContext();
   invariant(sizedContent.dataset.uifnPortalDensity === 'spacious', 'refreshContext missed a density change');
@@ -522,7 +522,7 @@ async function dom006(): Promise<BrowserVectorResult> {
   invariant(sizedContent.parentNode === sizedSelect && !sizedContent.hasAttribute('data-uifn-portal-size') && !sizedContent.hasAttribute('data-uifn-portal-density'), 'returned node kept carried attributes');
   sizedPortal.destroy();
   unsizedPortal.destroy();
-  invariant(!unsizedContent.hasAttribute('data-uifn-portal-portal-density'), 'destroyed portal kept carried attributes');
+  invariant(!unsizedContent.hasAttribute('data-uifn-portal-density'), 'destroyed portal kept carried attributes');
   const ownDensity = part(document.createElement('div'), 'select', 'content');
   ownDensity.dataset.uifnDensity = 'comfortable';
   unsizedSelect.appendChild(ownDensity);

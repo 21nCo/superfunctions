@@ -149,6 +149,7 @@ function setupSizedPopup(component: string): void {
       {component === 'combobox' && (
         <Combobox defaultOpen items={items} {...styled('combobox', 'root')} data-uifn-size="lg">
           <Combobox.Input aria-label="Sized combobox" />
+          <Combobox.Trigger>Show options</Combobox.Trigger>
           <Combobox.Content {...styled('combobox', 'content')} aria-label="Combobox options">
             <Combobox.Item value="alpha" {...styled('combobox', 'item')}>Alpha</Combobox.Item>
           </Combobox.Content>

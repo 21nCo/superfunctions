@@ -68,13 +68,21 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
-  test(`${framework} Combobox keeps the keyboard-highlighted option in view`, async ({ page }) => {
+  test(`${framework} Combobox without a Trigger keeps the keyboard-highlighted option in view`, async ({ page }) => {
     await mountAdapterScenario(page, framework, 'long-popups');
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      const scenario = document.getElementById('scenario-root')!;
+      scenario.before(dialog);
+      dialog.append(scenario);
+      dialog.showModal();
+    });
     const input = page.getByRole('combobox', { name: 'Long combobox' });
     await input.focus();
     await page.keyboard.type('Option');
     const list = await controlledList(page, input);
     await expect(list).toBeVisible();
+    expect(await list.evaluate((node) => Boolean(node.closest('dialog:modal')))).toBe(true);
     await expectScrolls(list);
 
     await page.keyboard.press('End');
@@ -85,6 +93,8 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await page.keyboard.press('Home');
     await expect.poll(() => highlighted(page, input)).toBe('Option 1');
     await expectOptionInView(list, 'Option 1');
+    await list.getByRole('option', { name: 'Option 1', exact: true }).click();
+    await expect(list).toBeHidden();
     await unmountAdapterScenario(page);
   });
 }
