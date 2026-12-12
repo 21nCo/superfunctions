@@ -14,6 +14,8 @@ export interface UIFnOutsideInteraction {
 export interface UIFnDismissableLayerOptions {
   readonly id?: string;
   readonly element: HTMLElement | (() => HTMLElement | null);
+  /** Additional inside elements that can change as a framework replaces part nodes. */
+  readonly insideElements?: () => readonly (Element | null)[];
   readonly enabled?: boolean;
   readonly dismissOnPointerOutside?: boolean;
   readonly dismissOnFocusOutside?: boolean;
@@ -83,17 +85,14 @@ function isPointerEvent(value: Event): value is PointerEvent {
   return 'pointerId' in value && 'pointerType' in value;
 }
 
-function pathIsInside(scope: UIFnDomScope, layer: LayerRecord, event: Event): boolean {
+function pathIsInside(layer: LayerRecord, event: Event): boolean {
   const path = eventPath(event);
-  const element = resolveElement(layer);
-  if (element && path.includes(element)) return true;
-  for (const branch of layer.branches) {
-    if (path.includes(branch)) return true;
-  }
+  const elements = [resolveElement(layer), ...(layer.options.insideElements?.() ?? []), ...layer.branches];
+  if (elements.some((element) => element && path.includes(element))) return true;
   if (isPointerEvent(event) && event.pointerId >= 0) {
     const target = event.target;
     if (isElement(target) && target.hasPointerCapture?.(event.pointerId)) {
-      return !!element?.contains(target) || [...layer.branches].some((branch) => branch.contains(target));
+      return elements.some((element) => element?.contains(target));
     }
   }
   return false;
@@ -180,7 +179,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
   };
 
   const dismissPointer = (layer: LayerRecord, event: PointerEvent) => {
-    if (pathIsInside(scope, layer, event) || isScrollbarInteraction(scope, event)) return;
+    if (pathIsInside(layer, event) || isScrollbarInteraction(scope, event)) return;
     const outside = createOutsideEvent(scope, 'pointerdownOutside', event);
     layer.options.onPointerDownOutside?.(outside);
     const interact = createOutsideEvent(scope, 'interactOutside', event);
@@ -206,7 +205,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       const rightClick = event.button === 2 || (event.button === 0 && event.ctrlKey);
       if (rightClick && layer.options.dismissOnRightClick !== true) return;
       if (event.pointerType === 'touch') {
-        pendingTouch = pathIsInside(scope, layer, event) ? null : { layerId: layer.id, originalEvent: event };
+      pendingTouch = pathIsInside(layer, event) ? null : { layerId: layer.id, originalEvent: event };
         return;
       }
       dismissPointer(layer, event);
@@ -228,7 +227,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
     scope.on('pointercancel', onPointerCancel, true),
     scope.on('focusin', (event) => {
       const layer = topLayer('focus');
-      if (!layer || pathIsInside(scope, layer, event)) return;
+      if (!layer || pathIsInside(layer, event)) return;
       const outside = createOutsideEvent(scope, 'focusOutside', event);
       layer.options.onFocusOutside?.(outside);
       const interact = createOutsideEvent(scope, 'interactOutside', event);
@@ -263,7 +262,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       scope.on('mousedown', onPointerDown, true),
       scope.on('touchstart', (event) => {
         const layer = topLayer('pointer');
-        if (layer && !pathIsInside(scope, layer, event)) {
+        if (layer && !pathIsInside(layer, event)) {
           pendingTouch = { layerId: layer.id, originalEvent: event as unknown as PointerEvent };
         }
       }, { capture: true, passive: true }),

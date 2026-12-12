@@ -170,6 +170,29 @@ describe('React Select portal context', () => {
     await act(async () => root!.render(tree('spacious')));
     expect(content.getAttribute('data-uifn-portal-density')).toBe('spacious');
   });
+
+  it('follows density after moving the mounted Select to a different ancestor', async () => {
+    const compact = document.createElement('div');
+    const spacious = document.createElement('div');
+    const host = document.createElement('div');
+    compact.setAttribute('data-uifn-density', 'compact');
+    spacious.setAttribute('data-uifn-density', 'spacious');
+    compact.append(host);
+    document.body.append(compact, spacious);
+    root = createRoot(host);
+    await act(async () => root!.render(
+      <Select defaultOpen items={items}>
+        <Select.Trigger>Role</Select.Trigger>
+        <Select.Content><Select.Item value="alpha">Alpha</Select.Item></Select.Content>
+      </Select>,
+    ));
+    const content = document.querySelector('[role="listbox"]')!;
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('compact');
+    await act(async () => { spacious.append(host); });
+    expect(content.getAttribute('data-uifn-portal-density')).toBe('spacious');
+    await act(async () => { spacious.removeAttribute('data-uifn-density'); });
+    expect(content.hasAttribute('data-uifn-portal-density')).toBe(false);
+  });
 });
 
 it('preserves explicit popup attributes that equal the values the DOM portal carried', () => {
@@ -219,4 +242,52 @@ it('installs popup behavior for a Combobox with only an Input', async () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
   expect(content.hidden).toBe(true);
+});
+
+it('removes and remounts inline Combobox content without leaving a duplicate listbox', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const tree = (showContent: boolean) => (
+    <Combobox defaultOpen items={items}>
+      <Combobox.Input />
+      {showContent && <Combobox.Content><Combobox.Item value="alpha">Alpha</Combobox.Item></Combobox.Content>}
+    </Combobox>
+  );
+  await act(async () => root!.render(tree(true)));
+  const content = host.querySelector('[role="listbox"]')!;
+  await act(async () => root!.render(tree(false)));
+  expect(content.isConnected).toBe(false);
+  await act(async () => root!.render(tree(true)));
+  expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1);
+  expect(host.querySelector('[role="listbox"]')).not.toBe(content);
+});
+
+it('keeps a triggerless Combobox open on pointer interaction with its control and positioner', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(
+    <Combobox defaultOpen defaultValue="alpha" items={items}>
+      <Combobox.Control>
+        <Combobox.Input />
+        <Combobox.Clear data-testid="clear" />
+      </Combobox.Control>
+      <Combobox.Positioner data-testid="positioner">
+        <Combobox.Content><Combobox.Item value="alpha">Alpha</Combobox.Item></Combobox.Content>
+      </Combobox.Positioner>
+    </Combobox>,
+  ));
+  const clear = host.querySelector<HTMLButtonElement>('[data-testid="clear"]')!;
+  const positioner = host.querySelector('[data-testid="positioner"]')!;
+  const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+  const pointerDown = (target: EventTarget) => act(async () => {
+    target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }));
+  });
+  for (const target of [clear, positioner]) {
+    await pointerDown(target);
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+  }
+  await pointerDown(document.body);
+  expect(input.getAttribute('aria-expanded')).toBe('false');
 });

@@ -80,14 +80,33 @@ export function observeUIFnPortalContext(element: Element, origin: Element): () 
   const sync = () => syncUIFnPortalContext(element, origin);
   sync();
   const Observer = origin.ownerDocument.defaultView?.MutationObserver;
-  const observer = Observer && new Observer(sync);
-  observer?.observe(element, { attributeFilter: ['data-uifn-component'] });
+  if (!Observer) return () => syncUIFnPortalContext(element, null);
   const sourceAttributes = [...contextAttributes, 'data-uifn-portal-density', 'data-uifn-component', 'data-uifn-part'];
-  for (let ancestor: Element | null = origin; observer && ancestor; ancestor = ancestor.parentElement) {
-    observer.observe(ancestor, { attributeFilter: sourceAttributes });
-  }
+  let ancestry: Node[] = [];
+  const observer = new Observer((records) => {
+    if (records.some(({ type }) => type === 'childList')) observeAncestry();
+    sync();
+  });
+  const observeAncestry = () => {
+    const next: Node[] = [];
+    for (let node: Node | null = origin; node; node = node.parentNode) next.push(node);
+    if (next.length === ancestry.length && next.every((node, index) => node === ancestry[index])) return;
+    ancestry = next;
+    observer.disconnect();
+    observer.observe(element, { attributeFilter: ['data-uifn-component'] });
+    // A move changes an old ancestor's child list. Rebind so later attribute edits on the
+    // destination reach this popup too. Watch the document for reinsertion if detached.
+    for (const node of ancestry) {
+      observer.observe(node, {
+        childList: true,
+        ...(isElement(node) ? { attributeFilter: sourceAttributes } : {}),
+      });
+    }
+    if (!origin.isConnected) observer.observe(origin.ownerDocument, { childList: true, subtree: true });
+  };
+  observeAncestry();
   return () => {
-    observer?.disconnect();
+    observer.disconnect();
     syncUIFnPortalContext(element, null);
   };
 }
