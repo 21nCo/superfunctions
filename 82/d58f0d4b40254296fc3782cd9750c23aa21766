@@ -1,0 +1,170 @@
+mdfn/svelte/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,18,20
+probefn/bare/.gitignore
+  s_cd5ecc270a168b::t_a0147c49741b24 1-2
+devfn/cli/test/bin-symlink.test.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 1-26
+mdfn/server/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5
+mdfn/markdown/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 614
+mdfn/registry/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,11-12
+mdfn/filefn/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 281
+mdfn/collab/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 338
+devfn/config/test/process-group-esrch.test.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 1-8
+mdfn/svelte/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 5
+mdfn/examples/svelte/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 13-15,17
+.github/workflows/probefn-macos-helper.yml
+  s_cd5ecc270a168b::t_a0147c49741b24 1-87
+mdfn/extensions/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,24-25
+mdfn/ai/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5
+mdfn/solid/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,18,20
+probefn/packages/core/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 11
+mdfn/components/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,17-18
+mdfn/dom/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 500
+mdfn/dom/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,18-19,32
+devfn/core/test/task-lifecycle.test.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 3-4,29-68,575-586,588-605,607-621
+mdfn/adapter-kit/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 91
+mdfn/markdown/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,18
+mdfn/searchfn/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5
+mdfn/examples/solid/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 13-14,16
+mdfn/components-solid/src/index.tsx
+  s_cd5ecc270a168b::t_a0147c49741b24 126
+mdfn/contentfn/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5
+mdfn/components/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 255
+mdfn/facade/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 24
+mdfn/components-react/src/index.tsx
+  s_cd5ecc270a168b::t_a0147c49741b24 227
+mdfn/docs/content/docs/reference/index.md
+  s_cd5ecc270a168b::t_a0147c49741b24 6
+mdfn/server/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 818
+mdfn/components-solid/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,7
+  s_cd5ecc270a168b::t_6806eaa3715d86 5
+mdfn/source/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 193
+mdfn/registry/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 64
+mdfn/collab/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5-6
+mdfn/core/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 14
+probefn/bare/scripts/verify-install.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 4,19-21
+mdfn/components-svelte/package.json
+  s_cd5ecc270a168b::t_6806eaa3715d86 5
+  s_cd5ecc270a168b::t_a0147c49741b24 2,7
+mdfn/facade/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,17
+mdfn/core/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3
+devfn/config/src/process-identity.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 119
+devfn/cli/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 2,4,453-467
+mdfn/adapter-kit/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,17
+mdfn/docs/static/llms-full.txt
+  s_cd5ecc270a168b::t_a0147c49741b24 101,817
+probefn/macos-helper/scripts/build.sh
+  s_cd5ecc270a168b::t_a0147c49741b24 1-34
+mdfn/docs/content/docs/index.md
+  s_cd5ecc270a168b::t_a0147c49741b24 8
+mdfn/source/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,25-27
+mdfn/components-react/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,7
+  s_cd5ecc270a168b::t_6806eaa3715d86 5
+mdfn/filefn/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5
+probefn/bare/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 11
+mdfn/solid/src/index.tsx
+  s_cd5ecc270a168b::t_a0147c49741b24 185
+mdfn/extensions/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 138
+mdfn/components-svelte/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 5
+mdfn/react/src/index.tsx
+  s_cd5ecc270a168b::t_a0147c49741b24 168
+scripts/verify-mdfn-package-graph.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 128
+mdfn/ai/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 36
+devfn/cli/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3
+mdfn/react/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,17,19
+mdfn/testing/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,17
+mdfn/contentfn/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 313
+mdfn/examples/react/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 13-14,16
+probefn/macos-helper/scripts/resolve.test.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 1-33
+probefn/packages/core/src/macos-helper-path.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 1-68
+mdfn/client/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 2,5
+devfn/config/test/process-group-esrch.cases.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 1-68
+mdfn/client/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 103
+mdfn/testing/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 235
+probefn/macos-helper/scripts/resolve.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 1-25
+probefn/packages/core/test/macos-helper-path.test.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 1-68
+probefn/macos-helper/scripts/fixture-flow.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 1-99
+devfn/config/test/process-group-esrch.contract.mjs
+  s_cd5ecc270a168b::t_a0147c49741b24 1-6
+mdfn/render/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 449
+mdfn/searchfn/src/index.ts
+  s_cd5ecc270a168b::t_a0147c49741b24 24
+mdfn/render/package.json
+  s_cd5ecc270a168b::t_a0147c49741b24 3,17
+package-lock.json
+  s_cd5ecc270a168b::t_a53bb9f009f7af 12718,26154,26157,26170,26173,26176,26187,26190,26203,26206,26211,26222,26225,26228,26239,26242-26244,26248,26619,26622-26624,26628,26973,26976-26978,26982,27363,27366,27369,27380,27821,27824-27825,27839,28146-28148,28220-28222,28261-28264,28346,28349,28352-28354,28365,28368-28371,28384,28388,28407,28410,28427,28430-28433,28436,28807,28810,28813,28824,28827,28840,28843-28844,28847,28858,28861-28862,28915,28918-28921,28924,29269,29279-29281,29588,29591-29594,29597,29978,29981-29983
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "82d58f0d4b40254296fc3782cd9750c23aa21766",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
