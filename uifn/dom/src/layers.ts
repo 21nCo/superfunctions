@@ -201,15 +201,18 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
   // An Escape that dismissed a layer must not also act as a native close request (a modal <dialog>
   // around an inline popup would close too). Cancel it once it has finished bubbling, so element
   // handlers still see an uncanceled keydown; the close request is processed after dispatch. A
-  // handler that stops the keydown keeps it from the window, so the dialog's cancel event for that
-  // same close request is canceled instead. Both listeners end with the task that dispatched it.
+  // handler that stops the keydown keeps it from the window, so the cancel event of the dialog
+  // around the keydown's target (found through shadow roots) is canceled instead, and only that
+  // dialog's. Both listeners end with the task that dispatched the keydown.
   let releasePendingEscape: (() => void) | null = null;
   const consumeNativeEscape = (event: Event) => {
     releasePendingEscape?.();
-    const { window: target, document } = scope;
+    const target = scope.window;
+    const dialog = event.composedPath()
+      .find((node): node is HTMLDialogElement => (node as Element).localName === 'dialog') ?? null;
     const release = () => {
       target.removeEventListener('keydown', cancelKey);
-      document.removeEventListener('cancel', cancelRequest, true);
+      dialog?.removeEventListener('cancel', cancelRequest);
       target.clearTimeout(timer);
       if (releasePendingEscape === release) releasePendingEscape = null;
     };
@@ -218,12 +221,12 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       release();
     };
     const cancelRequest = (next: Event) => {
-      if ((next.target as Element | null)?.localName !== 'dialog') return;
+      if (next.target !== dialog) return;
       next.preventDefault();
       release();
     };
     target.addEventListener('keydown', cancelKey);
-    document.addEventListener('cancel', cancelRequest, true);
+    dialog?.addEventListener('cancel', cancelRequest);
     const timer = target.setTimeout(release, 0);
     releasePendingEscape = release;
   };
