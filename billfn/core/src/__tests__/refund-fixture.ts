@@ -274,7 +274,7 @@ export function rejectJobWrite(env: PartialRefundReceipt['env'], matches: (args:
   };
 }
 
-export function rejectsMarkerWrite(marker: BillFnReconciliationJob['deferredHistoryRetry']) {
+export function rejectsMarkerWrite(marker: BillFnReconciliationJob['deferredHistoryRetry'] | null) {
   return ({ data }: DbArgs) => data?.deferredHistoryRetry === marker;
 }
 
