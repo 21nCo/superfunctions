@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Use @uifn/core 0.0.27.
+
 ## 0.0.25
 
 - Use the current UIfn core.

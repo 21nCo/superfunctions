@@ -116,7 +116,7 @@ async function processGroupMemberStates(pgid: number): Promise<string[] | undefi
         if (!/^\d+$/.test(entry)) continue;
         const stat = await readFile(`/proc/${entry}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
           // Only a process that ended meanwhile may be skipped.
-          if (error.code === "ENOENT") return undefined;
+          if (error.code === "ENOENT" || error.code === "ESRCH") return undefined;
           throw error;
         });
         if (stat === undefined) continue;

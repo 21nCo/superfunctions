@@ -309,8 +309,15 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/components-react/package.json",
+        "$TURBO_ROOT$/uifn/components-solid/package.json",
+        "$TURBO_ROOT$/uifn/components-svelte/package.json",
+        "$TURBO_ROOT$/uifn/react/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
-        "$TURBO_ROOT$/uifn/recipes/package.json"
+        "$TURBO_ROOT$/uifn/recipes/package.json",
+        "$TURBO_ROOT$/uifn/solid/package.json",
+        "$TURBO_ROOT$/uifn/svelte/package.json",
+        "$TURBO_ROOT$/uifn/theme/package.json"
       ]
     },
     "@uifn/registry#typecheck": {
@@ -318,8 +325,15 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/components-react/package.json",
+        "$TURBO_ROOT$/uifn/components-solid/package.json",
+        "$TURBO_ROOT$/uifn/components-svelte/package.json",
+        "$TURBO_ROOT$/uifn/react/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
-        "$TURBO_ROOT$/uifn/recipes/package.json"
+        "$TURBO_ROOT$/uifn/recipes/package.json",
+        "$TURBO_ROOT$/uifn/solid/package.json",
+        "$TURBO_ROOT$/uifn/svelte/package.json",
+        "$TURBO_ROOT$/uifn/theme/package.json"
       ]
     },
     "@uifn/registry#test": {
@@ -328,8 +342,15 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/components-react/package.json",
+        "$TURBO_ROOT$/uifn/components-solid/package.json",
+        "$TURBO_ROOT$/uifn/components-svelte/package.json",
+        "$TURBO_ROOT$/uifn/react/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
-        "$TURBO_ROOT$/uifn/recipes/package.json"
+        "$TURBO_ROOT$/uifn/recipes/package.json",
+        "$TURBO_ROOT$/uifn/solid/package.json",
+        "$TURBO_ROOT$/uifn/svelte/package.json",
+        "$TURBO_ROOT$/uifn/theme/package.json"
       ]
     },
     "@uifn/registry#lint": {
@@ -337,8 +358,15 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/components/package.json",
+        "$TURBO_ROOT$/uifn/components-react/package.json",
+        "$TURBO_ROOT$/uifn/components-solid/package.json",
+        "$TURBO_ROOT$/uifn/components-svelte/package.json",
+        "$TURBO_ROOT$/uifn/react/package.json",
         "$TURBO_ROOT$/uifn/react/src/fixture.ts",
-        "$TURBO_ROOT$/uifn/recipes/package.json"
+        "$TURBO_ROOT$/uifn/recipes/package.json",
+        "$TURBO_ROOT$/uifn/solid/package.json",
+        "$TURBO_ROOT$/uifn/svelte/package.json",
+        "$TURBO_ROOT$/uifn/theme/package.json"
       ]
     },
     "@uifn/tokens#build": {

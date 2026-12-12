@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.4
+
+- Use the current UIfn core.
+
 ## 0.1.0-experimental.3
 
 - Use the current UIfn core.
