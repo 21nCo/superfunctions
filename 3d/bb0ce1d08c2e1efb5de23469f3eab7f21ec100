@@ -1,0 +1,43 @@
+uifn/react/CHANGELOG.md
+  s_2fe48173569796::t_e3ca4629922544 5
+uifn/react/src/internal/compound.tsx
+  s_2fe48173569796::t_e3ca4629922544 25
+  s_2fe48173569796::t_3d231f83643b6d 27,592
+uifn/dom/browser/phase11-react-harness.tsx
+  s_2fe48173569796::t_e3ca4629922544 152
+uifn/dom/browser/adapters/long-popups.spec.ts
+  s_2fe48173569796::t_875096d4210cd3 71
+  s_2fe48173569796::t_960ed1e139a8b3 73-79,85,96-97
+uifn/dom/browser/harness.ts
+  s_2fe48173569796::t_875096d4210cd3 517,525
+uifn/registry/generated/delivery-manifest.json
+  s_2fe48173569796::t_9568048e10162d 3398-3399
+uifn/dom/src/portal.ts
+  s_2fe48173569796::t_e3ca4629922544 84-85,87
+  s_2fe48173569796::t_875096d4210cd3 68
+uifn/components/src/styles.css
+  s_2fe48173569796::t_6eaa0f1e97adcd 594,3994-3997
+  s_2fe48173569796::t_c7f7a671417e8c 595-601,2935
+uifn/dom/src/adapter-bindings.ts
+  s_2fe48173569796::t_e3ca4629922544 146-147
+uifn/components/styles.css
+  s_2fe48173569796::t_9568048e10162d 594-601,2935,3994-3997
+uifn/react/src/__tests__/select-portal-context.test.tsx
+  s_2fe48173569796::t_e3ca4629922544 86-92,217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3dbb0ce1d08c2e1efb5de23469f3eab7f21ec100",
+  "prompts": {},
+  "sessions": {
+    "s_2fe48173569796": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2683c-413a-7271-905d-3303211e2ad2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
