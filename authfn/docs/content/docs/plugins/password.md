@@ -44,6 +44,7 @@ authApp.createServer({
 | --- | --- | --- | --- |
 | `compromisedPasswordChecker` | factory | `undefined` | A function that checks the password against breach data (e.g. HIBP). Called on sign-up and reset. Throws `AuthFnValidationError` if compromised. |
 | `requireEmailVerifiedForSignIn` | factory | `false` | If `true`, sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. A wrong password or a missing account returns `AUTHFN_INVALID_CREDENTIALS` with no account id. |
+| `allowLegacyLongPasswords` | factory | `false` | Enables verification of existing passwords over 1,024 UTF-8 bytes during migration. |
 | `passwordHashCost` | factory | `'current'` | Choose `'legacy'` while deploying to a mix of old and updated servers. See [Rolling deployments](#rolling-deployments). |
 | `pluginRuntime.password.otp.delivery` | runtime | required for reset | Per-flow OTP delivery for password resets. |
 | `pluginRuntime.password.otp.challengeTtlSeconds` | runtime | `600` (10 min) | TTL for password-reset OTPs. |
@@ -61,9 +62,9 @@ authApp.createServer({
 
 All routes return the standard envelope. See [API reference](../api) for full schemas.
 
-Password endpoints accept request bodies up to 64 KiB. A larger body, including one streamed without `Content-Length`, is rejected with HTTP 413 before the route runs. If the body takes longer than five seconds to arrive, the response is HTTP 408. Both errors use `AUTHFN_VALIDATION_ERROR`. A password longer than 1024 UTF-8 bytes is rejected with HTTP 400 before any password hashing.
+Password endpoints accept request bodies up to 64 KiB. A larger body, including one streamed without `Content-Length`, is rejected with HTTP 413 before the route runs. If the body takes longer than five seconds to arrive, the response is HTTP 408. Both errors use `AUTHFN_VALIDATION_ERROR`.
 
-Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments without password-reset delivery need to arrange an operator-assisted reset for those accounts.
+By default, a password over 1,024 UTF-8 bytes receives HTTP 400 before hashing. During a migration, set `allowLegacyLongPasswords: true` to let users sign in with an existing supported TypeScript password hash. Core sign-in accepts up to 65,536 UTF-8 bytes in this mode. The HTTP request still has to fit within 64 KiB including the surrounding JSON. Sign-in leaves the hash of an over-limit password as stored. Signup, account linking, password changes, and resets all enforce the 1,024-byte limit.
 
 ## Schema
 
@@ -75,7 +76,7 @@ Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments
 
 The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash upgrades it when the credential still matches the record that was verified. Concurrent sign-ins can continue through that upgrade. A password reset invalidates an in-flight sign-in that verified the old credential, even when the new password is the same.
 
-New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Every sign-in applies the byte limit and runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
+New passwords must be at least 12 characters and at most 1,024 UTF-8 bytes. Each sign-in within its byte limit runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
 
 ### Rolling deployments
 
