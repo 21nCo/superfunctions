@@ -1,8 +1,12 @@
 #!/usr/bin/env node
+<<<<<<< 12ebda325ea139b3d178283493c21d5a2213e75e
 import type { BigIntStats } from "node:fs";
 import { constants, lstat, open, rm, writeFile, type FileHandle } from "node:fs/promises";
+=======
+import { readFile, realpath, rm, writeFile } from "node:fs/promises";
+>>>>>>> 6bf5ec96901eee0c5bd0e8aa7e71e63de245287d
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { createOutput, redactValue } from "@clifn/core";
 import {
@@ -535,5 +539,18 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   }
 }
 
-const direct = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (direct) process.exitCode = await runCli(process.argv.slice(2));
+/** True when this module is the process entry point, including when npm starts it through a bin symlink. */
+async function isEntryPoint(): Promise<boolean> {
+  const entry = process.argv[1];
+  // Node's eval modes (-e, -p) put the first user argument in argv[1]; it is data, not a script.
+  if (!entry || process.execArgv.some((flag) => /^(-e|-p|-pe|--eval|--print)(=|$)/.test(flag))) return false;
+  const self = fileURLToPath(import.meta.url);
+  if (path.resolve(entry) === self) return true;
+  try {
+    return (await realpath(entry)) === (await realpath(self));
+  } catch {
+    return false;
+  }
+}
+
+if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));

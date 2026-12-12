@@ -53,6 +53,7 @@ npm run --silent probefn --workspace=@probefn/workspace -- audit design --sessio
 - [Agent Consumption](docs/agent-consumption.md)
 - [Artifacts](docs/artifacts.md)
 - [Baselines](docs/baselines.md)
+- [macOS app flows](docs/macos-flows.md)
 
 ## Key Commands
 

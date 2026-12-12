@@ -3,7 +3,7 @@ title: CLI reference
 description: Develop, build, scan, and package extension targets.
 ---
 
-The shipped binary is `extfn`.
+The shipped binary is `extfn`, from `@extfn/cli`. Install it in your project (`npm install -D @extfn/cli`) before running `npx extfn`: without a local install, npx looks for an unscoped `extfn` package, which is not published.
 
 ## Global options
 
@@ -44,8 +44,8 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn dev -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts --target chromium-mv3 --no-open
-npm exec extfn dev -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3 --open --browser firefox
+npx extfn dev --config extfn/examples/vanilla-messaging-demo/extfn.config.ts --target chromium-mv3 --no-open
+npx extfn dev --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3 --open --browser firefox
 ```
 
 ## build
@@ -68,8 +68,8 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn build -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn build -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target chromium-mv3,firefox-mv3
+npx extfn build --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn build --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target chromium-mv3,firefox-mv3
 ```
 
 ## scan
@@ -97,9 +97,9 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn scan -- --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts --format sarif
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --no-strict
+npx extfn scan --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts --format sarif
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --no-strict
 ```
 
 ## package
@@ -128,20 +128,20 @@ Behavior:
 Examples:
 
 ```bash
-npm exec extfn package -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn package -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3
-npm exec extfn package -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts --no-strict
+npx extfn package --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn package --config extfn/examples/svelte-multi-content-demo/extfn.config.ts --target firefox-mv3
+npx extfn package --config extfn/examples/svelte-datafn-demo/extfn.config.ts --no-strict
 ```
 
 ## Recommended repo-root validation matrix
 
 ```bash
-npm exec extfn -- --help
-npm exec extfn build -- --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn scan -- --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
-npm exec extfn build -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn package -- --target firefox-mv3 --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
-npm exec extfn build -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts
-npm exec extfn scan -- --config extfn/examples/svelte-datafn-demo/extfn.config.ts
+npx extfn --help
+npx extfn build --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn scan --target chromium-mv3 --config extfn/examples/vanilla-messaging-demo/extfn.config.ts
+npx extfn build --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn package --target firefox-mv3 --config extfn/examples/svelte-multi-content-demo/extfn.config.ts
+npx extfn build --config extfn/examples/svelte-datafn-demo/extfn.config.ts
+npx extfn scan --config extfn/examples/svelte-datafn-demo/extfn.config.ts
 ```

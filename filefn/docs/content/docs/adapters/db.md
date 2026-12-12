@@ -12,7 +12,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 const db = memoryAdapter();
 ```
 
-The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfunctions/db/adapters/drizzle`. There are no separate `@superfunctions/db-postgres`, `db-sqlite`, or `db-drizzle` packages in this source tree.
+The published entrypoints are `@superfunctions/db/adapters/memory` and `@superfunctions/db/adapters/drizzle`. Install `@superfunctions/db` itself; there are no separate per-database packages.
 
 ## Schema and migrations
 

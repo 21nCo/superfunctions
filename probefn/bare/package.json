@@ -8,6 +8,7 @@
   },
   "files": [
     "dist",
+    "macos-helper",
     "README.md",
     "CHANGELOG.md"
   ],

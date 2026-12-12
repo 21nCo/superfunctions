@@ -68,10 +68,6 @@ function resolveNamespace(
   return ns ?? undefined;
 }
 
-function namespaceWhereClause(col: string, ns: string): WhereClause {
-  return { field: col, operator: 'eq', value: ns };
-}
-
 function appendWhere(
   existing: WhereClause[] | undefined,
   clause: WhereClause,
@@ -87,7 +83,8 @@ function withNamespaceWhere(
   if (!namespace) {
     return where;
   }
-  return appendWhere(where, namespaceWhereClause(col, namespace));
+  const operator = where?.some((clause) => clause.operator === 'eq_exact') ? 'eq_exact' : 'eq';
+  return appendWhere(where, { field: col, operator, value: namespace });
 }
 
 function buildScopedWhere(
@@ -102,7 +99,13 @@ function removeNamespaceWhere(
   where: WhereClause[] | undefined,
   col: string,
 ): WhereClause[] | undefined {
-  return where?.filter((clause) => clause.field !== col);
+  return where?.filter((clause) => {
+    if (clause.field !== col) return true;
+    if (clause.operator === 'eq_exact') {
+      throw new TypeError('Use the namespace parameter to scope an exact text predicate');
+    }
+    return false;
+  });
 }
 
 function sanitizeConflictTarget(

@@ -4,3 +4,26 @@
 :where(.workbench-shell[data-uifn-shape]) {
   gap: var(--uifn-shape-shell-gap, 0);
 }
+
+/* Fixture text in a selected table row follows the row's selected foreground. */
+:where([data-uifn-component="table"][data-uifn-part="row"][data-selected="true"]) .catalog-table-region {
+  color: inherit;
+}
+
+/* Avatar initials keep text contrast on their soft fill in both themes. */
+.catalog-avatar-stack > span {
+  color: var(--catalog-ink);
+}
+
+/* Degraded and failed badge text keeps 4.5:1 on its tinted fill in light and dark. */
+.catalog-status-badge:is([data-status="degraded"], [data-status="failed"]) {
+  color: color-mix(in srgb, #dc2626 62%, var(--catalog-ink));
+}
+
+/* The disabled pager button sits inside the scrolling table root, where an opacity layer re-rasterizes
+   by a step between captures; it is muted with mixed colours instead of opacity. */
+.catalog-table-pagination button:disabled {
+  border-color: color-mix(in srgb, var(--catalog-line-strong) 50%, var(--catalog-panel));
+  color: color-mix(in srgb, var(--catalog-ink) 50%, var(--catalog-panel));
+  opacity: 1;
+}

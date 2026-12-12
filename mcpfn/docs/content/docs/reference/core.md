@@ -1,6 +1,6 @@
 ---
 title: Core runtime
-description: Source-aligned McpFn core runtime documentation.
+description: "Full API reference for @mcpfn/core: declarations, registry, runtime, profiles and errors."
 ---
 
 `defineMcpFnServer()` creates a side-effect-free declaration whose registry and

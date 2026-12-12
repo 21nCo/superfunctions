@@ -1,6 +1,6 @@
 ---
 title: "@iconfn/cli"
-description: "Run the command-line interface for the IconFn build-time icon pipeline."
+description: "Every iconfn command: generate, add, search, list, diff and check."
 ---
 
 Run the command-line interface for the IconFn build-time icon pipeline. The examples use

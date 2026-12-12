@@ -1,26 +1,54 @@
 ---
 title: Getting started
-description: Find the BotFn package or service that fits your integration.
+description: Use the BotFn libraries in your own bot, or deploy the Discord and Slack Workers.
 ---
 
-BotFn packages live at `botfn/<pkg>` in the Superfunctions npm workspace; there is no BotFn-level `package.json` or Turborepo. Install dependencies from the repository root, then run scripts for the package you need. The Discord and Slack bot packages each run as a Cloudflare Worker, and the persistence package is a separate Worker backed by PostgreSQL. Cloudflare Workers is the only supported deployment target.
+## Use the libraries in your own bot
+
+The helper packages install from npm and work in any Worker, or in Node 20 or later: they verify signatures with the global Web Crypto API (`crypto.subtle`), which older Node versions don't expose by default.
+
+Install the ones you use. For example, for Discord and Slack signature verification:
 
 ```sh
-npm install
-npm --workspace @superfunctions/botfn-discord-bot run dev
-npm --workspace @superfunctions/botfn-bot-slack run dev
-npm --workspace @superfunctions/botfn-persistence-service run dev
+npm install @superfunctions/botfn-discord-core @superfunctions/botfn-slack-core
 ```
 
-Build and test every BotFn package from the repository root with Turbo:
+- `@superfunctions/botfn-discord-core` verifies Discord interaction signatures, with
+  helpers to read command options and edit the interaction response.
+- `@superfunctions/botfn-slack-core` verifies Slack request signatures.
+- `@superfunctions/botfn-github-integration` and `@superfunctions/botfn-linear-integration` are
+  small GitHub App and Linear API clients.
+- `@superfunctions/botfn-shared-types` has the Zod schemas the other packages share.
+
+The [package map](/docs/reference/packages) lists their entry points.
+
+## Deploy the Discord bot or Slack receiver
+
+The bots are Cloudflare Workers that you deploy from a clone of the repository. Clone
+[21nCo/superfunctions](https://github.com/21nCo/superfunctions), install dependencies at the root
+and build the BotFn packages as the [BotFn README](https://github.com/21nCo/superfunctions/tree/dev/botfn#development)
+describes. Then run each Worker's scripts from its own folder. `npm run dev` runs the Worker
+locally until you stop it. For the Discord bot, run `npm run deploy` when you're ready to deploy to Cloudflare:
 
 ```sh
-npx turbo run build --filter='./botfn/*'
-npx turbo run test --filter='./botfn/*'
+cd botfn/bot-discord
+npm run dev        # local Worker; stop it with Ctrl+C
+npm run deploy     # deploy to Cloudflare
 ```
 
-For Discord, register the four slash commands with `npm --workspace @superfunctions/botfn-discord-bot run register-commands` after providing `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in a local `.env`. Configure the Worker secrets and the persistence URL separately. See the [Discord setup](/docs/discord-bot) before deploying.
+The Slack receiver has no `deploy` script and no Wrangler config. Deploy it with `deploy:cloudflare`, passing a Worker name and a compatibility date:
 
-For Slack, `@superfunctions/botfn-bot-slack` is a private Worker package. Its `/slack/events` route currently handles URL verification and acknowledges signed events; use it as a receiver starting point, not a complete Slack bot. See [Slack setup](/docs/slack-bot).
+```sh
+cd botfn/bot-slack
+npm run deploy:cloudflare -- --name my-slack-bot --compatibility-date 2026-12-01
+```
 
-Consumers building another bot can import platform verification, API helpers, and Zod schemas from the [shared packages](/docs/reference/packages). These packages have distinct exports and lifecycles. Use their declared compiled public exports, not source deep imports; build the declared foundations before an isolated source checkout. Local builds do not establish registry publication.
+Cloudflare Workers is the only supported deployment target.
+
+- **Discord:** register the four slash commands with `npm run register-commands` after putting
+  `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` in a local `.env`, then set the Worker secrets. See
+  [Discord bot](/docs/discord-bot).
+- **Slack:** `botfn/bot-slack` handles URL verification and acknowledges signed events. Use it
+  as a starting point for a receiver, not a complete Slack bot. See [Slack receiver](/docs/slack-bot).
+- **Persistence:** deploy `botfn/persistence` if you want issue-to-thread records. See
+  [Persistence service](/docs/persistence).
