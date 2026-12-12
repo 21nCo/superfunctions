@@ -48,6 +48,9 @@ describe('packed @uifn/components-svelte', () => {
     for (const file of ['index.d.ts', 'items.d.ts', ...['Select', 'Combobox', 'Menu', 'Dialog', 'Tabs', 'Tooltip'].flatMap((name) => [`${name}.svelte`, `${name}.svelte.d.ts`])]) {
       expect(existsSync(path.join(installed, 'dist', 'composed', file)), file).toBe(true);
     }
+    const manifest = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')) as { dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+    expect(Object.keys(manifest.dependencies ?? {}).sort()).toEqual(['@uifn/components', '@uifn/recipes', '@uifn/svelte']);
+    expect(manifest.peerDependencies?.svelte).toBeTruthy();
     const types = readFileSync(path.join(installed, 'dist', 'composed', 'index.d.ts'), 'utf8');
     expect(types).toContain('ComposedSelectProps');
     expect(types).toContain('ComposedItem');
@@ -59,6 +62,6 @@ describe('packed @uifn/components-svelte', () => {
     const { render } = await import('svelte/server');
     const { body } = render(entry.Select, { props: { items: [{ value: 'one', label: 'One' }], value: 'one', label: 'Pick' } });
     const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);
-    expect(trigger?.[1]?.replace(/<!--[\s\S]*?-->|<[^>]+>/g, '').trim()).toBe('One');
+    expect(trigger?.[1]?.split(/<[^>]*>/).join('').trim()).toBe('One');
   });
 });

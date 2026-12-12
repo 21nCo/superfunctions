@@ -41,6 +41,7 @@
 </script>
 
 <script lang="ts" generics="TItem extends ComposedItem = ComposedItem">
+  import { untrack } from 'svelte';
   import { Combobox } from '../generated/combobox/index.js';
   import { composedSections, composedSelectionItems, singleComposedValue } from './items.js';
 
@@ -76,15 +77,40 @@
   $effect.pre(() => {
     if (inputValue !== undefined) inputControlled = true;
   });
-  const controlledInput = $derived(inputValue !== undefined || inputControlled ? { inputValue: inputValue ?? '' } : {});
 
-  // A non-nullable Combobox starts on its first enabled item: rendered from the first pass (also on the server),
-  // and written to the binding once mounted.
-  const effectiveValue = $derived(value ?? (nullable ? null : items.find((entry) => !entry.disabled)?.value ?? null));
+  // A non-nullable Combobox starts on the first enabled item in the order the list shows: rendered from the first
+  // pass (also on the server), and written to the binding once mounted.
+  const effectiveValue = $derived(value ?? (nullable ? null : sections.flatMap((section) => section.items).find((entry) => !entry.disabled)?.value ?? null));
   $effect.pre(() => {
     if (value == null && effectiveValue != null) value = effectiveValue;
   });
   const selectionItems = $derived(composedSelectionItems(sections));
+  const labelOf = (key: string | null | undefined): string | undefined =>
+    key == null ? undefined : items.find((entry) => entry.value === key)?.label;
+
+  // Without app-set text, the field starts on the chosen item's label (also on the server).
+  const controlledInput = $derived(inputValue !== undefined || inputControlled
+    ? { inputValue: inputValue ?? '' }
+    : { defaultInputValue: labelOf(effectiveValue) ?? '' });
+
+  // The field shows the chosen item's label when the selection changes without new text in the same update: an
+  // initial or app-set value, or the non-nullable default. Clearing the selection clears a field that still shows
+  // the old item's label. Text the app sets alongside a new value is kept.
+  let seenValue: string | null | undefined;
+  let seenInput: string | undefined;
+  $effect.pre(() => {
+    const next = effectiveValue;
+    const text = inputValue;
+    untrack(() => {
+      if (next !== seenValue && text === seenInput) {
+        const shown = text ?? '';
+        const nextText = next == null ? (seenValue != null && shown === labelOf(seenValue) ? '' : undefined) : labelOf(next);
+        if (nextText !== undefined && nextText !== shown) inputValue = nextText;
+      }
+      seenValue = next;
+      seenInput = inputValue;
+    });
+  });
 
   function handleValueChange(next: unknown): void {
     value = singleComposedValue(next);

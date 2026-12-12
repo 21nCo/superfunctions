@@ -4,6 +4,7 @@
 
   let value = $state<string | null | undefined>();
   let open = $state<boolean | undefined>();
+  let dialogOpen = $state<boolean | undefined>();
   let tab = $state<string | undefined>();
   let tabs = $state<ComposedTab[]>([{ value: 'one', label: 'One' }]);
   const items = [{ value: 'a', label: 'Alpha' }];
@@ -14,7 +15,7 @@
 {#snippet menuTrigger()}<svg aria-hidden="true" width="8" height="8"></svg>Snippet menu{/snippet}
 <Menu {items} trigger="Unset menu" />
 <Menu {items} trigger={menuTrigger} />
-<Dialog title="Unset dialog" trigger="Open unset" bind:open />
+<Dialog title="Unset dialog" trigger="Open unset" bind:open={dialogOpen} />
 <Tooltip content="Unset tip" aria-label="Unset tip trigger" />
 <Tabs {tabs} bind:value={tab} aria-label="Unset tabs" />
 <button type="button" data-testid="empty" onclick={() => (tabs = [])}>Empty</button>

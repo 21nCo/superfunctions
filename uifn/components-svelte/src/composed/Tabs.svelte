@@ -80,7 +80,7 @@
 >
   <Tabs.List {...recipe} aria-label={ariaLabel}>
     {#each tabs as entry (entry.value)}
-      <Tabs.Trigger {...recipe} value={entry.value}>
+      <Tabs.Trigger {...recipe} type="button" value={entry.value}>
         {#if tabSnippet}
           {@render tabSnippet(entry)}
         {:else}

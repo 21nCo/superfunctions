@@ -15,6 +15,7 @@ import TabsEditHarness from './fixtures/TabsEditHarness.svelte';
 import IconDialogHarness from './fixtures/IconDialogHarness.svelte';
 import TabsSwapHarness from './fixtures/TabsSwapHarness.svelte';
 import UnsetBindingsHarness from './fixtures/UnsetBindingsHarness.svelte';
+import ComboboxValueHarness from './fixtures/ComboboxValueHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -258,6 +259,12 @@ describe('composed Tabs', () => {
     expect(screen.getByRole('tabpanel').textContent).toContain('Usage panel');
   });
 
+  it('renders tabs as plain buttons so switching inside a form never submits it', async () => {
+    render(TabsHarness, {});
+    await settle();
+    expect(screen.getAllByRole('tab').map((tab) => tab.getAttribute('type'))).toEqual(screen.getAllByRole('tab').map(() => 'button'));
+  });
+
   it('moves with arrow keys past a disabled tab', async () => {
     render(TabsHarness, { value: 'usage' });
     await settle();
@@ -324,6 +331,7 @@ describe('composed form controls', () => {
     expect(screen.getByTestId('role').textContent).toBe('editor');
     expect(screen.getByTestId('person').textContent).toBe('ada');
     expect(screen.getByRole('combobox', { name: 'Role' }).textContent?.trim()).toBe('Editor');
+    expect((screen.getByRole('combobox', { name: 'Person' }) as HTMLInputElement).value).toBe('Ada Lovelace');
     expect(submitted()).toEqual({ role: ['editor'], person: ['ada'] });
   });
 
@@ -332,11 +340,58 @@ describe('composed form controls', () => {
     await settle();
     await fireEvent.click(screen.getByRole('combobox', { name: 'Role' }));
     await settle();
-    expect(screen.getByRole('group', { name: 'ungrouped-0' }).textContent).toContain('Owner');
+    const group = screen.getByRole('group', { name: 'ungrouped-0' });
+    expect(group.textContent).toContain('Owner');
+    expect(group.contains(screen.getByRole('option', { name: 'Editor' }))).toBe(false);
   });
 });
 
 describe('composed Combobox input binding', () => {
+  function field(): HTMLInputElement {
+    return screen.getByRole('combobox', { name: 'Person' }) as HTMLInputElement;
+  }
+
+  it('shows the label of an initial value', async () => {
+    render(ComboboxValueHarness, { initial: 'grace' });
+    await settle();
+    expect(field().value).toBe('Grace Hopper');
+  });
+
+  it('shows the label of a value the app sets and clears it with the value', async () => {
+    render(ComboboxValueHarness, {});
+    await settle();
+    expect(field().value).toBe('');
+    await fireEvent.click(screen.getByTestId('pick-grace'));
+    await settle();
+    expect(bound()).toBe('grace');
+    expect(field().value).toBe('Grace Hopper');
+    await fireEvent.click(screen.getByTestId('clear'));
+    await settle();
+    expect(field().value).toBe('');
+  });
+
+  it('keeps text the app sets together with a new value', async () => {
+    render(ComboboxValueHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByTestId('pick-with-text'));
+    await settle();
+    expect(bound()).toBe('ada');
+    expect(field().value).toBe('Countess');
+  });
+
+  it('shows the label of a chosen item and keeps typed text', async () => {
+    render(ComboboxValueHarness, {});
+    await settle();
+    field().value = 'gra';
+    await fireEvent.input(field());
+    await settle();
+    expect(field().value).toBe('gra');
+    await fireEvent.click(screen.getByRole('option', { name: 'Grace Hopper' }));
+    await settle();
+    expect(bound()).toBe('grace');
+    expect(field().value).toBe('Grace Hopper');
+  });
+
   it('clears the input when the bound text is cleared', async () => {
     render(InputResetHarness, {});
     await settle();
@@ -376,8 +431,8 @@ describe('composed Tabs updates in place', () => {
     notes.value = 'draft';
     notes.focus();
     await fireEvent.click(screen.getByTestId('add'));
-    notes.focus();
     await settle();
+    expect(document.activeElement).toBe(notes);
     expect(screen.getByRole('textbox', { name: 'One notes' })).toBe(notes);
     expect(notes.value).toBe('draft');
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual(['One', 'Two', 'Three']);

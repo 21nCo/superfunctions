@@ -20,7 +20,7 @@ Use the package root for the full catalog or a primitive subpath for the narrowe
 
 ## Composed components
 
-`@uifn/components-svelte/composed` assembles the styled parts for the common cases into one tag. Each one takes its data as props, forwards `size`, `variant` and `density` to every part it renders, and keeps an escape hatch snippet for item rendering. For anything else, use the compound parts.
+`@uifn/components-svelte/composed` assembles the styled parts for the common cases into one tag. Each one takes its data as props and forwards `size`, `variant` and `density` to every part it renders. Select, Combobox and Menu take an `item` snippet, and Tabs `tab` and `panel` snippets, for custom rendering. For anything else, use the compound parts.
 
 ```svelte
 <script>
@@ -50,3 +50,11 @@ Use the package root for the full catalog or a primitive subpath for the narrowe
 | `Tooltip` | `content`, trigger as children, bindable `open`, `aria-label`, `arrow` |
 
 Items take `value`, `label`, `disabled`, `group` and an optional `icon` snippet. Items that share a `group` render together, in the order the group first appears; Select and Menu label each group, and Combobox, which has no group part, keeps the order without headings.
+
+Without app-set text, a Combobox input shows the chosen item's label, including a value the app sets.
+
+Known gaps, shared with the compound parts:
+
+- Select and Combobox can drop a bound `value` when `items` and `value` change in the same update.
+- A form reset does not update a bound Combobox `inputValue`.
+- `required` is not checked by native form validation, because the value is submitted through a hidden input; validate the bound value before submitting.
