@@ -64,6 +64,14 @@ describe('durable queue state', () => {
     expect(decodeJournal(JSON.stringify(record), partitionId, identity)).toEqual({ state: 'ok', record });
   });
 
+  it.each([
+    [undefined, 'ok'], ['test-replay-scope', 'ok'], [null, 'invalid'], [42, 'invalid'],
+    [{ account: 'test-account' }, 'invalid'], ['scope with spaces', 'invalid'],
+  ])('validates a stored replay scope with the transport contract (%#)', (scope, state) => {
+    const current = { ...journal.current, replay: { ...journal.current.replay, scope } };
+    expect(decodeJournal(JSON.stringify({ ...journal, current }), partitionId, identity).state).toBe(state);
+  });
+
   it('recognizes a published generation and rejects conflicting verification states', () => {
     expect(decodeJournal(JSON.stringify(publishedJournal), partitionId, identity)).toEqual({
       state: 'ok', record: publishedJournal,
@@ -122,6 +130,9 @@ describe('durable queue state', () => {
     expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [incomplete] }), partitionId)).toEqual({ state: 'invalid' });
     const brokenHold = { ...tombstone, entry: { ...entry, holds: [null] } };
     expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [brokenHold] }), partitionId)).toEqual({ state: 'invalid' });
+    const staleHold = { holdId: 'test-hold', generation: entry.generation - 1 };
+    const staleTombstone = { ...tombstone, entry: { ...entry, holds: [staleHold] } };
+    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: [staleTombstone] }), partitionId)).toEqual({ state: 'invalid' });
   });
 
   it.each([
