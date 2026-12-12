@@ -453,7 +453,8 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
 /** True when this module is the process entry point, including when npm starts it through a bin symlink. */
 async function isEntryPoint(): Promise<boolean> {
   const entry = process.argv[1];
-  if (!entry) return false;
+  // Node's eval modes (-e, -p) put the first user argument in argv[1]; it is data, not a script.
+  if (!entry || process.execArgv.some((flag) => /^(-e|-p|-pe|--eval|--print)(=|$)/.test(flag))) return false;
   const self = fileURLToPath(import.meta.url);
   if (path.resolve(entry) === self) return true;
   try {
