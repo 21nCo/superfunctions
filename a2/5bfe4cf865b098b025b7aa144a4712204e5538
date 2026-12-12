@@ -1,0 +1,21 @@
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_8bc58ddfc2f577::t_5bdcd06232df2d 301-330
+datafn/server/src/kv-key-access.ts
+  s_8bc58ddfc2f577::t_fa7a4f17440fec 86-88,98,112-115,133-134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a25bfe4cf865b098b025b7aa144a4712204e5538",
+  "prompts": {},
+  "sessions": {
+    "s_8bc58ddfc2f577": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26a64-66ea-7f03-baa5-2087a6d8f0a1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
