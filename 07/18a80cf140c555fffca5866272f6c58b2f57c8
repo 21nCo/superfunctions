@@ -1,0 +1,25 @@
+datafn/server/__tests__/ws.test.ts
+  s_f89c997a71697c::t_94938c6f8c40bd 296,300,303
+datafn/server/src/execution/mutation/execute.ts
+  s_f89c997a71697c::t_cad27564a5659a 1665
+datafn/server/src/ws.ts
+  s_f89c997a71697c::t_cad27564a5659a 567
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_f89c997a71697c::t_94938c6f8c40bd 231-247
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0718a80cf140c555fffca5866272f6c58b2f57c8",
+  "prompts": {},
+  "sessions": {
+    "s_f89c997a71697c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2694c-3e21-76f2-8913-839164592475",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
