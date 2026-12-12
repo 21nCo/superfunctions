@@ -1,0 +1,21 @@
+probefn/scripts/macos-acceptance.ts
+  s_a1c2dc2cf79bed::t_639f815f990586 4,8-11,14,20-23,30-31,36,40,42,44-45,54-55,57-97,100-121,125-129,131-134,136-146
+probefn/docs/macos-flows.md
+  s_a1c2dc2cf79bed::t_eca36ceb23bd7d 44-45,52-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0fff7c0237bd7dc828cb3bc0bf1eff42689e2612",
+  "prompts": {},
+  "sessions": {
+    "s_a1c2dc2cf79bed": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d340db2-2878-4929-9c83-555e89eafa92",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
