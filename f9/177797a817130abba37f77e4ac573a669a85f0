@@ -1,0 +1,19 @@
+mdfn/markdown/src/index.ts
+  s_1e97dbb2fa188d::t_1157730466fe82 586
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f9177797a817130abba37f77e4ac573a669a85f0",
+  "prompts": {},
+  "sessions": {
+    "s_1e97dbb2fa188d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5942692-f63d-4b7e-b137-584475ab9c9c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
