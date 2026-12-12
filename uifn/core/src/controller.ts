@@ -250,18 +250,12 @@ function guardedParts<TParts extends object>(
 }
 
 /**
- * Change metadata must stay serializable. Inputs that copy as they are keep that copy. Otherwise each top-level
- * input is copied the way all metadata is (toJSON included): a function input (a filter, a callback) is named
- * instead, a value that can't be copied (an item adapter with methods) is marked, and a removed (undefined) input
- * is left out. This never throws, so update() always applies.
+ * Fallback for update() inputs that can't be copied into change metadata as a whole: each top-level input is
+ * copied the way all metadata is (toJSON included), a function input (a filter, a callback) is named instead, a
+ * value that can't be copied (an item adapter with methods) is marked, and a removed (undefined) input is left out.
+ * It runs only when the change is published, after the update has applied, and never throws.
  */
 function serializableInputs(inputs: object): unknown {
-  try {
-    // Inputs that were already serializable (toJSON on the inputs object included) are recorded as before.
-    return cloneSerializable(inputs);
-  } catch {
-    // Fall back to copying each input on its own.
-  }
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(inputs)) {
     let value: unknown;
@@ -349,7 +343,7 @@ export function createUIFnController<
     const normalized = options.normalizeMeta?.(backendMeta, operation)
       ?? normalizeBackendMeta<TEvent, TBackendMeta>(backendMeta, operation);
     const event = normalized.event ?? operation.event ?? operationEvent<TEvent>('controller.change');
-    const meta = immutableSerializable({
+    const changeMeta = (requestedValue: unknown) => immutableSerializable({
       transactionId,
       event,
       source: normalized.source ?? 'system',
@@ -358,9 +352,17 @@ export function createUIFnController<
       previousSnapshot,
       nextSnapshot: snapshot,
       changedKeys: changedObjectKeys('state', previousSnapshot.state, snapshot.state),
-      requestedValue: normalized.requestedValue,
+      requestedValue,
       timestamp: now(),
     }, '$controllerChangeMeta') as Readonly<UIFnChangeMeta<TEvent, TState>>;
+    let meta: Readonly<UIFnChangeMeta<TEvent, TState>>;
+    try {
+      meta = changeMeta(normalized.requestedValue);
+    } catch (error) {
+      // An update() with a function or another value that can't be copied still notifies subscribers.
+      if (!normalized.requestedValue || typeof normalized.requestedValue !== 'object') throw error;
+      meta = changeMeta(serializableInputs(normalized.requestedValue));
+    }
     pendingChanges.push({ snapshot, meta });
     drain();
   };
@@ -432,7 +434,7 @@ export function createUIFnController<
           event: operationEvent<TEvent>('controller.update'),
           source: 'controlled-sync',
           reason: 'controlled-input-sync',
-          requestedValue: serializableInputs(inputs),
+          requestedValue: inputs,
         }),
         () => options.update(Object.freeze({ ...inputs }) as Partial<TInputs>),
       );
