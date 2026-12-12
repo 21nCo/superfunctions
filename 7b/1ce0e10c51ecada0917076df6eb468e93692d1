@@ -1,0 +1,123 @@
+mdfn/adapter-kit/package.json
+  s_a2cfc56bb034ee::t_74e73b5a498a30 3,17
+mdfn/adapter-kit/src/index.ts
+  s_a2cfc56bb034ee::t_565ccff65a30ea 91
+mdfn/ai/package.json
+  s_a2cfc56bb034ee::t_804f83df7de014 2,5
+mdfn/ai/src/index.ts
+  s_a2cfc56bb034ee::t_d12cb8341e885e 36
+mdfn/client/package.json
+  s_a2cfc56bb034ee::t_0331098a3036c0 2,5
+mdfn/client/src/index.ts
+  s_a2cfc56bb034ee::t_19447df9f6d1c5 103
+mdfn/collab/package.json
+  s_a2cfc56bb034ee::t_8f96b534fb4ae0 2,5-6
+mdfn/collab/src/index.ts
+  s_a2cfc56bb034ee::t_50b34098443667 338
+mdfn/components-react/package.json
+  s_a2cfc56bb034ee::t_4c85073e92d840 2,5,7
+mdfn/components-react/src/index.tsx
+  s_a2cfc56bb034ee::t_9fa4e5a1089970 227
+mdfn/components-solid/package.json
+  s_a2cfc56bb034ee::t_b236dbf943da87 2,5,7
+mdfn/components-solid/src/index.tsx
+  s_a2cfc56bb034ee::t_22d6d4b9c7238b 126
+mdfn/components-svelte/package.json
+  s_a2cfc56bb034ee::t_a9dd225fd01706 2,5,7
+mdfn/components-svelte/src/index.ts
+  s_a2cfc56bb034ee::t_4f7eb7d30d0cce 5
+mdfn/components/package.json
+  s_a2cfc56bb034ee::t_e9a327093cb6e3 3,17-18
+mdfn/components/src/index.ts
+  s_a2cfc56bb034ee::t_28863409a92b38 255
+mdfn/contentfn/package.json
+  s_a2cfc56bb034ee::t_90e54a5cd64236 2,5
+mdfn/contentfn/src/index.ts
+  s_a2cfc56bb034ee::t_d08355ad39d6b4 313
+mdfn/core/package.json
+  s_a2cfc56bb034ee::t_eb3b4fc694ec03 3
+mdfn/core/src/index.ts
+  s_a2cfc56bb034ee::t_87d56c668a9769 14
+mdfn/dom/package.json
+  s_a2cfc56bb034ee::t_11146bfeab8414 3,18-19,32
+mdfn/dom/src/index.ts
+  s_a2cfc56bb034ee::t_5d932c8800b85e 546
+mdfn/examples/react/package.json
+  s_a2cfc56bb034ee::t_53359e97fc4126 13-14,16
+mdfn/examples/solid/package.json
+  s_a2cfc56bb034ee::t_e72b2fd1a4ab35 13-14,16
+mdfn/examples/svelte/package.json
+  s_a2cfc56bb034ee::t_d8ad7c0e178f28 13-15,17
+mdfn/extensions/package.json
+  s_a2cfc56bb034ee::t_2ebb31c34b0985 3,24-25
+mdfn/extensions/src/index.ts
+  s_a2cfc56bb034ee::t_e6166439405481 138
+mdfn/facade/package.json
+  s_a2cfc56bb034ee::t_d8791c739cde0a 3,17
+mdfn/facade/src/index.ts
+  s_a2cfc56bb034ee::t_6e531e726b8e76 24
+mdfn/filefn/package.json
+  s_a2cfc56bb034ee::t_1f0dec4d726e24 2,5
+mdfn/filefn/src/index.ts
+  s_a2cfc56bb034ee::t_2074af03161491 281
+mdfn/markdown/package.json
+  s_a2cfc56bb034ee::t_641006e26ad386 3,18
+mdfn/markdown/src/index.ts
+  s_a2cfc56bb034ee::t_c9581449938f68 638
+mdfn/react/package.json
+  s_a2cfc56bb034ee::t_9cfb5796affdd1 3,17,19
+mdfn/react/src/index.tsx
+  s_a2cfc56bb034ee::t_a4caac9de74d44 168
+mdfn/registry/package.json
+  s_a2cfc56bb034ee::t_0bf3c636951d80 3,11-12
+mdfn/registry/src/index.ts
+  s_a2cfc56bb034ee::t_2ca7f2b85454f1 64
+mdfn/render/package.json
+  s_a2cfc56bb034ee::t_dab024132c17a8 3,17
+mdfn/render/src/index.ts
+  s_a2cfc56bb034ee::t_acfa8c9f9c3521 449
+mdfn/searchfn/package.json
+  s_a2cfc56bb034ee::t_19903c556812a9 2,5
+mdfn/searchfn/src/index.ts
+  s_a2cfc56bb034ee::t_f78d6e454601ca 24
+mdfn/server/package.json
+  s_a2cfc56bb034ee::t_117d31e3ec6a69 2,5
+mdfn/server/src/index.ts
+  s_a2cfc56bb034ee::t_fd12ea8aab6bbd 818
+mdfn/solid/package.json
+  s_a2cfc56bb034ee::t_6d7ffda1012fd5 3,18,20
+mdfn/solid/src/index.tsx
+  s_a2cfc56bb034ee::t_bb697f55d3cb2c 185
+mdfn/source/package.json
+  s_a2cfc56bb034ee::t_253e62668e9e50 3,25-27
+mdfn/source/src/index.ts
+  s_a2cfc56bb034ee::t_43a5d87a86fd1d 193
+mdfn/svelte/package.json
+  s_a2cfc56bb034ee::t_294f2991e4dcb4 3,18,20
+mdfn/svelte/src/index.ts
+  s_a2cfc56bb034ee::t_dc29d4b2cc3f4c 5
+mdfn/testing/package.json
+  s_a2cfc56bb034ee::t_21ccd7e8cdcd26 3,17
+mdfn/testing/src/index.ts
+  s_a2cfc56bb034ee::t_320e3439a07034 235
+package-lock.json
+  s_a2cfc56bb034ee::t_9fecf999e23d1a 26154,26157,26170,26173,26176,26187,26190,26203,26206,26211,26222,26225,26228,26239,26242-26244,26248,26619,26622-26624,26628,26973,26976-26978,26982,27363,27366,27369,27380,27821,27824-27825,27839,28146-28148,28220-28222,28261-28264,28346,28349,28352-28354,28365,28368-28371,28384,28388,28407,28410,28427,28430-28433,28436,28807,28810,28813,28824,28827,28840,28843-28844,28847,28858,28861-28862,28915,28918-28921,28924,29269,29279-29281,29588,29591-29594,29597,29978,29981-29983
+scripts/verify-mdfn-package-graph.mjs
+  s_a2cfc56bb034ee::t_dde44853be8e66 128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b1ce0e10c51ecada0917076df6eb468e93692d1",
+  "prompts": {},
+  "sessions": {
+    "s_a2cfc56bb034ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4b1921f5-a666-47de-9c7b-fb7f0057773c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
