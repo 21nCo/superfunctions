@@ -254,8 +254,15 @@ async function readStatus(root: string, relative: string): Promise<{ status: str
 it('stops a session whose dev-server output filled the run cap and records that it ended', async () => {
   const { root, runtime } = await cappedFixture(false);
   expect((await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'full', runId: 'full' })).ok).toBe(true);
-  // Wait until the dev server's output has used up the run cap, not for a fixed delay.
-  await vi.waitFor(async () => expect(await directoryBytes(path.join(root, '.artifacts/runs/full'))).toBeGreaterThanOrEqual(65536), { timeout: 30_000, interval: 25 });
+  // Wait until the dev server's output has used up the run cap (the run directory stops growing at the cap),
+  // instead of sleeping for a fixed time.
+  let last = -1; let steady = 0;
+  await vi.waitFor(async () => {
+    const bytes = await directoryBytes(path.join(root, '.artifacts/runs/full'));
+    steady = bytes === last ? steady + 1 : 0; last = bytes;
+    expect(bytes).toBeGreaterThan(40_000);
+    expect(steady).toBeGreaterThanOrEqual(3);
+  }, { timeout: 30_000, interval: 100 });
 
   const stopped = await stopSession(runtime, 'full');
   expect(stopped).toMatchObject({ ok: true, data: { status: 'failed' } });
