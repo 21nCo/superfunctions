@@ -18,6 +18,14 @@ name: Agent check (Depot CI trial)
 #
 # It runs only when started by hand, never on pushes or pull requests, and the job guard skips every pull_request run
 # whose head is another repository, so a fork's pull request can never start it.
+#
+# remote-check (dot-agents) also sends automatic checks here when Instabox and E2B can't take them. It writes the exact
+# command to .depot/agent-check.command (`{"nonce": "<uuid>", "argv": [...]}`; git-ignored, never committed, and marked
+# intent-to-add with `git add -N -f` in a private copy of the index so the patch carries it anyway). With that
+# file the job prints `REMOTE_CHECK_COMMAND nonce=<nonce> argv=<JSON argv>`, runs the argv directly (no shell) after the
+# dependency setup instead of the package selection below, and fails with its exit status. remote-check counts the run
+# only when that line carries its own nonce and argv. The next line is the opt-in remote-check looks for.
+# remote-check: command-file job=check
 
 on:
   workflow_dispatch:
@@ -59,14 +67,69 @@ jobs:
       # The plan diffs commits only, so the uploaded changes become one local commit first.
       - name: Commit the uploaded changes
         run: |
-          git add -A -- . ':(exclude).depot/agent-check.filters'
+          git add -A -- . ':(exclude).depot/agent-check.filters' ':(exclude).depot/agent-check.command'
           if ! git diff --cached --quiet; then
             git -c user.name=agent-check -c user.email=agent-check@localhost commit -q -m "agent-check: uploaded changes"
           fi
           git show --stat=200 --format='%H %s' HEAD | head -40 || true
 
+      - name: Read the exact command file
+        id: exact
+        run: |
+          # Validates the file once and keeps the validated payload outside the checkout; the run step uses that copy.
+          node -e '
+            const fs = require("node:fs");
+            const file = ".depot/agent-check.command";
+            const out = (line) => fs.appendFileSync(process.env.GITHUB_OUTPUT, line + "\n");
+            let stat;
+            try {
+              stat = fs.lstatSync(file);
+            } catch (error) {
+              if (error.code !== "ENOENT") throw error;
+              out("present=false");
+              process.exit(0);
+            }
+            if (!stat.isFile()) throw new Error(file + " must be a regular file");
+            const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+            const cap = 2 * 1024 * 1024;
+            let text;
+            try {
+              if (!fs.fstatSync(fd).isFile()) throw new Error(file + " must be a regular file");
+              // Reads at most one byte past the cap, so a file that grows after the check is still refused.
+              const buffer = Buffer.alloc(cap + 1);
+              let length = 0, read;
+              while (length < buffer.length && (read = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += read;
+              if (length > cap) throw new Error(file + " is over 2 MiB");
+              text = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length));
+            } finally {
+              fs.closeSync(fd);
+            }
+            let parsed;
+            try {
+              parsed = JSON.parse(text);
+            } catch {
+              // A fixed message: the parse error can quote the raw input, newlines and all, into the log.
+              throw new Error(file + " is not valid JSON");
+            }
+            const { nonce, argv } = parsed ?? {};
+            if (typeof nonce !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(nonce)) throw new Error("bad nonce");
+            // Limits: 1 to 200 arguments, each a well-formed string of 1 to 4096 characters with no NUL.
+            if (!Array.isArray(argv) || !argv.length || argv.length > 200) throw new Error("argv must hold 1 to 200 arguments");
+            argv.forEach((arg, index) => {
+              if (typeof arg !== "string" || !arg.length || arg.length > 4096) throw new Error(`argument ${index} must be a string of 1 to 4096 characters`);
+              if (arg.includes("\0") || !arg.isWellFormed()) throw new Error(`argument ${index} holds a NUL or an unpaired surrogate`);
+            });
+            const payload = JSON.stringify({ nonce, argv });
+            fs.writeFileSync(require("node:path").join(process.env.RUNNER_TEMP, "agent-check-command.json"), payload, { flag: "wx" });
+            // The run step executes the copy only if it still has these bytes.
+            if (fs.existsSync(".depot/agent-check.filters")) console.log("::warning::.depot/agent-check.filters is ignored: the exact command runs instead");
+            out("digest=" + require("node:crypto").createHash("sha256").update(payload).digest("hex"));
+            out("present=true");
+          '
+
       - name: Read the filters file
         id: filters
+        if: steps.exact.outputs.present != 'true'
         run: |
           if [ ! -s .depot/agent-check.filters ]; then
             echo "from_file=false" >> "$GITHUB_OUTPUT"
@@ -89,7 +152,7 @@ jobs:
       # ci.yml, a change to McpFn alone also runs the JavaScript selection here (ci.yml checks it in its McpFn jobs).
       - name: Plan the affected packages
         id: plan
-        if: steps.filters.outputs.from_file != 'true'
+        if: steps.exact.outputs.present != 'true' && steps.filters.outputs.from_file != 'true'
         env:
           CI_PLAN_MODE: affected
         # The planner's summary describes ci.yml's jobs; the Select step writes this job's own.
@@ -97,6 +160,7 @@ jobs:
 
       - name: Select packages
         id: select
+        if: steps.exact.outputs.present != 'true'
         env:
           FROM_FILE: ${{ steps.filters.outputs.from_file }}
           FILE_FILTERS: ${{ steps.filters.outputs.filters }}
@@ -155,6 +219,48 @@ jobs:
 
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
+
+      # remote-check's exact command, in place of the package selection: confirm it, then run it without a shell.
+      - name: Run the exact command
+        if: steps.exact.outputs.present == 'true'
+        env:
+          DIGEST: ${{ steps.exact.outputs.digest }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { spawnSync } = require("node:child_process");
+            // The same bounded, no-follow read as the first step, non-blocking so a FIFO cannot hang it.
+            const fd = fs.openSync(path.join(process.env.RUNNER_TEMP, "agent-check-command.json"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            let payload;
+            try {
+              if (!fs.fstatSync(fd).isFile()) throw new Error("the validated command copy must be a regular file");
+              const buffer = Buffer.alloc(2 * 1024 * 1024 + 1);
+              let length = 0, read;
+              while (length < buffer.length && (read = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += read;
+              if (length >= buffer.length) throw new Error("the validated command copy is over 2 MiB");
+              payload = buffer.subarray(0, length);
+            } finally {
+              fs.closeSync(fd);
+            }
+            if (require("node:crypto").createHash("sha256").update(payload).digest("hex") !== process.env.DIGEST) {
+              throw new Error("the validated command changed before it ran");
+            }
+            const { nonce, argv } = JSON.parse(payload.toString("utf8"));
+            // Bare commands such as vitest come from the installed packages, as under npm exec.
+            const env = { ...process.env, PATH: [path.resolve("node_modules/.bin"), process.env.PATH].join(path.delimiter) };
+            // The whole confirmation line is written before the command starts, however long the argv.
+            process.stdout.write(`REMOTE_CHECK_COMMAND nonce=${nonce} argv=${JSON.stringify(argv)}\n`, () => {
+              const result = spawnSync(argv[0], argv.slice(1), { stdio: "inherit", env });
+              if (result.error) {
+                console.error(`could not run ${JSON.stringify(argv[0])}: ${result.error.code ?? "error"}`);
+                process.exitCode = 127;
+                return;
+              }
+              // A command killed by a signal reports 128 + the signal number, as a shell would.
+              process.exitCode = result.status ?? (result.signal ? 128 + (require("node:os").constants.signals[result.signal] ?? 0) : 1);
+            });
+          '
 
       # Turbo runs nothing, and passes, for a filter that matches no package or only packages without a build, typecheck
       # or test script: require at least one of those tasks, with a command, in a selected package itself.

@@ -130,3 +130,6 @@ DerivedData/
 .dev.vars
 .dev.vars.*
 .wrangler/
+
+# remote-check writes the exact command for a Depot agent check here; never commit it.
+.depot/agent-check.command
