@@ -1,0 +1,29 @@
+uifn/dom/browser/adapters/long-popups.spec.ts
+  s_cba9b522518516::t_5d26275a2f5579 38-39,46-56,175-183
+uifn/dom/src/layers.ts
+  s_cbef152c56fd9d::t_1ad0d147f6e8b1 69-86,223,226,229-232,310
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2f8f172b528b775337b0de7854dd6d92e80e460",
+  "prompts": {},
+  "sessions": {
+    "s_cba9b522518516": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26a37-c056-7691-b36c-7fed6c22db2f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_cbef152c56fd9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d14813fb-faf3-4508-af33-4b8db2d34d34",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
