@@ -1,0 +1,21 @@
+mdfn/markdown/src/index.ts
+  s_1e97dbb2fa188d::t_95ca542bd804eb 428,488,585
+mdfn/dom/src/input-rules.test.ts
+  s_1e97dbb2fa188d::t_95ca542bd804eb 72,83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a43a18b855d43c19363c7a359bb0bb129c2144ee",
+  "prompts": {},
+  "sessions": {
+    "s_1e97dbb2fa188d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5942692-f63d-4b7e-b137-584475ab9c9c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
