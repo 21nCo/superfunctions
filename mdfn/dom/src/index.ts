@@ -8,7 +8,7 @@ import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTe
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { markdownInputRules, undoInputRule } from "./input-rules";
-import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
+import { blockToMdfnNode, documentToProseMirror, mdfnSchema, quotedBlocks } from "./schema";
 import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, sameShapeAsProjection, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
@@ -135,14 +135,22 @@ function positionSegments(pmDocument: import("prosemirror-model").Node, document
       }
       return;
     }
-    // A container whose children do not pair with the source's (a view-only empty paragraph inside a quote) maps as one piece.
-    const unpaired = !root && pmNode.childCount !== (mdfnNode.content?.length ?? 0);
+    // Children with Markdown: a view-only empty paragraph in a quote has none, so it takes no source block.
+    const sourced = pmNode.type === mdfnSchema.nodes.blockquote && !root ? quotedBlocks(pmNode) : undefined;
+    // A container whose children do not pair with the source's (a view-only empty paragraph inside a list item) maps as one piece.
+    const unpaired = !root && (sourced ? sourced.length : pmNode.childCount) !== (mdfnNode.content?.length ?? 0);
     if (pmNode.isAtom || pmNode.childCount === 0 || unpaired) {
       if (mdfnNode.source) segments.push({ pmFrom: before, pmTo: before + pmNode.nodeSize, sourceFrom: mdfnNode.source.from, sourceTo: mdfnNode.source.to });
       return;
     }
+    let pairedIndex = 0;
     pmNode.forEach((child, offset, index) => {
-      const mapped = root && documentIndex ? documentIndex[index] : index;
+      let mapped = root && documentIndex ? documentIndex[index] : index;
+      if (sourced) {
+        if (!sourced.includes(child)) return;
+        mapped = pairedIndex;
+        pairedIndex += 1;
+      }
       if (mapped < 0) return;
       walk(child, mdfnNode.content?.[mapped], root ? offset : before + 1 + offset);
     });

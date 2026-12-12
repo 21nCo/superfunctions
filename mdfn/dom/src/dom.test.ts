@@ -394,9 +394,10 @@ describe("@mdfn/dom", () => {
       const m = mount("> abc\n>\n> def\n");
       m.select(2);
       expect(m.enter()).toBe(true);
-      // The view-only paragraph inside the quote cannot stay: the view now shows what the source says.
-      expect(m.view.state.doc.toString()).toBe('doc(blockquote(paragraph("abc"), paragraph("def")))');
-      m.select(3);
+      // The empty paragraph stays in the view only; the source keeps the quote's two paragraphs.
+      expect(m.view.state.doc.toString()).toBe('doc(blockquote(paragraph, paragraph("abc"), paragraph("def")))');
+      expect(m.markdown()).toBe("> abc\n>\n> def\n");
+      m.select(5);
       expect(m.editor.insertMarkdown("X")).toBe(true);
       expect(m.markdown()).toContain("> aXbc\n");
       expect(m.markdown()).toContain("> def\n");
@@ -453,6 +454,88 @@ describe("@mdfn/dom", () => {
       m.type("Write the docs");
       expect(m.markdown()).toBe("- [x] a\n- [ ] b\n- [ ] Write the docs\n");
       m.editor.destroy();
+    });
+
+    describe("the mdfn.dev demo document (SFN-303)", () => {
+      const demo = "# Release notes\n\nSelect some text and press **Bold**, or edit the Markdown directly.\n\n- [x] Parse CommonMark and GFM\n- [ ] Ship the first version\n\n> Edit either side and the other one follows.\n";
+      const quote = "Edit either side and the other one follows.";
+      const endOf = (m: ReturnType<typeof mount>, text: string): number => {
+        let found = -1;
+        m.view.state.doc.descendants((node, pos) => {
+          if (node.isTextblock && node.textContent === text) found = pos + 1 + node.content.size;
+          return true;
+        });
+        return found;
+      };
+
+      it("keeps the new quoted paragraph after Enter at the end of a quoted paragraph", () => {
+        const m = mount(demo);
+        m.select(endOf(m, quote));
+        expect(m.enter()).toBe(true);
+        expect(m.markdown()).toBe(demo);
+        expect(m.view.state.doc.lastChild!.toString()).toBe(`blockquote(paragraph("${quote}"), paragraph)`);
+        m.type("More quote");
+        expect(m.view.state.doc.lastChild!.toString()).toBe(`blockquote(paragraph("${quote}"), paragraph("More quote"))`);
+        expect(m.markdown()).toBe(`${demo.slice(0, -1)}\n>\n> More quote\n`);
+        m.editor.destroy();
+      });
+
+      it("splits a quoted paragraph in two on Enter in the middle", () => {
+        const m = mount("> abcd\n");
+        m.select(4);
+        expect(m.enter()).toBe(true);
+        expect(m.view.state.doc.toString()).toBe('doc(blockquote(paragraph("ab"), paragraph("cd")))');
+        expect(m.markdown()).toBe("> ab\n>\n> cd\n");
+        m.editor.destroy();
+      });
+
+      it("removes the quoted paragraph again when the typed text is undone", () => {
+        const m = mount("> abc\n");
+        m.select(5);
+        m.enter();
+        m.type("More");
+        expect(m.markdown()).toBe("> abc\n>\n> More\n");
+        expect(m.editor.run("undo")).toBe(true);
+        expect(m.markdown()).toBe("> abc\n");
+        expect(m.view.state.doc.toString()).toBe('doc(blockquote(paragraph("abc")))');
+        m.editor.destroy();
+      });
+
+      it("inserts a paragraph above a list without touching the list", () => {
+        const m = mount(demo);
+        const caret = endOf(m, "Select some text and press Bold, or edit the Markdown directly.");
+        m.select(caret);
+        m.enter();
+        m.type("New para");
+        const paragraph = "Select some text and press **Bold**, or edit the Markdown directly.\n\n";
+        expect(m.markdown()).toBe(demo.replace(paragraph, `${paragraph}New para\n\n`));
+        m.editor.destroy();
+      });
+
+      it("keeps `-` markers when a paragraph is added and then a list item", () => {
+        const m = mount(demo);
+        m.select(endOf(m, "Select some text and press Bold, or edit the Markdown directly."));
+        m.enter();
+        m.type("New para");
+        m.select(endOf(m, "Ship the first version"));
+        expect(m.enter()).toBe(true);
+        m.type("Third");
+        expect(m.markdown()).toContain("- [x] Parse CommonMark and GFM\n- [ ] Ship the first version\n- [ ] Third\n");
+        expect(m.markdown()).not.toMatch(/^\* /m);
+        m.editor.destroy();
+      });
+
+      it("keeps `-` markers when a list item is added and then a paragraph", () => {
+        const m = mount(demo);
+        m.select(endOf(m, "Ship the first version"));
+        m.enter();
+        m.type("Third");
+        m.select(endOf(m, "Select some text and press Bold, or edit the Markdown directly."));
+        m.enter();
+        m.type("New para");
+        expect(m.markdown()).toContain("New para\n\n- [x] Parse CommonMark and GFM\n- [ ] Ship the first version\n- [ ] Third\n");
+        m.editor.destroy();
+      });
     });
 
     it("keeps stored marks across the controller update", () => {
@@ -514,7 +597,6 @@ describe("@mdfn/dom", () => {
         ["a\n# divider\nb\n", (m) => m.view.dispatch(m.view.state.tr.delete(3, 3 + m.view.state.doc.child(1).nodeSize))],
         ["   # a\n", (m) => m.view.dispatch(m.view.state.tr.insert(0, para()))],
         ["a\n:::note\nbody\n:::\nb\n", (m) => m.view.dispatch(m.view.state.tr.delete(3, 3 + m.view.state.doc.child(1).nodeSize))],
-        ["# a\r\nb\r\n", (m) => m.view.dispatch(m.view.state.tr.insert(m.view.state.doc.child(0).nodeSize, para()))],
       ];
       for (const [original, edit] of cases) {
         const m = mount(original);
@@ -522,6 +604,13 @@ describe("@mdfn/dom", () => {
         expect(m.markdown()).toBe(wholeDocument(original, m.view));
         m.editor.destroy();
       }
+    });
+
+    it("inserts a block into a file with CRLF line endings using the file's line endings", () => {
+      const m = mount("# a\r\nb\r\n");
+      m.view.dispatch(m.view.state.tr.insert(m.view.state.doc.child(0).nodeSize, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
+      expect(m.markdown()).toBe("# a\r\n\r\nnew\r\n\r\nb\r\n");
+      m.editor.destroy();
     });
 
     it("keeps a block-type change in place and separate from its neighbours", () => {
@@ -661,11 +750,11 @@ describe("@mdfn/dom", () => {
       m.editor.destroy();
     });
 
-    it("serializes an identical block pasted before an emphasized one like a whole document", () => {
+    it("keeps the original of an identical block pasted before an emphasized one", () => {
       const m = mount("_same_\n");
       const pasted = mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("same", [mdfnSchema.marks.em.create()]));
       m.view.dispatch(m.view.state.tr.insert(0, pasted));
-      expect(m.markdown()).toBe(wholeDocument("_same_\n", m.view));
+      expect(m.markdown()).toBe("_same_\n\n*same*\n");
       m.editor.destroy();
     });
 
