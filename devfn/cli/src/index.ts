@@ -454,8 +454,10 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
 async function isEntryPoint(): Promise<boolean> {
   const entry = process.argv[1];
   if (!entry) return false;
+  const self = fileURLToPath(import.meta.url);
+  if (path.resolve(entry) === self) return true;
   try {
-    return (await realpath(entry)) === (await realpath(fileURLToPath(import.meta.url)));
+    return (await realpath(entry)) === (await realpath(self));
   } catch {
     return false;
   }

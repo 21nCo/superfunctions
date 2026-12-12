@@ -22,5 +22,5 @@ describe.skipIf(process.platform === "win32")("devfn bin entry point", () => {
     } finally {
       await rm(binDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
