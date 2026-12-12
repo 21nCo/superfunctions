@@ -42,8 +42,8 @@ Use the package root for the full catalog or a primitive subpath for the narrowe
 
 | Component | Main props |
 | --- | --- |
-| `Select` | `items`, bindable `value` and `open`, `label` or `aria-label`, `placeholder`, `item` snippet |
-| `Combobox` | `items`, bindable `value`, `inputValue` and `open`, `filter`, `emptyText`, `item` snippet |
+| `Select` | `items`, bindable `value` and `open`, `label` or `aria-label`, `placeholder`, `name` and `form`, `item` snippet |
+| `Combobox` | `items`, bindable `value`, `inputValue` and `open`, `filter`, `emptyText`, `name` and `form`, `item` snippet |
 | `Menu` | `items` (with `icon` and `shortcut`), `trigger`, `onSelect(value, item)`, bindable `open`, `item` snippet |
 | `Dialog` | `title`, `description`, bindable `open`, `trigger`, `closeLabel`, `footer` snippet, body as children |
 | `Tabs` | `tabs` (with `content` snippets), bindable `value`, `aria-label`, `tab` and `panel` snippets |

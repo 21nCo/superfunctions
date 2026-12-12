@@ -38,6 +38,8 @@
     open = $bindable(false),
     placeholder,
     nullable = true,
+    name,
+    form,
     label,
     'aria-label': ariaLabel,
     size,
@@ -52,6 +54,13 @@
 
   const recipe = $derived({ size, variant, density });
   const sections = $derived(composedSections(items));
+
+  // A non-nullable Select starts on its first enabled item, in the binding as well as in the list.
+  $effect.pre(() => {
+    if (nullable || value != null) return;
+    const first = items.find((entry) => !entry.disabled);
+    if (first) value = first.value;
+  });
   const selectionItems = $derived(composedSelectionItems(sections));
   const selected = $derived(value != null && items.some((entry) => entry.value === value));
 
@@ -75,6 +84,8 @@
   {open}
   {placeholder}
   {nullable}
+  {name}
+  {form}
   onValueChange={handleValueChange}
   onOpenChange={handleOpenChange}
 >
@@ -91,8 +102,8 @@
     </Select.Trigger>
   </Select.Control>
   <Select.Positioner {...recipe}>
-    <Select.Content {...recipe}>
-      {#each sections as section, sectionIndex (section.group ?? `ungrouped-${sectionIndex}`)}
+    <Select.Content {...recipe} aria-label={label ? undefined : ariaLabel}>
+      {#each sections as section (section.group ?? null)}
         {#if section.group === undefined}
           {@render options(section.items)}
         {:else}
@@ -104,6 +115,10 @@
       {/each}
     </Select.Content>
   </Select.Positioner>
+  {#if name !== undefined}
+    <!-- Submits the chosen value with the form; a single Select uses one input whatever its value. -->
+    <Select.HiddenInput {...recipe} value="value" />
+  {/if}
 </Select.Root>
 
 {#snippet options(sectionItems: readonly TItem[])}

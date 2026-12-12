@@ -51,6 +51,8 @@
     open = $bindable(false),
     placeholder,
     nullable = true,
+    name,
+    form,
     label,
     'aria-label': ariaLabel,
     filter,
@@ -69,6 +71,19 @@
 
   const recipe = $derived({ size, variant, density });
   const sections = $derived(composedSections(items));
+  // Once the app or the user sets the text, clearing the binding clears the input rather than keeping the old query.
+  let inputControlled = $state(false);
+  $effect.pre(() => {
+    if (inputValue !== undefined) inputControlled = true;
+  });
+  const controlledInput = $derived(inputValue !== undefined || inputControlled ? { inputValue: inputValue ?? '' } : {});
+
+  // A non-nullable Combobox starts on its first enabled item, in the binding as well as in the list.
+  $effect.pre(() => {
+    if (nullable || value != null) return;
+    const first = items.find((entry) => !entry.disabled);
+    if (first) value = first.value;
+  });
   const selectionItems = $derived(composedSelectionItems(sections));
 
   function handleValueChange(next: unknown): void {
@@ -93,10 +108,12 @@
   class={className}
   items={selectionItems}
   value={value ?? null}
-  {...(inputValue === undefined ? {} : { inputValue })}
+  {...controlledInput}
   {open}
   {placeholder}
   {nullable}
+  {name}
+  {form}
   {...(filter ? { filter } : {})}
   onValueChange={handleValueChange}
   onInputValueChange={handleInputValueChange}
@@ -110,9 +127,9 @@
     <Combobox.Trigger {...recipe} aria-label={triggerLabel} />
   </Combobox.Control>
   <Combobox.Positioner {...recipe}>
-    <Combobox.Content {...recipe}>
+    <Combobox.Content {...recipe} aria-label={label ? undefined : ariaLabel}>
       <!-- Combobox has no group part: grouped items keep their group order but get no heading. -->
-      {#each sections as section, sectionIndex (section.group ?? `ungrouped-${sectionIndex}`)}
+      {#each sections as section (section.group ?? null)}
         {#each section.items as entry (entry.value)}
           <Combobox.Item {...recipe} value={entry.value}>
             {#if itemSnippet}
@@ -128,4 +145,7 @@
       <Combobox.Empty {...recipe}>{emptyText}</Combobox.Empty>
     </Combobox.Content>
   </Combobox.Positioner>
+  {#if name !== undefined}
+    <Combobox.HiddenInput {...recipe} />
+  {/if}
 </Combobox.Root>

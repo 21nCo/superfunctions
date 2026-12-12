@@ -40,7 +40,9 @@
   const recipe = $derived({ size, variant, density });
   const values = $derived(tabs.map((entry) => entry.value));
   const disabledValues = $derived(tabs.filter((entry) => entry.disabled).map((entry) => entry.value));
-  const selected = $derived(value ?? tabs.find((entry) => !entry.disabled)?.value ?? tabs[0]?.value);
+  const selected = $derived(value ?? tabs.find((entry) => !entry.disabled)?.value);
+  // The headless root applies a value before new items, so a changed tab set starts a fresh root that sees both together.
+  const tabSetKey = $derived(values.join('\u0000'));
 
   function handleValueChange(next: string): void {
     value = next;
@@ -48,6 +50,7 @@
   }
 </script>
 
+{#key tabSetKey}
 <Tabs.Root
   {...rest}
   {...recipe}
@@ -80,3 +83,4 @@
     </Tabs.Content>
   {/each}
 </Tabs.Root>
+{/key}

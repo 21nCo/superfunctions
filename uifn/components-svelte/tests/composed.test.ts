@@ -8,6 +8,9 @@ import MenuHarness from './fixtures/MenuHarness.svelte';
 import DialogHarness from './fixtures/DialogHarness.svelte';
 import TabsHarness from './fixtures/TabsHarness.svelte';
 import TooltipHarness from './fixtures/TooltipHarness.svelte';
+import FormHarness from './fixtures/FormHarness.svelte';
+import InputResetHarness from './fixtures/InputResetHarness.svelte';
+import TabsLoadHarness from './fixtures/TabsLoadHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -262,5 +265,81 @@ describe('composed Tooltip', () => {
     await fireEvent.focus(screen.getByRole('button', { name: 'Copy link' }));
     await settle();
     expect(screen.getByTestId('open').textContent).toBe('open');
+  });
+});
+
+describe('composed form controls', () => {
+  function submitted(): Record<string, string[]> {
+    const data = new FormData(screen.getByTestId('form') as HTMLFormElement);
+    return { role: data.getAll('role').map(String), person: data.getAll('person').map(String) };
+  }
+
+  it('submits the chosen values under their names', async () => {
+    render(FormHarness, {});
+    await settle();
+    expect(submitted()).toEqual({ role: [''], person: [''] });
+    await fireEvent.click(screen.getByRole('combobox', { name: 'Role' }));
+    await settle();
+    await fireEvent.click(screen.getByRole('option', { name: 'Owner' }));
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show options' }));
+    await settle();
+    await fireEvent.click(screen.getByRole('option', { name: 'Grace Hopper' }));
+    await settle();
+    expect(submitted()).toEqual({ role: ['owner'], person: ['grace'] });
+  });
+
+  it('names each listbox after its aria-label when there is no visible label', async () => {
+    render(FormHarness, {});
+    await settle();
+    expect(screen.getAllByRole('listbox', { hidden: true }).map((listbox) => listbox.getAttribute('aria-label'))).toEqual(['Role', 'Person']);
+  });
+
+  it('starts a non-nullable control on its first enabled item in the binding, the trigger and the form', async () => {
+    render(FormHarness, { nullable: false });
+    await settle();
+    expect(screen.getByTestId('role').textContent).toBe('editor');
+    expect(screen.getByTestId('person').textContent).toBe('ada');
+    expect(screen.getByRole('combobox', { name: 'Role' }).textContent?.trim()).toBe('Editor');
+    expect(submitted()).toEqual({ role: ['editor'], person: ['ada'] });
+  });
+
+  it('keeps a group whose name looks like an internal key apart from the ungrouped items', async () => {
+    render(FormHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByRole('combobox', { name: 'Role' }));
+    await settle();
+    expect(screen.getByRole('group', { name: 'ungrouped-0' }).textContent).toContain('Owner');
+  });
+});
+
+describe('composed Combobox input binding', () => {
+  it('clears the input when the bound text is cleared', async () => {
+    render(InputResetHarness, {});
+    await settle();
+    const input = screen.getByRole('combobox', { name: 'Person' }) as HTMLInputElement;
+    expect(input.value).toBe('Ada');
+    await fireEvent.click(screen.getByTestId('clear'));
+    await settle();
+    expect(input.value).toBe('');
+  });
+});
+
+describe('composed Tabs with changing tabs', () => {
+  it('selects the first enabled tab once tabs load', async () => {
+    render(TabsLoadHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByTestId('load'));
+    await settle();
+    expect(screen.getByRole('tab', { name: 'One' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tabpanel').textContent).toContain('One panel');
+  });
+
+  it('selects no tab when every tab is disabled', async () => {
+    render(TabsLoadHarness, { allDisabled: true });
+    await settle();
+    await fireEvent.click(screen.getByTestId('load'));
+    await settle();
+    expect(screen.getAllByRole('tab').map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'false']);
   });
 });

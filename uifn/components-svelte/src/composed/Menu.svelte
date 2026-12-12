@@ -76,7 +76,7 @@
   </Menu.Trigger>
   <Menu.Positioner {...recipe}>
     <Menu.Content {...recipe} onkeydown={handleContentKeydown}>
-      {#each sections as section, sectionIndex (section.group ?? `ungrouped-${sectionIndex}`)}
+      {#each sections as section, sectionIndex (section.group ?? null)}
         {#if sectionIndex > 0}
           <Menu.Separator {...recipe} value={`separator-${sectionIndex}`} />
         {/if}

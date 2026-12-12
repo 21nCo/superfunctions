@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,16 +19,21 @@ beforeAll(() => {
   mkdirSync(staged);
   for (const file of ['package.json', 'README.md', 'tsconfig.json']) cpSync(path.join(packageRoot, file), path.join(staged, file));
   cpSync(path.join(packageRoot, 'src'), path.join(staged, 'src'), { recursive: true });
-  const svelteKitPackage = path.dirname(fileURLToPath(import.meta.resolve('@sveltejs/package/package.json')));
-  const cli = path.join(svelteKitPackage, 'src', 'cli.js');
-  run(process.execPath, [cli, '-i', 'src', '-o', 'dist', '--tsconfig', './tsconfig.json'], staged);
-  const [packed] = JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', workDir], staged)) as { filename: string }[];
+  // The package's own svelte-package bin, as its build script runs it.
+  const svelteKitManifest = fileURLToPath(import.meta.resolve('@sveltejs/package/package.json'));
+  const { bin } = JSON.parse(readFileSync(svelteKitManifest, 'utf8')) as { bin: Record<string, string> };
+  run(process.execPath, [path.join(path.dirname(svelteKitManifest), bin['svelte-package']), '-i', 'src', '-o', 'dist', '--tsconfig', './tsconfig.json'], staged);
+  const packDir = path.join(workDir, 'packed');
+  mkdirSync(packDir);
+  run('npm', ['pack', '--ignore-scripts', '--pack-destination', packDir], staged);
+  const tarballs = readdirSync(packDir).filter((file) => file.endsWith('.tgz'));
+  expect(tarballs).toHaveLength(1);
   const consumer = path.join(workDir, 'consumer');
   installed = path.join(consumer, 'node_modules', '@uifn', 'components-svelte');
   mkdirSync(installed, { recursive: true });
   // Its own package scope, so the package name resolves through node_modules and not to the source package.
   writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ name: 'uifn-composed-pack-consumer', private: true, type: 'module' }));
-  run('tar', ['-xzf', path.join(workDir, packed.filename), '-C', installed, '--strip-components=1'], workDir);
+  run('tar', ['-xzf', path.join(packDir, tarballs[0]!), '-C', installed, '--strip-components=1'], workDir);
 }, 300_000);
 
 afterAll(() => {
@@ -53,7 +58,7 @@ describe('packed @uifn/components-svelte', () => {
     expect(Object.keys(entry).sort()).toEqual(['Combobox', 'Dialog', 'Menu', 'Select', 'Tabs', 'Tooltip']);
     const { render } = await import('svelte/server');
     const { body } = render(entry.Select, { props: { items: [{ value: 'one', label: 'One' }], value: 'one', label: 'Pick' } });
-    expect(body).toContain('data-uifn-component="select"');
-    expect(body).toMatch(/data-uifn-part="trigger"[^>]*>[\s\S]*One/);
+    const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);
+    expect(trigger?.[1]?.replace(/<!--[\s\S]*?-->|<[^>]+>/g, '').trim()).toBe('One');
   });
 });
