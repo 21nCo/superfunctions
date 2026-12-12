@@ -2,6 +2,7 @@
  * Push implementation - upload local mutations with change tracking
  */
 
+import { canReadKv } from "../../kv-key-access.js";
 import { runBounded } from "../../routes/query/batch-executor.js";
 import type { DatafnSchema } from "../../core-types.js";
 import {
@@ -14,6 +15,8 @@ import type { Adapter } from "@superfunctions/db";
 import {
   isRetryableMutationResult,
   replayedRevision,
+  receiptMatchesTarget,
+  withRevisionTarget,
   scopeIdempotencyStore,
   type IdempotencyStore,
   type MutationResult,
@@ -269,11 +272,12 @@ export async function executePush(
   idempotencyStore: IdempotencyStore,
   namespace: string,
   sequenceStore?: SequenceStore,
-  onChange?: (seq: number, namespace: string) => void,
+  onChange?: import("./change-tracking.js").ChangeNotification,
   actorId?: string,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
   postWriteRead?: { read: PostWriteRowReader; concurrency: number },
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PushResult> {
   const readPostWriteRows = postWriteRead?.read;
   // DFN-01: idempotency records belong to the request's namespace and actor.
@@ -634,6 +638,7 @@ export async function executePush(
         });
         if (
           existing &&
+          canReadKv(kvReadIds, mut.resource, mut.id) &&
           providedFieldsMatchExisting(existing as Record<string, unknown>, {
             id: mut.id,
             ...strippedRecord,
@@ -649,8 +654,9 @@ export async function executePush(
             path: "id",
           };
         }
+        const data = isKvResource(mut.resource) ? { ...insertRecord, id: mut.id } : { id: mut.id, ...insertRecord };
         try {
-          await targetDb.create({ model: mut.resource, data: { id: mut.id, ...insertRecord }, namespace });
+          await targetDb.create({ model: mut.resource, data, namespace });
         } catch (error) {
           if (!isConflictError(error)) throw error;
           return {
@@ -667,7 +673,7 @@ export async function executePush(
         return {
           ok: true,
           changes: [
-            { resource: mut.resource, id: mut.id, op: "insert", record: { id: mut.id, ...insertRecord } },
+            { resource: mut.resource, id: mut.id, op: "insert", record: data },
             ...propagationChanges,
           ],
         };
@@ -1202,7 +1208,7 @@ export async function executePush(
       ok: false, mutationId: mut.mutationId, affectedIds: [],
       errors: [{ code, message, path, retryable }], deduped: false,
     };
-    await idempotencyStore.set(mut.clientId, mut.mutationId, failResult);
+    await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(failResult, mut));
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, false);
   }
 
@@ -1216,7 +1222,7 @@ export async function executePush(
       ...(revision ? { rev: revision.rev, revTarget: { resource: revision.resource, id: revision.id } } : {}),
     };
     if (revision) revisions[mut.mutationId] = revision;
-    await idempotencyStore.set(mut.clientId, mut.mutationId, result);
+    await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(result, mut));
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
   }
 
@@ -1292,7 +1298,13 @@ export async function executePush(
     const batchKey = `${mut.clientId}:${mut.mutationId}`;
     // A mutation without a record id (a scope operation) never matches a record's key.
     const target = JSON.stringify([mut.resource ?? null, typeof mut.id === "string" ? mut.id : null]);
-    if ((revisionTargets.get(mut.mutationId) ?? target) !== target) ambiguousRevisionIds.add(mut.mutationId);
+    if ((revisionTargets.get(mut.mutationId) ?? target) !== target) {
+      if (kvReadIds !== undefined) {
+        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+        continue;
+      }
+      ambiguousRevisionIds.add(mut.mutationId);
+    }
     revisionTargets.set(mut.mutationId, target);
 
     // Intra-batch dedup
@@ -1304,6 +1316,10 @@ export async function executePush(
     // Cross-batch dedup
     const cached = await idempotencyStore.get(mut.clientId, mut.mutationId);
     if (cached) {
+      if (kvReadIds !== undefined && !receiptMatchesTarget(cached, mut)) {
+        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+        continue;
+      }
       if (cached.ok) {
         applied.push(mut.mutationId);
         // A deduplicated reply carries the stored revision without a row, so
@@ -1375,6 +1391,14 @@ export async function executePush(
       }
     }
 
+    const notificationTarget = isKvResource(mut.resource) &&
+      (mut.operation === "share" || mut.operation === "unshare")
+      ? {
+        resource: mut.resource,
+        id: mut.scope !== "resource" && typeof mut.id === "string" ? mut.id : null,
+        ...(mut.scope === "resource" ? { resourceWide: true as const } : {}),
+      }
+      : undefined;
     // FIX-REL-011: When transactions are supported, wrap operation + change tracking atomically
     if (hasTransaction) {
       let mutationSucceeded = false;
@@ -1391,7 +1415,7 @@ export async function executePush(
       let mutationRevision: DatafnPushRevision | undefined;
       let mutationRecorded: ChangeEntryInput[] = [];
       const mutationResourceSeqs: Record<string, number> = {};
-      const pendingChangeEvents: number[] = [];
+
       try {
         await (db as any).transaction(async (txAdapter: Adapter) => {
           // DATA-41: the write's own statements decide which revisions it raises.
@@ -1430,8 +1454,7 @@ export async function executePush(
               mutationResourceSeqs[change.resource] || 0,
               seq,
             );
-            recorded.push({ serverSeq: seq, resource: change.resource, id: change.id, op, record });
-            pendingChangeEvents.push(seq);
+            recorded.push({ serverSeq: seq, resource: change.resource, id: change.id, op, record, notificationTarget });
           }
           // DATA-41: the mutation is one write: each record it changes gets
           // one revision, on its last change row. Inside the transaction a
@@ -1445,9 +1468,9 @@ export async function executePush(
         for (const [resource, seq] of Object.entries(mutationResourceSeqs)) {
           resourceSeqs[resource] = Math.max(resourceSeqs[resource] || 0, seq);
         }
-        for (const seq of pendingChangeEvents) {
+        for (const change of mutationRecorded) {
           try {
-            onChange?.(seq, namespace);
+            onChange?.(change.serverSeq, namespace, change.notificationTarget ?? change);
           } catch (error) {
             // The transaction has already committed; notification failures
             // must not report the durable mutation as rolled back.
@@ -1540,7 +1563,7 @@ export async function executePush(
               // later could follow a concurrent foreign change in the cursors.
               if (sequencingFailure) throw sequencingFailure.error;
               const { seq, op, record } = await sequenceChange(change, sequenceAllocation, db);
-              const entry = { serverSeq: seq, resource: change.resource, id: change.id, op, record };
+              const entry = { serverSeq: seq, resource: change.resource, id: change.id, op, record, notificationTarget };
               entries.push(entry);
               sequenced.add(entry);
             } catch (error) {

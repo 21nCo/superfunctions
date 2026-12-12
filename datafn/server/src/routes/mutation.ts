@@ -12,6 +12,7 @@ import type {
 } from "../execution/idempotency.js";
 import type { DFQLMutation } from "../execution/mutation/dfql.js";
 import type { SequenceStore } from "../execution/sync/sequence-store.js";
+import { allowMissingResourcePolicy, kvAccessDenied, permitsKvWrite, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { okResponse, errorResponse } from "../http/errors.js";
 import { ChangeTrackingService } from "../execution/sync/change-tracking.js";
@@ -56,7 +57,11 @@ export function createMutationHandler(
   // Build schema index once for efficient validation
   const schemaIndex = buildSchemaIndex(validatedSchema);
 
-  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
+  return async (
+    req: Request,
+    ctx?: { parsedBody?: unknown },
+    options?: { kvAccess?: KvKeyAccess },
+  ): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
     const timer = timingEmitter ? new ExecutionTimer() : null;
@@ -168,8 +173,11 @@ export function createMutationHandler(
         // PHASE_11: Enforce write permissions for each mutation (VAL-001: deny-by-default)
         for (let i = 0; i < transformedMutations.length; i++) {
           const mut = transformedMutations[i] as Record<string, unknown>;
+          if (!permitsKvWrite(options?.kvAccess, mut)) {
+            return kvAccessDenied(isBatch ? `[${i}].id` : "id");
+          }
           const authzResult = validateMutationAuthz(mut, validatedSchema, {
-            allowUnknownResources: handlerOpts?.allowUnknownResources,
+            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options?.kvAccess, validatedSchema, mut.resource),
             debug: handlerOpts?.debug,
           });
           if (!authzResult.ok) {
@@ -216,6 +224,10 @@ export function createMutationHandler(
             actorId,
             logger,
             searchProvider,
+            false,
+            undefined,
+            undefined,
+            options?.kvAccess !== undefined,
         );
         results.push(result);
         }
