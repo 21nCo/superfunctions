@@ -5,23 +5,22 @@ description: "The devfn command: init, doctor, up, status, logs, restart and dow
 
 DevFn runs heterogeneous local environments through one command contract while keeping application processes native and infrastructure Compose-backed where appropriate.
 
-In `@devfn/cli` 0.1.1 the `devfn` command does nothing when npm starts it through its bin link (`npx @devfn/cli`, `npm exec devfn` or `node_modules/.bin/devfn`): it exits 0 without output. Until a release fixes this, install the package and run its entry file with Node, as the examples here do with a `devfn` shell function.
+Install `@devfn/cli` in the repository, then run the `devfn` command with `npx devfn` (or `npm exec devfn --`).
 
 ```bash
 npm install --save-dev @devfn/cli
-devfn() { node node_modules/@devfn/cli/dist/index.js "$@"; }
-devfn init
-devfn init --yes
-devfn doctor --trust
-devfn up --profile default
-devfn status --json
-devfn logs app
-devfn down
-devfn up --runtime review --profile default
-devfn runtimes --json
-devfn down --runtime review
-devfn domains register dev.example.test --tls internal
-devfn domains list
+npx devfn init
+npx devfn init --yes
+npx devfn doctor --trust
+npx devfn up --profile default
+npx devfn status --json
+npx devfn logs app
+npx devfn down
+npx devfn up --runtime review --profile default
+npx devfn runtimes --json
+npx devfn down --runtime review
+npx devfn domains register dev.example.test --tls internal
+npx devfn domains list
 ```
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
