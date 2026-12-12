@@ -1,0 +1,24 @@
+packages/db/src/adapters/exact-text-sql.ts
+  s_67a0fc23d45d90::t_003c0d472fff85 16-17,19-20
+packages/db/test-support/postgres-fixture.ts
+  s_67a0fc23d45d90::t_e5d27241196658 8,12-13,15
+packages/db/src/testing/exact-text.test.ts
+  s_67a0fc23d45d90::t_fd1fd25d014e31 41-45,48,50-54,68-69,237-266
+  s_67a0fc23d45d90::t_1e0c0d6a6df502 267
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1d47f803c26a9ed61d6afa3a4ac19295001b54a",
+  "prompts": {},
+  "sessions": {
+    "s_67a0fc23d45d90": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a269cb-2b17-73a1-950c-79c238c55ef1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
