@@ -230,7 +230,7 @@ jobs:
             const fs = require("node:fs");
             const path = require("node:path");
             const { spawnSync } = require("node:child_process");
-            // The same bounded, no-follow read as the first step, non-blocking so a FIFO can't hang it.
+            // The same bounded, no-follow read as the first step, non-blocking so a FIFO cannot hang it.
             const fd = fs.openSync(path.join(process.env.RUNNER_TEMP, "agent-check-command.json"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
             let payload;
             try {
