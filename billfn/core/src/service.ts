@@ -2445,8 +2445,12 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               ...fence
             });
           } else {
-            // Failed runs, including domain conflicts, are not redelivered; the
-            // reconciliation job record keeps its own status.
+            // Prevent backfills from redispatching a terminal failure recorded by this run.
+            if (webhookJobId && failure) {
+              await exhaustWebhookRetry(webhookJobId, error, 'terminal', failure).catch(() =>
+                trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId)
+              );
+            }
             await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
           }
         } catch (queueError) {

@@ -5221,16 +5221,57 @@ describe('queued refund events that meet a conflict', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('still dead-letters a webhook event run that meets another conflict', async () => {
-    const { env, queue, worker, advance } = await queuedSettledPartial();
+  it.each([
+    { source: 'history', failure: 'domain conflict' },
+    { source: 'contended delivery', failure: 'domain conflict' },
+    { source: 'history', failure: 'missing receipt' },
+    { source: 'history', failure: 'exhaustion write rejected' }
+  ] as const)('dead-letters a queued retry from $source after $failure', async ({ source, failure }) => {
+    const fixture = await (source === 'history' ? startContendedHistory() : queuedSettledPartial());
+    const { env, event, queue, worker, advance, track } = fixture;
+    if (source === 'history') {
+      await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    } else {
+      fixture.contend();
+      await expectLedgerContended(worker.runNext());
+    }
+    env.hooks.afterFindOne = undefined;
+    advance(settlementDelay);
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ deferredHistoryRetry: 'queued' });
+
+    if (failure === 'missing receipt') {
+      await env.db.deleteMany({
+        model: 'webhookReceipts',
+        where: [{ field: 'providerEventId', operator: 'eq', value: event.providerEventId }],
+        namespace: 'billfn'
+      });
+    }
     const conflict = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    const rejectExhaustion = failure === 'exhaustion write rejected';
+    if (rejectExhaustion) rejectJobWrite(env, rejectsMarkerWrite('exhausted'));
+    const beforeUpdate = env.hooks.beforeUpdateMany;
     env.hooks.beforeUpdateMany = (args) => {
       if (args.model === 'refunds') throw conflict;
+      return beforeUpdate?.(args);
     };
-    await expect(worker.runNext()).rejects.toBe(conflict);
-    env.hooks.beforeUpdateMany = undefined;
-    advance(60 * 60_000);
-    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    const fail = vi.spyOn(queue, 'fail');
+    const run = worker.runNext();
+    if (failure === 'missing receipt') {
+      await expect(run).rejects.toMatchObject({ code: 'BILLFN_NOT_FOUND', message: 'Webhook receipt not found' });
+    } else {
+      await expect(run).rejects.toBe(conflict);
+    }
+    expect(fail).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ deadLetter: true }));
+    if (rejectExhaustion) {
+      expectRetryCleanupFailure(track, retry!.id);
+    } else {
+      advance(2 * jobLease + 1);
+      await expectBackfillQueues(fixture, []);
+    }
+    expect(await deferredRetries(env)).toMatchObject([
+      { id: retry!.id, status: 'failed', deferredHistoryRetry: rejectExhaustion ? 'queued' : 'exhausted' }
+    ]);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 });

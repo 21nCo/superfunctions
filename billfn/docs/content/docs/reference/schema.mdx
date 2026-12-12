@@ -66,7 +66,7 @@ The Python SDK mirrors schema version `8`. Both helpers expose the same seventee
 
 ### Schema 7 to 8 (`@billfn/core` 0.10.0)
 
-Version `8` adds the optional string field `historyRetryDispatchAt` to `reconciliationJobs`. Create the nullable column before deploying `@billfn/core` or `billfn` 0.10.0. BillFn uses it to limit how often a backfill redispatches an inactive queued retry. No backfill is needed. A null value means the job is eligible for redispatch once it meets the inactivity bound. The migration is additive, so rolling back to 0.9.x leaves the column unused.
+Version `8` adds the optional string field `historyRetryDispatchAt` to `reconciliationJobs`. Create the nullable column before deploying `@billfn/core` or `billfn` 0.10.0. BillFn uses it to limit how often a backfill redispatches an inactive queued retry. No data migration is needed. A null value means the job is eligible for redispatch once it meets the inactivity bound. This includes 0.9.x jobs whose messages were dead-lettered while their job records still said `queued`. If a redispatched job meets the same terminal failure, BillFn records it as exhausted on that run and skips it in later backfills. The migration is additive, so rolling back to 0.9.x leaves the column unused.
 
 ### Schema 6 to 7 (`@billfn/core` 0.9.0)
 
