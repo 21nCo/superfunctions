@@ -38,11 +38,18 @@
   const showHandle = $derived(resizable && !current.narrow && current.sidebar === 'open');
   let drag: { pointerId: number; startX: number; startWidth: number; direction: ThemeDirection } | undefined = $state();
 
+  // The handle can disappear mid-drag (narrower viewport, collapsed by a shortcut); end the drag with it.
+  $effect(() => {
+    if (!showHandle) drag = undefined;
+  });
+
   function direction(element: Element): ThemeDirection {
     return getComputedStyle(element).direction === 'rtl' ? 'rtl' : 'ltr';
   }
 
   function handleKeydown(event: KeyboardEvent & { currentTarget: HTMLElement }): void {
+    // Leave modified arrows to the browser and the platform, such as Alt+Left for Back.
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const { min, max } = shell.layout.sidebarWidthBounds;
     let handled = false;
     if (event.key === 'Home' || event.key === 'End') {
@@ -75,7 +82,9 @@
 
   function endDrag(event: PointerEvent & { currentTarget: HTMLElement }): void {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (event.type !== 'lostpointercapture' && event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     drag = undefined;
   }
 </script>
@@ -116,6 +125,7 @@
       onpointermove={handlePointerMove}
       onpointerup={endDrag}
       onpointercancel={endDrag}
+      onlostpointercapture={endDrag}
     ></div>
   {/if}
 </div>

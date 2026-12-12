@@ -9,6 +9,8 @@ export interface ShellContext {
   /** The side panel is shown: as a column on wide screens, as a sheet on narrow ones. */
   readonly panelOpen: boolean;
   readonly hasPanel: boolean;
+  /** The shell was given a `sidebar`. */
+  readonly hasSidebar: boolean;
   readonly sidebarId: string;
   readonly panelId: string;
   readonly mainId: string;

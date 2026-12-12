@@ -3,6 +3,8 @@
  * so the square shape draws boxed panels and the soft and round shapes separated, rounded ones.
  * Every value below can be overridden through the --uifn-shell-* variables on the root.
  */
+@layer uifn.reset, uifn.components, uifn.preferences;
+
 @layer uifn.components {
   :where([data-uifn-shell="root"]) {
     --uifn-shell-gap: var(--uifn-shape-shell-gap, var(--uifn-space-2, .5rem));
@@ -10,6 +12,7 @@
     --uifn-shell-item-radius: var(--uifn-shape-control-radius, var(--uifn-radius-md, .375rem));
     --uifn-shell-rail-width: 3.5rem;
     --uifn-shell-panel-width: 20rem;
+    --uifn-shell-main-min-width: min(16rem, 40%);
     --uifn-shell-topbar-size: 3.25rem;
     --uifn-shell-topbar-size-minimal: 2.5rem;
     --uifn-shell-main-padding: var(--uifn-space-5, 1.25rem);
@@ -21,7 +24,7 @@
     --uifn-shell-item-hover: color-mix(in srgb, var(--uifn-shell-fg) 7%, transparent);
     --uifn-shell-item-current-bg: var(--uifn-color-accent-subtle, color-mix(in srgb, Highlight 16%, Canvas));
     --uifn-shell-item-current-fg: var(--uifn-color-accent-text, var(--uifn-shell-fg));
-    --uifn-shell-focus-ring: var(--uifn-color-focus-ring, Highlight);
+    --uifn-shell-focus-ring: var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, Highlight));
     --uifn-shell-overlay-width: min(var(--uifn-shell-sidebar-width, 16rem), calc(100vw - 2 * var(--uifn-shell-gap) - 3rem));
     position: relative;
     display: flex;
@@ -82,7 +85,7 @@
 
   :where([data-uifn-shell-part="main"]) {
     flex: 1;
-    min-inline-size: 0;
+    min-inline-size: var(--uifn-shell-main-min-width);
     overflow: auto;
     padding: var(--uifn-shell-main-padding);
   }
@@ -97,8 +100,8 @@
   }
 
   :where([data-uifn-shell-part="panel"]) {
-    flex: none;
-    inline-size: var(--uifn-shell-panel-width);
+    flex: 0 1 var(--uifn-shell-panel-width);
+    min-inline-size: 0;
     overflow: auto;
     padding: var(--uifn-space-4, 1rem);
   }
@@ -141,6 +144,8 @@
     display: flex;
     flex: none;
     inline-size: var(--uifn-shell-sidebar-width, 16rem);
+    /* On a just-wide-enough screen a wide sidebar must not squeeze out the content. */
+    max-inline-size: 40%;
   }
 
   :where([data-uifn-shell-part="sidebar"][data-state="collapsed"]) {
@@ -233,6 +238,10 @@
     block-size: 1.25rem;
   }
 
+  :where([data-uifn-shell-part="sidebar-item-icon"][data-initial]) {
+    font-weight: var(--uifn-typography-weight-semibold, 600);
+  }
+
   :where([data-uifn-shell-part="sidebar-item-icon"] svg) {
     inline-size: 1rem;
     block-size: 1rem;
@@ -250,10 +259,6 @@
   :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item"]) {
     justify-content: center;
     padding-inline: 0;
-  }
-
-  :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item-badge"]) {
-    display: none;
   }
 
   :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item"][data-badge])::after {
@@ -357,6 +362,7 @@
     inset-block: var(--uifn-shell-gap);
     inset-inline-start: var(--uifn-shell-gap);
     inline-size: var(--uifn-shell-overlay-width);
+    max-inline-size: none;
   }
 
   :where([data-uifn-shell-part="panel"][data-sheet]) {
@@ -376,6 +382,23 @@
 
   :where([data-uifn-shell="root"][data-narrow]) {
     --uifn-shell-main-padding: var(--uifn-space-4, 1rem);
+  }
+
+  /* Forced colors repaint backgrounds, so focus and the current item need outlines. */
+  @media (forced-colors: active) {
+    :where([data-uifn-shell-part="resize-handle"]):focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    :where([data-uifn-shell-part="sidebar-item"][data-current]) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    :where([data-uifn-shell-part="sidebar"][data-state="collapsed"] [data-uifn-shell-part="sidebar-item"][data-badge])::after {
+      background: CanvasText;
+    }
   }
 
   /* A closed sidebar or panel stays out of the layout, whatever display the rules above give it. */

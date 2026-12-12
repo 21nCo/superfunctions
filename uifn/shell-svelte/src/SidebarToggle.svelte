@@ -21,23 +21,25 @@
   const expanded = $derived(shell.state.narrow ? shell.state.sidebarOverlayOpen : shell.state.sidebar === 'open');
 </script>
 
-<Button
-  {...rest}
-  type="button"
-  variant="ghost"
-  class={className}
-  aria-label={label}
-  aria-expanded={expanded}
-  aria-controls={shell.sidebarId}
-  data-uifn-shell-part="sidebar-toggle"
-  onclick={(event: MouseEvent) => shell.toggleSidebar(event.currentTarget as HTMLElement)}
->
-  {#if children}
-    {@render children()}
-  {:else}
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
-      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
-      <path d="M9.5 4.5v15" />
-    </svg>
-  {/if}
-</Button>
+{#if shell.hasSidebar}
+  <Button
+    {...rest}
+    type="button"
+    variant="ghost"
+    class={className}
+    aria-label={label}
+    aria-expanded={expanded}
+    aria-controls={shell.sidebarId}
+    data-uifn-shell-part="sidebar-toggle"
+    onclick={(event: MouseEvent) => shell.toggleSidebar(event.currentTarget as HTMLElement)}
+  >
+    {#if children}
+      {@render children()}
+    {:else}
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+        <path d="M9.5 4.5v15" />
+      </svg>
+    {/if}
+  </Button>
+{/if}

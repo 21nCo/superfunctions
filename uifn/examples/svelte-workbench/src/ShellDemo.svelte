@@ -196,7 +196,7 @@
   }
 
   .shell-demo-message:focus-visible {
-    outline: 2px solid var(--uifn-color-focus-ring);
+    outline: 2px solid var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, Highlight));
     outline-offset: -2px;
   }
 

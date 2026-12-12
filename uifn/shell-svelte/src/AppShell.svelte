@@ -55,17 +55,22 @@
 
   let current = $state.raw(layout.state);
   let sheetOpen = $state(false);
+  // Panel state for a supplied layout created without `rightPanel`, which ignores setRightPanelOpen.
+  let fallbackPanelOpen: boolean | undefined = $state();
   let root: HTMLDivElement | undefined = $state();
   let returnFocus: HTMLElement | undefined;
 
+  const hasSidebar = $derived(Boolean(sidebar));
   const hasPanel = $derived(Boolean(panel));
-  const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen : current.rightPanelOpen));
+  const panelColumnOpen = $derived(fallbackPanelOpen ?? current.rightPanelOpen);
+  const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen : panelColumnOpen));
   const sheetShown = $derived(current.narrow && panelOpen);
   const overlayShown = $derived(current.sidebarOverlayOpen || sheetShown);
 
   $effect(() => {
     const unsubscribe = layout.subscribe((next) => {
-      if (!next.narrow) sheetOpen = false;
+      // One overlay at a time: the sidebar overlay, however it was opened, replaces the panel sheet.
+      if (!next.narrow || next.sidebarOverlayOpen) sheetOpen = false;
       current = next;
     });
     return () => {
@@ -74,24 +79,46 @@
     };
   });
 
-  // Move focus into an overlay when it opens, so Escape and Tab start there.
+  // Moves focus into an overlay when it opens, and back to what opened it when it closes,
+  // however it was opened or closed (toggle, Escape, scrim, navigation, a wider viewport or the layout itself).
   const overlayTarget = $derived(current.sidebarOverlayOpen ? sidebarId : sheetShown ? panelId : undefined);
+  let shownOverlay: string | undefined;
   $effect(() => {
     const target = overlayTarget;
-    if (!target) return;
-    const container = untrack(() => root)?.ownerDocument.getElementById(target);
-    const focusTarget = target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
-    focusTarget?.focus({ preventScroll: true });
+    untrack(() => {
+      const doc = root?.ownerDocument;
+      const previous = shownOverlay;
+      shownOverlay = target;
+      if (!doc || previous === target) return;
+      const active = doc.activeElement as HTMLElement | null;
+      if (previous && !target) {
+        const closed = doc.getElementById(previous);
+        const lost = !active || active === doc.body || !active.isConnected || (closed?.hidden === true && closed.contains(active));
+        if (lost) restoreFocus();
+        else returnFocus = undefined;
+        return;
+      }
+      if (!target) return;
+      const container = doc.getElementById(target);
+      if (!returnFocus && active && active !== doc.body && !container?.contains(active)) returnFocus = active;
+      const focusTarget = target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
+      focusTarget?.focus({ preventScroll: true });
+    });
   });
 
   function rememberTrigger(trigger: HTMLElement | undefined): void {
+    if (overlayShown) return;
     returnFocus = trigger ?? (root?.ownerDocument.activeElement as HTMLElement | null) ?? undefined;
   }
 
   function restoreFocus(): void {
     const target = returnFocus;
     returnFocus = undefined;
-    if (target?.isConnected) queueMicrotask(() => target.focus({ preventScroll: true }));
+    const fallback = root?.ownerDocument.getElementById(mainId);
+    queueMicrotask(() => {
+      const next = target?.isConnected && !target.closest('[hidden], [inert]') ? target : fallback;
+      next?.focus({ preventScroll: true });
+    });
   }
 
   function closeOverlays(): boolean {
@@ -106,14 +133,7 @@
   function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
     userKeydown?.(event);
     if (event.key !== 'Escape' || event.defaultPrevented) return;
-    if (closeOverlays()) {
-      event.preventDefault();
-      restoreFocus();
-    }
-  }
-
-  function dismiss(): void {
-    if (closeOverlays()) restoreFocus();
+    if (closeOverlays()) event.preventDefault();
   }
 
   function skipToMain(event: MouseEvent): void {
@@ -129,24 +149,27 @@
     get collapsed() { return !current.narrow && current.sidebar === 'collapsed'; },
     get panelOpen() { return panelOpen; },
     get hasPanel() { return hasPanel; },
+    get hasSidebar() { return hasSidebar; },
     sidebarId,
     panelId,
     mainId,
     toggleSidebar(trigger) {
-      if (current.narrow && !current.sidebarOverlayOpen) {
-        sheetOpen = false;
-        rememberTrigger(trigger);
-      }
+      if (!hasSidebar) return;
+      if (current.narrow && !current.sidebarOverlayOpen) rememberTrigger(trigger);
       layout.toggleSidebar();
     },
     togglePanel(trigger) {
+      if (!hasPanel) return;
       if (!current.narrow) {
-        layout.setRightPanelOpen(!current.rightPanelOpen);
+        const next = !panelColumnOpen;
+        layout.setRightPanelOpen(next);
+        // A supplied layout without `rightPanel` keeps the panel closed; the shell then tracks it itself.
+        if (fallbackPanelOpen !== undefined || layout.state.rightPanelOpen !== next) fallbackPanelOpen = next;
         return;
       }
       if (!sheetOpen) {
-        layout.setSidebarOverlayOpen(false);
         rememberTrigger(trigger);
+        layout.setSidebarOverlayOpen(false);
       }
       sheetOpen = !sheetOpen;
     },
@@ -169,7 +192,7 @@
   style:--uifn-shell-sidebar-width={`${current.sidebarWidth}px`}
   onkeydown={handleKeydown}
 >
-  <a href={`#${mainId}`} data-uifn-shell-part="skip-link" onclick={skipToMain}>{skipLinkLabel}</a>
+  <a href={`#${mainId}`} data-uifn-shell-part="skip-link" inert={overlayShown} onclick={skipToMain}>{skipLinkLabel}</a>
   {#if sidebar}
     <div data-uifn-shell-part="sidebar-slot" inert={sheetShown}>{@render sidebar()}</div>
   {/if}
@@ -197,6 +220,6 @@
     </div>
   </div>
   {#if overlayShown}
-    <div data-uifn-shell-part="scrim" aria-hidden="true" onclick={dismiss}></div>
+    <div data-uifn-shell-part="scrim" aria-hidden="true" onclick={closeOverlays}></div>
   {/if}
 </div>

@@ -1497,6 +1497,8 @@ export async function runBrowserQa({ command, argv }) {
       filters[name] = value;
     }
     if (filters.family && filters.family !== shellRoute.family) throw new Error(`--shell-only requires --family ${shellRoute.family}`);
+    if (filters.slug && filters.slug !== shellRoute.slug) throw new Error(`--shell-only requires --slug ${shellRoute.slug}`);
+    if (filters.profile) throw new Error("--shell-only does not take --profile");
     if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--shell-only requires a light or dark theme");
     if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--shell-only requires a desktop or mobile viewport");
   }

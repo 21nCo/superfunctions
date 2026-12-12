@@ -41,6 +41,7 @@
   const shell = getShellContext();
   const collapsed = $derived(shell.collapsed);
   const hasBadge = $derived(badge !== undefined && badge !== '');
+  const initial = $derived(Array.from(label.trim())[0]?.toLocaleUpperCase() ?? '');
   const accessibleName = $derived(hasBadge ? `${label}, ${badgeLabel ?? badge}` : label);
 
   function handleClick(event: MouseEvent): void {
@@ -56,9 +57,12 @@
 {#snippet content()}
   {#if icon}
     <span data-uifn-shell-part="sidebar-item-icon" aria-hidden="true">{@render icon()}</span>
+  {:else if collapsed}
+    <!-- Without an icon the rail shows the label's first letter, so the item keeps a visible target. -->
+    <span data-uifn-shell-part="sidebar-item-icon" data-initial="" aria-hidden="true">{initial}</span>
   {/if}
   <span data-uifn-shell-part="sidebar-item-label" data-visually-hidden={collapsed ? '' : undefined}>{label}</span>
-  {#if hasBadge}
+  {#if hasBadge && !collapsed}
     <Badge data-uifn-shell-part="sidebar-item-badge" variant="secondary" aria-hidden="true">{badge}</Badge>
   {/if}
 {/snippet}

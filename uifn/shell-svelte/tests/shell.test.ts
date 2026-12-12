@@ -23,12 +23,13 @@ function viewport(narrow: boolean) {
   };
 }
 
-function setup(options: { narrow?: boolean; layout?: ShellLayoutOptions; withPanel?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
+function setup(options: { narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
   const media = viewport(options.narrow ?? false);
-  const layout = createShellLayout({ rightPanel: {}, ...options.layout, matchMedia: media.matchMedia });
+  const layout = createShellLayout({ ...(options.rightPanel === false ? {} : { rightPanel: {} }), ...options.layout, matchMedia: media.matchMedia });
   const result = render(ShellHarness, {
     layout,
     withPanel: options.withPanel,
+    withSidebar: options.withSidebar,
     onItemClick: options.onItemClick,
     topBarMode: options.topBarMode,
   });
@@ -225,6 +226,114 @@ describe('AppShell', () => {
     expect(header.textContent).not.toContain('Search');
     expect(screen.getByRole('button', { name: 'Toggle sidebar' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Toggle details panel' })).toBeTruthy();
+  });
+
+  it('keeps the skip link out of reach while an overlay is open', async () => {
+    setup({ narrow: true });
+    await tick();
+    const skip = screen.getByRole('link', { name: 'Skip to main content' }) as HTMLElement & { inert: boolean };
+    expect(skip.inert).toBe(false);
+    await fireEvent.click(sidebarToggle());
+    expect(skip.inert).toBe(true);
+  });
+
+  it('returns focus to the toggle when navigation closes the narrow-screen sidebar', async () => {
+    setup({ narrow: true });
+    await tick();
+    const toggle = sidebarToggle();
+    toggle.focus();
+    await fireEvent.click(toggle);
+    await tick();
+    const projects = screen.getByRole('link', { name: 'Projects' });
+    projects.focus();
+    await fireEvent.click(projects);
+    await tick();
+    await Promise.resolve();
+    expect(sidebarRoot().hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it('shows one overlay when the layout opens the sidebar over the panel sheet', async () => {
+    const { layout } = setup({ narrow: true });
+    await tick();
+    const panelToggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    panelToggle.focus();
+    await fireEvent.click(panelToggle);
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    expect(document.activeElement).toBe(panel);
+    layout.toggleSidebar();
+    await tick();
+    expect(panel.hidden).toBe(true);
+    const slot = document.querySelector('[data-uifn-shell-part="sidebar-slot"]') as HTMLElement & { inert: boolean };
+    expect(slot.inert).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(sidebarRoot().hidden).toBe(true);
+    expect(document.activeElement).toBe(panelToggle);
+  });
+
+  it('returns focus when a wider viewport hides the panel sheet', async () => {
+    const { media } = setup({ narrow: true });
+    await tick();
+    const panelToggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    panelToggle.focus();
+    await fireEvent.click(panelToggle);
+    await tick();
+    media.set(false);
+    await tick();
+    await Promise.resolve();
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(document.activeElement).toBe(panelToggle);
+  });
+
+  it('ends a drag when the handle goes away and leaves modified arrows to the browser', async () => {
+    const { layout } = setup({ layout: { sidebar: { width: 256 } } });
+    await tick();
+    const handle = separator();
+    const altArrow = new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true });
+    handle.dispatchEvent(altArrow);
+    expect(altArrow.defaultPrevented).toBe(false);
+    expect(layout.state.sidebarWidth).toBe(256);
+    await fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 256 });
+    expect(sidebarRoot().hasAttribute('data-resizing')).toBe(true);
+    layout.toggleSidebar();
+    await tick();
+    expect(screen.queryByRole('separator')).toBeNull();
+    expect(sidebarRoot().hasAttribute('data-resizing')).toBe(false);
+  });
+
+  it('shows an initial for text-only items and a dot for badges on the collapsed rail', async () => {
+    const { layout } = setup();
+    layout.toggleSidebar();
+    await tick();
+    const projects = screen.getByRole('link', { name: 'Projects' });
+    expect(projects.querySelector('[data-initial]')?.textContent).toBe('P');
+    const inbox = screen.getByRole('link', { name: 'Inbox, 3 unread' });
+    expect(inbox.querySelector('[data-uifn-shell-part="sidebar-item-badge"]')).toBeNull();
+    expect(inbox.hasAttribute('data-badge')).toBe(true);
+  });
+
+  it('toggles the panel of a supplied layout created without a right panel', async () => {
+    setup({ rightPanel: false });
+    await tick();
+    const toggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    await fireEvent.click(toggle);
+    expect(panel.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await fireEvent.click(toggle);
+    expect(panel.hidden).toBe(true);
+  });
+
+  it('renders no sidebar toggle without a sidebar', async () => {
+    const { layout } = setup({ narrow: true, withSidebar: false });
+    await tick();
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(layout.state.sidebarOverlayOpen).toBe(false);
   });
 
   it('creates and destroys its own layout when none is given', async () => {

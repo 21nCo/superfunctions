@@ -5,11 +5,13 @@
   let {
     layout,
     withPanel = true,
+    withSidebar = true,
     topBarMode,
     onItemClick,
   }: {
     layout: ShellLayout;
     withPanel?: boolean;
+    withSidebar?: boolean;
     topBarMode?: TopBarMode;
     onItemClick?: (event: MouseEvent) => void;
   } = $props();
@@ -38,6 +40,6 @@
   <p>Selected item details</p>
 {/snippet}
 
-<AppShell {layout} {sidebar} {topbar} panel={withPanel ? details : undefined} panelLabel="Details" mainLabel="Inbox">
+<AppShell {layout} sidebar={withSidebar ? sidebar : undefined} {topbar} panel={withPanel ? details : undefined} panelLabel="Details" mainLabel="Inbox">
   <h1>Inbox</h1>
 </AppShell>
