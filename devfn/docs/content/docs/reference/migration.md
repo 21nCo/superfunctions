@@ -10,7 +10,7 @@ description: Adopt DevFn without losing existing scripts, outputs, or Compose da
 5. Before the first start, back up every pre-existing file targeted by `environmentOutputs[].path`; DevFn overwrites configured outputs and cannot restore prior contents.
 6. Start with a minimal profile and compare it with the existing manual startup flow.
 7. Add full, OAuth, test, or docs profiles incrementally. Public tunnels must remain explicit.
-8. Verify `devfn down` preserves databases and volumes before adopting it as the daily command.
+8. Verify `npx devfn down` preserves databases and volumes before adopting it as the daily command.
 
 Existing receipts, leases and routes belong to the default runtime, which keeps the v0.1 instance identity, so upgrading adopts a running lifecycle as it is. Before starting a named runtime (`--runtime <name>`) beside it, give every `environmentOutputs[].path` a `{runtime}` file-name token and choose `artifacts` for Wrangler, Xcode and extfn processes.
 
