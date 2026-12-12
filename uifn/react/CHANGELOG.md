@@ -2,7 +2,7 @@
 
 ## 0.0.28
 
-- Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.
+- Combobox honours its `filter` prop through @uifn/core 0.0.27, and re-filters when only `filter` changes (an inline filter that gives the same result re-renders nothing); the unimplemented `virtualization` prop is removed.
 
 ## 0.0.27
 

@@ -1112,6 +1112,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     getState: store.getState,
     subscribe: store.subscribe,
     update(next) {
+      // Install a replacement filter first, so a recompute triggered by the same update never runs the old one.
+      const filterChanged = 'filter' in next;
+      if (filterChanged) filterOverride = { filter: (next as { readonly filter?: UIFnSelectionFilter }).filter };
       if (next.itemAdapter !== undefined) adapter = next.itemAdapter;
       if (next.items !== undefined) actions.setItems(next.items);
       if (next.value !== undefined) actions.syncValue(next.value, next.syncSequence);
@@ -1120,8 +1123,6 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (next.open !== undefined) actions.syncOpen(next.open);
       if (next.inputValue !== undefined) actions.syncInputValue(next.inputValue, next.syncSequence);
       if (next.disabled !== undefined) intrinsicDisabled = next.disabled;
-      const filterChanged = 'filter' in next;
-      if (filterChanged) filterOverride = { filter: (next as { readonly filter?: UIFnSelectionFilter }).filter };
       const patchable: Partial<UIFnSelectionState> = {
         ...(next.disabled !== undefined ? { disabled: intrinsicDisabled || fieldsetDisabled } : {}),
         ...(next.readOnly !== undefined ? { readOnly: next.readOnly } : {}),
@@ -1134,7 +1135,13 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
-      if (Object.keys(patchable).length > 0 || filterChanged) patch(patchable);
+      if (Object.keys(patchable).length > 0) patch(patchable);
+      else if (filterChanged) {
+        // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
+        const current = store.getState();
+        const recomputed = materialize(current);
+        if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
+      }
     },
     destroy: store.destroy,
   });

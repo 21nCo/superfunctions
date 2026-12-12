@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createComboboxController, type ComboboxItem } from '../primitives';
 
 const fruit = [
@@ -61,6 +61,36 @@ describe('Combobox filter', () => {
     expect(combobox.state.visibleItems).toEqual(['apple']);
     combobox.update({ filter: undefined });
     expect(combobox.state.visibleItems).toEqual(['apple', 'pineapple']);
+    combobox.destroy();
+  });
+
+  it('notifies subscribers when a filter update changes the visible items, and only then', () => {
+    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app', filter: () => true });
+    const listener = vi.fn();
+    combobox.subscribe(listener, { emitInitial: false });
+    combobox.update({ filter: (item, query) => item.value.startsWith(query) });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener.mock.calls[0]?.[0].visibleItems).toEqual(['apple']);
+    combobox.update({ filter: (item, query) => item.value.startsWith(query) });
+    expect(listener).toHaveBeenCalledTimes(1);
+    combobox.update({ filter: undefined });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(combobox.state.visibleItems).toEqual(['apple', 'pineapple']);
+    combobox.destroy();
+  });
+
+  it('installs a replacement filter before the items of the same update are filtered', () => {
+    const known = new Set(fruit.map((item) => item.value));
+    const combobox = createComboboxController({
+      items: fruit,
+      defaultInputValue: 'a',
+      filter: (item) => {
+        if (!known.has(item.value)) throw new Error(`old filter saw ${item.value}`);
+        return true;
+      },
+    });
+    combobox.update({ items: [{ value: 'avocado', label: 'Avocado' }, { value: 'kiwi', label: 'Kiwi' }], filter: (item, query) => item.value.startsWith(query) });
+    expect(combobox.state.visibleItems).toEqual(['avocado']);
     combobox.destroy();
   });
 

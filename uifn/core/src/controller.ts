@@ -248,6 +248,32 @@ function guardedParts<TParts extends object>(
   return visit(parts) as Readonly<TParts>;
 }
 
+function serializableInput(value: unknown, seen: WeakSet<object>): unknown {
+  if (typeof value === 'function') return '[function]';
+  if (!value || typeof value !== 'object' || seen.has(value)) return value;
+  if (Array.isArray(value)) {
+    seen.add(value);
+    const result = value.map((entry) => (entry === undefined ? null : serializableInput(entry, seen)));
+    seen.delete(value);
+    return result;
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return value;
+  seen.add(value);
+  const result = Object.fromEntries(Object.entries(value)
+    .filter(([, entry]) => entry !== undefined)
+    .map(([key, entry]) => [key, serializableInput(entry, seen)]));
+  seen.delete(value);
+  return result;
+}
+
+/**
+ * Change metadata must stay serializable: a function input (a filter, a callback, an item adapter's methods) is
+ * named rather than copied, and a removed (undefined) input is left out.
+ */
+function serializableInputs(inputs: object): unknown {
+  return serializableInput(inputs, new WeakSet<object>());
+}
+
 export function createUIFnController<
   TState,
   TActions extends object,
@@ -404,7 +430,7 @@ export function createUIFnController<
           event: operationEvent<TEvent>('controller.update'),
           source: 'controlled-sync',
           reason: 'controlled-input-sync',
-          requestedValue: inputs,
+          requestedValue: serializableInputs(inputs),
         }),
         () => options.update(Object.freeze({ ...inputs }) as Partial<TInputs>),
       );
