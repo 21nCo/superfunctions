@@ -1,0 +1,35 @@
+devfn/core/package.json
+  s_a9f007505d4204::t_7d6276397578df 3,18-21
+devfn/config/package.json
+  s_a9f007505d4204::t_7d6276397578df 3
+devfn/ports/package.json
+  s_a9f007505d4204::t_7d6276397578df 3,16
+devfn/processes/package.json
+  s_a9f007505d4204::t_7d6276397578df 3,16
+devfn/cli/package.json
+  s_a9f007505d4204::t_7d6276397578df 3,17-18
+devfn/proxy/package.json
+  s_a9f007505d4204::t_7d6276397578df 3,16
+devfn/testing/package.json
+  s_a9f007505d4204::t_c5282a252a2247 16
+devfn/compose/package.json
+  s_a9f007505d4204::t_db5e0067a96e9c 16
+package-lock.json
+  s_a9f007505d4204::t_f58cd5ef3f14e1 12718,12722-12724,12730,12776-12777,12817,12864,12868-12871,13321,13324-13325,13348,13351,13374,13377-13378,13405-13408
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "36eeec4dcbed7675b9dd7523e17a91a9a5b39e75",
+  "prompts": {},
+  "sessions": {
+    "s_a9f007505d4204": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc996b26-f530-440d-8d36-443b57de19e8",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
