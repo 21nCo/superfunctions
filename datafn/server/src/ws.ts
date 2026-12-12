@@ -12,6 +12,7 @@
  * REL-007: Native WS ping/pong heartbeat; dead connections closed automatically
  */
 
+import type { ChangeNotificationTarget } from "./execution/sync/change-tracking.js";
 import { canReadKv, kvKeyIds } from "./kv-key-access.js";
 
 export interface WebSocketClient {
@@ -67,7 +68,7 @@ type Message =
 
 export interface CursorBroadcastTargeting {
   affectedPrincipals?: string[];
-  change?: { resource: string; id: string };
+  change?: ChangeNotificationTarget;
 }
 
 export interface CursorBroadcastResult {

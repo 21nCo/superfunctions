@@ -1390,6 +1390,10 @@ export async function executePush(
       }
     }
 
+    const notificationTarget = isKvResource(mut.resource) &&
+      (mut.operation === "share" || mut.operation === "unshare")
+      ? { resource: mut.resource, id: mut.scope !== "resource" && typeof mut.id === "string" ? mut.id : null }
+      : undefined;
     // FIX-REL-011: When transactions are supported, wrap operation + change tracking atomically
     if (hasTransaction) {
       let mutationSucceeded = false;
@@ -1445,7 +1449,7 @@ export async function executePush(
               mutationResourceSeqs[change.resource] || 0,
               seq,
             );
-            recorded.push({ serverSeq: seq, resource: change.resource, id: change.id, op, record });
+            recorded.push({ serverSeq: seq, resource: change.resource, id: change.id, op, record, notificationTarget });
           }
           // DATA-41: the mutation is one write: each record it changes gets
           // one revision, on its last change row. Inside the transaction a
@@ -1461,7 +1465,7 @@ export async function executePush(
         }
         for (const change of mutationRecorded) {
           try {
-            onChange?.(change.serverSeq, namespace, change);
+            onChange?.(change.serverSeq, namespace, change.notificationTarget ?? change);
           } catch (error) {
             // The transaction has already committed; notification failures
             // must not report the durable mutation as rolled back.
@@ -1554,7 +1558,7 @@ export async function executePush(
               // later could follow a concurrent foreign change in the cursors.
               if (sequencingFailure) throw sequencingFailure.error;
               const { seq, op, record } = await sequenceChange(change, sequenceAllocation, db);
-              const entry = { serverSeq: seq, resource: change.resource, id: change.id, op, record };
+              const entry = { serverSeq: seq, resource: change.resource, id: change.id, op, record, notificationTarget };
               entries.push(entry);
               sequenced.add(entry);
             } catch (error) {

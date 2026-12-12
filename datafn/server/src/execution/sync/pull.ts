@@ -147,6 +147,13 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function syncRecordId(resource: string, value: unknown): string | null {
+  // KV keys can differ only in whitespace. Keep that distinction when coalescing changes.
+  return resource === KV_RESOURCE_NAME
+    ? (typeof value === "string" && value.length > 0 ? value : null)
+    : normalizeNonEmptyString(value);
+}
+
 function isGrantActive(row: Record<string, unknown>): boolean {
   return row.revokedAt === undefined || row.revokedAt === null;
 }
@@ -187,7 +194,7 @@ function parsePermissionGrantRecord(value: unknown): PermissionGrantRecord | nul
   }
   const resourceId = row.resourceId === null
     ? null
-    : normalizeNonEmptyString(row.resourceId);
+    : syncRecordId(resourceType, row.resourceId);
   if (row.resourceId !== null && !resourceId) {
     return null;
   }
@@ -299,6 +306,7 @@ async function materializeGrantBackfill(
   grant: PermissionGrantRecord,
   requestedResources: Set<string> | null,
   serverSeq: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<VisibilityChange[]> {
   if (requestedResources && !requestedResources.has(grant.resourceType)) {
     return [];
@@ -308,12 +316,17 @@ async function materializeGrantBackfill(
   const grantNamespace = grant.resourceNs;
 
   if (grant.resourceId) {
+    if (!canReadKv(kvReadIds, grant.resourceType, grant.resourceId)) return [];
     const record = await db.findOne({
       model: grant.resourceType,
       where: [{ field: "id", operator: "eq", value: grant.resourceId }],
       namespace: grantNamespace,
     });
-    if (record && await hasActorRecordAccess(db, schema, grant.resourceType, grant.resourceId, actorId, grantNamespace)) {
+    if (
+      record &&
+      (grant.resourceType !== KV_RESOURCE_NAME || record.id === grant.resourceId) &&
+      await hasActorRecordAccess(db, schema, grant.resourceType, grant.resourceId, actorId, grantNamespace)
+    ) {
       out.push({
         serverSeq,
         resource: grant.resourceType,
@@ -334,8 +347,8 @@ async function materializeGrantBackfill(
   });
 
   for (const row of rows) {
-    const recordId = normalizeNonEmptyString(row.id);
-    if (!recordId) {
+    const recordId = syncRecordId(grant.resourceType, row.id);
+    if (!recordId || !canReadKv(kvReadIds, grant.resourceType, recordId)) {
       continue;
     }
     if (!await hasActorRecordAccess(db, schema, grant.resourceType, recordId, actorId, grantNamespace)) {
@@ -361,6 +374,7 @@ async function materializeRevokeTombstones(
   grant: PermissionGrantRecord,
   requestedResources: Set<string> | null,
   serverSeq: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<VisibilityChange[]> {
   if (requestedResources && !requestedResources.has(grant.resourceType)) {
     return [];
@@ -370,6 +384,7 @@ async function materializeRevokeTombstones(
   const grantNamespace = grant.resourceNs;
 
   if (grant.resourceId) {
+    if (!canReadKv(kvReadIds, grant.resourceType, grant.resourceId)) return [];
     const stillVisible = await hasActorRecordAccess(
       db,
       schema,
@@ -399,8 +414,8 @@ async function materializeRevokeTombstones(
   });
 
   for (const row of rows) {
-    const recordId = normalizeNonEmptyString(row.id);
-    if (!recordId) {
+    const recordId = syncRecordId(grant.resourceType, row.id);
+    if (!recordId || !canReadKv(kvReadIds, grant.resourceType, recordId)) {
       continue;
     }
     const stillVisible = await hasActorRecordAccess(
@@ -517,6 +532,7 @@ async function buildActorFeedEffects(params: {
   changeTracking: ChangeTrackingService;
   feedChanges: ChangeEntry[];
   requestedResources: Set<string> | null;
+  kvReadIds?: ReadonlySet<string>;
 }): Promise<{
   actorFeed: ActorFeedEntry[];
   visibilityChanges: VisibilityChange[];
@@ -573,6 +589,7 @@ async function buildActorFeedEffects(params: {
             permission,
             params.requestedResources,
             change.serverSeq,
+            params.kvReadIds,
           )),
         );
       } else {
@@ -584,6 +601,7 @@ async function buildActorFeedEffects(params: {
             permission,
             params.requestedResources,
             change.serverSeq,
+            params.kvReadIds,
           )),
         );
       }
@@ -621,6 +639,7 @@ async function buildActorFeedEffects(params: {
               grant,
               params.requestedResources,
               change.serverSeq,
+              params.kvReadIds,
             )),
           );
         } else {
@@ -632,6 +651,7 @@ async function buildActorFeedEffects(params: {
               grant,
               params.requestedResources,
               change.serverSeq,
+              params.kvReadIds,
             )),
           );
         }
@@ -902,6 +922,7 @@ async function executePullGlobalCursor(
       changeTracking,
       feedChanges,
       requestedResources: null,
+      kvReadIds,
     });
     if (feedEffects.actorFeed.length > 0) {
       actorFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
@@ -1208,6 +1229,7 @@ async function executePullCanonical(
       changeTracking,
       feedChanges: feedChanges.slice(0, limit),
       requestedResources,
+      kvReadIds,
     });
 
     if (feedEffects.actorFeed.length > 0) {

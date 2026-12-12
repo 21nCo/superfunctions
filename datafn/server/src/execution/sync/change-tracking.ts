@@ -173,6 +173,8 @@ export interface ChangeEntryInput {
   id: string;
   op: "insert" | "merge" | "replace" | "upsert" | "delete";
   record: Record<string, unknown> | null;
+  /** Permission events can affect a different resource than their change-log row. */
+  notificationTarget?: ChangeNotificationTarget;
   /**
    * DATA-41: set by `recordChanges` on a record's last entry of a write to
    * the record's revision after that write. A retry of the same entries
@@ -192,19 +194,16 @@ export interface ChangeEntryInput {
  */
 const preparedNamespaces = new WeakMap<object, Set<string>>();
 
+export type ChangeNotificationTarget = { resource: string; id: string | null };
+export type ChangeNotification = (seq: number, namespace: string, target: ChangeNotificationTarget) => void;
+
 /**
  * Service for managing serverSeq and change tracking
  *
  * When a sequenceStore is provided, serverSeq generation uses that store
-   * (e.g., a distributed atomic store). Otherwise, uses the database
+ * (e.g., a distributed atomic store). Otherwise, uses the database
  * with CAS retry loop.
  */
-export type ChangeNotification = (
-  seq: number,
-  namespace: string,
-  change: Pick<ChangeEntryInput, "resource" | "id">,
-) => void;
-
 export class ChangeTrackingService {
   private metaEnsured = false;
   private changesEnsured = false;
@@ -607,7 +606,7 @@ export class ChangeTrackingService {
     // Fire onChange callbacks after all writes succeed
     if (this.onChange) {
       for (const params of entries) {
-        this.onChange(params.serverSeq, this.namespace, params);
+        this.onChange(params.serverSeq, this.namespace, params.notificationTarget ?? params);
       }
     }
   }

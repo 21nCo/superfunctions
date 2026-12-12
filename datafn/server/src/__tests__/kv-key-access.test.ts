@@ -50,8 +50,9 @@ describe("KV key authorization", () => {
       }));
     const call = async (route: string, body: unknown, scoped = true) => {
       const response = await send(route, body, scoped);
-      expect(response.status).toBe(200);
-      return ((await response.json()) as { result: any }).result;
+      const envelope = (await response.json()) as { result: any; error?: unknown };
+      expect(response.status, JSON.stringify(envelope.error)).toBe(200);
+      return envelope.result;
     };
     return { server, send, call };
   }
@@ -91,6 +92,76 @@ describe("KV key authorization", () => {
     expect(JSON.stringify(canonicalPull)).not.toContain(c.id);
     expect(JSON.stringify(canonicalPull)).toContain(a.id);
     expect(JSON.stringify(canonicalPull)).toContain(b.id);
+  });
+
+  it.each([true, false])("preserves exact grant backfills and scopes grant notifications (transactions: %s)", async (transactions) => {
+    const database = memoryAdapter();
+    if (!transactions && database.capabilities.transactions) {
+      database.capabilities.transactions.supported = false;
+    }
+    const namespace = "user:test-owner";
+    const { server, call } = await serve({
+      database,
+      namespaceProvider: {
+        getNamespace: () => namespace,
+        getActorId: (ctx) => ctx.scoped ? "test-reader" : "test-owner",
+      },
+      schema: {
+        resources: [],
+        capabilities: ["audit", { shareable: { levels: ["viewer", "editor", "owner"], default: "private" } }],
+      },
+    });
+
+    const a = makeWrite("a", "visible");
+    const alias = makeWrite("a ", "private");
+    const other = makeWrite("c", "other");
+    await call("mutation", [a, alias, other].map((mutation) => ({ ...mutation, operation: "insert" })), false);
+    await database.create({
+      model: "__datafn_permissions_global",
+      namespace,
+      data: {
+        id: "test-owner-scope-grant", resourceType: "kv", resourceNs: namespace, resourceId: null,
+        principalId: "user:test-owner", level: "owner", grantKind: "scope", __ns: namespace,
+      },
+    });
+    const beforeGrant = await call("pull", { clientId: a.clientId, cursor: "0" });
+    expect(beforeGrant.changes).toEqual([]);
+
+    const scopedClient = { send: vi.fn() };
+    const normalClient = { send: vi.fn() };
+    server.websocketHandler.addClient(scopedClient, { namespace, kvReadKeys: ["a"] });
+    server.websocketHandler.addClient(normalClient, { namespace });
+
+    const grant = {
+      resource: "kv", version: 1, clientId: a.clientId, operation: "share",
+      shareWith: { principalId: "user:test-reader", level: "viewer" },
+    };
+    await call("push", {
+      clientId: a.clientId,
+      mutations: [{ ...grant, id: other.id, mutationId: "test-grant-other-key" }],
+    }, false);
+    expect(scopedClient.send).not.toHaveBeenCalled();
+    expect(normalClient.send).toHaveBeenCalledOnce();
+
+    await call("push", {
+      clientId: a.clientId,
+      mutations: [{ ...grant, scope: "resource", mutationId: "test-grant-resource" }],
+    }, false);
+    expect(scopedClient.send).not.toHaveBeenCalled();
+    const cursor = beforeGrant.nextCursor;
+    const global = await call("pull", { clientId: a.clientId, cursor });
+    expect(global.changes).toEqual([
+      expect.objectContaining({ resource: "kv", id: a.id, reason: "grant_backfill",
+        record: expect.objectContaining({ id: a.id, value: "visible" }) }),
+    ]);
+    const canonical = await call("pull", { clientId: a.clientId, cursors: { kv: cursor } });
+    expect(canonical.records.kv).toEqual([expect.objectContaining({ id: a.id, value: "visible" })]);
+
+    await call("push", {
+      clientId: a.clientId,
+      mutations: [{ ...grant, id: a.id, mutationId: "test-grant-visible-key" }],
+    }, false);
+    expect(scopedClient.send).toHaveBeenCalledOnce();
   });
 
   it("rejects a receipt for a different record and avoids comparing write-only values on insert", async () => {
