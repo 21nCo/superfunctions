@@ -1,0 +1,26 @@
+uifn/components-svelte/src/composed/Tabs.svelte
+  s_7fc42d6030a673::t_6b8124c4a6e1cd 45-46
+uifn/components-svelte/src/composed/Menu.svelte
+  s_7fc42d6030a673::t_578825e3c3a350 43,45,74-80,83
+  s_7fc42d6030a673::t_5438da9af24e1a 44
+uifn/components-svelte/tests/fixtures/UnsetBindingsHarness.svelte
+  s_7fc42d6030a673::t_6b8124c4a6e1cd 14,16,21
+uifn/components-svelte/tests/composed.test.ts
+  s_7fc42d6030a673::t_6b8124c4a6e1cd 426-438
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a946ce952acf2457a788de15b47a0c29a038e34",
+  "prompts": {},
+  "sessions": {
+    "s_7fc42d6030a673": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8fd8bcc9-1c41-4f06-899b-d8ae6d883ca8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
