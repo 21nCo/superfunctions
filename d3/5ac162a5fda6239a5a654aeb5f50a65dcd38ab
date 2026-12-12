@@ -1,0 +1,49 @@
+packages/db/src/adapter/types.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 192-193
+packages/db/src/adapters/kysely/internal.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 76
+packages/db/src/adapter/schema-codecs.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 132-137
+.github/workflows/datafn-postgres.yml
+  s_67a0fc23d45d90::t_dcb6d47f2ad4d0 110,120
+packages/db/src/testing/postgres-fixture.ts
+  s_67a0fc23d45d90::t_dcb6d47f2ad4d0 1-18
+packages/db/src/adapter/capabilities.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 25-26,81
+packages/db/src/adapters/memory/index.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 281,709-710
+packages/db/src/adapters/drizzle/index.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 31,94,104-105,264,273,288,306,318,324,405,504
+packages/db/src/adapters/exact-text-sql.ts
+  s_67a0fc23d45d90::t_162c07ac0bdc7c 3-4,12,15,17-18
+  s_67a0fc23d45d90::t_605d0c622635f9 1-2,5-11,13-14,16,19-25
+packages/db/README.md
+  s_67a0fc23d45d90::t_60ddc3163e59a0 124-153
+packages/db/src/adapter/row-level-namespace.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 86-87,102-108
+packages/db/src/testing/exact-text.test.ts
+  s_67a0fc23d45d90::t_0a651b98aa43e9 1-10,12-92,94-105,107-111,113-131,133-154,156-160,162-180,182-201
+  s_67a0fc23d45d90::t_162c07ac0bdc7c 11,93,106,112,132,155,161,181
+packages/db/src/adapter/factory.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 6,15,153-166,186,195,205,215,234,243,262,273
+packages/db/src/adapters/kysely/index.ts
+  s_67a0fc23d45d90::t_605d0c622635f9 28,31,68,72-73,101,111,114,270,279,294,300,319,340,350,454,534
+packages/db/src/testing/transaction-conformance.test.ts
+  s_67a0fc23d45d90::t_dcb6d47f2ad4d0 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d35ac162a5fda6239a5a654aeb5f50a65dcd38ab",
+  "prompts": {},
+  "sessions": {
+    "s_67a0fc23d45d90": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a269cb-2b17-73a1-950c-79c238c55ef1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
