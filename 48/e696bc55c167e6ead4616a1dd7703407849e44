@@ -1,0 +1,25 @@
+uifn/examples/browser-qa/baselines/visual-hashes.json
+  s_cd5ecc270a168b::t_bf8112390e9127 2917,2938-2941,20423-20426,20549-20552,20555-20558,20561-20564,20567-20570
+uifn/core/CHANGELOG.md
+  s_cd5ecc270a168b::t_51d3b7d70bd864 5
+uifn/core/src/primitives/controllers.ts
+  s_cd5ecc270a168b::t_51d3b7d70bd864 493-494
+uifn/examples/svelte-workbench/src/styles.css
+  s_cd5ecc270a168b::t_c28ce7604c7dcc 22-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "48e696bc55c167e6ead4616a1dd7703407849e44",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
