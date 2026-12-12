@@ -1,4 +1,4 @@
-import { applyExtensionTextRules, Transaction as MdfnTransaction, inspectMdfnUrl, type EditorController, type ExtensionRenderNode, type MdfnDocument, type MdfnNode } from "@mdfn/core";
+import { applyExtensionTextRules, Transaction as MdfnTransaction, inspectMdfnUrl, type EditorController, type ExtensionRenderNode, type MdfnDocument, type MdfnNode, type SourceSpan } from "@mdfn/core";
 import { baseKeymap, createParagraphNear, exitCode, liftEmptyBlock, newlineInCode, setBlockType, splitBlock, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -7,7 +7,8 @@ import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirr
 import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTextSelection, type Command as PmCommand } from "prosemirror-state";
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
-import { documentToProseMirror, mdfnSchema, proseMirrorToDocument } from "./schema";
+import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
+import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, sameShapeAsProjection, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
   | "undo" | "redo" | "bold" | "italic" | "strike" | "inline-code"
@@ -81,7 +82,9 @@ interface PositionSegment {
 
 function inlineLeaves(node: MdfnNode): readonly MdfnNode[] {
   if (["text", "inlineCode", "image", "asset", "opaque", "hardBreak"].includes(node.type)) return [node];
-  return (node.content ?? []).flatMap(inlineLeaves);
+  const leaves = (node.content ?? []).flatMap(inlineLeaves);
+  // A link with no text is shown as one atom holding its raw source.
+  return leaves.length === 0 && (node.type === "link" || node.type === "linkReference") ? [node] : leaves;
 }
 
 function visualLength(node: MdfnNode): number {
@@ -107,7 +110,7 @@ function contentSourceRange(node: MdfnNode): { readonly from: number; readonly t
   return { from: source.from, to: source.to };
 }
 
-function positionSegments(pmDocument: import("prosemirror-model").Node, document: MdfnDocument): readonly PositionSegment[] {
+function positionSegments(pmDocument: import("prosemirror-model").Node, document: MdfnDocument, documentIndex?: readonly number[]): readonly PositionSegment[] {
   const segments: PositionSegment[] = [];
   const walk = (pmNode: import("prosemirror-model").Node, mdfnNode: MdfnNode | undefined, before: number, root = false): void => {
     if (!mdfnNode) return;
@@ -129,12 +132,16 @@ function positionSegments(pmDocument: import("prosemirror-model").Node, document
       }
       return;
     }
-    if (pmNode.isAtom || pmNode.childCount === 0) {
+    // A container whose children do not pair with the source's (a view-only empty paragraph inside a quote) maps as one piece.
+    const unpaired = !root && pmNode.childCount !== (mdfnNode.content?.length ?? 0);
+    if (pmNode.isAtom || pmNode.childCount === 0 || unpaired) {
       if (mdfnNode.source) segments.push({ pmFrom: before, pmTo: before + pmNode.nodeSize, sourceFrom: mdfnNode.source.from, sourceTo: mdfnNode.source.to });
       return;
     }
     pmNode.forEach((child, offset, index) => {
-      walk(child, mdfnNode.content?.[index], root ? offset : before + 1 + offset);
+      const mapped = root && documentIndex ? documentIndex[index] : index;
+      if (mapped < 0) return;
+      walk(child, mdfnNode.content?.[mapped], root ? offset : before + 1 + offset);
     });
   };
   walk(pmDocument, document, -1, true);
@@ -161,8 +168,8 @@ function pmPositionToSource(segments: readonly PositionSegment[], documentSize: 
   return Math.max(0, Math.min(nearest?.source ?? resolved, fallback));
 }
 
-function selectionFromPm(state: PmEditorState, document: MdfnDocument, markdownLength: number) {
-  const segments = positionSegments(state.doc, document);
+function selectionFromPm(state: PmEditorState, document: MdfnDocument, markdownLength: number, documentIndex?: readonly number[]) {
+  const segments = positionSegments(state.doc, document, documentIndex);
   return {
     kind: "text" as const,
     anchor: pmPositionToSource(segments, state.doc.content.size, state.selection.anchor, markdownLength),
@@ -226,14 +233,32 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     gapCursor(),
     dropCursor(),
   ];
+  // Undefined when the projector's nodes carry no source spans: edits then serialize the whole document.
+  let spanTable: SpanTable | undefined;
+  // Bumped whenever the view is re-synced from a non-visual controller change.
+  let externalChanges = 0;
   const controllerStateToPmState = (controllerState: ReturnType<EditorController["getState"]>): PmEditorState => {
-    const doc = documentToProseMirror(controllerState.document);
+    const doc = documentToProseMirror(controllerState.document, { source: false });
+    spanTable = projectionSpanTable(controllerState.document);
     const state = PmEditorState.create({ schema: mdfnSchema, doc, plugins });
     if (controllerState.selection?.kind !== "text") return state;
-    const segments = positionSegments(doc, controllerState.document);
+    const segments = positionSegments(doc, controllerState.document, spanTable?.documentIndex);
     const anchor = sourcePositionToPm(segments, doc.content.size, controllerState.selection.anchor);
     const head = sourcePositionToPm(segments, doc.content.size, controllerState.selection.head);
     return state.apply(state.tr.setSelection(PmTextSelection.create(doc, anchor, head)).setMeta("addToHistory", false));
+  };
+  const commitPlan = (current: ReturnType<EditorController["getState"]>, plan: SpanPlan, doc: import("prosemirror-model").Node): void => {
+    if (plan.clearsSource) {
+      if (current.markdown.length > 0) options.controller.dispatch(new MdfnTransaction().replaceSource(0, current.markdown.length, "").withSource("visual:document"));
+    } else if (plan.spans.some((span) => span && span.dirty)) {
+      const content: MdfnNode[] = [];
+      doc.forEach((child, _offset, index) => {
+        const source = plan.spans[index];
+        if (source) content.push(blockToMdfnNode(child, source));
+      });
+      const document: MdfnDocument = { type: "doc", schemaVersion: current.document.schemaVersion, content };
+      options.controller.dispatch(new MdfnTransaction().replaceDocument(document).withSource("visual:document"));
+    }
   };
   const state = controllerStateToPmState(options.controller.getState());
   const view = new EditorView(options.target, {
@@ -295,7 +320,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     },
     handleTextInput(_view, from, to, text) {
       const controllerState = options.controller.getState();
-      const segments = positionSegments(_view.state.doc, controllerState.document);
+      const segments = positionSegments(_view.state.doc, controllerState.document, spanTable?.documentIndex);
       const sourceFrom = pmPositionToSource(segments, _view.state.doc.content.size, from, controllerState.markdown.length);
       const sourceTo = pmPositionToSource(segments, _view.state.doc.content.size, to, controllerState.markdown.length);
       const replacement = applyExtensionTextRules(text, controllerState.markdown, sourceFrom, sourceTo, options.controller.extensions.inputRules);
@@ -310,42 +335,114 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         view.updateState(next);
         return;
       }
+      if (transaction.docChanged && next.doc === before) {
+        // A plugin filtered the transaction (read-only): nothing changed, so there is nothing to serialize.
+        view.updateState(next);
+        return;
+      }
       if (transaction.docChanged) {
-        const document = proseMirrorToDocument(next.doc, before, options.controller.getState().document.schemaVersion);
-        options.controller.dispatch(new MdfnTransaction().replaceDocument(document).withSource("visual:document"));
+        const current = options.controller.getState();
+        const externalBefore = externalChanges;
+        const plan: SpanPlan = spanTable ? planSpans(before, next.doc, spanTable) : fallbackPlan(next.doc, current.markdown.length > 0);
+        commitPlan(current, plan, next.doc);
+        if (externalChanges !== externalBefore) return; // a subscriber changed the source meanwhile and the view was re-synced
         const controllerState = options.controller.getState();
+        const built = buildSpanTable(plan.spans, controllerState.document);
+        const rebuilt = built && sameShapeAsProjection(next.doc, documentToProseMirror(controllerState.document, { source: false })) ? built : undefined;
+        if (rebuilt) spanTable = rebuilt;
+        if (!rebuilt) {
+          // The Markdown no longer maps block-for-block onto the view (for example two adjacent
+          // lists merged), so fall back to showing what the source now says, keeping the caret.
+          let sourced = 0;
+          const planned = plan.spans.map((span) => (span ? sourced++ : -1));
+          options.controller.dispatch(new MdfnTransaction()
+            .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, planned))
+            .withSource("visual:selection"));
+          if (externalChanges === externalBefore) view.updateState(controllerStateToPmState(options.controller.getState()));
+          return;
+        }
+        // Install the edited view first: a subscriber of the selection change may edit the source or
+        // move the selection, and its update must land on this view.
+        view.updateState(next);
+        const externalAfterEdit = externalChanges;
         options.controller.dispatch(new MdfnTransaction()
-          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length))
+          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
-        view.updateState(controllerStateToPmState(options.controller.getState()));
+        if (externalChanges !== externalAfterEdit) return; // a subscriber edited the source and the view was re-synced
+        // A link or atom the source no longer has (its reference definition was deleted, say) would
+        // make positions in its paragraph wrong, so show what the source says instead.
+        const latest = options.controller.getState();
+        // The caret was just published, so the rebuilt view keeps it.
+        if (inlineSignature(view.state.doc) !== inlineSignature(documentToProseMirror(latest.document, { source: false }))) view.updateState(controllerStateToPmState(latest));
         return;
       }
       view.updateState(next);
       if (transaction.selectionSet) {
         const controllerState = options.controller.getState();
         options.controller.dispatch(new MdfnTransaction()
-          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length))
+          .setSelection(selectionFromPm(next, controllerState.document, controllerState.markdown.length, spanTable?.documentIndex))
           .withSource("visual:selection"));
       }
     },
   });
 
+  const applyControllerSelection = (current: ReturnType<EditorController["getState"]>): void => {
+    if (current.selection?.kind !== "text") return;
+    const segments = positionSegments(view.state.doc, current.document, spanTable?.documentIndex);
+    const anchor = sourcePositionToPm(segments, view.state.doc.content.size, current.selection.anchor);
+    const head = sourcePositionToPm(segments, view.state.doc.content.size, current.selection.head);
+    const selection = PmTextSelection.create(view.state.doc, anchor, head);
+    view.updateState(view.state.apply(view.state.tr.setSelection(selection).setMeta("addToHistory", false)));
+  };
   const unsubscribe = options.controller.subscribe((change) => {
     if (change.source.startsWith("visual:")) return;
-    if (!change.documentChanged && change.selectionChanged && change.current.selection?.kind === "text") {
-      const segments = positionSegments(view.state.doc, change.current.document);
-      const anchor = sourcePositionToPm(segments, view.state.doc.content.size, change.current.selection.anchor);
-      const head = sourcePositionToPm(segments, view.state.doc.content.size, change.current.selection.head);
-      const selection = PmTextSelection.create(view.state.doc, anchor, head);
-      view.updateState(view.state.apply(view.state.tr.setSelection(selection).setMeta("addToHistory", false)));
+    // Always reconcile with the newest state: another subscriber may already have changed it again.
+    const latest = options.controller.getState();
+    if (!change.documentChanged) {
+      // Selection-only changes keep the view (and any not-yet-sourced empty paragraphs) as it is.
+      if (change.selectionChanged) applyControllerSelection(latest);
       return;
     }
-    const nextDoc = documentToProseMirror(change.current.document);
-    if (view.state.doc.eq(nextDoc)) return;
+    const nextDoc = documentToProseMirror(latest.document, { source: false });
+    externalChanges += 1;
+    const projected = projectionSpanTable(latest.document);
+    if (projected && view.state.doc.eq(nextDoc)) {
+      spanTable = projected;
+      applyControllerSelection(latest);
+      return;
+    }
     syncing = true;
-    view.updateState(controllerStateToPmState(change.current));
+    view.updateState(controllerStateToPmState(latest));
     syncing = false;
   });
+
+  const insertMarkdownAt = (markdown: string): boolean => {
+    if (readOnly) return false;
+    const caret = view.state.selection.$from;
+    const blockIndex = caret.depth > 0 ? caret.index(0) : -1;
+    if (spanTable && blockIndex >= 0 && spanTable.spans[blockIndex] === null) {
+      // The caret is in an empty paragraph that has no source yet. Commit the pending view edits
+      // through the whole-document serialization, as the editor always did on Enter, and insert
+      // into the resulting source at the caret.
+      const current = options.controller.getState();
+      const plan = fallbackPlan(view.state.doc, current.markdown.length > 0);
+      commitPlan(current, plan, view.state.doc);
+      let sourced = 0;
+      const planned = plan.spans.map((span) => (span ? sourced++ : -1));
+      const committed = options.controller.getState();
+      options.controller.dispatch(new MdfnTransaction()
+        .setSelection(selectionFromPm(view.state, committed.document, committed.markdown.length, planned))
+        .withSource("visual:selection"));
+      view.updateState(controllerStateToPmState(options.controller.getState()));
+    }
+    const state = options.controller.getState();
+    if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
+    const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
+    const from = Math.min(selection.anchor, selection.head);
+    const to = Math.max(selection.anchor, selection.head);
+    options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, markdown).setSelection({ kind: "text", anchor: from + markdown.length, head: from + markdown.length }).withSource("command:insert-markdown"));
+    return true;
+  };
 
   return {
     view,
@@ -388,15 +485,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       view.dispatch(view.state.tr.replaceSelectionWith(table).scrollIntoView());
       return true;
     },
-    insertMarkdown(markdown) {
-      if (readOnly) return false;
-      const state = options.controller.getState();
-      const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
-      const from = Math.min(selection.anchor, selection.head);
-      const to = Math.max(selection.anchor, selection.head);
-      options.controller.dispatch(new MdfnTransaction().replaceSource(from, to, markdown).setSelection({ kind: "text", anchor: from + markdown.length, head: from + markdown.length }).withSource("command:insert-markdown"));
-      return true;
-    },
+    insertMarkdown(markdown) { return insertMarkdownAt(markdown); },
     focus() { view.focus(); },
     setReadOnly(value) { readOnly = value; view.setProps({ editable: () => !readOnly }); },
     destroy() { unsubscribe(); view.destroy(); },
