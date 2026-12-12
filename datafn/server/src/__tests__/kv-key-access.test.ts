@@ -110,10 +110,10 @@ describe("KV key authorization", () => {
     }
   });
 
-  it("ranks only the readable records when searching KV", async () => {
-    const search = vi.fn(async () => [kvId("c")]);
-    const searchAll = vi.fn(async () => [{ id: kvId("c"), resource: "kv", score: 1 }]);
-    const { call, send } = await serve({
+  it("denies scoped search before invoking providers or running transaction steps", async () => {
+    const search = vi.fn(async () => [kvId("a")]);
+    const searchAll = vi.fn(async () => [{ id: kvId("a"), resource: "kv", score: 1 }]);
+    const { server, call, send } = await serve({
       searchProvider: {
         name: "test-legacy-search",
         search,
@@ -121,59 +121,40 @@ describe("KV key authorization", () => {
         updateIndices: async () => undefined,
       },
     });
-    await call("mutation", [makeWrite("a", "alpha"), makeWrite("c", "charlie")], false);
-    const result = await call("search", { query: "kv", resources: ["kv"], limit: 1 });
-    expect(result.results).toMatchObject([{ id: kvId("a") }]);
-    expect(searchAll).not.toHaveBeenCalled();
-    const selected = await call("query", { ...query, search: { type: "fullText", query: "kv", topK: 1 } });
-    expect(selected.data).toEqual([{ id: kvId("a"), value: "alpha" }]);
-    expect(search).not.toHaveBeenCalled();
-    const options = { query: "kv", prefix: true };
+    await call("mutation", makeWrite("a", "alpha"), false);
+    const lookup = { query: "kv", resources: ["kv"] };
+    const dfql = { ...query, search: { query: "kv", type: "fullText" } };
     for (const [route, body] of [
-      ["search", { ...options, resources: ["kv"] }],
-      ["query", { ...query, search: { ...options, type: "fullText" } }],
+      ["search", lookup],
+      ["query", dfql],
+      ["transact", { atomic: false, steps: [{ mutation: makeWrite("a", "changed") }, { query: dfql }] }],
     ] as const) {
-      const response = await send(route, body);
-      expect(await response.json()).toMatchObject({ ok: false, error: { code: "DFQL_UNSUPPORTED" } });
+      expect((await send(route, body)).status).toBe(403);
     }
-  });
-
-  it("honors KV field visibility on the bounded search fallback", async () => {
-    const database = memoryAdapter();
-    await database.create({ model: "kv", data: { id: kvId("a"), value: "visible", secret: "hidden-search-term" } });
-    const { call } = await serve({
-      database,
-      schema: { resources: [{
-        name: "kv",
-        version: 1,
-        fields: [
-          { name: "id", type: "string", required: true },
-          { name: "value", type: "json", required: false },
-          { name: "secret", type: "string", required: false },
-        ],
-        indices: ["id"],
-        permissions: { read: { fields: ["id", "value"] }, write: { fields: ["id", "value"] } },
-      }] },
-    });
-    expect(await call("search", { resources: ["kv"], query: "hidden-search-term" })).toEqual({ results: [] });
-    expect((await call("search", { resources: ["kv"], query: "kv" })).results).toEqual([
-      { resource: "kv", id: kvId("a"), score: 1, data: { id: kvId("a"), value: "visible" } },
-    ]);
+    await expect(server.executor.search(lookup, { scoped: true })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(searchAll).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+    expect((await call("query", query)).data).toEqual([{ id: kvId("a"), value: "alpha" }]);
+    expect((await call("search", lookup, false)).results).toMatchObject([{ id: kvId("a") }]);
+    expect(searchAll).toHaveBeenCalledOnce();
   });
 
   it("does not bind the entire allowlist to a storage query", async () => {
     const database = memoryAdapter();
     const findMany = database.findMany.bind(database);
     vi.spyOn(database, "findMany").mockImplementation((params) => {
-      if (params.where.some((clause) => Array.isArray(clause.value) && clause.value.length > 100)) {
+      const binds = params.where.reduce((count, clause) => count + (Array.isArray(clause.value) ? clause.value.length : 1), 0);
+      if (binds > 100) {
         throw new Error("test adapter parameter limit");
       }
       return findMany(params);
     });
-    const read = ["a", ...Array.from({ length: 150 }, (_, index) => `test-${index}`)];
+    const read = ["a", ...Array.from({ length: 63 }, (_, index) => `test-${index}`)];
     const { call } = await serve({ database, authorize: (ctx) => ctx.scoped ? { kvKeys: { read } } : true });
     await call("mutation", [makeWrite("a", "alpha"), makeWrite("c", "charlie")], false);
-    expect((await call("query", { ...query, limit: 1 })).data).toEqual([{ id: kvId("a"), value: "alpha" }]);
+    const candidates = [kvId("a"), kvId("c"), ...Array.from({ length: 48 }, (_, index) => kvId(`candidate-${index}`))];
+    expect((await call("query", { ...query, filters: { id: { in: candidates } }, limit: 1 })).data)
+      .toEqual([{ id: kvId("a"), value: "alpha" }]);
   });
 
   it("matches resource-wide receipts without accepting a record-specific request", () => {
@@ -209,5 +190,30 @@ describe("KV key authorization", () => {
     const pulled = await call("pull", { clientId: legacyWrite.clientId, cursor: "0" });
     expect(pulled.changes).toEqual([]);
     expect(pulled.nextCursor).not.toBeNull();
+
+    const inspector = await serve({
+      database: db,
+      databaseSupportsExactKvIds: undefined,
+      rowLevelNamespace: false,
+      namespaceProvider: { getNamespace: () => "user:test-owner", getActorId: () => "test-owner" },
+      authorize: () => ({ kvKeys: { read: ["a", "A", "b"] } }),
+      schema: { resources: [{
+        name: "kv",
+        version: 1,
+        fields: [
+          { name: "id", type: "string", required: true },
+          { name: "value", type: "json", required: false },
+        ],
+        indices: ["id"],
+        permissions: { read: { fields: ["id", "value"] }, write: { fields: ["id", "value"] } },
+        capabilities: ["audit", { shareable: { levels: ["viewer", "editor", "owner"], default: "private" } }],
+      }] },
+    });
+    const inspect = { resource: "kv", version: 1, operation: "getPermissions" };
+    for (const id of ["kv:a", "kv:b"]) {
+      const response = await inspector.send("query", { ...inspect, id });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+    }
   });
 });

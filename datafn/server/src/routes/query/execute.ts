@@ -23,9 +23,8 @@ import { materializeSelect } from "../../execution/query/select.js";
 import { parseSortTerms, sortRecords } from "../../execution/query/sort.js";
 import { executeSearchQuery } from "../../execution/query/search.js";
 import { DatafnExecutionError } from "../../execution/errors.js";
-import { findRelationMatch, KV_RESOURCE_NAME } from "@datafn/core";
+import { findRelationMatch } from "@datafn/core";
 import {
-  assertScopedKvSearchOptions,
   executeDbNativeResourceSearch,
   hasDbNativeSearchSupport,
   NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
@@ -203,7 +202,7 @@ export async function executeSingleQuery(
   logger?: DatafnLogger,
   timer?: ExecutionTimer | null,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
-  options: { timezoneNamespace?: string; allowUnknownResources?: boolean; projectRecords?: boolean; hasKvReadScope?: boolean } = {},
+  options: { timezoneNamespace?: string; allowUnknownResources?: boolean; projectRecords?: boolean } = {},
 ): Promise<unknown> {
   const { timezoneNamespace = namespace, allowUnknownResources = true, projectRecords = true } = options;
   if (typeof query.relation === "string" && typeof query.id === "string") {
@@ -314,12 +313,10 @@ export async function executeSingleQuery(
         ...(multiRegionRuntime?.regionId ? { searchRegionFilter: [multiRegionRuntime.regionId] } : {}),
       },
     };
-    const scopedKv = options.hasKvReadScope && query.resource === KV_RESOURCE_NAME;
-    if (scopedKv) assertScopedKvSearchOptions(query.search as Record<string, unknown>);
-    if (searchProvider && !scopedKv) {
+    if (searchProvider) {
       return executeSearchQuery(scopedQuery as any, schema, store, searchProvider, undefined, logger, temporalPlan.config, projectRecords);
     }
-    if (!scopedKv && !hasDbNativeSearchSupport(db)) {
+    if (!hasDbNativeSearchSupport(db)) {
       throw new DatafnExecutionError(
         "DFQL_UNSUPPORTED",
         NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
@@ -331,10 +328,26 @@ export async function executeSingleQuery(
       schema,
       store,
       undefined,
-      ({ resource, query: searchQuery, fields, limit, signal }) =>
+      async ({
+        resource,
+        query: searchQuery,
+        fields,
+        limit,
+        prefix,
+        fuzzy,
+        fieldBoosts,
+        signal,
+      }) =>
         executeDbNativeResourceSearch(db, schema, namespace, {
-          resource, query: searchQuery, fields, limit, signal,
-        }, scopedKv),
+          resource,
+          query: searchQuery,
+          fields,
+          limit,
+          prefix,
+          fuzzy,
+          fieldBoosts,
+          signal,
+        } as any),
       logger,
       temporalPlan.config,
       projectRecords,

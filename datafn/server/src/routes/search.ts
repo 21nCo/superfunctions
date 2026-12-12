@@ -1,7 +1,6 @@
 import type { DatafnPlugin, DatafnSchema } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import {
-  KV_RESOURCE_NAME,
   TIMEZONE_CHANGE_RESOURCE_NAME,
   createTimezoneResolver,
   normalizeTemporalQuery,
@@ -10,7 +9,6 @@ import {
 } from "@datafn/core";
 import type { SearchProvider } from "../search-provider.js";
 import type { DatafnLogger } from "../logger.js";
-import { scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { okResponse, errorResponse } from "../http/errors.js";
 import { executeCrossResourceSearch } from "../execution/search/cross-resource.js";
@@ -182,11 +180,7 @@ export function createSearchHandler(
   logger?: DatafnLogger,
 ) {
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
-  return async (
-    req: Request,
-    ctx?: { parsedBody?: unknown },
-    options?: { kvAccess?: KvKeyAccess },
-  ): Promise<Response> => {
+  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
     const parseResult = await getBodyFromContext(req, ctx);
     if (!parseResult.ok) {
       return errorResponse(parseResult.error);
@@ -410,29 +404,25 @@ export function createSearchHandler(
         signal: req.signal,
       };
 
-      const readDb = scopeKvReads(db, options?.kvAccess?.readIds);
-      const runSearch = (params: typeof searchParams) => searchProvider
-        ? executeCrossResourceSearch(params, searchProvider, readDb, validatedSchema, namespace, logger, multiRegionRuntime)
-        : executeDbNativeCrossResourceSearch(params, readDb, validatedSchema, namespace, logger);
-      const resources = searchParams.resources ?? validatedSchema.resources.map((resource) => resource.name);
-      if (!options?.kvAccess || !resources.includes(KV_RESOURCE_NAME)) {
-        return okResponse(await runSearch(searchParams));
-      }
-      // The legacy provider cannot rank an exact key allowlist. Use only
-      // scoped database rows for KV, and search the remaining resources normally.
-      const otherResources = resources.filter((resource) => resource !== KV_RESOURCE_NAME);
-      const [kv, other] = await Promise.all([
-        executeDbNativeCrossResourceSearch(
-          { ...searchParams, resources: [KV_RESOURCE_NAME] },
-          readDb, validatedSchema, namespace, logger, true,
-        ),
-        otherResources.length === 0 ? { results: [] } : runSearch({ ...searchParams, resources: otherResources }),
-      ]);
-      return okResponse({
-        results: [...kv.results, ...other.results]
-          .sort((a, b) => b.score - a.score || a.resource.localeCompare(b.resource) || a.id.localeCompare(b.id))
-          .slice(0, limit),
-      });
+      const results = searchProvider
+        ? await executeCrossResourceSearch(
+            searchParams,
+            searchProvider,
+            db,
+            validatedSchema,
+            namespace,
+            logger,
+            multiRegionRuntime,
+          )
+        : await executeDbNativeCrossResourceSearch(
+            searchParams,
+            db,
+            validatedSchema,
+            namespace,
+            logger,
+          );
+
+      return okResponse(results);
     } catch (err) {
       if (err instanceof DatafnExecutionError) {
         return errorResponse({

@@ -11,7 +11,7 @@ import type {
   DatafnSchema,
 } from "@datafn/core/types";
 import type { SearchProvider } from "./search-provider.js";
-import { kvKeyIds, type DatafnKvKeyAllowlist, type KvKeyAccess } from "./kv-key-access.js";
+import { kvKeyIds, kvAccessDenied, type DatafnKvKeyAllowlist, type KvKeyAccess } from "./kv-key-access.js";
 import { parseDatafnRequest, collectStructuralResourceSelectors, validateSchema, ensureBuiltinKv, KV_RESOURCE_NAME, ensureBuiltinTemporal, isNamespaced } from "@datafn/core";
 import {
   createObservabilityMiddleware,
@@ -429,6 +429,7 @@ export interface DatafnServer<TContext = any> {
   readonly schema: DatafnSchema;
   /** Transport-neutral execution surface for trusted adapters such as McpFn. */
   readonly executor: DatafnExecutor<TContext>;
+  /** Trusted host search. For caller-authorized search, use executor.search. */
   search(
     params: import("./execution/search/cross-resource.js").CrossResourceSearchParams & {
       namespace?: string;
@@ -2060,6 +2061,12 @@ export async function createDatafnServer<TContext = any>(
               writeIds: kvKeyIds(authorized.kvKeys.write),
               exactStorage: config.databaseSupportsExactKvIds === true,
             };
+            if (action === "search") {
+              return completeDatafnResponse({
+                action, request: req, context: enrichedCtx, payload,
+                response: kvAccessDenied("search"),
+              });
+            }
             if (rest) restKvAccess.set(enrichedCtx as object, kvAccess);
           }
         }

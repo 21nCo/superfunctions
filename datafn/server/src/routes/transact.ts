@@ -122,6 +122,9 @@ export function createTransactHandler(
         };
         for (let i = 0; i < prepared.length; i++) {
           const step = prepared[i]!;
+          if (options?.kvAccess && step.kind === "query" && step.body.search !== undefined) {
+            return kvAccessDenied(`steps[${i}]${step.pathSuffix}.search`);
+          }
           if (step.kind === "mutation" && !permitsKvWrite(options?.kvAccess, step.body)) {
             return kvAccessDenied(`steps[${i}]${step.pathSuffix}.id`);
           }

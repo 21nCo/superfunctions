@@ -22,7 +22,7 @@ export function kvKeyIds(keys: readonly string[] | undefined): ReadonlySet<strin
   return new Set(keys.map(kvId));
 }
 
-function isKvModel(model: unknown): boolean {
+export function isKvModel(model: unknown): boolean {
   return typeof model === "string" && model.toLowerCase() === KV_RESOURCE_NAME;
 }
 
@@ -64,17 +64,22 @@ export function scopeKvReads(db: undefined, readIds: ReadonlySet<string> | undef
 export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<string> | undefined): Adapter | undefined;
 export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<string> | undefined): Adapter | undefined {
   if (!db || !readIds) return db;
-  // Keep the additional bind parameters comfortably below D1's limit.
-  // With a large policy, retain the caller's predicates and apply the exact
-  // check in memory before projecting or slicing the ordered rows.
-  const idRestriction: WhereClause[] = readIds.size <= 64
-    ? [{ field: "id", operator: "in", value: [...readIds] }]
-    : [];
+  // Leave headroom below D1's 100 parameters for namespace constraints and
+  // adapter-generated bindings. Existing requests keep their own predicates.
+  const TOTAL_FILTER_BIND_BUDGET = 64;
+  const ids = [...readIds];
   const findMany = async <T>(params: FindManyParams): Promise<T[]> => {
     if (!isKvModel(params.model)) return db.findMany<T>(params);
     if (!readIds.size) return [];
     const { select, offset = 0, limit, ...query } = params;
     const selectedFields = select?.length ? select : undefined;
+    const callerBinds = query.where.reduce((count, clause) => {
+      const isArrayPredicate = clause.operator === "in" || clause.operator === "not_in";
+      return count + (isArrayPredicate && Array.isArray(clause.value) ? clause.value.length : 1);
+    }, 0);
+    const idRestriction: WhereClause[] = callerBinds + ids.length <= TOTAL_FILTER_BIND_BUDGET
+      ? [{ field: "id", operator: "in", value: ids }]
+      : [];
     const rows = await db.findMany<Record<string, unknown>>({
       ...query,
       where: [...query.where, ...idRestriction],

@@ -10,8 +10,7 @@
 import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SearchProvider } from "../search-provider.js";
-import { DatafnExecutionError } from "../execution/errors.js";
-import { canReadKv, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
+import { canReadKv, isKvModel, kvAccessDenied, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse, okResponse } from "../http/errors.js";
 import {
@@ -662,7 +661,7 @@ export function createQueryHandler(
         timer,
         multiRegionRuntime,
         // Timezone "user" means the viewer's timezone history, not the owner's.
-        { timezoneNamespace: namespace, allowUnknownResources: handlerOpts?.allowUnknownResources === true, hasKvReadScope: kvReadIds !== undefined },
+        { timezoneNamespace: namespace, allowUnknownResources: handlerOpts?.allowUnknownResources === true },
       );
       if (
         result &&
@@ -684,6 +683,7 @@ export function createQueryHandler(
     resource: string,
     recordId: string,
     namespace: string,
+    exactId: boolean,
   ): Promise<Record<string, unknown>[]> => {
     if (!db) {
       return [];
@@ -746,7 +746,7 @@ export function createQueryHandler(
               where: [{ field: "resourceId", operator: "eq", value: recordId }],
               namespace,
             })
-          ).map((row) => {
+          ).filter((row) => !exactId || row.resourceId === recordId).map((row) => {
             const principalId =
               typeof row.userId === "string"
                 ? row.userId
@@ -853,6 +853,9 @@ export function createQueryHandler(
         // PHASE_11: Enforce read permissions for each query (VAL-001: deny-by-default)
         for (let i = 0; i < transformedQueries.length; i++) {
           const query = transformedQueries[i] as Record<string, unknown>;
+          if (options?.kvAccess && query.search !== undefined) {
+            return kvAccessDenied(isBatch ? `[${i}].search` : "search");
+          }
           const metadata =
             query.metadata &&
             typeof query.metadata === "object" &&
@@ -980,10 +983,15 @@ export function createQueryHandler(
                   if (typeof query.id !== "string") {
                     throw new Error("Invalid DFQL: id must be string");
                   }
+                  const resource = String(query.resource);
+                  const exactId = kvReadIds !== undefined && isKvModel(resource);
+                  // A key grant applies to the requested spelling, even when
+                  // the allowlist also includes a collating alias.
+                  const inspectionDb = exactId ? scopeKvReads(db, new Set([query.id])) : db;
                   const accessLevel = await resolveAccessLevel(
-                    db,
+                    inspectionDb,
                     validatedSchema,
-                    String(query.resource),
+                    resource,
                     query.id,
                     actorId,
                     namespace,
@@ -991,11 +999,7 @@ export function createQueryHandler(
                   if (accessLevel !== "owner") {
                     throw new Error("FORBIDDEN:getPermissions");
                   }
-                  return listPermissionsForInspection(
-                    String(query.resource),
-                    query.id,
-                    namespace,
-                  );
+                  return listPermissionsForInspection(resource, query.id, namespace, exactId);
                 })().then((result) => {
                   queryDurations.push(Date.now() - queryStart);
                   return result;
@@ -1062,7 +1066,7 @@ export function createQueryHandler(
                   logger,
                   timer,
                   multiRegionRuntime,
-                  { allowUnknownResources: handlerOpts?.allowUnknownResources === true, projectRecords, hasKvReadScope: kvReadIds !== undefined },
+                  { allowUnknownResources: handlerOpts?.allowUnknownResources === true, projectRecords },
                 );
               };
               const versioned = { indexes: versionedIndexes, index: queryIndex };
@@ -1134,9 +1138,6 @@ export function createQueryHandler(
           return okResponse(emptyResult);
         }
       } catch (error) {
-        if (options?.kvAccess && error instanceof DatafnExecutionError && error.code === "DFQL_UNSUPPORTED") {
-          return errorResponse({ code: error.code, message: error.message, details: error.details }, 400);
-        }
         logger?.error("Query execution failed", { error: String(error), operation: "query" });
         return errorResponse({
             code: "INTERNAL",

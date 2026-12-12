@@ -1,4 +1,3 @@
-import { KV_RESOURCE_NAME } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 import type { DatafnSchema } from "../../core-types.js";
 import type { DatafnLogger } from "../../logger.js";
@@ -9,8 +8,6 @@ import type {
 } from "./cross-resource.js";
 import { DatafnExecutionError } from "../errors.js";
 import { evaluateFilter } from "../query/filters.js";
-import { validateQueryAuthz } from "../../validation/authz.js";
-import { buildSearchPolicy } from "./search-policy.js";
 
 export const NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE =
   "No search provider configured and DB adapter has no native search support";
@@ -105,30 +102,14 @@ function buildMinimalStore(
   };
 }
 
-export function assertScopedKvSearchOptions(options: {
-  type?: unknown;
-  prefix?: unknown;
-  fuzzy?: unknown;
-  fieldBoosts?: Record<string, unknown>;
-}): void {
-  if (options.type === "semantic" || options.prefix === true ||
-      (options.fuzzy !== undefined && options.fuzzy !== false) ||
-      (options.fieldBoosts && Object.keys(options.fieldBoosts).length > 0)) {
-    throw new DatafnExecutionError("DFQL_UNSUPPORTED", "Scoped KV search supports plain text matching only", "search");
-  }
-}
-
 export async function executeDbNativeCrossResourceSearch(
   params: CrossResourceSearchParams,
   db: Adapter,
   schema: DatafnSchema,
   namespace: string,
   logger?: DatafnLogger,
-  verifiedKvReadScope = false,
 ): Promise<SearchResult> {
-  const boundedKv = verifiedKvReadScope &&
-    params.resources?.length === 1 && params.resources[0] === KV_RESOURCE_NAME;
-  if (!boundedKv && !hasDbNativeSearchSupport(db)) {
+  if (!hasDbNativeSearchSupport(db)) {
     throw new DatafnExecutionError(
       "DFQL_UNSUPPORTED",
       NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
@@ -137,7 +118,6 @@ export async function executeDbNativeCrossResourceSearch(
   }
 
   assertNotAborted(params.signal);
-  if (boundedKv) assertScopedKvSearchOptions(params);
 
   const queryLower = params.query.toLowerCase();
   const limit = params.limit ?? 50;
@@ -149,31 +129,12 @@ export async function executeDbNativeCrossResourceSearch(
     Array<{ row: Record<string, unknown>; score: number }>
   >();
 
-  const kvSource = boundedKv
-    ? buildSearchPolicy({
-      schema,
-      visibility: [{ resource: KV_RESOURCE_NAME, namespace, records: { kind: "all" } }],
-      fields: params.fields,
-      select: params.select,
-    }).sources[0]
-    : undefined;
-  if (boundedKv) {
-    const authz = validateQueryAuthz({
-      resource: KV_RESOURCE_NAME,
-      filters: params.filters?.[KV_RESOURCE_NAME],
-    }, schema, { debug: false });
-    if (!authz.ok) {
-      throw new DatafnExecutionError(authz.code, authz.message, authz.path);
-    }
-    if (!kvSource) return { results: [] };
-  }
-
   for (const resourceName of requestedResources) {
     assertNotAborted(params.signal);
     const resource = schema.resources.find((r) => r.name === resourceName);
     if (!resource) continue;
 
-    const searchFields = kvSource?.matchFields ?? resolveSearchFields(resource, params.fields);
+    const searchFields = resolveSearchFields(resource, params.fields);
     if (searchFields.length === 0) continue;
 
     const bestById = new Map<string, { row: Record<string, unknown>; score: number }>();
@@ -185,7 +146,6 @@ export async function executeDbNativeCrossResourceSearch(
         rows = (await db.findMany({
           model: resourceName,
           where: [{ field, operator: "contains", value: params.query }],
-          ...(kvSource ? { select: [...kvSource.filterFields] } : {}),
           namespace,
         })) as Record<string, unknown>[];
       } catch (error) {
@@ -262,9 +222,7 @@ export async function executeDbNativeCrossResourceSearch(
         id: String(entry.row.id),
         resource,
         score: entry.score,
-        data: kvSource
-          ? Object.fromEntries(kvSource.projection.filter((field) => field in entry.row).map((field) => [field, entry.row[field]]))
-          : applyFieldSelect(entry.row, params.select),
+        data: applyFieldSelect(entry.row, params.select),
       });
     }
   }
@@ -289,7 +247,6 @@ export async function executeDbNativeResourceSearch(
     limit?: number;
     signal?: AbortSignal;
   },
-  verifiedKvReadScope = false,
 ): Promise<string[]> {
   const result = await executeDbNativeCrossResourceSearch(
     {
@@ -303,8 +260,6 @@ export async function executeDbNativeResourceSearch(
     db,
     schema,
     namespace,
-    undefined,
-    verifiedKvReadScope,
   );
   return result.results.map((item) => item.id);
 }
