@@ -1,0 +1,45 @@
+authfn/core/src/__tests__/sqlite/suite.ts
+  s_d1592bb7aedd25::t_7b71818b04f663 10,14,16,83,88,184,199-206,208-223
+  s_d1592bb7aedd25::t_46e24c1f59e588 207
+  s_d1592bb7aedd25::t_cf77de5a19ca98 224-225
+authfn/core/src/__tests__/audit-contained.test.ts
+  s_d1592bb7aedd25::t_7e795455c71a68 8,11-12,26,33-36,50,172,176,780-806,808,810-815,820,822-880
+  s_d1592bb7aedd25::t_db22e6b0189748 807,809,816-819,821
+  s_23c74d47c0f727::t_4fb20a4dee7b57 881
+authfn/docs/static/llms-full.txt
+  s_d1592bb7aedd25::t_614232e5d455ab 6462,6480,6482,6494,10094-10096
+authfn/core/src/plugin-types.ts
+  s_d1592bb7aedd25::t_b096f782a9cbfc 21-22
+authfn/docs/content/docs/plugins/password.md
+  s_d1592bb7aedd25::t_614232e5d455ab 47,65,67,79
+authfn/password/src/index.ts
+  s_d1592bb7aedd25::t_b096f782a9cbfc 249
+authfn/core/src/core/passwords.ts
+  s_d1592bb7aedd25::t_b096f782a9cbfc 52,54-55,101-105,281,284-289,326-327,626,630-634,636
+authfn/docs/content/docs/reference/changelog.md
+  s_d1592bb7aedd25::t_614232e5d455ab 17-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e8236fe714497713cfbcce53cb2d99ebee924a1",
+  "prompts": {},
+  "sessions": {
+    "s_23c74d47c0f727": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2683b-8e4a-71a1-8323-46dfdd29fd28",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d1592bb7aedd25": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2684e-8312-7cc0-8df8-214290d3582f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
