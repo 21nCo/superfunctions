@@ -1,0 +1,19 @@
+probefn/packages/mcp-server/test/session-lifecycle.test.ts
+  s_8454cbe78255c0::t_450c373add27e8 222-223,227,229-235,276-278
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e7e3a5d699f3f27776a6f60324cc337055bc74a",
+  "prompts": {},
+  "sessions": {
+    "s_8454cbe78255c0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "87f7b398-b2e7-4212-bff5-5fb029bd165d",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
