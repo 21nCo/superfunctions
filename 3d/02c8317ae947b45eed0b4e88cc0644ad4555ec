@@ -1,0 +1,21 @@
+.depot/workflows/agent-check.yml
+  s_494e47366c44ae::t_c63440ff80304b 21-27,69,75-95,98,121,129,189-205
+.gitignore
+  s_494e47366c44ae::t_917e0b872ce9a6 133-135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3d02c8317ae947b45eed0b4e88cc0644ad4555ec",
+  "prompts": {},
+  "sessions": {
+    "s_494e47366c44ae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c6641dba-d1c5-4ab5-a3f9-02b989d0e71c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
