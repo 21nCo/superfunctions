@@ -3,7 +3,7 @@
 //
 //   npx turbo run build --filter=@probefn/workspace...
 //   sh macos-helper/fixture/build-app.sh && sh macos-helper/scripts/build.sh
-//   npm run test:macos-acceptance -- [--helper <path>] [--fixture-app <path>] [--flow <file.json>] [--out <dir>]
+//   npm run test:macos-acceptance -- [--helper <path>] [--flow <file.json>] [--out <dir>]
 //
 // The process that runs this needs the macOS Accessibility permission (Screen Recording for screenshots). Without
 // one, the helper answers `permission_denied`: the script names the missing permission and exits 2 instead of
@@ -11,7 +11,7 @@
 // Subset Breaks flow) against the app it names.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,25 +24,25 @@ import { ArtifactStore } from '@probefn/storage';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { values } = parseArgs({ options: {
-  helper: { type: 'string' }, 'fixture-app': { type: 'string' }, flow: { type: 'string' }, out: { type: 'string' },
+  helper: { type: 'string' }, flow: { type: 'string' }, out: { type: 'string' },
 } });
 
 const FIXTURE = 'dev.probefn.fixture';
 const ARTIFACT_ROOT = 'artifacts';
 const arch = process.arch;
 const helperPath = path.resolve(values.helper ?? path.join(root, 'bare', 'macos-helper', arch, 'probefn-macos-helper'));
-const fixtureApp = path.resolve(values['fixture-app'] ?? path.join(root, 'macos-helper', 'fixture', 'ProbeFnFixture.app'));
+const fixtureApp = path.join(root, 'macos-helper', 'fixture', 'ProbeFnFixture.app') // the build from build-app.sh, so the process name is known;
 const outDir = path.resolve(values.out ?? path.join(os.tmpdir(), `probefn-macos-acceptance-${Date.now()}`));
 for (const [label, file] of [['helper', helperPath], ['fixture app', fixtureApp]] as const) {
   if (!existsSync(file)) { console.error(`acceptance: no ${label} at ${file}; build it first (see the header of this script)`); process.exit(1); }
 }
 
-if (existsSync(outDir) && (await readdir(outDir).catch(() => ['not a directory'])).length > 0) {
-  console.error(`acceptance: ${outDir} is not empty; give --out a fresh folder so runs cannot mix`);
+// Reserve the evidence folder now: a second run, or an old one, can never share it.
+await mkdir(path.dirname(outDir), { recursive: true });
+try { await mkdir(outDir); } catch (error) {
+  console.error(`acceptance: cannot create a fresh ${outDir} (${(error as Error).message}); give --out a folder that does not exist`);
   process.exit(1);
 }
-const bundleId = execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(fixtureApp, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
-if (bundleId !== FIXTURE) { console.error(`acceptance: ${fixtureApp} has bundle id ${bundleId}, expected ${FIXTURE}`); process.exit(1); }
 
 /** Whether the fixture process runs (exact process name; pgrep exits 1 for none, anything else is a failed lookup). */
 function fixtureRunning(): boolean {
@@ -117,7 +117,7 @@ async function main() {
   const closeFixture = () => run('close-fixture', quitFlow, 'passed').catch(() => undefined);
 
   try {
-    // Register the build under test, so the bundle id cannot resolve to another copy.
+    // Register the fixture build from this checkout with Launch Services.
     execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', fixtureApp]);
     const stale = await closeFixture();
     if (stale && isDenied(stale)) { exitCode = 2; return reportDenied(stale.outcome); }
@@ -131,8 +131,9 @@ async function main() {
       if (!record.ok) exitCode ||= 1;
       // The next flow must start from a fresh fixture: a failing flow stops before app.quit.
       const kept = records.length;
-      await closeFixture();
+      const closed = await closeFixture();
       records.length = kept;
+      if (closed && isDenied(closed)) { exitCode = 2; return reportDenied(closed.outcome); }
       if (!(await waitFixtureGone())) throw new Error(`the fixture did not exit after ${name}`);
     }
     if (values.flow) {
@@ -143,9 +144,10 @@ async function main() {
     // A throw can leave the fixture running: leave none behind, and fail if one stays.
     if (fixtureRunning()) {
       const before = records.length;
-      await closeFixture();
+      const closed = await closeFixture();
       records.splice(before);
-      if (!(await waitFixtureGone())) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
+      if (closed && isDenied(closed)) { exitCode = 2; reportDenied(closed.outcome); }
+      else if (!(await waitFixtureGone())) { console.error('acceptance: the fixture is still running after cleanup'); exitCode ||= 1; }
     }
   }
 }
@@ -163,7 +165,6 @@ try {
 } finally {
   // Keep the run artifacts with the summary; a failed export fails the run. Paths in acceptance.json are relative to --out.
   try {
-    await mkdir(outDir, { recursive: true });
     await writeFile(path.join(outDir, 'acceptance.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     if (repoRoot && existsSync(path.join(repoRoot, ARTIFACT_ROOT))) await cp(path.join(repoRoot, ARTIFACT_ROOT), path.join(outDir, ARTIFACT_ROOT), { recursive: true });
     console.log(`acceptance: evidence in ${outDir}`);

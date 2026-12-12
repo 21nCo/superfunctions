@@ -45,7 +45,7 @@ or `E_MACOS_HELPER_TIMEOUT`.
 (`npx turbo run build --filter=@probefn/workspace...`), the fixture and the helper first
 (`sh macos-helper/fixture/build-app.sh`, `sh macos-helper/scripts/build.sh`), and grant the macOS Accessibility
 permission (and Screen Recording, for `app.screenshot`) to the terminal or host that runs it. Options: `--helper`,
-`--fixture-app`, `--out`, and `--flow <file.json>` to also run another flow file (JSON, same shape as the YAML flows) against
+`--out` (a folder that does not exist yet), and `--flow <file.json>` to also run another flow file (JSON, same shape as the YAML flows) against
 the app it names, for example the Subset Breaks flow once its accessibility identifiers exist.
 
 It writes `acceptance.json` (helper architecture, helper protocol version, macOS version, and each run's outcome) and the
