@@ -103,6 +103,9 @@ describe('Combobox filter', () => {
     expect(metas.at(-1)).toEqual({ filter: '[function]', placeholder: 'Pick a fruit' });
     combobox.update({ filter: undefined });
     expect(metas.at(-1)).toEqual({});
+    const projected = { placeholder: 'Choose', toJSON: () => ({ placeholder: 'projected' }) };
+    combobox.update(projected as unknown as { placeholder: string });
+    expect(metas.at(-1)).toEqual({ placeholder: 'projected' });
     combobox.destroy();
   });
 

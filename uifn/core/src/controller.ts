@@ -250,11 +250,18 @@ function guardedParts<TParts extends object>(
 }
 
 /**
- * Change metadata must stay serializable. Each top-level input is copied the way all metadata is (toJSON included);
- * a function input (a filter, a callback) is named instead, a value that can't be copied (an item adapter with
- * methods) is marked, and a removed (undefined) input is left out. This never throws, so update() always applies.
+ * Change metadata must stay serializable. Inputs that copy as they are keep that copy. Otherwise each top-level
+ * input is copied the way all metadata is (toJSON included): a function input (a filter, a callback) is named
+ * instead, a value that can't be copied (an item adapter with methods) is marked, and a removed (undefined) input
+ * is left out. This never throws, so update() always applies.
  */
-function serializableInputs(inputs: object): Readonly<Record<string, unknown>> {
+function serializableInputs(inputs: object): unknown {
+  try {
+    // Inputs that were already serializable (toJSON on the inputs object included) are recorded as before.
+    return cloneSerializable(inputs);
+  } catch {
+    // Fall back to copying each input on its own.
+  }
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(inputs)) {
     let value: unknown;
