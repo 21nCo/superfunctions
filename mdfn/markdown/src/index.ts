@@ -583,7 +583,7 @@ export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResul
     };
   }
 
-  const markdown = stringifyMdast({ type: "root", children: nodes.map((node) => convertNodeToMdast(node, registry)) }, dialect);
+  const markdown = stringifyMdast({ type: "root", children: nodes.map((node) => convertNodeToMdast(node, registry)) }, dialect, listMarker(input.originalSource));
   diagnostics.push(diagnostic("MDFN_DOCUMENT_NORMALIZED", "Structural changes required whole-document semantic serialization", "info"));
   return {
     markdown,
