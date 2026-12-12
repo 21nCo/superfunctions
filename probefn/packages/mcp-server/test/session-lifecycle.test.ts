@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import type { EventEmitter } from 'node:events';
 import path from 'node:path';
@@ -238,6 +238,15 @@ server.listen(0, '127.0.0.1', () => {
   return { root, runtime: new ProbefnRuntime(root) };
 }
 
+async function directoryBytes(dir: string): Promise<number> {
+  let total = 0;
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const full = path.join(dir, entry.name);
+    total += entry.isDirectory() ? await directoryBytes(full) : (await stat(full).catch(() => ({ size: 0 }))).size;
+  }
+  return total;
+}
+
 async function readStatus(root: string, relative: string): Promise<{ status: string; endedAt?: string }> {
   return JSON.parse(await readFile(path.join(root, relative), 'utf8')) as { status: string; endedAt?: string };
 }
@@ -245,7 +254,8 @@ async function readStatus(root: string, relative: string): Promise<{ status: str
 it('stops a session whose dev-server output filled the run cap and records that it ended', async () => {
   const { root, runtime } = await cappedFixture(false);
   expect((await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'full', runId: 'full' })).ok).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1_500));
+  // Wait until the dev server's output has used up the run cap, not for a fixed delay.
+  await vi.waitFor(async () => expect(await directoryBytes(path.join(root, '.artifacts/runs/full'))).toBeGreaterThanOrEqual(65536), { timeout: 30_000, interval: 25 });
 
   const stopped = await stopSession(runtime, 'full');
   expect(stopped).toMatchObject({ ok: true, data: { status: 'failed' } });
