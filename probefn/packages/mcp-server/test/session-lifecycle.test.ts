@@ -256,15 +256,16 @@ it('stops a session whose dev-server output filled the run cap and records that 
   expect((await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'full', runId: 'full' })).ok).toBe(true);
   // Stop the dev server even if the wait below fails (cleanups run last-in first-out, before the folder is removed).
   cleanups.push(async () => { await stopSession(runtime, 'full'); });
-  // Wait until the dev server's output has used up the run cap, instead of sleeping for a fixed time. Each stored
-  // line is over 2,000 bytes, so once the run directory is within 2,000 bytes of the cap the next line cannot fit
-  // and its append is rejected; the directory then stops growing.
+  // Wait until the dev server's output has used up the run cap, instead of sleeping for a fixed time. The server
+  // writes a 2,000-character line every 5 ms, so once the run directory is well past its first lines and has not grown
+  // for a full second, the quota is refusing the next line (the directory stops short of the cap because the quota
+  // also counts the manifest and its finalization reserve).
   let last = -1; let steady = 0;
   await vi.waitFor(async () => {
     const bytes = await directoryBytes(path.join(root, '.artifacts/runs/full'));
     steady = bytes === last ? steady + 1 : 0; last = bytes;
-    expect(bytes).toBeGreaterThan(65_536 - 2_000);
-    expect(steady).toBeGreaterThanOrEqual(3);
+    expect(bytes).toBeGreaterThan(40_000);
+    expect(steady).toBeGreaterThanOrEqual(10);
   }, { timeout: 30_000, interval: 100 });
 
   const stopped = await stopSession(runtime, 'full');
