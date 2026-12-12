@@ -9,8 +9,11 @@ const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 let workDir = '';
 let installed = '';
 
+// A stalled child would block the worker past Vitest's hook timeout, so each one gets its own limit.
+const CHILD_TIMEOUT_MS = 120_000;
+
 function run(command: string, args: string[], cwd: string): string {
-  return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
 }
 
 beforeAll(() => {
