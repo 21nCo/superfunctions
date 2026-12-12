@@ -1132,8 +1132,7 @@ describe('@billfn/core', () => {
         if (
           !delayedOlderEntitlementCas &&
           params.model === 'entitlementSnapshots' &&
-          params.data.status === 'inactive' &&
-          params.where.some((clause) => clause.field === 'sourceEventId')
+          params.data.status === 'inactive'
         ) {
           delayedOlderEntitlementCas = true;
           markOlderEntitlementCasStarted();

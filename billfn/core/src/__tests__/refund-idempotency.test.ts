@@ -453,6 +453,54 @@ describe('refund idempotency keys', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['authorization', 'ledger admission'] as const)('can switch the paid source during refund %s without changing the keyed target', async (phase) => {
+    let repair: (() => Promise<void>) | undefined;
+    const authorize = vi.fn(async () => {
+      if (phase === 'authorization') await repair?.();
+      return true;
+    });
+    const env = await setup([SUBJECT], { auth: { resolveSubject: () => SUBJECT }, refunds: { authorize } });
+    const [target] = await env.rows<BillFnSubscription>('subscriptions');
+    if (!target) throw new Error('expected subscription');
+    const lifetimeId = 'test-lifetime-subscription';
+    const subscription = {
+      ...target,
+      id: lifetimeId,
+      priceId: 'test-retired-lifetime-price',
+      providerSubscriptionId: 'test-lifetime-provider-subscription',
+      providerChargeId: 'test-lifetime-charge',
+      currentPeriodEnd: undefined,
+      metadata: undefined
+    };
+    await env.db.create({ model: 'subscriptions', data: subscription, namespace: 'billfn' });
+    const repairSnapshot = vi.fn(async () => {
+      repair = undefined;
+      const paid = await env.billfn.recomputeEntitlements(target.billingAccountId);
+      expect(paid?.sourceEventId).toContain(lifetimeId);
+    });
+    repair = repairSnapshot;
+    env.hooks.beforeCreate = async ({ model }) => {
+      if (phase === 'ledger admission' && model === 'refundLedgers') await repair?.();
+    };
+
+    const input = { subscriptionId: target.id, providerChargeId: env.charge, idempotencyKey: 'test-repair-refund' };
+    const request = () => env.billfn.router.handle(new Request('https://billfn.example.test/billfn/subscriptions/refund', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input)
+    }));
+    const response = await request();
+    expect(response.status).toBe(200);
+    const expectedTarget = { subscriptionId: target.id, providerChargeId: env.charge };
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining(expectedTarget));
+    expect(env.refundCharge).toHaveBeenCalledWith(expect.objectContaining({
+      subscription: expect.objectContaining({ id: target.id }), providerChargeId: env.charge
+    }));
+    const [refund] = await env.refunds();
+    expect(refund).toMatchObject(expectedTarget);
+    expect(await (await request()).json()).toMatchObject({ ok: true, data: { refund: { id: refund?.id, ...expectedTarget } } });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(repairSnapshot).toHaveBeenCalledTimes(1);
+  });
+
   it('requires a subscription for a fresh refund of a charge shared by two providers', async () => {
     const authorize = vi.fn(() => true);
     const env = await setup([SUBJECT], { auth: { resolveSubject: () => SUBJECT }, refunds: { authorize } });
