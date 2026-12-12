@@ -227,8 +227,10 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
   // layer's own element is walked out instead. Resolve it before the layer dismisses, which may detach that element.
   const closeRequestTarget = (event: Event, layer: LayerRecord) =>
     (event.composedPath() as Node[]).find(receivesCloseRequest) ?? closeRequestDialog(resolveElement(layer));
-  const consumeNativeEscape = (event: Event, dialog: HTMLDialogElement | null) => {
+  const consumeNativeEscape = (event: Event, resolved: HTMLDialogElement | null) => {
     releasePendingEscape?.();
+    // Only a real key press makes a close request; a script's synthetic Escape must not veto a later requestClose().
+    const dialog = event.isTrusted ? resolved : null;
     const target = scope.window;
     const release = () => {
       target.removeEventListener('keydown', cancelKey);
@@ -236,8 +238,10 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       target.clearTimeout(timer);
       if (releasePendingEscape === release) releasePendingEscape = null;
     };
+    // Another keydown dispatched from a handler while this Escape is in flight leaves both listeners armed for it.
     const cancelKey = (next: Event) => {
-      if (next === event) next.preventDefault();
+      if (next !== event) return;
+      next.preventDefault();
       release();
     };
     const cancelRequest = (next: Event) => {

@@ -221,6 +221,34 @@ async function dom002(): Promise<BrowserVectorResult> {
   document.dispatchEvent(ignored);
   invariant(!ignored.defaultPrevented && traces.length === 2, 'a layer without onDismiss consumed escape');
   silent.destroy();
+  // A keydown a handler dispatches while the Escape is in flight leaves the Escape still consumed.
+  const nested = key('Escape', { cancelable: true });
+  const dispatchNested = (event: Event) => {
+    if (event === nested) document.body.dispatchEvent(key('a', { cancelable: true }));
+  };
+  root.addEventListener('keydown', dispatchNested);
+  root.dispatchEvent(nested);
+  root.removeEventListener('keydown', dispatchNested);
+  invariant(traces.pop() === 'popover:escape' && nested.defaultPrevented, 'a nested keydown released the escape fallback');
+  // A synthetic Escape stopped before the window never vetoes the dialog's own later close request. Opening the modal
+  // moves focus, which dismisses the other layers as focus-outside; those traces are not part of this check.
+  const tracedBeforeModal = traces.length;
+  const modal = document.createElement('dialog');
+  const modalLayerHost = document.createElement('div');
+  modal.append(modalLayerHost);
+  root.appendChild(modal);
+  modal.showModal();
+  const inModal = stack.register({ element: modalLayerHost, onDismiss: (reason) => traces.push(`modal-layer:${reason}`) });
+  const stop = (event: Event) => event.stopPropagation();
+  modalLayerHost.addEventListener('keydown', stop);
+  modalLayerHost.dispatchEvent(key('Escape', { cancelable: true }));
+  modalLayerHost.removeEventListener('keydown', stop);
+  invariant(traces.at(-1) === 'modal-layer:escape', 'escape did not reach the layer inside the modal');
+  modal.requestClose();
+  invariant(!modal.open, 'a synthetic escape vetoed the dialog close request');
+  inModal.destroy();
+  modal.remove();
+  traces.length = tracedBeforeModal;
   popover.destroy();
   root.querySelector('#outside')!.dispatchEvent(pointer('pointerdown', { pointerType: 'touch' }));
   invariant(traces.length === 2, 'touch dismissed before completion');
