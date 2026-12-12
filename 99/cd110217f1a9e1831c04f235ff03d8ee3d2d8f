@@ -1,0 +1,170 @@
+scripts/verify-mdfn-package-graph.mjs
+  s_fcfd12755e5860::t_e173525ba33915 128
+mdfn/solid/src/index.tsx
+  s_fcfd12755e5860::t_e173525ba33915 185
+mdfn/dom/src/dom.test.ts
+  s_fcfd12755e5860::t_e173525ba33915 397-400,459-580,648-654,792,796
+datafn/server/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 40,44
+mdfn/client/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5
+mdfn/markdown/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,18
+datafn/admin/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,41
+mdfn/components-svelte/package.json
+  s_fcfd12755e5860::t_1c7b827165280b 5
+  s_fcfd12755e5860::t_e173525ba33915 2,7
+mdfn/filefn/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5
+mdfn/render/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,17
+mdfn/ai/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5
+mdfn/svelte/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 5
+mdfn/dom/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,18-19,32
+mdfn/examples/solid/package.json
+  s_fcfd12755e5860::t_e173525ba33915 13-14,16
+datafn/server/src/execution/sync/change-tracking.ts
+  s_fcfd12755e5860::t_e173525ba33915 176-177,197-199,204,244,609
+mdfn/contentfn/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 313
+datafn/server/src/execution/idempotency.ts
+  s_fcfd12755e5860::t_e173525ba33915 24-25,27,30,35-46,57-59
+datafn/server/src/execution/sync/push.ts
+  s_fcfd12755e5860::t_e173525ba33915 5,18-19,275,280,641,657,659,676,1211,1225,1301-1307,1319-1322,1394-1401,1418,1457,1471,1473,1566
+mdfn/markdown/src/markdown.test.ts
+  s_fcfd12755e5860::t_e173525ba33915 37-46
+datafn/server/src/routes/transact.ts
+  s_fcfd12755e5860::t_e173525ba33915 5,41-45,121-130,173
+mdfn/filefn/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 281
+mdfn/searchfn/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5
+datafn/server/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,63
+mdfn/components-react/src/index.tsx
+  s_fcfd12755e5860::t_e173525ba33915 227
+mdfn/ai/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 36
+mdfn/examples/svelte/package.json
+  s_fcfd12755e5860::t_e173525ba33915 13-15,17
+datafn/server/src/execution/sync/pull.ts
+  s_fcfd12755e5860::t_e173525ba33915 6,18-19,150-161,202,314,324-329,332,335-339,360-361,387,397,427-428,545,602,614,652,664,780,797,806,816,869,934,936-937,939,1020,1130-1132,1242,1246,1250,1285-1286,1305-1306
+mdfn/components-solid/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,7
+  s_fcfd12755e5860::t_1c7b827165280b 5
+mdfn/collab/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5-6
+mdfn/components-svelte/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 5
+mdfn/extensions/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,24-25
+mdfn/testing/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 235
+mdfn/source/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 193
+datafn/server/src/routes/sync.ts
+  s_fcfd12755e5860::t_e173525ba33915 9,50-54,101,165-169,223,273,275-283,297,308,470,472,502-503,581-585,632
+mdfn/client/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 103
+mdfn/components/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,17-18
+datafn/server/src/routes/query.ts
+  s_fcfd12755e5860::t_e173525ba33915 13,594,656,686,749,789,856-858,941,979,981,986-990,992,994,1002,1017,1073
+mdfn/facade/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,17
+mdfn/components-react/package.json
+  s_fcfd12755e5860::t_1c7b827165280b 5
+  s_fcfd12755e5860::t_e173525ba33915 2,7
+mdfn/searchfn/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 24
+mdfn/adapter-kit/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 91
+mdfn/components-solid/src/index.tsx
+  s_fcfd12755e5860::t_e173525ba33915 126
+mdfn/dom/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 11,138-141,146,148-153,431-458,478-482,484-488,546
+datafn/server/src/execution/transact.ts
+  s_fcfd12755e5860::t_e173525ba33915 7,66,199,241
+mdfn/react/src/index.tsx
+  s_fcfd12755e5860::t_e173525ba33915 168
+mdfn/svelte/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,18,20
+mdfn/components/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 255
+datafn/server/src/ws.ts
+  s_fcfd12755e5860::t_e173525ba33915 15-17,31-32,71,106,124-128,337-338,403,525,527-536,574
+mdfn/render/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 449
+mdfn/core/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 14
+mdfn/markdown/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 3,424-431,539-544,599-609,638
+mdfn/react/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,17,19
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_fcfd12755e5860::t_e173525ba33915 1-416
+mdfn/extensions/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 138
+mdfn/dom/src/schema.ts
+  s_fcfd12755e5860::t_e173525ba33915 174-183,188
+datafn/server/__tests__/ws.test.ts
+  s_fcfd12755e5860::t_e173525ba33915 296,300,303
+datafn/server/src/execution/mutation/execute.ts
+  s_fcfd12755e5860::t_e173525ba33915 11,361,1236,1395-1403,1665
+mdfn/adapter-kit/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,17
+mdfn/contentfn/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5
+mdfn/dom/src/spans.ts
+  s_fcfd12755e5860::t_e173525ba33915 3,87-118,147-152,155,195-196,202-204
+mdfn/examples/react/package.json
+  s_fcfd12755e5860::t_e173525ba33915 13-14,16
+datafn/server/src/server.ts
+  s_fcfd12755e5860::t_e173525ba33915 14-15,252-254,259-266,297,432,809,1545,1555,1763-1769,1776,2034,2038,2058-2071,2076-2079,2372,2384
+mdfn/server/package.json
+  s_fcfd12755e5860::t_e173525ba33915 2,5
+datafn/server/src/kv-key-access.ts
+  s_fcfd12755e5860::t_e173525ba33915 1-139
+mdfn/collab/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 338
+mdfn/registry/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 64
+mdfn/facade/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 24
+mdfn/registry/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,11-12
+mdfn/solid/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,18,20
+mdfn/core/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3
+mdfn/testing/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,17
+mdfn/server/src/index.ts
+  s_fcfd12755e5860::t_e173525ba33915 818
+mdfn/source/package.json
+  s_fcfd12755e5860::t_e173525ba33915 3,25-27
+datafn/server/src/routes/mutation.ts
+  s_fcfd12755e5860::t_e173525ba33915 15,60-64,176-178,180,227-230
+package-lock.json
+  s_fcfd12755e5860::t_673f0acb8516c4 10556,10559,12380,12384,26127,26130,26143,26146,26149,26160,26163,26176,26179,26184,26195,26198,26201,26212,26215-26217,26221,26592,26595-26597,26601,26946,26949-26951,26955,27336,27339,27342,27353,27794,27797-27798,27812,28119-28121,28193-28195,28234-28237,28319,28322,28325-28327,28338,28341-28344,28357,28361,28380,28383,28400,28403-28406,28409,28780,28783,28786,28797,28800,28813,28816-28817,28820,28831,28834-28835,28888,28891-28894,28897,29242,29252-29254,29561,29564-29567,29570,29951,29954-29956
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "99cd110217f1a9e1831c04f235ff03d8ee3d2d8f",
+  "prompts": {},
+  "sessions": {
+    "s_fcfd12755e5860": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "328f0102-8fbd-4e1b-b036-a91c1181263b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
