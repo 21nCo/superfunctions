@@ -25,6 +25,8 @@ export interface UIFnPopupDomBindingOptions {
   readonly content: ResolveElement;
   readonly positioner?: ResolveElement;
   readonly reference?: ResolveElement;
+  /** Interactive elements that belong to the popup but may sit outside its reference and content. */
+  readonly insideElements?: () => readonly (HTMLElement | null)[];
   readonly placement?: UIFnPlacement;
   readonly strategy?: UIFnPositionStrategy;
   readonly sideOffset?: number;
@@ -121,7 +123,7 @@ export function createUIFnPopupDomBinding(
   const layer = platform.layers.register({
     id: `${options.id}-layer`,
     element: content,
-    insideElements: () => [trigger(), reference(), floating()],
+    insideElements: () => [trigger(), reference(), floating(), ...(options.insideElements?.() ?? [])],
     enabled: false,
     dismissOnPointerOutside: options.closeOnPointerOutside ?? true,
     dismissOnFocusOutside: options.closeOnFocusOutside ?? true,

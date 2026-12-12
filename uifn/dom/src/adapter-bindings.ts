@@ -117,6 +117,8 @@ export interface UIFnAdapterPopupParts {
   readonly fallbackTrigger?: string;
   /** The parts the popup is positioned against; the first registered one wins. */
   readonly reference: readonly string[];
+  /** Additional parts that count as inside for dismissal even when rendered as siblings. */
+  readonly insideParts?: readonly string[];
   /** Size the popup to the reference element's width. */
   readonly matchReferenceWidth?: boolean;
   /**
@@ -133,6 +135,7 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
     const trigger = () => bridge.getElement(parts.trigger)
       ?? (parts.fallbackTrigger ? bridge.getElement(parts.fallbackTrigger) : null);
     const reference = () => firstElement(bridge, parts.reference);
+    const insideParts = parts.insideParts;
     if (!bridge.getElement('content') || !trigger() || !reference() || typeof setOpen !== 'function') return;
     add(createUIFnPopupDomBinding({
       platform,
@@ -140,6 +143,7 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       id: root.id || `${bridge.definition.name.toLowerCase()}-popup`,
       trigger,
       reference,
+      insideElements: insideParts && (() => insideParts.map((part) => bridge.getElement(part))),
       content: () => bridge.getElement('content'),
       positioner: () => bridge.getElement('positioner'),
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner'),

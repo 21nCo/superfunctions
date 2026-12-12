@@ -263,16 +263,19 @@ it('removes and remounts inline Combobox content without leaving a duplicate lis
   expect(host.querySelector('[role="listbox"]')).not.toBe(content);
 });
 
-it('keeps a triggerless Combobox open on pointer interaction with its control and positioner', async () => {
+it.each([true, false])('keeps a triggerless Combobox open on internal pointer interaction (Control wrapper: %s)', async (withControl) => {
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
+  const controls = (
+    <>
+      <Combobox.Input />
+      <Combobox.Clear data-testid="clear" />
+    </>
+  );
   await act(async () => root!.render(
-    <Combobox defaultOpen defaultValue="alpha" items={items}>
-      <Combobox.Control>
-        <Combobox.Input />
-        <Combobox.Clear data-testid="clear" />
-      </Combobox.Control>
+    <Combobox defaultOpen defaultInputValue="Alpha" items={items}>
+      {withControl ? <Combobox.Control>{controls}</Combobox.Control> : controls}
       <Combobox.Positioner data-testid="positioner">
         <Combobox.Content><Combobox.Item value="alpha">Alpha</Combobox.Item></Combobox.Content>
       </Combobox.Positioner>
@@ -288,6 +291,10 @@ it('keeps a triggerless Combobox open on pointer interaction with its control an
     await pointerDown(target);
     expect(input.getAttribute('aria-expanded')).toBe('true');
   }
+  expect(input.value).toBe('Alpha');
+  await act(async () => clear.click());
+  expect(input.value).toBe('');
+  expect(input.getAttribute('aria-expanded')).toBe('true');
   await pointerDown(document.body);
   expect(input.getAttribute('aria-expanded')).toBe('false');
 });
