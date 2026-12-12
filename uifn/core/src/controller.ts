@@ -260,7 +260,7 @@ function serializableInputs(inputs: object): unknown {
   let source: unknown = inputs;
   try {
     const toJSON = (inputs as { toJSON?: unknown }).toJSON;
-    if (typeof toJSON === 'function') source = toJSON.call(inputs, '');
+    if (typeof toJSON === 'function') source = toJSON.call(inputs);
   } catch {
     return '[unserializable]';
   }

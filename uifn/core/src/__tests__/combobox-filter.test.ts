@@ -110,6 +110,9 @@ describe('Combobox filter', () => {
     const withFunction = { placeholder: 'Choose', internalNote: 'private', filter: prefix, toJSON: () => ({ placeholder: 'shown', filter: prefix }) };
     combobox.update(withFunction as unknown as { placeholder: string });
     expect(metas.at(-1)).toEqual({ placeholder: 'shown', filter: '[function]' });
+    const keyed = { placeholder: 'Other', internalNote: 'private', filter: prefix, toJSON: (key?: string) => (key === undefined ? { filter: prefix } : { internalNote: 'private', filter: prefix }) };
+    combobox.update(keyed as unknown as { placeholder: string });
+    expect(metas.at(-1)).toEqual({ filter: '[function]' });
     combobox.destroy();
   });
 
