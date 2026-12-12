@@ -1,0 +1,20 @@
+probefn/macos-helper/scripts/fixture-flow.mjs
+  s_132039d2a86a94::t_6259f60855bc2d 21-34,40,42,44-48
+  s_132039d2a86a94::t_b460ddc408530d 91-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b19b40113dad296391af6ee88e0f932b84ce968b",
+  "prompts": {},
+  "sessions": {
+    "s_132039d2a86a94": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "db202224-adf2-407f-b7b5-16104eec9404",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
