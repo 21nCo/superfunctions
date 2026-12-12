@@ -64,7 +64,12 @@ export function scopeKvReads(db: undefined, readIds: ReadonlySet<string> | undef
 export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<string> | undefined): Adapter | undefined;
 export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<string> | undefined): Adapter | undefined {
   if (!db || !readIds) return db;
-  const idRestriction: WhereClause = { field: "id", operator: "in", value: [...readIds] };
+  // Keep the additional bind parameters comfortably below D1's limit.
+  // With a large policy, retain the caller's predicates and apply the exact
+  // check in memory before projecting or slicing the ordered rows.
+  const idRestriction: WhereClause[] = readIds.size <= 64
+    ? [{ field: "id", operator: "in", value: [...readIds] }]
+    : [];
   const findMany = async <T>(params: FindManyParams): Promise<T[]> => {
     if (!isKvModel(params.model)) return db.findMany<T>(params);
     if (!readIds.size) return [];
@@ -72,7 +77,7 @@ export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<strin
     const selectedFields = select?.length ? select : undefined;
     const rows = await db.findMany<Record<string, unknown>>({
       ...query,
-      where: [...query.where, idRestriction],
+      where: [...query.where, ...idRestriction],
       ...(selectedFields ? { select: [...new Set([...selectedFields, "id"])] } : {}),
     });
     const visible = rows.filter((row) => canReadKv(readIds, params.model, row.id))

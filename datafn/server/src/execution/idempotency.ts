@@ -24,7 +24,7 @@ export interface MutationResult {
    * The receipt's resource and record ID, retained even without revisions.
    * Kept internal. A scoped retry must target the same record.
    */
-  revTarget?: { resource: string; id: string };
+  revTarget?: { resource: string; id: string | null };
 }
 
 /** Bind a stored receipt to the record that produced it. */
@@ -32,18 +32,18 @@ export function withRevisionTarget(
   result: MutationResult,
   target: { resource?: unknown; id?: unknown },
 ): MutationResult {
-  if (typeof target.resource !== "string" || typeof target.id !== "string") {
-    return result;
-  }
-  return { ...result, revTarget: { resource: target.resource, id: target.id } };
+  if (typeof target.resource !== "string") return result;
+  const id = typeof target.id === "string" ? target.id : null;
+  return { ...result, revTarget: { resource: target.resource, id } };
 }
 
 export function receiptMatchesTarget(
   cached: MutationResult,
   target: { resource?: unknown; id?: unknown },
 ): boolean {
-  return cached.revTarget?.resource === target.resource &&
-    cached.revTarget?.id === target.id && cached.revTarget !== undefined;
+  const stored = cached.revTarget;
+  const id = typeof target.id === "string" ? target.id : null;
+  return !!stored && stored.resource === target.resource && stored.id === id;
 }
 
 /**
@@ -54,7 +54,9 @@ export function replayedRevision(
   cached: MutationResult,
   target: { resource?: unknown; id?: unknown },
 ): number | undefined {
-  return typeof cached.rev === "number" && receiptMatchesTarget(cached, target) ? cached.rev : undefined;
+  return typeof target.id === "string" && typeof cached.rev === "number" && receiptMatchesTarget(cached, target)
+    ? cached.rev
+    : undefined;
 }
 
 export interface IdempotencyStore {

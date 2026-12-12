@@ -5,6 +5,7 @@ import { kvId } from "@datafn/core";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { receiptMatchesTarget, withRevisionTarget } from "../execution/idempotency.js";
 import { createDatafnServer, type DatafnServer, type DatafnServerConfig } from "../server.js";
 
 const scope = { kvKeys: { read: ["a", "b"], write: ["a", "b"] } };
@@ -112,7 +113,7 @@ describe("KV key authorization", () => {
   it("ranks only the readable records when searching KV", async () => {
     const search = vi.fn(async () => [kvId("c")]);
     const searchAll = vi.fn(async () => [{ id: kvId("c"), resource: "kv", score: 1 }]);
-    const { call } = await serve({
+    const { call, send } = await serve({
       searchProvider: {
         name: "test-legacy-search",
         search,
@@ -127,6 +128,60 @@ describe("KV key authorization", () => {
     const selected = await call("query", { ...query, search: { type: "fullText", query: "kv", topK: 1 } });
     expect(selected.data).toEqual([{ id: kvId("a"), value: "alpha" }]);
     expect(search).not.toHaveBeenCalled();
+    const options = { query: "kv", prefix: true };
+    for (const [route, body] of [
+      ["search", { ...options, resources: ["kv"] }],
+      ["query", { ...query, search: { ...options, type: "fullText" } }],
+    ] as const) {
+      const response = await send(route, body);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: "DFQL_UNSUPPORTED" } });
+    }
+  });
+
+  it("honors KV field visibility on the bounded search fallback", async () => {
+    const database = memoryAdapter();
+    await database.create({ model: "kv", data: { id: kvId("a"), value: "visible", secret: "hidden-search-term" } });
+    const { call } = await serve({
+      database,
+      schema: { resources: [{
+        name: "kv",
+        version: 1,
+        fields: [
+          { name: "id", type: "string", required: true },
+          { name: "value", type: "json", required: false },
+          { name: "secret", type: "string", required: false },
+        ],
+        indices: ["id"],
+        permissions: { read: { fields: ["id", "value"] }, write: { fields: ["id", "value"] } },
+      }] },
+    });
+    expect(await call("search", { resources: ["kv"], query: "hidden-search-term" })).toEqual({ results: [] });
+    expect((await call("search", { resources: ["kv"], query: "kv" })).results).toEqual([
+      { resource: "kv", id: kvId("a"), score: 1, data: { id: kvId("a"), value: "visible" } },
+    ]);
+  });
+
+  it("does not bind the entire allowlist to a storage query", async () => {
+    const database = memoryAdapter();
+    const findMany = database.findMany.bind(database);
+    vi.spyOn(database, "findMany").mockImplementation((params) => {
+      if (params.where.some((clause) => Array.isArray(clause.value) && clause.value.length > 100)) {
+        throw new Error("test adapter parameter limit");
+      }
+      return findMany(params);
+    });
+    const read = ["a", ...Array.from({ length: 150 }, (_, index) => `test-${index}`)];
+    const { call } = await serve({ database, authorize: (ctx) => ctx.scoped ? { kvKeys: { read } } : true });
+    await call("mutation", [makeWrite("a", "alpha"), makeWrite("c", "charlie")], false);
+    expect((await call("query", { ...query, limit: 1 })).data).toEqual([{ id: kvId("a"), value: "alpha" }]);
+  });
+
+  it("matches resource-wide receipts without accepting a record-specific request", () => {
+    const target = { resource: "notes" };
+    const result = { ok: true, mutationId: "test-mutation", affectedIds: [], errors: [], deduped: false };
+    const stored = withRevisionTarget(result, target);
+    expect(receiptMatchesTarget(stored, target)).toBe(true);
+    expect(receiptMatchesTarget(stored, { ...target, id: "test-note" })).toBe(false);
   });
 
   it("omits a collation alias from reads and refuses all scoped writes without exact storage attestation", async () => {

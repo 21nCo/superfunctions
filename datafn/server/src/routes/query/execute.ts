@@ -25,6 +25,7 @@ import { executeSearchQuery } from "../../execution/query/search.js";
 import { DatafnExecutionError } from "../../execution/errors.js";
 import { findRelationMatch, KV_RESOURCE_NAME } from "@datafn/core";
 import {
+  assertScopedKvSearchOptions,
   executeDbNativeResourceSearch,
   hasDbNativeSearchSupport,
   NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
@@ -314,9 +315,7 @@ export async function executeSingleQuery(
       },
     };
     const scopedKv = options.hasKvReadScope && query.resource === KV_RESOURCE_NAME;
-    if (scopedKv && (query.search as { type?: string }).type === "semantic") {
-      throw new DatafnExecutionError("DFQL_UNSUPPORTED", "Semantic search is unavailable for scoped KV", "search");
-    }
+    if (scopedKv) assertScopedKvSearchOptions(query.search as Record<string, unknown>);
     if (searchProvider && !scopedKv) {
       return executeSearchQuery(scopedQuery as any, schema, store, searchProvider, undefined, logger, temporalPlan.config, projectRecords);
     }

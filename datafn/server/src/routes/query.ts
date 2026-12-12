@@ -10,6 +10,7 @@
 import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SearchProvider } from "../search-provider.js";
+import { DatafnExecutionError } from "../execution/errors.js";
 import { canReadKv, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse, okResponse } from "../http/errors.js";
@@ -1133,6 +1134,9 @@ export function createQueryHandler(
           return okResponse(emptyResult);
         }
       } catch (error) {
+        if (options?.kvAccess && error instanceof DatafnExecutionError && error.code === "DFQL_UNSUPPORTED") {
+          return errorResponse({ code: error.code, message: error.message, details: error.details }, 400);
+        }
         logger?.error("Query execution failed", { error: String(error), operation: "query" });
         return errorResponse({
             code: "INTERNAL",
