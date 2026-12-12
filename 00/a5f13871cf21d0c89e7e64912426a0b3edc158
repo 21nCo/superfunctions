@@ -1,0 +1,35 @@
+uifn/dom/CHANGELOG.md
+  s_b3f69ecc383b7f::t_6acd7fa176f610 6
+uifn/dom/browser/adapters/long-popups.spec.ts
+  s_b3f69ecc383b7f::t_5fee753932af26 128-172
+uifn/dom/browser/adapters/react/LongPopupsScenario.tsx
+  s_b3f69ecc383b7f::t_5c474eff4e2efe 5-33,55
+uifn/dom/browser/harness.ts
+  s_b3f69ecc383b7f::t_0bd134aca2b8c2 213-223
+uifn/dom/src/layers.ts
+  s_3d43be9a2cd07c::t_fd1869894719c9 203-206,208-216,218-223,225-228,285-286,374
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "00a5f13871cf21d0c89e7e64912426a0b3edc158",
+  "prompts": {},
+  "sessions": {
+    "s_3d43be9a2cd07c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f0438ac6-f02a-48e7-941e-39e128e608b1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_b3f69ecc383b7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e938726c-e658-44a4-9fbc-b7366675fd86",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
