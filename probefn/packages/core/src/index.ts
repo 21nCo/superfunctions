@@ -6,3 +6,5 @@ export * from './deltas.js';
 export * from './report-service.js';
 export * from './session-manager.js';
 export * from './session-state.js';
+export * from './macos-flow.js';
+export * from './macos-helper-client.js';
