@@ -95,7 +95,7 @@ function blockNode(node: MdfnNode): PmNode {
   switch (node.type) {
     case "paragraph": return mdfnSchema.nodes.paragraph.create(source, inlineNodes(node.content));
     case "heading": return mdfnSchema.nodes.heading.create({ ...source, level: Number(node.attrs?.level ?? 1) }, inlineNodes(node.content));
-    case "blockquote": return mdfnSchema.nodes.blockquote.create(source, (node.content ?? []).map(blockNode));
+    case "blockquote": return mdfnSchema.nodes.blockquote.create(source, node.content?.length ? node.content.map(blockNode) : [mdfnSchema.nodes.paragraph.create()]);
     case "thematicBreak": return mdfnSchema.nodes.horizontal_rule.create(source);
     case "codeBlock": return mdfnSchema.nodes.code_block.create({ ...source, language: String(node.attrs?.language ?? ""), meta: String(node.attrs?.meta ?? "") }, node.text ? mdfnSchema.text(node.text) : undefined);
     case "list": {

@@ -425,7 +425,7 @@ function stringifyMdast(root: MdastNode, dialect: MarkdownDialect, bullet?: "-" 
   return toMarkdown(root as never, {
     extensions: dialect === "gfm" ? [gfmToMarkdown()] : [],
     handlers: handlers as never,
-    ...(bullet ? { bullet } : {}),
+    bullet: bullet ?? "-",
   });
 }
 

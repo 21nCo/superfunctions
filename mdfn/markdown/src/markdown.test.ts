@@ -15,6 +15,18 @@ describe("@mdfn/markdown", () => {
     expect(parsed.diagnostics.some((entry) => entry.code === "MDFN_RAW_HTML_DISABLED")).toBe(true);
   });
 
+  it("writes new bullet lists with a dash and keeps an existing list marker", () => {
+    const list = parseMarkdown("+ one\n+ two\n").document.content[0];
+    // A zero-width dirty span is how the visual editor inserts a block that has no source yet.
+    const fresh = { ...list, source: { from: 0, to: 0, raw: "", dirty: true } };
+    const result = serializeMarkdown({ document: { type: "doc" as const, schemaVersion: 1, content: [fresh] }, originalSource: "" });
+    expect(result.markdown.trim()).toBe("- one\n- two");
+    const original = "+ one\n";
+    const parsed = parseMarkdown(original);
+    const edited = { ...parsed.document.content[0], source: { ...parsed.document.content[0].source!, dirty: true } };
+    expect(serializeMarkdown({ document: { ...parsed.document, content: [edited] }, originalSource: original }).markdown).toBe(original);
+  });
+
   it("normalizes only a dirty top-level region", () => {
     const parsed = parseMarkdown(source);
     const paragraphIndex = parsed.document.content.findIndex((node) => node.type === "paragraph");
