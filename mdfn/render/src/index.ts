@@ -446,4 +446,4 @@ export function extractDocument(document: MdfnDocument, options: { readonly maxC
   return { plainText: extractPlainText(document), headings, links, chunks };
 }
 
-export const MDFN_RENDER_VERSION = "0.1.2" as const;
+export const MDFN_RENDER_VERSION = "0.1.3" as const;

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.29
+
+- Pin generated source installs to the updated popup packages.
+
+## 0.0.28
+
+- Catalog the @uifn/components 0.0.21 styled data display release and its framework packages.
+
 ## 0.0.27
 
 - Keep the scoped and bare UIfn front doors aligned with the Combobox filter fix.

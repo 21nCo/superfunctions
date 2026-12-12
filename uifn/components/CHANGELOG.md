@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.22
+
+- Use inherited portal size and density as styling defaults for selection and menu popups.
+
+## 0.0.21
+
+- Style data display components (table, pagination, progress, meter, card, separator and scroll area) with UIfn tokens and density: sticky table headers, sort direction, hovered and selected rows, numeric alignment, empty and error placeholder cells, the current page, progress and meter states, and themed scroll areas.
+
 ## 0.0.20
 
 - Keep a select or combobox size on its portalled popup rows, let select item text follow its row colour, show checked checkbox-group and radio-group labels in the accent foreground, draw one field border and focus ring when a wrapper sits between a select or combobox control and its trigger or input, and keep disabled checkbox and radio roots off the hover accent.

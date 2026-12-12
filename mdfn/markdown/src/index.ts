@@ -1,6 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown, gfmToMarkdown } from "mdast-util-gfm";
-import { toMarkdown } from "mdast-util-to-markdown";
+import { defaultHandlers, toMarkdown } from "mdast-util-to-markdown";
 import { gfm } from "micromark-extension-gfm";
 import {
   hashString,
@@ -421,6 +421,14 @@ function convertNodeToMdast(node: MdfnNode, registry: ResolvedExtensionRegistry)
 function stringifyMdast(root: MdastNode, dialect: MarkdownDialect, bullet?: "-" | "*" | "+"): string {
   const handlers = {
     mdfnRaw(node: MdastNode): string { return node.value ?? ""; },
+    // A top-level list that carries its original marker keeps it, whatever the serializer default is.
+    list(node: MdastNode, parent: unknown, state: { options: { bullet?: string } }, info: unknown): string {
+      const marker = node.mdfnBullet;
+      if (typeof marker !== "string") return (defaultHandlers.list as Function)(node, parent, state, info);
+      const previous = state.options.bullet;
+      state.options.bullet = marker;
+      try { return (defaultHandlers.list as Function)(node, parent, state, info); } finally { state.options.bullet = previous; }
+    },
   };
   return toMarkdown(root as never, {
     extensions: dialect === "gfm" ? [gfmToMarkdown()] : [],
@@ -528,6 +536,12 @@ function patchSource(
     // A block whose type changed may now need a blank line on either side to stay a separate block,
     // and must not inherit the old block's indentation.
     const retyped = span.syntax?.retyped === true;
+    if (span.from === span.to && retyped) {
+      // A block inserted between others: it replaces nothing and goes before the next block's indentation and its line breaks follow the file's.
+      const at = indentStart(span.from);
+      edits.push({ from: at, to: at, text: replacement.replace(/\r\n|\r|\n/g, eol), gapBefore: true, gapAfter: true });
+      return;
+    }
     edits.push(retyped
       ? { from: indentStart(span.from), to: span.to, text: replacement, gapBefore: true, gapAfter: true }
       : { from: span.from, to: span.to, text: replacement });
@@ -582,7 +596,17 @@ export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResul
     };
   }
 
-  const markdown = stringifyMdast({ type: "root", children: nodes.map((node) => convertNodeToMdast(node, registry)) }, dialect);
+  // Each list keeps the marker its own source span uses, read from the original source.
+  const children = nodes.map((node) => {
+    const mdast = convertNodeToMdast(node, registry);
+    const span = node.source;
+    if (mdast.type === "list" && span && span.from >= 0 && span.to >= span.from && span.to <= input.originalSource.length) {
+      const marker = listMarker(input.originalSource.slice(span.from, span.to));
+      if (marker) mdast.mdfnBullet = marker;
+    }
+    return mdast;
+  });
+  const markdown = stringifyMdast({ type: "root", children }, dialect);
   diagnostics.push(diagnostic("MDFN_DOCUMENT_NORMALIZED", "Structural changes required whole-document semantic serialization", "info"));
   return {
     markdown,
@@ -611,4 +635,4 @@ export function createMarkdownProjector(options: MarkdownOptions = {}): EditorPr
   };
 }
 
-export const MDFN_MARKDOWN_VERSION = "0.1.2" as const;
+export const MDFN_MARKDOWN_VERSION = "0.1.3" as const;

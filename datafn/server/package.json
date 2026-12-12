@@ -1,6 +1,6 @@
 {
   "name": "@datafn/server",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "DataFn server runtime - HTTP endpoints for DFQL query, mutations, and sync",
   "license": "MIT",
   "type": "module",
@@ -60,7 +60,7 @@
   "sideEffects": false,
   "dependencies": {
     "@datafn/core": "0.2.0",
-    "@superfunctions/db": "0.3.4",
+    "@superfunctions/db": "0.4.2",
     "@superfunctions/http": "0.3.1",
     "@superfunctions/observability": "0.0.4"
   },

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-experimental.6
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.1.0-experimental.5
+
+- Use the current UIfn core.
+
 ## 0.1.0-experimental.4
 
 - Use the current UIfn core.

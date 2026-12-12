@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createPixelMask, matchesShapePixels } from "./visual.mjs";
+import { createPixelMask, inspectVisualDom, matchesShapePixels, readChromeMask } from "./visual.mjs";
 
 // A small stand-in for a full-viewport overlay capture: a topbar strip and a
 // sidebar column of workbench chrome, plus a popover surface with a border,
@@ -177,4 +177,71 @@ test("mask rectangles are clamped to the image", () => {
   assert.equal(mask[4 * width + 10], 1);
   assert.equal(mask[9 * width + width - 1], 1);
   assert.equal(mask[10 * width], 0);
+});
+
+test("chrome regions are read in the element capture's coordinates", async () => {
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const nodes = {
+    "[data-uifn-workbench] [data-catalog-topbar]": [box(0, 0, 390, 58.4)],
+    "[data-uifn-workbench] [data-catalog-sidebar]": [box(0, 0, 0, 0)],
+    "[data-uifn-workbench] .catalog-page-header": [],
+    ".fixture-grid": [box(16, 10.5, 374, 682)],
+  };
+  const element = (rect) => ({ getBoundingClientRect: () => rect });
+  globalThis.document = {
+    querySelectorAll: (selector) => (nodes[selector] ?? []).map(element),
+    querySelector: (selector) => nodes[selector]?.map(element)[0] ?? null,
+  };
+  try {
+    const page = { evaluate: async (fn, args) => fn(args) };
+    assert.deepEqual(await readChromeMask(page, undefined, ".fixture-grid"), {
+      regions: [{ x: -16, y: -11, right: 374, bottom: 48 }],
+      exclusions: [],
+    });
+    // Full-page overlay captures keep viewport coordinates.
+    const overlay = await readChromeMask(page, ".fixture-grid");
+    assert.deepEqual(overlay.regions, [{ x: 0, y: 0, right: 390, bottom: 59 }]);
+    assert.deepEqual(overlay.exclusions, [{ x: -32, y: -38, right: 422, bottom: 730 }]);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+// Pixels on the popover's one-pixel border (a reference edge) and inside its flat fill.
+function stepPixels(source, points, delta = 1) {
+  const data = Buffer.from(source.data);
+  for (const [x, y] of points) {
+    const offset = (y * width + x) * 4;
+    data[offset] = Math.max(0, data[offset] - delta);
+  }
+  return { width, height, data };
+}
+const borderPoints = (count) => Array.from({ length: count }, (_, index) => [popover.x + 10 + (index % 100), index < 100 ? popover.y : popover.bottom - 1]);
+const fillPoints = (count) => Array.from({ length: count }, (_, index) => [popover.x + 12 + (index % 90), popover.y + 12 + Math.floor(index / 90)]);
+
+test("fixture captures absorb bounded one-step differences on reference edges", () => {
+  const reference = capture();
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(150)), reference, true), true);
+  // Without the edge allowance the same noise exceeds the 64-pixel budget.
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(150)), reference, false), false);
+});
+
+test("fixture captures still count one-step differences on flat pixels and larger edge changes", () => {
+  const reference = capture();
+  assert.equal(matchesShapePixels(stepPixels(reference, fillPoints(65)), reference, true), false);
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(6), 2), reference, true), true);
+  assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(65), 2), reference, true), false);
+});
+
+test("clipping counts overflow before the scroll origin, which scrolling can't reveal", async () => {
+  const node = (left, right, extra) => ({ getBoundingClientRect: () => ({ left, right, x: left, top: 0, y: 0, bottom: 50, width: right - left, height: 50 }), offsetWidth: right - left, offsetHeight: 50, clientLeft: 0, clientTop: 0, clientWidth: right - left, clientHeight: 50, scrollWidth: right - left, scrollHeight: 50, scrollLeft: 0, scrollTop: 0, childNodes: [], tagName: "DIV", getAttribute: () => null, closest: () => null, ...extra });
+  const root = node(0, 300, { scrollWidth: 400, overflowX: "auto", closest: () => root });
+  globalThis.window = { innerWidth: 300, innerHeight: 600, getComputedStyle: (el) => ({ overflowX: el.overflowX ?? "visible", overflowY: "visible", position: "static", direction: "ltr", getPropertyValue: () => "" }) };
+  const shown = async (child) => {
+    globalThis.document = { documentElement: { scrollHeight: 600 }, body: { scrollHeight: 600 }, querySelectorAll: (selector) => (selector.startsWith("[data-uifn-component]") ? [root, child] : []) };
+    return (await inspectVisualDom({ evaluate: async (fn, args) => fn(args) })).clipping.ok;
+  };
+  assert.deepEqual([await shown(node(0, 400, { parentElement: root })), await shown(node(-100, 400, { parentElement: root }))], [true, false]);
+  delete globalThis.window;
+  delete globalThis.document;
 });
