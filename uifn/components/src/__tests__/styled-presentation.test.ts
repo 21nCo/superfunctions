@@ -59,9 +59,138 @@ describe('styled presentation contract', () => {
   it('distinguishes card surfaces and reserves a visible command search affordance', () => {
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-elevated]:not([data-elevated="false"])');
     expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-variant="outline"]');
-    expect(sourceStyles).toContain('[data-uifn-component="card"][data-uifn-part="root"][data-uifn-density="spacious"]');
+    expect(declarationsFor('[data-uifn-component="card"][data-uifn-part="root"]'))
+      .toContain('--uifn-card-padding: var(--uifn-space-card, calc(var(--uifn-data-row-size) - var(--uifn-space-4, 1rem)));');
     expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::before');
     expect(sourceStyles).toContain('[data-uifn-component="command"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]))::placeholder');
+  });
+
+  const dataDisplayComponents = ['table', 'pagination', 'progress', 'meter', 'card', 'separator', 'scroll-area'];
+
+  it.each(dataDisplayComponents)('styles %s with public tokens, no colour literals and zero-specificity selectors', (component) => {
+    const selector = `[data-uifn-component="${component}"]`;
+    const blocks = declarationBlocksFor(selector);
+    expect(blocks.length).toBeGreaterThan(0);
+    expectTokenPaint(blocks, selector);
+    for (const block of blocks) expect(block, block).not.toMatch(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|lab|lch)\(/i);
+    const selectors = [...sourceStyles.matchAll(/([^{}]+)\{[^{}]+\}/g)]
+      .map(([, text]) => text.replace(/\/\*[\s\S]*?\*\//g, '').trim())
+      .filter(text => text.includes(selector));
+    for (const text of selectors) expect(specificSelectorText(text), text).toBe('');
+  });
+
+  it('sizes data rows, tracks and card padding from the nearest density', () => {
+    const shared = declarationsFor('[data-uifn-component="scroll-area"]\n  )');
+    expect(shared).toContain('--uifn-data-row-size: var(--uifn-styled-controls-size, var(--uifn-control-size-md, 2.5rem));');
+    expect(shared).toContain('--uifn-data-padding-inline: var(--uifn-styled-controls-padding-inline, var(--uifn-space-3, .75rem));');
+    const cells = declarationsFor('[data-uifn-component="table"][data-uifn-part="head"],\n    [data-uifn-component="table"][data-uifn-part="cell"]\n  )');
+    expect(cells).toContain('block-size: var(--uifn-data-row-size);');
+    expect(cells).toContain('padding: var(--uifn-data-padding-block) var(--uifn-data-padding-inline);');
+    expect(declarationsFor('[data-uifn-component="meter"][data-uifn-part="track"]\n  )'))
+      .toContain('block-size: max(var(--uifn-space-1, .25rem), calc(var(--uifn-data-row-size) / 5));');
+    expect(declarationsFor('[data-uifn-component="pagination"][data-uifn-part="ellipsis"]\n  )')).toContain('min-block-size: var(--uifn-data-row-size);');
+  });
+
+  it('keeps the column header sticky and draws the sort direction without a font glyph', () => {
+    const header = declarationsFor('[data-uifn-component="table"][data-uifn-part="header"] [data-uifn-component="table"][data-uifn-part="head"]');
+    expect(header).toContain('position: sticky;');
+    expect(header).toContain('inset-block-start: 0;');
+    expect(header).toContain('background: var(--uifn-component-bg-muted);');
+    expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="table"]')).toContain('border-collapse: separate;');
+    const chevron = sourceStyles.match(/\[aria-sort="none"\][^{]*::after \{([^}]*)\}/)?.[1] ?? '';
+    expect(chevron).toContain('content: "";');
+    expect(chevron).toMatch(/border-right: [^;]+ solid currentColor;/);
+    expect(sourceStyles).toMatch(/\[aria-sort="ascending"\]:not\(:has\(svg, img\)\):not\(\[data-uifn-unstyled="true"\]\)\)::after \{[^}]*rotate\(-135deg\)/);
+    expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="head"]:is([aria-sort="ascending"], [aria-sort="descending"])'))
+      .toContain('color: var(--uifn-component-fg);');
+  });
+
+  it('highlights body rows on hover, marks selected rows and aligns numeric columns', () => {
+    const hover = sourceStyles.match(/\n\s*:where\((\[data-uifn-component="table"\]\[data-uifn-part="body"\] > [^{]*:hover[^{]*)\{([^}]*)\}/);
+    expect(hover?.[1]).toContain(':not([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])');
+    expect(hover?.[2]).toContain('background: var(--uifn-data-hover-bg);');
+    const selected = declarationsFor('[data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])))');
+    expect(selected).toContain('background: var(--uifn-data-selected-bg);');
+    expect(selected).toContain('color: var(--uifn-data-selected-fg);');
+    expect(sourceStyles).toContain('box-shadow: inset var(--uifn-border-width-strong, 2px) 0 0 0 var(--uifn-data-selected-border);');
+    expect(sourceStyles).toContain(':first-child:dir(rtl)) {\n    box-shadow: inset calc(var(--uifn-border-width-strong, 2px) * -1) 0 0 0 var(--uifn-data-selected-border);');
+    // Selection is declared after hover, so a hovered selected row keeps its fill.
+    expect(sourceStyles.indexOf('background: var(--uifn-data-selected-bg);\n    color: var(--uifn-data-selected-fg);'))
+      .toBeGreaterThan(sourceStyles.indexOf('background: var(--uifn-data-hover-bg);'));
+    const numeric = declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"]:is([data-numeric]:not([data-numeric="false"]), [data-align="end"])');
+    expect(numeric).toContain('text-align: end;');
+    expect(numeric).toContain('font-variant-numeric: tabular-nums;');
+    expect(declarationsFor('[data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):not([data-uifn-unstyled="true"]) :is(code, kbd, samp)'))
+      .toContain('font-family: var(--uifn-typography-family-mono, monospace);');
+    const placeholder = declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"]:is([data-state="empty"], [data-state="error"])');
+    expect(placeholder).toContain('text-align: center;');
+    expect(placeholder).toContain('white-space: normal;');
+    expect(declarationsFor('[data-uifn-component="table"]:is([data-uifn-part="row"], [data-uifn-part="head"], [data-uifn-part="cell"]):focus-visible'))
+      .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);');
+  });
+
+  it('keeps table rows and cells square inside the rounded root and the card footer square inside its card', () => {
+    const square = declarationsFor('[data-uifn-component="table"]:is([data-uifn-part="table"], [data-uifn-part="header"], [data-uifn-part="body"], [data-uifn-part="footer"], [data-uifn-part="row"], [data-uifn-part="head"], [data-uifn-part="cell"], [data-uifn-part="caption"])');
+    expect(square).toContain('border-radius: 0;');
+    // Both rules come after the generic part radius and the card's nested-panel radius, so they win.
+    expect(sourceStyles.indexOf('[data-uifn-part="caption"])) {\n    border-radius: 0;'))
+      .toBeGreaterThan(sourceStyles.indexOf(':where([data-uifn-component][data-uifn-part]) {\n    --uifn-component-panel-radius'));
+    const footer = ':where([data-uifn-component="card"][data-uifn-part="root"] > [data-uifn-component="card"][data-uifn-part="footer"]) {\n    border-radius: 0;';
+    expect(sourceStyles.indexOf(footer)).toBeGreaterThan(sourceStyles.indexOf('[data-uifn-part="content"], [data-uifn-part="footer"])) {\n    --uifn-nested-panel-radius'));
+  });
+
+  it('keeps the progress label and value on one row above the track', () => {
+    expect(declarationsFor('[data-uifn-component="meter"][data-uifn-part="label"]\n  )')).toContain('grid-row: 1;');
+    const value = declarationsFor('[data-uifn-component="meter"][data-uifn-part="valueText"]\n  )');
+    expect(value).toContain('grid-row: 1;');
+    expect(value).toContain('grid-column: 2;');
+    expect(declarationsFor('[data-uifn-component="progress"][data-uifn-part="circle"]')).toContain('inline-size: var(--uifn-data-row-size);');
+  });
+
+  it('marks the current page and quiets unavailable pagination controls', () => {
+    const current = declarationsFor('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"], [data-selected]:not([data-selected="false"]))');
+    expect(current).toContain('border-color: var(--uifn-data-selected-border);');
+    expect(current).toContain('background: var(--uifn-data-selected-bg);');
+    expect(current).toContain('color: var(--uifn-data-selected-fg);');
+    expect(declarationsFor('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:hover:not(:disabled, [aria-disabled="true"], [aria-current="page"])'))
+      .toContain('background: var(--uifn-data-hover-bg);');
+    const unavailable = sourceStyles.match(/\[data-uifn-component="pagination"\]\[data-uifn-part="next"\]\n  \):where\(:disabled, \[aria-disabled="true"\]\) \{([^}]*)\}/)?.[1] ?? '';
+    expect(unavailable).toContain('cursor: not-allowed;');
+    expect(unavailable).toContain('background: transparent;');
+  });
+
+  it('paints progress and meter ranges by state and keeps the indeterminate segment usable without motion', () => {
+    expect(declarationsFor('[data-uifn-component="progress"][data-uifn-part="range"][data-state="complete"]'))
+      .toContain('background: var(--uifn-color-success-solid, var(--uifn-component-accent));');
+    expect(declarationsFor('[data-uifn-component="progress"][data-uifn-part="range"][data-state="error"]'))
+      .toContain('background: var(--uifn-component-danger);');
+    expect(declarationsFor('[data-uifn-component="meter"][data-uifn-part="range"][data-state="suboptimum"]'))
+      .toContain('background: var(--uifn-color-warning-solid, var(--uifn-component-accent));');
+    expect(declarationsFor('[data-uifn-component="meter"][data-uifn-part="range"][data-state="critical"]'))
+      .toContain('background: var(--uifn-component-danger);');
+    expect(sourceStyles).toMatch(/@keyframes uifn-progress-indeterminate \{\n  from \{\n    margin-inline-start: -40%;/);
+    const reduced = sourceStyles.slice(sourceStyles.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reduced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n      inline-size: 100%;\n      animation: none !important;/);
+    // Slider keeps its own track and range rules.
+    expect(declarationsFor('[data-uifn-component="slider"][data-uifn-part="range"]')).toContain('background: var(--uifn-component-accent);');
+  });
+
+  it('leaves hidden scroll-area scrollbars hidden and keeps the viewport ring inside the clipped root', () => {
+    const scrollbar = declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden])');
+    expect(scrollbar).toContain('display: flex;');
+    expect(sourceStyles).not.toMatch(/:where\(\[data-uifn-component="scroll-area"\]\[data-uifn-part="scrollbar"\]\) \{[^}]*display:/);
+    expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
+      .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);');
+    expect(declarationsFor('[data-uifn-component="separator"][data-uifn-part="root"]:is([data-orientation="vertical"], [aria-orientation="vertical"])'))
+      .toContain('inline-size: var(--uifn-component-border-width);');
+  });
+
+  it('keeps data display state visible in forced colors', () => {
+    const forced = sourceStyles.slice(sourceStyles.indexOf('Data display state drawn with a fill'));
+    expect(forced).toContain('[data-uifn-component="progress"][data-uifn-part="range"]');
+    expect(forced).toContain('background: CanvasText;');
+    expect(forced).toContain('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"]');
+    expect(forced).toContain('background: Highlight;');
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {
