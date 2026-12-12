@@ -510,6 +510,24 @@ describe("@mdfn/dom", () => {
         m.editor.destroy();
       });
 
+      it("replaces a selection that starts in the new quoted paragraph when Markdown is inserted", () => {
+        const m = mount("> abc\n>\n> def\n");
+        m.select(5);
+        m.enter();
+        const doc = m.view.state.doc;
+        let from = -1;
+        let to = -1;
+        doc.descendants((node, pos) => {
+          if (node.isTextblock && node.content.size === 0) from = pos + 1;
+          if (node.isTextblock && node.textContent === "def") to = pos + 3;
+          return true;
+        });
+        m.select(from, to);
+        expect(m.editor.insertMarkdown("X")).toBe(true);
+        expect(m.markdown()).not.toContain("de");
+        m.editor.destroy();
+      });
+
       it("keeps the indentation of the block after an inserted paragraph, and CRLF line endings", () => {
         const indented = mount("   # a\n");
         indented.view.dispatch(indented.view.state.tr.insert(0, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));

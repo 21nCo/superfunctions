@@ -431,7 +431,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
   // The caret is in the view-only empty paragraph of a top-level quote: the Markdown becomes a new quoted paragraph.
   const quoteInsertion = (markdown: string, current: ReturnType<EditorController["getState"]>): { at: number; text: string; caret: number } | undefined => {
     const caret = view.state.selection.$from;
-    if (caret.depth !== 2 || caret.parent.type !== mdfnSchema.nodes.paragraph || caret.parent.content.size > 0 || caret.node(1).type !== mdfnSchema.nodes.blockquote || !spanTable) return undefined;
+    if (!view.state.selection.empty || caret.depth !== 2 || caret.parent.type !== mdfnSchema.nodes.paragraph || caret.parent.content.size > 0 || caret.node(1).type !== mdfnSchema.nodes.blockquote || !spanTable) return undefined;
     const quote = caret.node(1);
     const kept = quotedBlocks(quote);
     if (kept.includes(caret.parent) || markdown.length === 0) return undefined;
@@ -445,7 +445,7 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     const anchor = before ?? after;
     if (!anchor || children?.length !== kept.length) return undefined;
     const source = current.markdown;
-    const lineBreak = /\r\n/.test(source) ? "\r\n" : "\n";
+    const lineBreak = /\r\n/.test(source) ? "\r\n" : /\r/.test(source) && !/\n/.test(source) ? "\r" : "\n";
     const lineStart = Math.max(source.lastIndexOf("\n", anchor.from - 1), source.lastIndexOf("\r", anchor.from - 1)) + 1;
     const prefix = /^[ \t]*(?:>[ \t]?)+/.exec(source.slice(lineStart, anchor.from))?.[0];
     if (!prefix) return undefined;
