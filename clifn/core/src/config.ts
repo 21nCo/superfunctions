@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+import { type FinalEntry, readFileNoFollow, writeFileNoFollow } from "./no-follow-write.js";
 import {
   APP_FORM_KEYS,
   appConfigFile,
@@ -49,8 +51,11 @@ function parseConfig<TConfig extends Record<string, unknown>>(path: string): TCo
   if (!existsSync(path)) {
     return {} as TConfig;
   }
+  return parseConfigText<TConfig>(path, readFileSync(path, "utf8"));
+}
 
-  const raw = readFileSync(path, "utf8").trim();
+function parseConfigText<TConfig extends Record<string, unknown>>(path: string, text: string | undefined): TConfig {
+  const raw = (text ?? "").trim();
   if (raw.length === 0) {
     return {} as TConfig;
   }
@@ -118,6 +123,24 @@ function resolveConfigTarget(pathOrOptions: string | ProjectConfigOptions | unde
 }
 
 /**
+ * Rejects a final symbolic link (dangling or not) or any other entry that is not a regular file, so the target of a
+ * link is never read for an update, created or truncated.
+ */
+function assertWritableEntry(path: string, entry: FinalEntry): void {
+  if (entry.kind === "symlink") throw new InvalidConfigError(path, "refusing to write through a symbolic link");
+  if (entry.kind !== "file" && entry.kind !== "missing") throw new InvalidConfigError(path, "config path is not a regular file");
+}
+
+/** Creates the file exclusively, or updates an existing regular file in place; see `assertWritableEntry`. */
+function writeConfigFile(path: string, value: unknown, mkdirOptions: { recursive: true; mode?: number }): void {
+  mkdirSync(dirname(path), mkdirOptions);
+  writeFileNoFollow(path, `${JSON.stringify(value, null, 2)}\n`, (entry) => {
+    assertWritableEntry(path, entry);
+    return "replace";
+  });
+}
+
+/**
  * A path string or `ProjectConfigOptions`. Without an argument the store keeps the Conduct default
  * `conduct.config.json` in the working directory at import time (D2).
  */
@@ -125,25 +148,29 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
   pathOrOptions?: string | ProjectConfigOptions,
 ): ProjectConfigStore<TConfig> {
   const { path, dirMode } = resolveConfigTarget(pathOrOptions);
-  const mkdirOptions = dirMode === undefined ? { recursive: true } : { recursive: true, mode: dirMode };
+  const mkdirOptions: { recursive: true; mode?: number } =
+    dirMode === undefined ? { recursive: true } : { recursive: true, mode: dirMode };
   return {
     path,
     read(): TConfig {
       return parseConfig<TConfig>(path);
     },
     write(next: TConfig): void {
-      mkdirSync(dirname(path), mkdirOptions);
-      writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+      writeConfigFile(path, next, mkdirOptions);
     },
     get<TKey extends keyof TConfig>(key: TKey): TConfig[TKey] | undefined {
       const parsed = parseConfig<TConfig>(path);
       return parsed[key];
     },
     set<TKey extends string, TValue>(key: TKey, value: TValue): void {
-      const parsed = parseConfig<Record<string, unknown>>(path);
+      // Read through a descriptor that does not follow a final link either, so a link (even one swapped in after the
+      // check) is never read or blocked on; a missing file reads as an empty config.
+      const parsed = parseConfigText<Record<string, unknown>>(
+        path,
+        readFileNoFollow(path, (entry) => assertWritableEntry(path, entry)),
+      );
       parsed[key] = value;
-      mkdirSync(dirname(path), mkdirOptions);
-      writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+      writeConfigFile(path, parsed, mkdirOptions);
     },
   };
 }

@@ -1,4 +1,5 @@
 {
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "declaration": true, "outDir": "dist", "rootDir": "src", "strict": true, "esModuleInterop": true, "skipLibCheck": true },
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "declaration": true, "outDir": "dist", "rootDir": "src", "strict": true, "esModuleInterop": true, "skipLibCheck": true,
+    "paths": { "#windows-file": ["../../clifn/core/src/windows-file.d.mts"] } },
   "include": ["src/**/*.ts"], "exclude": ["dist", "node_modules"]
 }
