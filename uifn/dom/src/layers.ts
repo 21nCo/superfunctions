@@ -247,8 +247,10 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
     };
     // A handler that already canceled the keydown has suppressed the key's own close request, so a close request the
     // dialog then receives is the handler's own (requestClose()) and goes through.
+    // A close request made while the keydown is still dispatching is a handler's own requestClose(), never the key's,
+    // which the browser makes only after dispatch; it goes through and the fallback stays armed for the key's.
     const cancelRequest = (next: Event) => {
-      if (next.target !== dialog) return;
+      if (next.target !== dialog || event.eventPhase !== Event.NONE) return;
       if (!event.defaultPrevented) next.preventDefault();
       release();
     };
