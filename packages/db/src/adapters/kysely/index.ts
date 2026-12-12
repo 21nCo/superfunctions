@@ -70,10 +70,16 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
 
   switch (operator) {
     case 'eq_exact': {
-      // SQLite can interpret an unknown unqualified identifier as a string literal.
-      const [tableName, alias] = table.split(' as ');
-      const ref = dialect === 'sqlite' && !field.includes('.') ? `${alias ?? tableName}.${field}` : field;
-      return exactTextSql(getKyselySql(), dialect, eb.ref(ref), value);
+      const sql = getKyselySql();
+      // Keep the exact identifier spelling when building a qualified reference.
+      let column = sql.id(...field.split('.'));
+      if (dialect === 'sqlite' && !field.includes('.')) {
+        // An unknown unqualified identifier can be interpreted as a string literal.
+        const [tableName, alias] = table.split(' as ');
+        const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
+        column = sql`${qualifier}.${column}`;
+      }
+      return exactTextSql(sql, dialect, column, value);
     }
     case 'eq':
       return value === null ? eb(field, 'is', null) : eb(field, '=', value);

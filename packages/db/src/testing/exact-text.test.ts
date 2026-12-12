@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBuiltin } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
@@ -141,14 +142,45 @@ describe.each(adapters)('$name exact text contract', ({ open, collating, skip })
   });
 });
 
-it('rejects an exact SQLite predicate on an unknown Kysely column', async () => {
-  const { adapter, close } = openSqlite('Kysely');
+it.skipIf(!isBuiltin('node:sqlite'))('rejects an unknown exact column even with SQLite double-quoted literals enabled', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:', { enableDoubleQuotedStringLiterals: true });
+  const database = {
+    close: () => sqlite.close(),
+    prepare(query: string) {
+      const statement = sqlite.prepare(query);
+      const all = (params: ReadonlyArray<unknown>) => statement.all(...params as Parameters<typeof statement.all>);
+      return {
+        reader: false,
+        all,
+        run: (params: ReadonlyArray<unknown>) => statement.run(...params as Parameters<typeof statement.run>),
+        iterate: (params: ReadonlyArray<unknown>) => all(params).values(),
+      };
+    },
+  };
+  const db = new Kysely({ dialect: new SqliteDialect({ database }) });
   try {
-    await adapter.create({ model, data: record(original) });
+    expect(sqlite.prepare('SELECT "unresolved" AS result').get()).toMatchObject({ result: 'unresolved' });
+    sqlite.exec('CREATE TABLE records (id TEXT)');
+    sqlite.prepare('INSERT INTO records VALUES (?)').run(original);
+    const adapter = kyselyAdapter({ db, dialect: 'sqlite', schema: { records: model } });
     await expect(adapter.deleteMany({
       model, where: [{ field: 'missing', operator: 'eq_exact', value: 'missing' }],
     })).rejects.toThrow('no such column');
-    expect(await adapter.count({ model })).toBe(1);
+    expect(sqlite.prepare('SELECT id FROM records').all()).toEqual([{ id: original }]);
+  } finally {
+    await db.destroy();
+  }
+});
+
+it('preserves whitespace in exact SQLite column identifiers', async () => {
+  const { adapter, close } = openSqlite('Kysely');
+  try {
+    await adapter.rawSql!.execute('ALTER TABLE records ADD COLUMN "id " TEXT');
+    await adapter.create({ model, data: { ...record(original), 'id ': 'different' } });
+    const where: WhereClause[] = [{ field: 'id ', operator: 'eq_exact', value: original }];
+    expect(await adapter.deleteMany({ model, where })).toBe(0);
+    expect(await adapter.count({ model, where: [{ ...where[0], value: 'different' }] })).toBe(1);
   } finally {
     await close();
   }
