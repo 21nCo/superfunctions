@@ -24,7 +24,6 @@ import { Slot, composeReactRefs } from '../utils/slot';
 
 export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
 const PositionerOwner = React.createContext<ReactPrimitiveBridge<any> | null>(null);
-const useClientLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect;
 
 type AnyRecord = Record<string, unknown>;
 type AnyController = UIFnController<AnyRecord, AnyRecord, AnyRecord, AnyRecord>;
@@ -555,6 +554,23 @@ export interface ReactPrimitivePartBehavior {
   use(context: ReactPrimitivePartBehaviorContext): React.ReactNode;
 }
 
+function PortalContextObserver({
+  bridge,
+  nodeRef,
+  elementVersion,
+}: {
+  readonly bridge: ReactPrimitiveBridge<any>;
+  readonly nodeRef: React.RefObject<HTMLElement | null>;
+  readonly elementVersion: number;
+}): null {
+  React.useLayoutEffect(() => {
+    const node = nodeRef.current;
+    const origin = bridge.getElement(bridge.definition.rootPart);
+    if (node && origin) return observeUIFnPortalContext(node, origin);
+  }, [bridge, nodeRef, elementVersion]);
+  return null;
+}
+
 export function ReactPrimitivePart({
   definition,
   part,
@@ -589,11 +605,6 @@ export function ReactPrimitivePart({
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
     (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
-  useClientLayoutEffect(() => {
-    const node = nodeRef.current;
-    const origin = bridge.getElement(definition.rootPart);
-    if (automaticPortal && node && origin) return observeUIFnPortalContext(node, origin);
-  }, [automaticPortal, bridge, definition.rootPart, elementVersion]);
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;
@@ -616,7 +627,13 @@ export function ReactPrimitivePart({
     const ownerDocument = bridge.getElement(definition.rootPart)?.ownerDocument;
     const ownerBody = ownerDocument?.body ?? ownerDocument?.documentElement;
     if (container == null && !ownerBody) return null;
-    return <Portal container={container ?? ownerBody}>{subtree}</Portal>;
+    return (
+      <Portal container={container ?? ownerBody}>
+        {subtree}
+        {/* Portal mounts this after the host ref is attached, and skips it during SSR. */}
+        {automaticPortal && <PortalContextObserver bridge={bridge} nodeRef={nodeRef} elementVersion={elementVersion} />}
+      </Portal>
+    );
   }
   return subtree;
 }
