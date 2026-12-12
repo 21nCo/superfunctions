@@ -1,0 +1,16 @@
+clifn/core/src/windows-file.mjs
+  h_a39f9495f9ec1d 34,65-67,71,124,129,131-139,141
+clifn/core/tests/final-symlink-writes.test.ts
+  h_a39f9495f9ec1d 112,148-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "01c77ea7279dcbad9615c7f6394a628e84d5b3ee",
+  "prompts": {},
+  "humans": {
+    "h_a39f9495f9ec1d": {
+      "author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
