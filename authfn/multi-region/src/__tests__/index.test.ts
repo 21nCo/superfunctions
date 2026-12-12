@@ -4,8 +4,12 @@ import { deleteAccountForUser } from 'authfn/core/account';
 import { createAuthFnRouter } from 'authfn/http/router';
 import { composePluginHooks } from 'authfn/plugin-runner';
 import {
+  AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY,
   authFnMultiRegionEnvironment,
   authFnMultiRegionPlugin,
+  backfillAuthFnCredentialPlacements,
+  createInMemoryAuthFnCredentialPlacementIndex,
+  resolveAuthFnCredentialPlacement,
   createAuthFnCanonicalGateway,
   createAuthFnCellPlacementMiddleware,
   createInMemoryAuthFnPlacementDirectory,
@@ -582,3 +586,28 @@ async function deleteThroughGateway(
   ));
   return { directory, response };
 }
+
+describe('authFnMultiRegionPlugin credential placement', () => {
+  const runtimeConfig = (credentialPlacement: unknown) => ({
+    plugins: [authFnMultiRegionPlugin()],
+    environment: authFnMultiRegionEnvironment({ credentialPlacement } as never)
+  }) as unknown as AuthFnRuntimeConfig;
+
+  it('rejects incomplete credential placement settings when the server starts', () => {
+    const plugin = authFnMultiRegionPlugin();
+    expect(() => plugin.validateConfig!(runtimeConfig({ index: createInMemoryAuthFnCredentialPlacementIndex() })))
+      .toThrow('requires identityKeyForUserId');
+    expect(() => plugin.validateConfig!(runtimeConfig({ index: {}, identityKeyForUserId: String })))
+      .toThrow('requires an index');
+    const index = createInMemoryAuthFnCredentialPlacementIndex();
+    const identityKeyForUserId = (userId: string) => `user:${userId}`;
+    expect(() => plugin.validateConfig!(runtimeConfig({ index, identityKeyForUserId }))).not.toThrow();
+    expect(resolveAuthFnCredentialPlacement(runtimeConfig({ index, identityKeyForUserId })))
+      .toEqual({ index, identityKeyForUserId });
+  });
+
+  it('exports the placement backfill for hosts', () => {
+    expect(typeof backfillAuthFnCredentialPlacements).toBe('function');
+    expect(AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY).toBe('9999-12-31T23:59:59.999Z');
+  });
+});

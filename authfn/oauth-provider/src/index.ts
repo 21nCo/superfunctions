@@ -15,7 +15,7 @@ import {
   OAUTH_PROVIDER_PLUGIN_NAME,
   readOAuthProviderRuntimeConfig
 } from './runtime.js';
-import { createOAuthProviderSchema } from './store.js';
+import { createOAuthCredentialPlacementSource, createOAuthProviderSchema } from './store.js';
 import { createTokenRoute } from './token/index.js';
 import type { OAuthProviderPluginConfig, OAuthProviderPluginRuntimeConfig } from './types.js';
 
@@ -37,7 +37,13 @@ export { OAUTH_METADATA_PATH } from './metadata/index.js';
 export { OAUTH_REGISTRATION_PATH } from './registration/index.js';
 export { OAUTH_REVOCATION_PATH } from './revocation/index.js';
 export { OAUTH_TOKEN_PATH } from './token/index.js';
-export { disconnectOAuthClient, revokeOAuthGrant, verifyOAuthAccessToken, type OAuthStore } from './store.js';
+export {
+  createOAuthCredentialPlacementSource,
+  disconnectOAuthClient,
+  revokeOAuthGrant,
+  verifyOAuthAccessToken,
+  type OAuthStore
+} from './store.js';
 export * from './types.js';
 
 /**
@@ -80,6 +86,11 @@ export function authFnOAuthProviderPlugin(
         ...createRegistrationRoutes(runtime),
         ...createDeviceRoutes(runtime)
       ];
-    }
+    },
+    // The stored tokens `backfillAuthFnCredentialPlacements` indexes on an opted-in cell.
+    credentialPlacementSource: (runtimeConfig) => createOAuthCredentialPlacementSource({
+      database: runtimeConfig.database,
+      namespace: runtimeConfig.namespace ?? 'authfn'
+    })
   };
 }

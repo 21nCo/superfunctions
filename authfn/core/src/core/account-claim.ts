@@ -1,4 +1,10 @@
 import type { AuthFnRuntimeConfig, AuthFnTwoFactorEnrollmentRecord } from '../types.js';
+import {
+  readAuthFnUserOAuthTokenCredentials,
+  retireAuthFnUserCredentials,
+  revokeAuthFnUserApiKeys,
+  type AuthFnUserApiKeyRemoval
+} from './credential-placement-lifecycle.js';
 import { revokeSessionsForUser } from './sessions.js';
 
 /**
@@ -57,9 +63,11 @@ async function removeAccessOnce(
   if (hasPlugin(config, 'twoFactor')) {
     await removeTwoFactor(config, userId);
   }
-  if (hasPlugin(config, 'apiKey')) {
-    await deleteMany(config, 'api_keys', 'userId', userId);
-  }
+  // On an opted-in cell the keys are revoked here and their rows deleted
+  // once their routing entries are retired below.
+  const apiKeys: AuthFnUserApiKeyRemoval | undefined = hasPlugin(config, 'apiKey')
+    ? await revokeAuthFnUserApiKeys(config, userId, now)
+    : undefined;
   if (hasPlugin(config, 'oauthProvider')) {
     // Every code and token issued under a grant stops working once the grant
     // is revoked.
@@ -75,6 +83,12 @@ async function removeAccessOnce(
     // Remembered consent would let a client get a new grant without asking.
     await deleteMany(config, 'oauth_provider_consents', 'userId', userId);
   }
+  // Only after every local removal: the placement index never holds it back.
+  // Bounded and never failing on the index; the revoked rows stay, so the
+  // next pass or a backfill retires what is left.
+  // Placement-only and never throwing: what it cannot read is left to a backfill.
+  const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, userId);
+  await retireAuthFnUserCredentials(config, userId, { apiKeys, oauthTokens }, now);
 }
 
 /**

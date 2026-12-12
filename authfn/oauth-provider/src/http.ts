@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import type { OAuthProviderClient } from './types.js';
 import type { OAuthProviderRuntime } from './runtime.js';
 
@@ -57,6 +58,14 @@ export async function handleOAuth(body: () => Promise<Response>): Promise<Respon
   } catch (error) {
     if (error instanceof OAuthError) {
       return oauthErrorResponse(error);
+    }
+    // The credential placement index failed: before a commit point nothing
+    // was spent or returned, and after a durable revocation a retry retires
+    // the entries it left, so the client may retry either way.
+    if (error instanceof AuthFnPlacementDirectoryUnavailableError) {
+      return oauthErrorResponse(
+        new OAuthError('temporarily_unavailable', 'The authorization server is temporarily unavailable; try again later', 503)
+      );
     }
     throw error;
   }
