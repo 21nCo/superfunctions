@@ -15,6 +15,13 @@ const frameworkPeers = {
   svelte: { svelte: ">=5.0.0 <6" },
   solid: { "solid-js": ">=1.8.0 <2" },
 };
+const frameworkPeerNames = { react: ["react", "react-dom"], svelte: ["svelte"], solid: ["solid-js"] };
+// A components adapter installs the UIfn adapter of the same framework, so it must
+// not advertise a wider framework range than that adapter accepts.
+function uifnComponentsPeers(framework) {
+  const manifest = JSON.parse(readFileSync(path.join(root, "uifn", `components-${framework}`, "package.json"), "utf8"));
+  return Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, manifest.peerDependencies?.[name]]));
+}
 const allowedLayers = {
   core: [],
   markdown: ["core"],
@@ -79,7 +86,7 @@ function checkLayerEdge(from, to, report = fail) {
 function checkExactInternalVersion(owner, section, dependency, actual, expected, report = fail) {
   if (actual !== expected) report("MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", { package: owner, section, dependency, expected, actual });
 }
-function checkFrameworkPlacement(node, manifest, report = fail) {
+function checkFrameworkPlacement(node, manifest, report = fail, componentsPeers = uifnComponentsPeers) {
   const framework = node.name.match(/(?:components-)?(react|svelte|solid)$/)?.[1];
   const peers = manifest.peerDependencies ?? {};
   if (!framework) {
@@ -87,8 +94,8 @@ function checkFrameworkPlacement(node, manifest, report = fail) {
     if (manifest.mdfn?.framework !== undefined) report("MDFN_GRAPH_FRAMEWORK_METADATA_MISPLACED", { package: node.name });
     return;
   }
-  const expected = frameworkPeers[framework];
-  if (json(peers) !== json(expected)) report("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected, actual: peers });
+  const expected = node.layer === "components-adapter" ? componentsPeers(framework) : frameworkPeers[framework];
+  if (json(peers) !== json(expected)) report(node.layer === "components-adapter" ? "MDFN_GRAPH_COMPONENTS_PEERS_WIDER" : "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected, actual: peers });
   if (manifest.mdfn?.framework !== framework) report("MDFN_GRAPH_FRAMEWORK_METADATA_INVALID", { package: node.name, expected: framework, actual: manifest.mdfn?.framework });
   for (const peer of Object.keys(expected)) {
     if (manifest.dependencies?.[peer]) report("MDFN_GRAPH_FRAMEWORK_RUNTIME_DEPENDENCY", { package: node.name, dependency: peer });
@@ -236,7 +243,8 @@ const capture = (code) => (actual) => { if (actual === code) negativeControls.pu
 checkLayerEdge({ name: "fixture-core", layer: "core" }, { name: "fixture-browser", layer: "browser" }, capture("MDFN_GRAPH_LAYER_EDGE_FORBIDDEN"));
 checkExactInternalVersion("fixture", "dependencies", "@mdfn/core", "^0.1.0", "0.1.0", capture("MDFN_GRAPH_INTERNAL_VERSION_MISMATCH"));
 checkFrameworkPlacement({ name: "@mdfn/react" }, { peerDependencies: { react: "*" }, dependencies: { react: "18" }, devDependencies: {}, mdfn: { framework: "react" } }, capture("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID"));
-for (const required of ["MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_WIDER"), () => ({ svelte: ">=5.20.0 <6" }));
+for (const required of ["MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_WIDER"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
 
 if (failures.length) {
   console.error(JSON.stringify({ ok: false, failures }, null, 2));
