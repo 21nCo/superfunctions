@@ -1,0 +1,21 @@
+uifn/core/src/__tests__/combobox-filter.test.ts
+  s_ade3b09ff8fdc0::t_61c81664400ea3 113-115
+uifn/core/src/controller.ts
+  s_ade3b09ff8fdc0::t_61c81664400ea3 263
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09250120511e903c05d789afd6d88dd2a2082b2f",
+  "prompts": {},
+  "sessions": {
+    "s_ade3b09ff8fdc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6be9e5ea-0941-4f46-9621-7d343da4e149",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

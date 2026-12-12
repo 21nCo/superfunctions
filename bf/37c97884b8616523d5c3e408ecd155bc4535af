@@ -1,0 +1,31 @@
+mdfn/dom/src/schema.ts
+  s_a54a6f673bf50b::t_827568f90db2d9 39
+mdfn/markdown/src/index.ts
+  s_a54a6f673bf50b::t_e1db8332902444 590
+  s_a54a6f673bf50b::t_827568f90db2d9 550,581,587-589
+mdfn/dom/src/dom.test.ts
+  s_a54a6f673bf50b::t_760225c2b4cce9 600-628,630-632
+  s_a54a6f673bf50b::t_e1db8332902444 629
+mdfn/dom/src/index.ts
+  s_a54a6f673bf50b::t_827568f90db2d9 85-87
+  s_a54a6f673bf50b::t_5b5d1196c45e04 213-216
+mdfn/dom/src/spans.ts
+  s_a54a6f673bf50b::t_827568f90db2d9 119,123-124,126-129,131-134,139,150-151,153-177,180-181
+  s_a54a6f673bf50b::t_e1db8332902444 120-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bf37c97884b8616523d5c3e408ecd155bc4535af",
+  "prompts": {},
+  "sessions": {
+    "s_a54a6f673bf50b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "20e908cd-d010-4964-80fc-0fc93402c60e",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+uifn/core/src/controller.ts
+  s_ade3b09ff8fdc0::t_d0a0ded610ecaa 293,363-366,435-442
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "167f6d4bfbef2ea5ae83a5b1aa6bd50b9f4855bd",
+  "prompts": {},
+  "sessions": {
+    "s_ade3b09ff8fdc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6be9e5ea-0941-4f46-9621-7d343da4e149",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
