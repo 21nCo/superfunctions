@@ -220,11 +220,11 @@ it('retries stopping a dev server whose start failed before any session state wa
 });
 
 const cappedFiller = "console.log('x'.repeat(2000))";
-const cappedServerSource = (fillBeforeReady: boolean) => `
+const cappedServerSource = (linesBeforeReady: number) => `
 import { createServer } from 'node:http';
 const server = createServer((_req, res) => { res.end('ok'); });
 server.listen(0, '127.0.0.1', () => {
-  ${fillBeforeReady ? `for (let i = 0; i < 60; i += 1) ${cappedFiller};` : ''}
+  ${linesBeforeReady > 0 ? `for (let i = 0; i < ${linesBeforeReady}; i += 1) ${cappedFiller};` : ''}
   console.log('  Local:   http://127.0.0.1:' + server.address().port + '/');
   setInterval(() => ${cappedFiller}, 5);
 });`;
@@ -232,7 +232,7 @@ server.listen(0, '127.0.0.1', () => {
 async function cappedFixture(fillBeforeReady: boolean) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-lifecycle-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  await writeFile(path.join(root, 'server.mjs'), cappedServerSource(fillBeforeReady));
+  await writeFile(path.join(root, 'server.mjs'), cappedServerSource(fillBeforeReady ? 60 : 0));
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({
     projectName: 'capped', storageCaps: { maxArtifactBytes: 65536 },
     devServers: { web: { mode: 'spawn', name: 'web', command: `${process.execPath} server.mjs`, cwd: '.',
@@ -274,8 +274,9 @@ it('stops a session whose dev-server output filled the run cap and records that 
   expect(manifest.status).toBe('failed');
   expect(manifest.endedAt).toBeTruthy();
   // The owner was released: a restart is refused only because the run's cap is used up. The restarted server prints
-  // its output before it is ready, so the refusal does not depend on how fast it fills what is left of the cap.
-  await writeFile(path.join(root, 'server.mjs'), cappedServerSource(true));
+  // 5 lines (about 10 KB) before it is ready: more than the few KB the first session left, but far under a fresh cap,
+  // so the refusal comes from the used-up cap and does not depend on how fast the server fills it.
+  await writeFile(path.join(root, 'server.mjs'), cappedServerSource(5));
   await expect(startSessionFromConfig(new ProbefnRuntime(root), { configPath: 'config.mjs', sessionId: 'full', runId: 'full' }))
     .rejects.toMatchObject({ code: 'E_STORAGE_CAP_EXCEEDED' });
 });
