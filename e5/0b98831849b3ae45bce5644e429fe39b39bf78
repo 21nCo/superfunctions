@@ -1,0 +1,25 @@
+devfn/docs/content/docs/migration.md
+  s_cbef152c56fd9d::t_84a4ee3f3a6472 6
+devfn/docs/content/docs/reference/configuration.md
+  s_cbef152c56fd9d::t_84a4ee3f3a6472 45
+devfn/docs/content/docs/reference/migration.md
+  s_cbef152c56fd9d::t_84a4ee3f3a6472 7,9,17
+devfn/docs/static/llms-full.txt
+  s_cbef152c56fd9d::t_45c8e6b0cc1d3d 100,258,401,403,411
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e50b98831849b3ae45bce5644e429fe39b39bf78",
+  "prompts": {},
+  "sessions": {
+    "s_cbef152c56fd9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d14813fb-faf3-4508-af33-4b8db2d34d34",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
