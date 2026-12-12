@@ -455,10 +455,13 @@ async function inspectVisualDom(page, foregroundSelector) {
           for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
             const outerStyle = window.getComputedStyle(outer);
             const outerRect = outer.getBoundingClientRect();
-            const left = outerRect.left + outer.clientLeft;
-            const top = outerRect.top + outer.clientTop;
-            const right = left + outer.clientWidth;
-            const bottom = top + outer.clientHeight;
+            // client* sizes are untransformed layout pixels; scale them into the same viewport space as the rects.
+            const scaleX = outer.offsetWidth ? outerRect.width / outer.offsetWidth : 1;
+            const scaleY = outer.offsetHeight ? outerRect.height / outer.offsetHeight : 1;
+            const left = outerRect.left + outer.clientLeft * scaleX;
+            const top = outerRect.top + outer.clientTop * scaleY;
+            const right = left + outer.clientWidth * scaleX;
+            const bottom = top + outer.clientHeight * scaleY;
             if (/^(hidden|clip)$/.test(outerStyle.overflowX) && (shown.left < left - 0.5 || shown.right > right + 0.5)) scrollsX = false;
             if (/^(hidden|clip)$/.test(outerStyle.overflowY) && (shown.top < top - 0.5 || shown.bottom > bottom + 0.5)) scrollsY = false;
           }

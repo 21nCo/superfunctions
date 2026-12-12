@@ -11967,10 +11967,6 @@ const STYLED_COMPONENT_SEEDS = [
     ],
     "cssVariables": [
       {
-        "name": "--uifn-border-width-strong",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-accent-border",
         "scope": "shared"
       },

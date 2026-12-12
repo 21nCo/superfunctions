@@ -1948,7 +1948,7 @@
   }
 
   :where([data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible) {
-    outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);
+    outline-offset: calc(max(2px, .125rem) * -1);
   }
 
   /* A separator spans its container: horizontal by default, vertical with data-orientation="vertical". */
@@ -3071,16 +3071,16 @@
   }
 
   :where([data-uifn-component="table"]:is([data-uifn-part="row"], [data-uifn-part="head"], [data-uifn-part="cell"]):focus-visible) {
-    outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);
+    outline-offset: calc(max(2px, .125rem) * -1);
   }
 
   :where([data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]) {
     box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px) var(--uifn-component-danger);
   }
 
-  /* Focus on an invalid cell draws its ring inside the danger ring, so both stay visible. */
+  /* Focus on an invalid cell draws its ring (the shared max(2px, .125rem) width) inside the danger ring, so both stay visible. */
   :where([data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:focus-visible) {
-    outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -2);
+    outline-offset: calc((max(2px, .125rem) + var(--uifn-border-width-strong, 2px)) * -1);
   }
 
   :where([data-uifn-component="table"][data-uifn-part="cell"]:is([data-state="empty"], [data-state="error"])) {
@@ -4509,18 +4509,10 @@
       color: GrayText;
     }
 
-    /* An invalid cell's inset ring is a shadow, which forced colors drop; a dashed edge drawn on top replaces it,
-       distinct from the solid focus ring, which sits inside it when the cell has focus. */
+    /* An invalid cell's inset ring is a shadow, which forced colors drop; a dashed border replaces it, distinct
+       from the solid focus ring, which sits inside it when the cell has focus. */
     :where([data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:not([data-uifn-unstyled="true"])) {
-      position: relative;
-    }
-
-    :where([data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:not([data-uifn-unstyled="true"]))::after {
-      position: absolute;
-      inset: 0;
       border: var(--uifn-border-width-strong, 2px) dashed CanvasText;
-      content: "";
-      pointer-events: none;
     }
 
     /* Selected cards keep a marker: forced colors drop the inset shadow and recolour the border. */

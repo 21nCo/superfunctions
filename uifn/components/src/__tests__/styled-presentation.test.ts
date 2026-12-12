@@ -136,7 +136,7 @@ describe('styled presentation contract', () => {
     expect(placeholder).toContain('text-align: center;');
     expect(placeholder).toContain('white-space: normal;');
     expect(declarationsFor('[data-uifn-component="table"]:is([data-uifn-part="row"], [data-uifn-part="head"], [data-uifn-part="cell"]):focus-visible'))
-      .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);');
+      .toContain('outline-offset: calc(max(2px, .125rem) * -1);');
   });
 
   it('keeps table rows and cells square inside the rounded root and the card footer square inside its card', () => {
@@ -193,7 +193,7 @@ describe('styled presentation contract', () => {
     expect(sourceStyles).not.toContain('scrollbar-width: none;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]')).toContain('scrollbar-width: thin;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
-      .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);');
+      .toContain('outline-offset: calc(max(2px, .125rem) * -1);');
     expect(declarationsFor('[data-uifn-component="separator"][data-uifn-part="root"]:is([data-orientation="vertical"], [aria-orientation="vertical"])'))
       .toContain('inline-size: var(--uifn-component-border-width);');
   });
@@ -214,10 +214,11 @@ describe('styled presentation contract', () => {
     expect(stillForced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*forced-color-adjust: none;\n\s*background: repeating-linear-gradient\(-45deg, CanvasText/);
     expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
     expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
-    // The invalid marker is an overlay, so it stays on while the focus ring sits inside it.
-    expect(forced).toMatch(/\[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(\[data-uifn-unstyled="true"\]\)\)::after \{\n\s*position: absolute;\n\s*inset: 0;\n\s*border: var\(--uifn-border-width-strong, 2px\) dashed CanvasText;/);
+    // The invalid marker is a border, so it stays on while the focus ring sits inside it and positioning is untouched.
+    expect(forced).toMatch(/\[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*border: var\(--uifn-border-width-strong, 2px\) dashed CanvasText;\n\s*\}/);
+    expect(sourceStyles).not.toMatch(/aria-invalid="true"\][^{]*\{[^}]*position: relative/);
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:focus-visible'))
-      .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -2);');
+      .toContain('outline-offset: calc((max(2px, .125rem) + var(--uifn-border-width-strong, 2px)) * -1);');
     // The scrolling table root is not a containing block, so absolutely placed cell menus keep their own.
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="root"]')).not.toContain('position:');
     expect(forced).toMatch(/:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) solid Highlight;/);
