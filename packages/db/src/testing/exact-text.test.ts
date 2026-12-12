@@ -13,7 +13,7 @@ import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter } from '../adapters/memory/index.js';
 import { prismaAdapter } from '../adapters/prisma/index.js';
-import { connectionString, createPool } from './postgres-fixture.js';
+import { connectionString, createPool } from '../../test-support/postgres-fixture.js';
 
 const model = 'records';
 const original = 'Café';
@@ -139,6 +139,19 @@ describe.each(adapters)('$name exact text contract', ({ open, collating, skip })
     expect(await adapter.findMany({ model, orderBy: [{ field: 'id', direction: 'asc' }] }))
       .toEqual([{ ...record('ignored'), label: 'different' }, record('outside', 'Workspace')]);
   });
+});
+
+it('rejects an exact SQLite predicate on an unknown Kysely column', async () => {
+  const { adapter, close } = openSqlite('Kysely');
+  try {
+    await adapter.create({ model, data: record(original) });
+    await expect(adapter.deleteMany({
+      model, where: [{ field: 'missing', operator: 'eq_exact', value: 'missing' }],
+    })).rejects.toThrow('no such column');
+    expect(await adapter.count({ model })).toBe(1);
+  } finally {
+    await close();
+  }
 });
 
 describe.skipIf(!connectionString)('Postgres replacement race', () => {

@@ -151,6 +151,11 @@ equality rules. Ordinary `eq` keeps its existing comparison semantics. When
 the row-level namespace wrapper receives an exact text filter, it also compares
 the supplied namespace exactly.
 
+The binary comparison can scan the table even when the field has a normal text
+index. To narrow an indexed lookup on a text column, callers can add an ordinary
+`eq` clause for the same text alongside `eq_exact`. The exact clause still
+determines whether a collating alias matches.
+
 ### Namespace Isolation
 
 Scope records by the `namespace` supplied on each operation:

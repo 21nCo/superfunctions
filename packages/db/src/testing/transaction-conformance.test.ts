@@ -4,7 +4,7 @@ import { describe } from 'vitest';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter, runTransactionConformance } from './index.js';
-import { connectionString, createPool } from './postgres-fixture.js';
+import { connectionString, createPool } from '../../test-support/postgres-fixture.js';
 
 describe('memory', () => {
   runTransactionConformance(() => memoryAdapter(), { serializable: false });

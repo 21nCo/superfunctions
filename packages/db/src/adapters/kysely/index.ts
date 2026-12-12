@@ -65,12 +65,16 @@ function escapeLikeWildcards(value: string): string {
 /**
  * Build a single Kysely expression for one WHERE clause.
  */
-function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDialect): any {
+function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDialect, table: string): any {
   const { field, operator, value } = clause;
 
   switch (operator) {
-    case 'eq_exact':
-      return exactTextSql(getKyselySql(), dialect, eb.ref(field), value);
+    case 'eq_exact': {
+      // SQLite can interpret an unknown unqualified identifier as a string literal.
+      const [tableName, alias] = table.split(' as ');
+      const ref = dialect === 'sqlite' && !field.includes('.') ? `${alias ?? tableName}.${field}` : field;
+      return exactTextSql(getKyselySql(), dialect, eb.ref(ref), value);
+    }
     case 'eq':
       return value === null ? eb(field, 'is', null) : eb(field, '=', value);
     case 'ne':
@@ -98,7 +102,7 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
   }
 }
 
-function applyWhere(qb: any, where: WhereClause[], dialect: KyselyDialect): any {
+function applyWhere(qb: any, where: WhereClause[], dialect: KyselyDialect, table: string): any {
   if (!where || where.length === 0) return qb;
 
   // Build a single grouped expression so connector precedence is explicit.
@@ -108,10 +112,10 @@ function applyWhere(qb: any, where: WhereClause[], dialect: KyselyDialect): any 
   // precedence, so an intended `(a OR b) AND __ns=...` became
   // `a OR (b AND __ns=...)`, which could leak rows across namespaces.
   return qb.where((eb: any) => {
-    let combined = buildClauseExpression(eb, where[0], dialect);
+    let combined = buildClauseExpression(eb, where[0], dialect, table);
     for (let i = 1; i < where.length; i++) {
       const clause = where[i];
-      const expr = buildClauseExpression(eb, clause, dialect);
+      const expr = buildClauseExpression(eb, clause, dialect, table);
       combined = clause.connector === 'OR' ? eb.or([combined, expr]) : eb.and([combined, expr]);
     }
     return combined;
@@ -267,7 +271,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async findOne<T = any>({ model, where, select }: FindOneParams): Promise<T | null> {
         const table = resolveTable(model);
         let qb = db.selectFrom(table);
-        qb = applyWhere(qb, where, dialect);
+        qb = applyWhere(qb, where, dialect, table);
         qb = applySelect(qb, select);
         const result = await qb.executeTakeFirst();
         return (result as T) ?? null;
@@ -276,7 +280,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async findMany<T = any>({ model, where, select, orderBy, limit, offset }: FindManyParams): Promise<T[]> {
         const table = resolveTable(model);
         let qb = db.selectFrom(table);
-        qb = applyWhere(qb, where ?? [], dialect);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         qb = applySelect(qb, select);
         qb = applyOrderBy(qb, orderBy);
         if (typeof limit === 'number') qb = qb.limit(limit);
@@ -291,13 +295,13 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
         let qb = db.updateTable(table).set(data);
-        qb = applyWhere(qb, where, dialect);
+        qb = applyWhere(qb, where, dialect, table);
 
         if (dialect === 'mysql') {
           await qb.execute();
           // Re-select for MySQL
           let selectQb = db.selectFrom(table);
-          selectQb = applyWhere(selectQb, where, dialect);
+          selectQb = applyWhere(selectQb, where, dialect, table);
           selectQb = applySelect(selectQb, select);
           const row = await selectQb.executeTakeFirst();
           if (!row) throw new NotFoundError(model, where);
@@ -316,7 +320,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
         let qb = db.deleteFrom(table);
-        qb = applyWhere(qb, where, dialect);
+        qb = applyWhere(qb, where, dialect, table);
         await qb.execute();
       },
 
@@ -337,7 +341,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async updateMany({ model, where, data }: UpdateManyParams): Promise<number> {
         const table = resolveTable(model);
         let qb = db.updateTable(table).set(data);
-        qb = applyWhere(qb, where ?? [], dialect);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         // execute() resolves to an array of results; the UpdateResult carrying
         // numUpdatedRows (a bigint) is the single result of executeTakeFirst().
         const result = await qb.executeTakeFirst();
@@ -347,7 +351,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
         const table = resolveTable(model);
         let qb = db.deleteFrom(table);
-        qb = applyWhere(qb, where ?? [], dialect);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         const result = await qb.executeTakeFirst();
         return Number(result?.numDeletedRows ?? 0);
       },
@@ -451,7 +455,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async count({ model, where }: CountParams): Promise<number> {
         const table = resolveTable(model);
         let qb = db.selectFrom(table).select(db.fn.countAll().as('count'));
-        qb = applyWhere(qb, where ?? [], dialect);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         const result = await qb.executeTakeFirst();
         return Number((result as any)?.count ?? 0);
       },
