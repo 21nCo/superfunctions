@@ -20,6 +20,7 @@ build() { # <process.arch name> <swift arch name>
     exit 1
   fi
   mkdir -p "$out/$node_arch"
+  rm -f "$out/$node_arch/probefn-macos-helper"
   cp "$bin" "$out/$node_arch/probefn-macos-helper"
   chmod 755 "$out/$node_arch/probefn-macos-helper"
   echo "$node_arch: $(lipo -archs "$out/$node_arch/probefn-macos-helper") $out/$node_arch/probefn-macos-helper"

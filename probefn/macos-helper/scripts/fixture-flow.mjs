@@ -41,8 +41,12 @@ try {
   step('ping', ping);
   // A fixture left running by an earlier failed run would keep its typed text: close it, then start a fresh one.
   if ((await request({ type: 'attach', bundleId: 'dev.probefn.fixture' })).ok) {
-    await request({ type: 'quit' });
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    step('close stale fixture', await request({ type: 'quit' }));
+    const deadline = Date.now() + 10000;
+    while ((await request({ type: 'attach', bundleId: 'dev.probefn.fixture' })).ok) {
+      if (Date.now() > deadline) throw new Error('a stale fixture did not exit');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
   }
   const launch = await request({ type: 'launch', bundleId: 'dev.probefn.fixture' });
   if (!launch.ok && launch.error.code === 'permission_denied') {
