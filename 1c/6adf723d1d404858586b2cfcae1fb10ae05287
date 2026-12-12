@@ -1,0 +1,25 @@
+uifn/core/CHANGELOG.md
+  s_b3f69ecc383b7f::t_c494b29fbdd169 6
+uifn/core/src/__tests__/combobox-controlled-open.test.ts
+  s_b3f69ecc383b7f::t_b07b8414551cb9 1-40
+uifn/core/src/primitives/selection-control.ts
+  s_b3f69ecc383b7f::t_66fb470dbfc25c 543-546,548,551-556
+uifn/dom/browser/harness.ts
+  s_b3f69ecc383b7f::t_3d931824793d1f 244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c6adf723d1d404858586b2cfcae1fb10ae05287",
+  "prompts": {},
+  "sessions": {
+    "s_b3f69ecc383b7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e938726c-e658-44a4-9fbc-b7366675fd86",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
