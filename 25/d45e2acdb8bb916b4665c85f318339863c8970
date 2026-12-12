@@ -1,0 +1,19 @@
+probefn/scripts/macos-acceptance.ts
+  s_a1c2dc2cf79bed::t_e5f34ef3a2d519 14,40-58,107,115-117,122-125,128-137,140,143-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25d45e2acdb8bb916b4665c85f318339863c8970",
+  "prompts": {},
+  "sessions": {
+    "s_a1c2dc2cf79bed": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d340db2-2878-4929-9c83-555e89eafa92",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
