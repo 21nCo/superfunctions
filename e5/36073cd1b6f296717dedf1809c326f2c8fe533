@@ -1,0 +1,57 @@
+mdfn/dom/src/input-rules.test.ts
+  s_1e97dbb2fa188d::t_8d52952c60586b 1-112,114-115,118-122
+  s_1e97dbb2fa188d::t_800a1ea8836074 113,117
+  s_1e97dbb2fa188d::t_814c7b000a62b4 116
+mdfn/solid/src/solid.test.tsx
+  s_1e97dbb2fa188d::t_92bb2ed29c4254 11-22,94-104
+  s_1e97dbb2fa188d::t_8853b2e5ebf0c8 105-106
+mdfn/svelte/src/MdfnEditor.svelte
+  s_1e97dbb2fa188d::t_32970b2404adb6 16,41,54,65
+mdfn/dom/README.md
+  s_1e97dbb2fa188d::t_23fab4a269ea73 7-15
+mdfn/react/src/index.tsx
+  s_1e97dbb2fa188d::t_32970b2404adb6 41-42,46,81,114
+mdfn/dom/src/index.ts
+  s_1e97dbb2fa188d::t_a5d0015e75ee47 2,10,24-25,222,224
+mdfn/dom/package.json
+  s_1e97dbb2fa188d::t_2afdb6f9da5eab 24
+mdfn/dom/src/input-rules.ts
+  s_1e97dbb2fa188d::t_8baeb02432876c 15,28,32,39,41-51,56
+  s_1e97dbb2fa188d::t_800a1ea8836074 3,54-55,57-59
+  s_1e97dbb2fa188d::t_a5d0015e75ee47 1-2,4-14,16-27,29-31,33-38,40,52-53,60
+mdfn/dom/src/schema.ts
+  s_1e97dbb2fa188d::t_1bdb2a7c3d5502 98
+mdfn/markdown/src/index.ts
+  s_1e97dbb2fa188d::t_1bdb2a7c3d5502 428
+mdfn/solid/src/index.tsx
+  s_1e97dbb2fa188d::t_32970b2404adb6 35-36,52,82,108
+mdfn/react/src/input-rules.test.tsx
+  s_1e97dbb2fa188d::t_92bb2ed29c4254 1-29
+mdfn/svelte/src/types.ts
+  s_1e97dbb2fa188d::t_32970b2404adb6 24-25
+mdfn/markdown/src/markdown.test.ts
+  s_1e97dbb2fa188d::t_23fab4a269ea73 23
+  s_1e97dbb2fa188d::t_ff15043a3ca657 18-19,24-29
+  s_1e97dbb2fa188d::t_96022c27e03a2f 20-22
+mdfn/svelte/tests/svelte.test.ts
+  s_1e97dbb2fa188d::t_92bb2ed29c4254 10,17,76-86
+  s_1e97dbb2fa188d::t_aa7cf5b29edb7a 87-88
+package-lock.json
+  s_1e97dbb2fa188d::t_187cd255e66c79 27830,57497-57506
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e536073cd1b6f296717dedf1809c326f2c8fe533",
+  "prompts": {},
+  "sessions": {
+    "s_1e97dbb2fa188d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b5942692-f63d-4b7e-b137-584475ab9c9c",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
