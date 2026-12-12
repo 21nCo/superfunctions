@@ -1924,8 +1924,8 @@
 
   /*
    * Scroll area: the viewport scrolls with a thin themed native scrollbar and draws its focus ring inside the
-   * clipped root. When the area renders its own scrollbars, the native one is hidden and the thumb takes the
-   * border colour, darkening while hovered or dragged.
+   * clipped root. Custom scrollbar and thumb parts keep the core's own layout here: the core positions the
+   * thumb, and the native bar stays the accurate one until that travel matches the track.
    */
   :where([data-uifn-component="scroll-area"][data-uifn-part="root"]) {
     position: relative;
@@ -1949,75 +1949,6 @@
 
   :where([data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible) {
     outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
-    scrollbar-width: none;
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden])) {
-    position: absolute;
-    z-index: 1;
-    display: flex;
-    padding: 1px;
-    border-radius: var(--uifn-radius-full, 999px);
-    background: transparent;
-    touch-action: none;
-    user-select: none;
-    transition: var(--uifn-data-transition);
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden])) {
-    inset-block: var(--uifn-space-1, .25rem);
-    inset-inline-end: 1px;
-    inline-size: var(--uifn-space-2, .5rem);
-    flex-direction: column;
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden])) {
-    inset-inline: var(--uifn-space-1, .25rem);
-    inset-block-end: 1px;
-    block-size: var(--uifn-space-2, .5rem);
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:hover) {
-    background: var(--uifn-component-bg-muted);
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:focus-visible) {
-    outline-offset: 0;
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]) {
-    position: relative;
-    flex: none;
-    border-radius: var(--uifn-radius-full, 999px);
-    background: var(--uifn-component-border-strong);
-    transition: var(--uifn-data-transition);
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="vertical"]) {
-    inline-size: 100%;
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="horizontal"]) {
-    block-size: 100%;
-  }
-
-  :where(
-    [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:hover [data-uifn-component="scroll-area"][data-uifn-part="thumb"],
-    [data-uifn-component="scroll-area"][data-uifn-part="root"]:has([data-uifn-component="scroll-area"][data-uifn-part="viewport"][data-state="dragging"]) [data-uifn-component="scroll-area"][data-uifn-part="thumb"]
-  ) {
-    background: var(--uifn-component-fg-muted);
-  }
-
-  :where([data-uifn-component="scroll-area"][data-uifn-part="corner"]:not([hidden])) {
-    position: absolute;
-    inset-block-end: 0;
-    inset-inline-end: 0;
-    inline-size: var(--uifn-space-2, .5rem);
-    block-size: var(--uifn-space-2, .5rem);
-    background: transparent;
   }
 
   /* A separator spans its container: horizontal by default, vertical with data-orientation="vertical". */
@@ -2964,7 +2895,6 @@
    * result is one cell with data-state="empty" or data-state="error".
    */
   :where([data-uifn-component="table"][data-uifn-part="root"]) {
-    position: relative;
     inline-size: 100%;
     max-block-size: var(--uifn-table-max-block-size, none);
     overflow: auto;
@@ -4541,11 +4471,10 @@
       outline-color: HighlightText;
     }
 
-    /* Data display state drawn with a fill: progress and meter ranges, scroll thumbs, selected rows and the current page. */
+    /* Data display state drawn with a fill: progress and meter ranges, selected rows and the current page. */
     :where(
       [data-uifn-component="progress"][data-uifn-part="range"],
-      [data-uifn-component="meter"][data-uifn-part="range"],
-      [data-uifn-component="scroll-area"][data-uifn-part="thumb"]
+      [data-uifn-component="meter"][data-uifn-part="range"]
     ):where(:not([data-uifn-unstyled="true"])) {
       background: CanvasText;
     }
@@ -4573,6 +4502,13 @@
 
     :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"])):where(:not([data-uifn-unstyled="true"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):not([data-uifn-unstyled="true"])) {
       color: GrayText;
+    }
+
+    /* An invalid cell's inset ring is a shadow, which forced colors drop; a dashed inset outline replaces it,
+       distinct from the solid focus ring, which takes over while the cell has focus. */
+    :where([data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:not(:focus-visible)):where(:not([data-uifn-unstyled="true"])) {
+      outline: var(--uifn-border-width-strong, 2px) dashed CanvasText;
+      outline-offset: calc(var(--uifn-border-width-strong, 2px) * -1);
     }
 
     /* Selected cards keep a marker: forced colors drop the inset shadow and recolour the border. */

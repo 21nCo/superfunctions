@@ -444,10 +444,21 @@ async function inspectVisualDom(page, foregroundSelector) {
         };
         if (scroller && escapesClip(element, scroller)) scroller = null;
         const scrollerRect = scroller?.getBoundingClientRect();
-        // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good.
+        // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good. Scrolling
+        // can't reveal what an outer clipping ancestor cuts off either, so an axis counts only while the scroller is
+        // shown whole along it.
         const scrollerStyle = scroller ? window.getComputedStyle(scroller) : undefined;
-        const scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "");
-        const scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "");
+        let scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "");
+        let scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "");
+        if (scroller && (scrollsX || scrollsY)) {
+          const shown = scrollerRect;
+          for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
+            const outerStyle = window.getComputedStyle(outer);
+            const outerRect = outer.getBoundingClientRect();
+            if (outerStyle.overflowX !== "visible" && (shown.left < outerRect.left - 0.5 || shown.right > outerRect.right + 0.5)) scrollsX = false;
+            if (outerStyle.overflowY !== "visible" && (shown.top < outerRect.top - 0.5 || shown.bottom > outerRect.bottom + 0.5)) scrollsY = false;
+          }
+        }
         const shownRect = scrollerRect ? {
           x: scrollsX ? Math.max(rect.x, scrollerRect.x) : rect.x,
           y: scrollsY ? Math.max(rect.y, scrollerRect.y) : rect.y,

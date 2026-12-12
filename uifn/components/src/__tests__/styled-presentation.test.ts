@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
-const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|dashed|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
 // Transition lists name the animated properties and their easing keyword.
 const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
@@ -187,13 +187,11 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="slider"][data-uifn-part="range"]')).toContain('background: var(--uifn-component-accent);');
   });
 
-  it('leaves hidden scroll-area scrollbars hidden and keeps the viewport ring inside the clipped root', () => {
-    const scrollbar = declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden])');
-    expect(scrollbar).toContain('display: flex;');
-    expect(sourceStyles).not.toMatch(/:where\(\[data-uifn-component="scroll-area"\]\[data-uifn-part="scrollbar"\]\) \{[^}]*display:/);
-    // Native bars are hidden only while a styled custom bar replaces them; an unstyled custom bar keeps them.
-    expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]'))
-      .toContain('scrollbar-width: none;');
+  it('keeps the native scrollbar and leaves custom scroll-area scrollbars to the core, with the viewport ring inside the clipped root', () => {
+    // The core positions custom thumbs; until their travel matches the track, the native bar stays the accurate one.
+    expect(sourceStyles).not.toMatch(/\[data-uifn-component="scroll-area"\]\[data-uifn-part="(?:scrollbar|thumb|corner)"\]/);
+    expect(sourceStyles).not.toContain('scrollbar-width: none;');
+    expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]')).toContain('scrollbar-width: thin;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
       .toContain('outline-offset: calc(max(2px, var(--uifn-border-width-strong, 2px)) * -1);');
     expect(declarationsFor('[data-uifn-component="separator"][data-uifn-part="root"]:is([data-orientation="vertical"], [aria-orientation="vertical"])'))
@@ -216,6 +214,9 @@ describe('styled presentation contract', () => {
     expect(stillForced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*forced-color-adjust: none;\n\s*background: repeating-linear-gradient\(-45deg, CanvasText/);
     expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
     expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
+    expect(forced).toMatch(/\[data-uifn-component="table"\]\[data-uifn-part="cell"\]\[aria-invalid="true"\]:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) dashed CanvasText;/);
+    // The scrolling table root is not a containing block, so absolutely placed cell menus keep their own.
+    expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="root"]')).not.toContain('position:');
     expect(forced).toMatch(/:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) solid Highlight;/);
   });
 

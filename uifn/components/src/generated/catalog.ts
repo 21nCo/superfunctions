@@ -12039,14 +12039,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-radius-full",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-space-1",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-space-2",
         "scope": "shared"
       },

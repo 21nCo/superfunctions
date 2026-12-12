@@ -150,8 +150,6 @@ CSS variables:
 - `--uifn-data-transition` (shared)
 - `--uifn-motion-duration-fast` (shared)
 - `--uifn-motion-easing-standard` (shared)
-- `--uifn-radius-full` (shared)
-- `--uifn-space-1` (shared)
 - `--uifn-space-2` (shared)
 - `--uifn-space-3` (shared)
 - `--uifn-styled-controls-padding-block` (shared)
