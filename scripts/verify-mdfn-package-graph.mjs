@@ -16,6 +16,15 @@ const frameworkPeers = {
   solid: { "solid-js": ">=1.8.0 <2" },
 };
 const frameworkPeerNames = { react: ["react", "react-dom"], svelte: ["svelte"], solid: ["solid-js"] };
+// SemVer 2.0.0 (no leading zeros, non-empty identifiers) within node-semver's limits;
+// npm reads anything else in a dependency as a dist-tag, not a pinned version.
+const semverPart = "(?:0|[1-9]\\d*)";
+const semverPre = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const exactSemver = new RegExp(`^${semverPart}\\.${semverPart}\\.${semverPart}(?:-${semverPre}(?:\\.${semverPre})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+function isExactVersion(version) {
+  return typeof version === "string" && version.length <= 256 && exactSemver.test(version)
+    && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
+}
 // A components adapter installs the UIfn adapter of the same framework, so it must
 // not advertise a wider framework range than that adapter accepts. The ranges come
 // from the workspace UIfn manifest, which only describes the installed adapter while
@@ -27,7 +36,7 @@ function uifnComponentsAdapter(framework) {
   try { manifest = JSON.parse(readFileSync(manifestPath, "utf8")); } catch (error) { return invalid(error.message); }
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return invalid("not a JSON object");
   if (manifest.name !== `@uifn/components-${framework}`) return invalid(`name is ${json(manifest.name)}, expected @uifn/components-${framework}`);
-  if (typeof manifest.version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(manifest.version)) return invalid(`version ${json(manifest.version)} is not an exact version`);
+  if (!isExactVersion(manifest.version)) return invalid(`version ${json(manifest.version)} is not an exact version`);
   const missing = frameworkPeerNames[framework].filter((name) => typeof manifest.peerDependencies?.[name] !== "string");
   if (missing.length) return { error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { dependency: manifest.name, missing } };
   return { name: manifest.name, version: manifest.version, peers: Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, manifest.peerDependencies[name]])) };
@@ -269,6 +278,7 @@ const fixtureUifnSvelte = () => ({ name: "@uifn/components-svelte", version: "0.
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH"), fixtureUifnSvelte);
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PIN_DRIFT"), fixtureUifnSvelte);
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: {}, dependencies: {}, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PEER_MISSING"), () => ({ error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { missing: ["svelte"] } }));
+if (isExactVersion("0.0.29-..") || isExactVersion("01.0.0") || !isExactVersion("0.0.29") || !isExactVersion("1.0.0-experimental.7")) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: "exact version check" });
 const manifestControl = uifnComponentsAdapter("fixture-missing");
 if (manifestControl.error === "MDFN_GRAPH_UIFN_MANIFEST_INVALID") negativeControls.push(manifestControl.error);
 for (const required of ["MDFN_GRAPH_UIFN_MANIFEST_INVALID", "MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH", "MDFN_GRAPH_UIFN_PIN_DRIFT", "MDFN_GRAPH_UIFN_PEER_MISSING"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
