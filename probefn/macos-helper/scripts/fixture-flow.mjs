@@ -1,0 +1,58 @@
+// Drives the fixture SwiftUI app through the packaged helper for this machine's architecture: type, click, wait for
+// the greeting, a passing expectation and a failing one. Prints one `fixture-flow:` line per step.
+//
+// Driving a real app needs Accessibility permission for the process that launches the helper. When the runner does not
+// grant it, the helper answers `permission_denied`: the script then prints `fixture-flow: DEFERRED` and exits 0, so the
+// job proves build and protocol smoke only and the flow is left to the acceptance run. Any other failure exits 1.
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { resolveHelper } from './resolve.mjs';
+
+const packageRoot = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..', '..', 'bare'));
+const helperPath = resolveHelper(packageRoot);
+if (!existsSync(helperPath)) {
+  console.error(`fixture-flow: no helper at ${helperPath}`);
+  process.exit(1);
+}
+
+const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+let counter = 0;
+async function request(body) {
+  const id = String(++counter);
+  child.stdin.write(`${JSON.stringify({ id, ...body })}\n`);
+  const next = await lines.next();
+  if (next.done) throw new Error('helper closed its output');
+  return JSON.parse(next.value);
+}
+
+function step(name, response, expectOk = true) {
+  const ok = response.ok === expectOk;
+  console.log(`fixture-flow: ${ok ? 'ok' : 'FAIL'} ${name}${response.ok ? '' : ` (${response.error.code})`}`);
+  if (!ok) throw new Error(`${name}: ${JSON.stringify(response)}`);
+}
+
+let exitCode = 0;
+try {
+  const ping = await request({ type: 'ping' });
+  step('ping', ping);
+  const launch = await request({ type: 'launch', bundleId: 'dev.probefn.fixture' });
+  if (!launch.ok && launch.error.code === 'permission_denied') {
+    console.log('fixture-flow: DEFERRED Accessibility permission is not granted on this runner; the flow runs in the acceptance issue');
+  } else {
+    step('launch', launch);
+    step('type', await request({ type: 'type', identifier: 'name-field', text: 'Ada' }));
+    step('click', await request({ type: 'click', identifier: 'greet-button' }));
+    step('expect passes', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Hello, Ada!', timeoutMs: 5000 }));
+    step('expect fails', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Goodbye', timeoutMs: 500 }), false);
+    step('quit', await request({ type: 'quit' }));
+  }
+} catch (error) {
+  console.error(`fixture-flow: ${error.message}`);
+  exitCode = 1;
+} finally {
+  child.stdin.end();
+}
+process.exit(exitCode);

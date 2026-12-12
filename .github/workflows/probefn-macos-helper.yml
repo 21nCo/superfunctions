@@ -1,0 +1,74 @@
+name: ProbeFn macOS helper
+
+# Builds probefn-macos-helper for arm64 and x86_64, stages both in the probefn package layout
+# (probefn/bare/macos-helper/<process.arch>/), uploads them as an artifact and drives the fixture app through the
+# native binary. Publishing the package is a separate, owner-approved release and is not done here.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "probefn/macos-helper/**"
+      - "probefn/packages/core/src/macos-helper-path.ts"
+      - ".github/workflows/probefn-macos-helper.yml"
+  pull_request:
+    paths:
+      - "probefn/macos-helper/**"
+      - "probefn/packages/core/src/macos-helper-path.ts"
+      - ".github/workflows/probefn-macos-helper.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probefn-macos-helper-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: build and package (macOS)
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Show toolchain
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+      - name: Resolver tests
+        run: node --test probefn/macos-helper/scripts/resolve.test.mjs
+      - name: Build both architectures
+        run: probefn/macos-helper/scripts/build.sh probefn/bare/macos-helper
+      - name: Check the packaged architectures
+        run: |
+          arm64="$(lipo -archs probefn/bare/macos-helper/arm64/probefn-macos-helper)"
+          x64="$(lipo -archs probefn/bare/macos-helper/x64/probefn-macos-helper)"
+          echo "arm64 -> $arm64"
+          echo "x64 -> $x64"
+          test "$arm64" = "arm64"
+          test "$x64" = "x86_64"
+      - name: Protocol smoke (native binary)
+        run: |
+          out="$(printf '{"id":"1","type":"ping"}\n' | probefn/bare/macos-helper/arm64/probefn-macos-helper)"
+          echo "$out"
+          echo "$out" | grep -q '"protocol":1'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: probefn-macos-helper
+          path: probefn/bare/macos-helper
+          if-no-files-found: error
+      - name: Build the fixture app
+        run: probefn/macos-helper/fixture/build-app.sh
+      - name: Fixture flow (click, type, wait, passing and failing expect)
+        # Needs Accessibility permission for the runner. If it is not granted the script prints
+        # "fixture-flow: DEFERRED" and the flow is left to the acceptance issue; any other failure fails the job.
+        run: |
+          open probefn/macos-helper/fixture/ProbeFnFixture.app || true
+          node probefn/macos-helper/scripts/fixture-flow.mjs probefn/bare

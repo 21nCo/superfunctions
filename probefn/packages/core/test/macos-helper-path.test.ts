@@ -1,0 +1,39 @@
+import path from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+import { isProbefnError } from '@probefn/contracts/errors';
+
+import { resolveMacosHelperPath } from '../src/macos-helper-path.js';
+
+const root = path.resolve('/test-package');
+const present = () => true;
+
+describe('resolveMacosHelperPath', () => {
+  it('picks the binary by architecture', () => {
+    expect(resolveMacosHelperPath({ packageRoot: root, arch: 'arm64', platform: 'darwin', fileExists: present }))
+      .toBe(path.join(root, 'macos-helper', 'arm64', 'probefn-macos-helper'));
+    expect(resolveMacosHelperPath({ packageRoot: root, arch: 'x64', platform: 'darwin', fileExists: present }))
+      .toBe(path.join(root, 'macos-helper', 'x64', 'probefn-macos-helper'));
+  });
+
+  it('lets an override win', () => {
+    expect(resolveMacosHelperPath({ override: '/test/custom-helper', platform: 'linux' })).toBe(path.resolve('/test/custom-helper'));
+  });
+
+  it('refuses other platforms, other architectures and a missing binary with E_CONFIG_INVALID', () => {
+    const attempts = [
+      { packageRoot: root, arch: 'arm64', platform: 'linux', fileExists: present },
+      { packageRoot: root, arch: 'ia32', platform: 'darwin', fileExists: present },
+      { packageRoot: root, arch: 'arm64', platform: 'darwin', fileExists: () => false },
+    ];
+    for (const options of attempts) {
+      try {
+        resolveMacosHelperPath({ ...options, override: '' });
+        throw new Error('expected a refusal');
+      } catch (error) {
+        expect(isProbefnError(error) && error.code).toBe('E_CONFIG_INVALID');
+      }
+    }
+  });
+});
