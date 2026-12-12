@@ -120,8 +120,11 @@ function checkFrameworkPlacement(node, manifest, report = fail, componentsAdapte
     const uifn = componentsAdapter(framework);
     const pinned = uifn.error ? undefined : manifest.dependencies?.[uifn.name];
     if (uifn.error) report(uifn.error, { package: node.name, ...uifn.detail });
-    else if (pinned !== uifn.version) report("MDFN_GRAPH_UIFN_PIN_DRIFT", { package: node.name, dependency: uifn.name, pinned, workspace: uifn.version });
-    expected = uifn.error || pinned !== uifn.version ? null : uifn.peers;
+    // npm lets an optionalDependencies entry replace the dependencies pin.
+    const overridden = !uifn.error && Object.hasOwn(manifest.optionalDependencies ?? {}, uifn.name);
+    const drifted = !uifn.error && (pinned !== uifn.version || overridden);
+    if (drifted) report("MDFN_GRAPH_UIFN_PIN_DRIFT", { package: node.name, dependency: uifn.name, pinned, optional: manifest.optionalDependencies?.[uifn.name], workspace: uifn.version });
+    expected = uifn.error || drifted ? null : uifn.peers;
   }
   if (expected === null) {
     expected = Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, peers[name]]));
@@ -277,6 +280,9 @@ checkFrameworkPlacement({ name: "@mdfn/react" }, { peerDependencies: { react: "*
 const fixtureUifnSvelte = () => ({ name: "@uifn/components-svelte", version: "0.0.2", peers: { svelte: ">=5.20.0 <6" } });
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH"), fixtureUifnSvelte);
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PIN_DRIFT"), fixtureUifnSvelte);
+const optionalPinControl = [];
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, optionalDependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, (code) => optionalPinControl.push(code), fixtureUifnSvelte);
+if (json(optionalPinControl) !== json(["MDFN_GRAPH_UIFN_PIN_DRIFT"])) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: "optionalDependencies pin override", actual: optionalPinControl });
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: {}, dependencies: {}, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PEER_MISSING"), () => ({ error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { missing: ["svelte"] } }));
 if (isExactVersion("0.0.29-..") || isExactVersion("01.0.0") || !isExactVersion("0.0.29") || !isExactVersion("1.0.0-experimental.7")) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: "exact version check" });
 const manifestControl = uifnComponentsAdapter("fixture-missing");
