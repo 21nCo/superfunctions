@@ -15,6 +15,32 @@ const frameworkPeers = {
   svelte: { svelte: ">=5.0.0 <6" },
   solid: { "solid-js": ">=1.8.0 <2" },
 };
+const frameworkPeerNames = { react: ["react", "react-dom"], svelte: ["svelte"], solid: ["solid-js"] };
+// SemVer 2.0.0 (no leading zeros, non-empty identifiers) within node-semver's limits;
+// npm reads anything else in a dependency as a dist-tag, not a pinned version.
+const semverPart = "(?:0|[1-9]\\d*)";
+const semverPre = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const exactSemver = new RegExp(`^${semverPart}\\.${semverPart}\\.${semverPart}(?:-${semverPre}(?:\\.${semverPre})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+function isExactVersion(version) {
+  return typeof version === "string" && version.length <= 256 && exactSemver.test(version)
+    && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
+}
+// A components adapter installs the UIfn adapter of the same framework, so it must
+// not advertise a wider framework range than that adapter accepts. The ranges come
+// from the workspace UIfn manifest, which only describes the installed adapter while
+// its version equals the MdFn pin.
+function uifnComponentsAdapter(framework) {
+  const manifestPath = path.join(root, "uifn", `components-${framework}`, "package.json");
+  let manifest;
+  const invalid = (message) => ({ error: "MDFN_GRAPH_UIFN_MANIFEST_INVALID", detail: { manifest: path.relative(root, manifestPath), message } });
+  try { manifest = JSON.parse(readFileSync(manifestPath, "utf8")); } catch (error) { return invalid(error.message); }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return invalid("not a JSON object");
+  if (manifest.name !== `@uifn/components-${framework}`) return invalid(`name is ${json(manifest.name)}, expected @uifn/components-${framework}`);
+  if (!isExactVersion(manifest.version)) return invalid(`version ${json(manifest.version)} is not an exact version`);
+  const missing = frameworkPeerNames[framework].filter((name) => typeof manifest.peerDependencies?.[name] !== "string");
+  if (missing.length) return { error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { dependency: manifest.name, missing } };
+  return { name: manifest.name, version: manifest.version, peers: Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, manifest.peerDependencies[name]])) };
+}
 const allowedLayers = {
   core: [],
   markdown: ["core"],
@@ -79,7 +105,7 @@ function checkLayerEdge(from, to, report = fail) {
 function checkExactInternalVersion(owner, section, dependency, actual, expected, report = fail) {
   if (actual !== expected) report("MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", { package: owner, section, dependency, expected, actual });
 }
-function checkFrameworkPlacement(node, manifest, report = fail) {
+function checkFrameworkPlacement(node, manifest, report = fail, componentsAdapter = uifnComponentsAdapter) {
   const framework = node.name.match(/(?:components-)?(react|svelte|solid)$/)?.[1];
   const peers = manifest.peerDependencies ?? {};
   if (!framework) {
@@ -87,8 +113,23 @@ function checkFrameworkPlacement(node, manifest, report = fail) {
     if (manifest.mdfn?.framework !== undefined) report("MDFN_GRAPH_FRAMEWORK_METADATA_MISPLACED", { package: node.name });
     return;
   }
-  const expected = frameworkPeers[framework];
-  if (json(peers) !== json(expected)) report("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected, actual: peers });
+  let expected = frameworkPeers[framework];
+  // null: the expected ranges are unknown (the workspace UIfn manifest does not describe
+  // the installed adapter), so only the framework peer names are checked.
+  if (node.layer === "components-adapter") {
+    const uifn = componentsAdapter(framework);
+    const pinned = uifn.error ? undefined : manifest.dependencies?.[uifn.name];
+    if (uifn.error) report(uifn.error, { package: node.name, ...uifn.detail });
+    // npm lets an optionalDependencies entry replace the dependencies pin.
+    const overridden = !uifn.error && Object.hasOwn(manifest.optionalDependencies ?? {}, uifn.name);
+    const drifted = !uifn.error && (pinned !== uifn.version || overridden);
+    if (drifted) report("MDFN_GRAPH_UIFN_PIN_DRIFT", { package: node.name, dependency: uifn.name, pinned, optional: manifest.optionalDependencies?.[uifn.name], workspace: uifn.version });
+    expected = uifn.error || drifted ? null : uifn.peers;
+  }
+  if (expected === null) {
+    expected = Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, peers[name]]));
+    if (frameworkPeerNames[framework].some((name) => typeof peers[name] !== "string")) report("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected: frameworkPeerNames[framework], actual: peers });
+  } else if (json(peers) !== json(expected)) report(node.layer === "components-adapter" ? "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH" : "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", { package: node.name, expected, actual: peers });
   if (manifest.mdfn?.framework !== framework) report("MDFN_GRAPH_FRAMEWORK_METADATA_INVALID", { package: node.name, expected: framework, actual: manifest.mdfn?.framework });
   for (const peer of Object.keys(expected)) {
     if (manifest.dependencies?.[peer]) report("MDFN_GRAPH_FRAMEWORK_RUNTIME_DEPENDENCY", { package: node.name, dependency: peer });
@@ -236,7 +277,17 @@ const capture = (code) => (actual) => { if (actual === code) negativeControls.pu
 checkLayerEdge({ name: "fixture-core", layer: "core" }, { name: "fixture-browser", layer: "browser" }, capture("MDFN_GRAPH_LAYER_EDGE_FORBIDDEN"));
 checkExactInternalVersion("fixture", "dependencies", "@mdfn/core", "^0.1.0", "0.1.0", capture("MDFN_GRAPH_INTERNAL_VERSION_MISMATCH"));
 checkFrameworkPlacement({ name: "@mdfn/react" }, { peerDependencies: { react: "*" }, dependencies: { react: "18" }, devDependencies: {}, mdfn: { framework: "react" } }, capture("MDFN_GRAPH_FRAMEWORK_PEERS_INVALID"));
-for (const required of ["MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
+const fixtureUifnSvelte = () => ({ name: "@uifn/components-svelte", version: "0.0.2", peers: { svelte: ">=5.20.0 <6" } });
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH"), fixtureUifnSvelte);
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PIN_DRIFT"), fixtureUifnSvelte);
+const optionalPinControl = [];
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, optionalDependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, (code) => optionalPinControl.push(code), fixtureUifnSvelte);
+if (json(optionalPinControl) !== json(["MDFN_GRAPH_UIFN_PIN_DRIFT"])) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: "optionalDependencies pin override", actual: optionalPinControl });
+checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: {}, dependencies: {}, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PEER_MISSING"), () => ({ error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { missing: ["svelte"] } }));
+if (isExactVersion("0.0.29-..") || isExactVersion("01.0.0") || !isExactVersion("0.0.29") || !isExactVersion("1.0.0-experimental.7")) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: "exact version check" });
+const manifestControl = uifnComponentsAdapter("fixture-missing");
+if (manifestControl.error === "MDFN_GRAPH_UIFN_MANIFEST_INVALID") negativeControls.push(manifestControl.error);
+for (const required of ["MDFN_GRAPH_UIFN_MANIFEST_INVALID", "MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH", "MDFN_GRAPH_UIFN_PIN_DRIFT", "MDFN_GRAPH_UIFN_PEER_MISSING"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
 
 if (failures.length) {
   console.error(JSON.stringify({ ok: false, failures }, null, 2));
