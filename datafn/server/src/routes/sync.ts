@@ -6,7 +6,7 @@ import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { IdempotencyStore } from "../execution/idempotency.js";
 import type { SequenceStore } from "../execution/sync/sequence-store.js";
-import { canReadKv, kvAccessDenied, kvSyncReadIds, permitsKvWrite, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
+import { allowMissingResourcePolicy, canReadKv, kvAccessDenied, kvSyncReadIds, permitsKvWrite, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse } from "../http/errors.js";
 import { executeClone } from "../execution/sync/clone.js";
@@ -469,7 +469,7 @@ export function createPushHandler(
             const mut = pushPayload.mutations[i];
             if (!permitsKvWrite(options.kvAccess, mut)) return kvAccessDenied(`mutations[${i}].id`);
             const authzResult = validateMutationAuthz(mut, validatedSchema, {
-              allowUnknownResources: !options.kvAccess && handlerOpts?.allowUnknownResources,
+              allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options.kvAccess, validatedSchema, mut.resource),
               debug: handlerOpts?.debug,
               evaluateGuard: false, // Sync push validates guards but does not evaluate them.
             });

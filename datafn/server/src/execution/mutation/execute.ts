@@ -358,7 +358,7 @@ async function executeMutationCore(
           );
           await db.create({
             model: mutation.resource,
-            data: { id: mutation.id, ...insertRecord },
+            data: isKvResource(mutation.resource) ? { ...insertRecord, id: mutation.id } : { id: mutation.id, ...insertRecord },
             namespace,
           });
           resolvedRecord = insertRecord;

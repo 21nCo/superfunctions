@@ -101,8 +101,10 @@ describe("KV key authorization", () => {
       database.capabilities.transactions.supported = false;
     }
     const namespace = "user:test-owner";
+    let restrictReader = true;
     const { server, call } = await serve({
       database,
+      authorize: (ctx) => ctx.scoped && restrictReader ? scope : true,
       namespaceProvider: {
         getNamespace: () => namespace,
         getActorId: (ctx) => ctx.scoped ? "test-reader" : "test-owner",
@@ -145,6 +147,10 @@ describe("KV key authorization", () => {
     }, false);
     expect(scopedClient.send).not.toHaveBeenCalled();
     expect(normalClient.send).toHaveBeenCalledOnce();
+    const afterHiddenGrant = await call("pull", { clientId: a.clientId, cursor: beforeGrant.nextCursor });
+    expect(afterHiddenGrant.changes).toEqual([]);
+    expect(afterHiddenGrant.actorFeed).toBeUndefined();
+    expect(Number(afterHiddenGrant.nextCursor)).toBeGreaterThan(Number(beforeGrant.nextCursor));
 
     await call("push", {
       clientId: a.clientId,
@@ -159,6 +165,13 @@ describe("KV key authorization", () => {
     ]);
     const canonical = await call("pull", { clientId: a.clientId, cursors: { kv: cursor } });
     expect(canonical.records.kv).toEqual([expect.objectContaining({ id: a.id, value: "visible" })]);
+    restrictReader = false;
+    const fullPull = await call("pull", { clientId: a.clientId, cursors: { kv: cursor } });
+    expect(fullPull.records.kv).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: a.id, value: "visible" }),
+      expect.objectContaining({ id: alias.id, value: "private" }),
+    ]));
+    restrictReader = true;
 
     await call("push", {
       clientId: a.clientId,
@@ -180,6 +193,45 @@ describe("KV key authorization", () => {
     expect(afterRecordGrant.changes).toEqual([
       expect.objectContaining({ resource: "kv", id: a.id, reason: "grant_backfill" }),
     ]);
+  });
+
+  it("rejects writes whose hook overrides the scoped KV record ID", async () => {
+    const insert = { ...makeWrite("a", "visible"), operation: "insert" };
+    const rewritten = { ...insert, record: { ...insert.record, id: undefined } };
+    const { call, send } = await serve({
+      plugins: [{
+        name: "test-record-id-hook",
+        runsOn: ["server"],
+        beforeMutation: () => rewritten,
+        beforeSync: (_ctx, phase, payload) => phase === "push"
+          ? { clientId: insert.clientId, mutations: [rewritten] }
+          : payload,
+      }],
+    });
+    expect((await send("mutation", insert)).status).toBe(403);
+    expect((await send("push", { clientId: insert.clientId, mutations: [insert] })).status).toBe(403);
+    expect((await call("query", query, false)).data).toEqual([]);
+  });
+
+  it("keeps the configured missing-policy behavior for declared non-KV resources", async () => {
+    const { call, send } = await serve({
+      allowUnknownResources: true,
+      schema: {
+        resources: [{
+          name: "notes", version: 1,
+          fields: [{ name: "value", type: "string", required: true }],
+        }],
+      },
+    });
+    const notes = { ...query, resource: "notes" };
+    const write = (id: string) => ({
+      ...makeWrite(id, id), resource: "notes", id, operation: "insert",
+    });
+    await call("mutation", write("test-direct"));
+    await call("push", { clientId: "test-client", mutations: [write("test-push")] });
+    expect((await call("transact", { steps: [{ mutation: write("test-tx") }, { query: notes }] })).ok).toBe(true);
+    expect((await call("query", notes)).data).toEqual(["test-direct", "test-push", "test-tx"].map((id) => ({ id, value: id })));
+    expect((await send("mutation", makeWrite("c", "denied"))).status).toBe(403);
   });
 
   it("rejects a receipt for a different record and avoids comparing write-only values on insert", async () => {

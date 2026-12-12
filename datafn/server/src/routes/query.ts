@@ -10,7 +10,7 @@
 import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SearchProvider } from "../search-provider.js";
-import { canReadKv, isKvModel, kvAccessDenied, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
+import { allowMissingResourcePolicy, canReadKv, isKvModel, kvAccessDenied, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse, okResponse } from "../http/errors.js";
 import {
@@ -938,7 +938,7 @@ export function createQueryHandler(
             ? { ...query, select: relationQuerySelectTokens(query.relation, query.select) }
             : query;
           const authzResult = validateQueryAuthz(authzQuery, validatedSchema, {
-            allowUnknownResources: !options?.kvAccess && handlerOpts?.allowUnknownResources,
+            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options?.kvAccess, validatedSchema, query.resource),
             debug: handlerOpts?.debug,
           });
           if (!authzResult.ok) {

@@ -654,8 +654,9 @@ export async function executePush(
             path: "id",
           };
         }
+        const data = isKvResource(mut.resource) ? { ...insertRecord, id: mut.id } : { id: mut.id, ...insertRecord };
         try {
-          await targetDb.create({ model: mut.resource, data: { id: mut.id, ...insertRecord }, namespace });
+          await targetDb.create({ model: mut.resource, data, namespace });
         } catch (error) {
           if (!isConflictError(error)) throw error;
           return {
@@ -672,7 +673,7 @@ export async function executePush(
         return {
           ok: true,
           changes: [
-            { resource: mut.resource, id: mut.id, op: "insert", record: { id: mut.id, ...insertRecord } },
+            { resource: mut.resource, id: mut.id, op: "insert", record: data },
             ...propagationChanges,
           ],
         };

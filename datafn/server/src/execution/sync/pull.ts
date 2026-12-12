@@ -933,9 +933,8 @@ async function executePullGlobalCursor(
       requestedResources: null,
       kvReadIds,
     });
-    if (feedEffects.actorFeed.length > 0) {
-      actorFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
-    }
+    const visibleFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
+    if (visibleFeed.length > 0) actorFeed = visibleFeed;
     for (const synthetic of feedEffects.visibilityChanges) {
       if (!canReadKv(kvReadIds, synthetic.resource, synthetic.id)) continue;
       visibleChanges.push({
@@ -1283,10 +1282,8 @@ async function executePullCanonical(
     const byId = new Map<string, Record<string, unknown>>();
     const coalesced = new Map<string, Array<Record<string, unknown>>>();
     for (const record of records[resource]) {
-      const id = resource === KV_RESOURCE_NAME && kvReadIds
-        ? (typeof record.id === "string" && kvReadIds.has(record.id) ? record.id : null)
-        : normalizeNonEmptyString(record.id);
-      if (!id) {
+      const id = syncRecordId(resource, record.id);
+      if (!id || !canReadKv(kvReadIds, resource, id)) {
         continue;
       }
       byId.set(id, { ...record, id });
@@ -1305,10 +1302,8 @@ async function executePullCanonical(
     const byId = new Map<string, Record<string, unknown>>();
     const coalesced = new Map<string, Array<Record<string, unknown>>>();
     for (const record of merged[resource]) {
-      const id = resource === KV_RESOURCE_NAME && kvReadIds
-        ? (typeof record.id === "string" && kvReadIds.has(record.id) ? record.id : null)
-        : normalizeNonEmptyString(record.id);
-      if (!id) {
+      const id = syncRecordId(resource, record.id);
+      if (!id || !canReadKv(kvReadIds, resource, id)) {
         continue;
       }
       const existing = byId.get(id) ?? { id };

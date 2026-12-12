@@ -2,7 +2,7 @@ import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { IdempotencyStore } from "../execution/idempotency.js";
 import type { SequenceStore } from "../execution/sync/sequence-store.js";
-import { kvAccessDenied, permitsKvWrite, type KvKeyAccess } from "../kv-key-access.js";
+import { allowMissingResourcePolicy, kvAccessDenied, permitsKvWrite, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { okResponse, errorResponse } from "../http/errors.js";
 import { executeTransaction } from "../execution/transact.js";
@@ -116,10 +116,6 @@ export function createTransactHandler(
         }
 
         // SEC-004: Per-step authz validation (VAL-001: deny-by-default)
-        const authzOpts: AuthzOptions = {
-          allowUnknownResources: !options?.kvAccess && handlerOpts?.allowUnknownResources,
-          debug: handlerOpts?.debug,
-        };
         for (let i = 0; i < prepared.length; i++) {
           const step = prepared[i]!;
           if (options?.kvAccess && step.kind === "query" && step.body.search !== undefined) {
@@ -128,6 +124,10 @@ export function createTransactHandler(
           if (step.kind === "mutation" && !permitsKvWrite(options?.kvAccess, step.body)) {
             return kvAccessDenied(`steps[${i}]${step.pathSuffix}.id`);
           }
+          const authzOpts: AuthzOptions = {
+            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options?.kvAccess, validatedSchema, step.body.resource),
+            debug: handlerOpts?.debug,
+          };
           const authzResult = step.kind === "mutation"
             ? validateMutationAuthz(step.body, validatedSchema, authzOpts)
             : validateQueryAuthz(step.body, validatedSchema, authzOpts);

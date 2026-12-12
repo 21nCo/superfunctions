@@ -12,7 +12,7 @@ import type {
 } from "../execution/idempotency.js";
 import type { DFQLMutation } from "../execution/mutation/dfql.js";
 import type { SequenceStore } from "../execution/sync/sequence-store.js";
-import { kvAccessDenied, permitsKvWrite, type KvKeyAccess } from "../kv-key-access.js";
+import { allowMissingResourcePolicy, kvAccessDenied, permitsKvWrite, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { okResponse, errorResponse } from "../http/errors.js";
 import { ChangeTrackingService } from "../execution/sync/change-tracking.js";
@@ -177,7 +177,7 @@ export function createMutationHandler(
             return kvAccessDenied(isBatch ? `[${i}].id` : "id");
           }
           const authzResult = validateMutationAuthz(mut, validatedSchema, {
-            allowUnknownResources: !options?.kvAccess && handlerOpts?.allowUnknownResources,
+            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options?.kvAccess, validatedSchema, mut.resource),
             debug: handlerOpts?.debug,
           });
           if (!authzResult.ok) {

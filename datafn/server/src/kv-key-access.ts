@@ -1,4 +1,4 @@
-import { KV_RESOURCE_NAME, kvId } from "@datafn/core";
+import { KV_RESOURCE_NAME, kvId, type DatafnSchema } from "@datafn/core";
 import type { Adapter, FindManyParams, TransactionAdapter, WhereClause } from "@superfunctions/db";
 import { errorResponse } from "./http/errors.js";
 
@@ -43,12 +43,27 @@ export function kvAccessDenied(path: string): Response {
   return errorResponse({ code: "FORBIDDEN", message: "Authorization denied", details: { path } }, 403);
 }
 
+export function allowMissingResourcePolicy(
+  configured: boolean | undefined,
+  access: KvKeyAccess | undefined,
+  schema: DatafnSchema,
+  resource: unknown,
+): boolean {
+  return configured === true && (
+    !access || (!isKvModel(resource) && schema.resources.some((entry) => entry.name === resource))
+  );
+}
+
 export function permitsKvWrite(access: KvKeyAccess | undefined, mutation: Record<string, unknown>): boolean {
   if (!access || !isKvModel(mutation.resource)) return true;
+  const record = mutation.record as Record<string, unknown> | undefined;
+  const overridesId = record != null && Object.prototype.hasOwnProperty.call(record, "id") &&
+    record.id !== mutation.id;
   return access.exactStorage &&
     mutation.resource === KV_RESOURCE_NAME &&
     typeof mutation.id === "string" &&
     access.writeIds.has(mutation.id) &&
+    !overridesId &&
     mutation.scope !== "resource" &&
     !["share", "unshare", "relate", "unrelate", "modifyRelation"].includes(String(mutation.operation)) &&
     (!mutation.if || access.readIds.has(mutation.id));
