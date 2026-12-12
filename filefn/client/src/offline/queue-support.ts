@@ -208,8 +208,8 @@ export function decodeJournal(text: string | null, partitionId: string, identity
       cur.dataFile !== `g${cur.generation}.bin` || !QUEUE_PHASES.has(cur.phase) ||
       cur.localSource?.opfsDataFile !== cur.dataFile || (cur.phase === 'publishing' && !isId(cur.publicationAttempt)) ||
       typeof record.createdAt !== 'string' || typeof record.updatedAt !== 'string' ||
-      !Array.isArray(record.holds) || !record.holds.every((hold) =>
-        hasHoldIdentity(hold) && isId(hold.operationId)) ||
+      !Array.isArray(record.holds) || !record.holds.every((hold) => hasHoldIdentity(hold) &&
+        hold.generation === cur.generation && hold.operationId === cur.operationId && [undefined, true].includes(hold.admission)) ||
       !isValidIdempotencyKey(cur.replay?.idempotencyKey) || !Array.isArray(cur.replay.retiredKeys) ||
       !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key)) ||
       (['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase) && !hasStoredUpload(cur)) ||

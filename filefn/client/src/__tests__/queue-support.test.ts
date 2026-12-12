@@ -79,6 +79,18 @@ describe('durable queue state', () => {
   });
 
   it.each([
+    [{ admission: undefined }, 'ok'],
+    [{ admission: true }, 'ok'],
+    [{ admission: false }, 'invalid'],
+    [{ admission: 'false' }, 'invalid'],
+    [{ generation: 8 }, 'invalid'],
+    [{ operationId: 'other-operation' }, 'invalid'],
+  ])('binds each journal hold to its generation and admission contract (%#)', (override, state) => {
+    const record = { ...journal, holds: [{ ...journal.holds[0], ...override }] };
+    expect(decodeJournal(JSON.stringify(record), partitionId, identity).state).toBe(state);
+  });
+
+  it.each([
     [null, 'missing'],
     ['{', 'corrupt'],
     [JSON.stringify({ ...journal, holds: [null] }), 'invalid'],
