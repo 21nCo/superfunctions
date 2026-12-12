@@ -587,8 +587,23 @@
     justify-content: space-between;
     border: 0;
     background: transparent;
+    gap: var(--uifn-selection-gap-override, var(--uifn-styled-controls-gap, normal));
     padding: .4rem .625rem;
     text-align: start;
+  }
+
+  :where(
+    [data-uifn-component="context-menu"]:is([data-uifn-part="item"], [data-uifn-part="submenuTrigger"]):not([data-uifn-context-menu-scroll] *)
+  ) {
+    min-block-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, 2.25rem));
+    padding: var(--uifn-selection-padding-block-override, var(--uifn-styled-controls-padding-block, .4rem))
+      var(--uifn-selection-padding-inline-override, var(--uifn-styled-controls-padding-inline, .625rem));
+  }
+
+  :where(
+    [data-uifn-component="context-menu"][data-uifn-part="item"]:not([data-uifn-context-menu-scroll] *)
+  ) {
+    gap: var(--uifn-selection-gap-override, var(--uifn-styled-controls-gap, .5rem));
   }
 
   :where(
@@ -596,7 +611,7 @@
   ) {
     display: flex;
     inline-size: 100%;
-    min-block-size: var(--uifn-styled-controls-size, var(--uifn-control-block-size));
+    min-block-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, var(--uifn-control-block-size)));
     align-items: center;
     justify-content: flex-start;
     border: var(--uifn-component-border-width) solid transparent;
@@ -604,9 +619,9 @@
     background: transparent;
     color: var(--uifn-component-fg);
     cursor: pointer;
-    gap: var(--uifn-styled-controls-gap, var(--uifn-control-gap));
-    padding: var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block))
-      var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline));
+    gap: var(--uifn-selection-gap-override, var(--uifn-styled-controls-gap, var(--uifn-control-gap)));
+    padding: var(--uifn-selection-padding-block-override, var(--uifn-styled-controls-padding-block, var(--uifn-control-padding-block)))
+      var(--uifn-selection-padding-inline-override, var(--uifn-styled-controls-padding-inline, var(--uifn-control-padding-inline)));
     text-align: start;
   }
 
@@ -3298,7 +3313,8 @@
       [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
+      [data-uifn-component="menu"], [data-uifn-component="context-menu"], [data-uifn-component="menubar"]
     )[data-uifn-part="root"]
   ) {
     --uifn-selection-size-override: initial;
@@ -3312,8 +3328,9 @@
       [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="sm"]
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
+      [data-uifn-component="menu"], [data-uifn-component="context-menu"]
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="sm"], [data-uifn-portal-size="sm"]:not([data-uifn-size]))
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-sm, .375rem);
@@ -3326,8 +3343,9 @@
       [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="md"]
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
+      [data-uifn-component="menu"], [data-uifn-component="context-menu"]
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="md"], [data-uifn-portal-size="md"]:not([data-uifn-size]))
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-md, 2.5rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-md, .5rem);
@@ -3340,8 +3358,9 @@
       [data-uifn-component="select"], [data-uifn-component="combobox"], [data-uifn-component="listbox"],
       [data-uifn-component="command"], [data-uifn-component="tabs"], [data-uifn-component="segment-group"],
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
-      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="lg"]
+      [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
+      [data-uifn-component="menu"], [data-uifn-component="context-menu"]
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="lg"], [data-uifn-portal-size="lg"]:not([data-uifn-size]))
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-lg, 3rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-lg, .75rem);
@@ -4305,21 +4324,21 @@
   }
 
   /* Carry the nearest density through component roots, which set local control defaults. */
-  :where([data-uifn-density="compact"]) {
+  :where([data-uifn-density="compact"], [data-uifn-portal-density="compact"]:not([data-uifn-density])) {
     --uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);
     --uifn-styled-controls-gap: var(--uifn-control-gap-sm, .375rem);
     --uifn-styled-controls-padding-block: var(--uifn-space-1, .25rem);
     --uifn-styled-controls-padding-inline: var(--uifn-space-2, .5rem);
   }
 
-  :where([data-uifn-density="comfortable"]) {
+  :where([data-uifn-density="comfortable"], [data-uifn-portal-density="comfortable"]:not([data-uifn-density])) {
     --uifn-styled-controls-size: var(--uifn-control-size-md, 2.5rem);
     --uifn-styled-controls-gap: var(--uifn-control-gap-md, .5rem);
     --uifn-styled-controls-padding-block: var(--uifn-space-2, .5rem);
     --uifn-styled-controls-padding-inline: var(--uifn-space-3, .75rem);
   }
 
-  :where([data-uifn-density="spacious"]) {
+  :where([data-uifn-density="spacious"], [data-uifn-portal-density="spacious"]:not([data-uifn-density])) {
     --uifn-styled-controls-size: var(--uifn-control-size-lg, 3rem);
     --uifn-styled-controls-gap: var(--uifn-control-gap-lg, .75rem);
     --uifn-styled-controls-padding-block: var(--uifn-space-3, .75rem);
@@ -4354,7 +4373,10 @@
     --uifn-password-input-padding-inline: var(--uifn-space-5, 1.25rem);
   }
 
-  :where([data-uifn-density]:is([data-uifn-density="compact"], [data-uifn-density="comfortable"], [data-uifn-density="spacious"])),
+  :where(
+    [data-uifn-density="compact"], [data-uifn-density="comfortable"], [data-uifn-density="spacious"],
+    :is([data-uifn-portal-density="compact"], [data-uifn-portal-density="comfortable"], [data-uifn-portal-density="spacious"]):not([data-uifn-density])
+  ),
   :where(
     [data-uifn-component]:is(
       [data-uifn-component="button"], [data-uifn-component="toggle"], [data-uifn-component="input"],

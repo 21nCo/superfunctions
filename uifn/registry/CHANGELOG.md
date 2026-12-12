@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.30
+
+- Catalog @uifn/components-svelte 0.0.29 with the composed Svelte components.
+
 ## 0.0.29
 
-- Catalog @uifn/components-svelte 0.0.28 with the composed Svelte components.
+- Pin generated source installs to the updated popup packages.
 
 ## 0.0.28
 

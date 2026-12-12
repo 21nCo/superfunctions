@@ -303,8 +303,10 @@ function equalKeys(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((key, index) => key === right[index]);
 }
 
-function createIds(config: UIFnSelectionPrimitiveConfig, env: UIFnEnvironment): UIFnSelectionIds {
-  const resolved = createUIFnEnvironment(env);
+function createIds(
+  config: UIFnSelectionPrimitiveConfig,
+  resolved: ReturnType<typeof createUIFnEnvironment>,
+): UIFnSelectionIds {
   const allocator = createUIFnIdAllocator(resolved, config.primitive);
   const token = resolved.generateId(config.slug);
   const ids = Object.fromEntries(config.anatomy.map((part) => [
@@ -364,7 +366,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     ? (inputs.defaultChecked === true || inputs.defaultChecked === 'indeterminate' ? 'on' : null)
     : config.booleanAlias === 'pressed' ? (inputs.defaultPressed ? 'on' : null) : inputs.defaultValue;
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
-  const ids = createIds(config, env);
+  const runtime = createUIFnEnvironment(env);
+  const ids = createIds(config, runtime);
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
   let intrinsicDisabled = inputs.disabled ?? false;
@@ -540,11 +543,30 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     });
   };
 
+  // A controlled owner commits a requested open state later, so several handlers of one event (a dismissing layer
+  // and the input both handling one Escape) would each ask again. The same request is made once until the owner
+  // syncs its state or the task ends.
+  let requestedOpen: boolean | null = null;
+  let requestTimer: unknown;
+  const clearOpenRequest = () => {
+    if (requestTimer !== undefined) runtime.scheduler.clearTimeout(requestTimer);
+    requestTimer = undefined;
+    requestedOpen = null;
+  };
   const setOpen = (next: boolean, sync = false) => {
+    if (sync) clearOpenRequest();
     const state = store.getState();
     if (state.open === next) return;
-    if (openControlled && !sync) inputs.onOpenChange?.(next);
-    else patch({ open: next });
+    if (openControlled && !sync) {
+      if (requestedOpen === next) return;
+      clearOpenRequest();
+      requestedOpen = next;
+      requestTimer = runtime.scheduler.setTimeout(() => {
+        requestTimer = undefined;
+        requestedOpen = null;
+      }, 0);
+      inputs.onOpenChange?.(next);
+    } else patch({ open: next });
     if (!sync && !openControlled) inputs.onOpenChange?.(next);
   };
 
@@ -1144,6 +1166,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
       }
     },
-    destroy: store.destroy,
+    destroy() {
+      clearOpenRequest();
+      store.destroy();
+    },
   });
 }

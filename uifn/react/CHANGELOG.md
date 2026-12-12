@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.30
+## 0.0.31
 
 - Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Keep React-portalled popup size and density in sync with committed ancestor attributes.
 
 ## 0.0.29
 

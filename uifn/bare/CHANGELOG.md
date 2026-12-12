@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.30
+
+- Align the front-door package with @uifn/core and @uifn/registry 0.0.30.
+
 ## 0.0.29
 
-- Align the front-door package with @uifn/core and @uifn/registry 0.0.29.
+- Align the front-door package with the core and source installer.
 
 ## 0.0.28
 

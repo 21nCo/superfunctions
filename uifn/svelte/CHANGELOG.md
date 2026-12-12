@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.30
+## 0.0.31
 
 - Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Bind the Combobox popup to its input when the trigger is omitted.
 
 ## 0.0.29
 

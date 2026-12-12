@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/ColorPicker",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"color-picker","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"ecd8bc5a789e131b9bcb2f0849e6181ec0eea61587afdc8c6f9762b0aefdfbee","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"color-picker","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"79abffaab41070abfc9c9a3c444d70c8a2d1ee52f5f8df8fa562228dd688d798","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

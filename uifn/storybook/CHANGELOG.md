@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.30
+## 0.0.31
 
 - Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the popup fixes.
 
 ## 0.0.29
 

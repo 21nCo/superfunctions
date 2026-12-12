@@ -340,7 +340,7 @@ describe('styled presentation contract', () => {
   it('lets an explicit size prop win over any density without changing nested controls', () => {
     const shared = declarationsFor('[data-uifn-component="radio-group"]\n  )');
     expect(shared).toContain('--uifn-selection-size: var(--uifn-selection-size-override, var(--uifn-styled-controls-size, var(--uifn-control-block-size)));');
-    const sizedRules = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, selectors]) => /\):is\(\[data-uifn-part="root"\], \[data-uifn-part="positioner"\], \[data-uifn-part="content"\], \[data-uifn-portal-id\]\)\[data-uifn-size="(?:sm|md|lg)"\]/.test(selectors));
+    const sizedRules = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, selectors]) => /\):is\(\[data-uifn-part="root"\], \[data-uifn-part="positioner"\], \[data-uifn-part="content"\], \[data-uifn-portal-id\]\):is\(\[data-uifn-size="(?:sm|md|lg)"\]/.test(selectors));
     expect(sizedRules).toHaveLength(3);
     for (const [, , body] of sizedRules) {
       expect(body).toContain('--uifn-selection-size-override: var(--uifn-control-size-');
@@ -353,12 +353,12 @@ describe('styled presentation contract', () => {
   });
 
   it('keeps the size of a root on its portalled popup rows', () => {
-    // @uifn/dom copies the owning root's data-uifn-size (and the nearest data-uifn-density) onto a portalled node.
+    // Carried styling applies only when the popup has no explicit size or density.
     for (const size of ['sm', 'md', 'lg']) {
-      const body = declarationsFor(`):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id])[data-uifn-size="${size}"]`);
+      const body = declarationsFor(`):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="${size}"], [data-uifn-portal-size="${size}"]:not([data-uifn-size]))`);
       expect(body).toContain(`--uifn-selection-size-override: var(--uifn-control-size-${size}`);
     }
-    expect(declarationsFor('[data-uifn-density="compact"]')).toContain('--uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);');
+    expect(declarationsFor('[data-uifn-portal-density="compact"]:not([data-uifn-density])')).toContain('--uifn-styled-controls-size: var(--uifn-control-size-sm, 2rem);');
   });
 
   it('draws one field border and one focus ring with a wrapper between the control and its trigger or input', () => {
