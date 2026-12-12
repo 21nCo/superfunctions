@@ -113,10 +113,12 @@ jobs:
             }
             const { nonce, argv } = parsed ?? {};
             if (typeof nonce !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(nonce)) throw new Error("bad nonce");
-            if (!Array.isArray(argv) || !argv.length || argv.length > 200 ||
-                argv.some((arg) => typeof arg !== "string" || !arg.length || arg.length > 4096 || arg.includes("\0") || !arg.isWellFormed())) {
-              throw new Error("argv must be a non-empty array of strings");
-            }
+            // Limits: 1 to 200 arguments, each a well-formed string of 1 to 4096 characters with no NUL.
+            if (!Array.isArray(argv) || !argv.length || argv.length > 200) throw new Error("argv must hold 1 to 200 arguments");
+            argv.forEach((arg, index) => {
+              if (typeof arg !== "string" || !arg.length || arg.length > 4096) throw new Error(`argument ${index} must be a string of 1 to 4096 characters`);
+              if (arg.includes("\0") || !arg.isWellFormed()) throw new Error(`argument ${index} holds a NUL or an unpaired surrogate`);
+            });
             const payload = JSON.stringify({ nonce, argv });
             fs.writeFileSync(require("node:path").join(process.env.RUNNER_TEMP, "agent-check-command.json"), payload, { flag: "wx" });
             // The run step executes the copy only if it still has these bytes.
@@ -228,7 +230,19 @@ jobs:
             const fs = require("node:fs");
             const path = require("node:path");
             const { spawnSync } = require("node:child_process");
-            const payload = fs.readFileSync(path.join(process.env.RUNNER_TEMP, "agent-check-command.json"));
+            // The same bounded, no-follow read as the first step, non-blocking so a FIFO can't hang it.
+            const fd = fs.openSync(path.join(process.env.RUNNER_TEMP, "agent-check-command.json"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            let payload;
+            try {
+              if (!fs.fstatSync(fd).isFile()) throw new Error("the validated command copy must be a regular file");
+              const buffer = Buffer.alloc(2 * 1024 * 1024 + 1);
+              let length = 0, read;
+              while (length < buffer.length && (read = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += read;
+              if (length >= buffer.length) throw new Error("the validated command copy is over 2 MiB");
+              payload = buffer.subarray(0, length);
+            } finally {
+              fs.closeSync(fd);
+            }
             if (require("node:crypto").createHash("sha256").update(payload).digest("hex") !== process.env.DIGEST) {
               throw new Error("the validated command changed before it ran");
             }
