@@ -69,7 +69,7 @@ describe("markdown input rules in the visual editor", () => {
     ["# ", "heading", { level: 1 }, "# Title"],
     ["### ", "heading", { level: 3 }, "### Title"],
     ["> ", "blockquote", {}, "> Title"],
-    ["- ", "bullet_list", {}, "- Title"],
+    ["- ", "bullet_list", {}, "* Title"],
     ["1. ", "ordered_list", {}, "1. Title"],
   ])("typing %s at a block start makes a %s", (prefix, node, attrs, source) => {
     const { view, type, markdown } = mount();
@@ -80,7 +80,7 @@ describe("markdown input rules in the visual editor", () => {
     expect(markdown()).toBe(`${source}\n`);
   });
 
-  it.each([["[ ] ", false, "- [ ] Task"], ["[x] ", true, "- [x] Task"]])("typing - %s makes a task item", (prefix, checked, source) => {
+  it.each([["[ ] ", false, "* [ ] Task"], ["[x] ", true, "* [x] Task"]])("typing - %s makes a task item", (prefix, checked, source) => {
     const { view, type, markdown } = mount();
     type(`- ${prefix}Task`);
     const item = view.state.doc.firstChild!.firstChild!;

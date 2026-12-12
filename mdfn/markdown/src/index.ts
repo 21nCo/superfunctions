@@ -425,7 +425,7 @@ function stringifyMdast(root: MdastNode, dialect: MarkdownDialect, bullet?: "-" 
   return toMarkdown(root as never, {
     extensions: dialect === "gfm" ? [gfmToMarkdown()] : [],
     handlers: handlers as never,
-    bullet: bullet ?? "-",
+    ...(bullet ? { bullet } : {}),
   });
 }
 
@@ -485,8 +485,7 @@ function blankLinePad(left: string, right: string, eol: string): string {
 }
 
 function listMarker(region: string): "-" | "*" | "+" | undefined {
-  // The marker may sit behind a quote prefix (`> * item`).
-  const match = /^[ \t>]*([-*+])[ \t]/m.exec(region);
+  const match = /^[ \t]*([-*+])[ \t]/m.exec(region);
   return match ? (match[1] as "-" | "*" | "+") : undefined;
 }
 
@@ -583,7 +582,7 @@ export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResul
     };
   }
 
-  const markdown = stringifyMdast({ type: "root", children: nodes.map((node) => convertNodeToMdast(node, registry)) }, dialect, listMarker(input.originalSource));
+  const markdown = stringifyMdast({ type: "root", children: nodes.map((node) => convertNodeToMdast(node, registry)) }, dialect);
   diagnostics.push(diagnostic("MDFN_DOCUMENT_NORMALIZED", "Structural changes required whole-document semantic serialization", "info"));
   return {
     markdown,
