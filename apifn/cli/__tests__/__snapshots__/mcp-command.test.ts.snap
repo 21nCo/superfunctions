@@ -1,0 +1,11 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`apifn mcp --list and setup errors (built CLI) > prints the tool table and skipped operations, then exits 0 1`] = `
+"Tools (2):
+  listUsers  GET /users (listUsers)     read-only
+  getUser    GET /users/{id} (getUser)  read-only
+Skipped operations (2):
+  GET /legacy (getLegacy): [deprecated] operation is deprecated; set includeDeprecated to expose it (--include-deprecated)
+  POST /users (createUser): [mutation-not-allowed] POST is not exposed by default; list the operationId in include or set allowMutations (--allow-mutations, or --include <operationId>)
+"
+`;

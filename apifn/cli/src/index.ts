@@ -1,3 +1,4 @@
+import { Writable, type Readable } from "node:stream";
 import { cac } from "cac";
 import { version } from "../package.json";
 import { DEFAULT_CONFIG_PATH, defineConfig, loadConfig } from "./config.js";
@@ -14,6 +15,8 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
+import { runMcpCommand } from "./commands/mcp.js";
+import { attachMcpValues, commandsClaiming, parseMcpArgv, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
 export { defineConfig, loadConfig };
@@ -30,6 +33,35 @@ export interface CliRunOptions {
   signal?: AbortSignal;
   /** Called with true when `apifn check` starts writing files and with false once they are committed or rolled back. */
   onPublishing?: (publishing: boolean) => void;
+  /**
+   * Called with true when `apifn mcp` starts (before it starts the child process that loads the
+   * config and router) and with false once it has stopped; the `apifn` binary turns SIGINT,
+   * SIGTERM and SIGHUP into an abort of `signal` meanwhile, so the loader and server stop first.
+   */
+  onMcpRunning?: (running: boolean) => void;
+  /**
+   * The protocol channel `apifn mcp` serves MCP over stdio on: newline-delimited JSON-RPC read from
+   * `protocolInput` and written to `protocolOutput`. Without `protocolOutput`, frames go to the
+   * `stdout` callback when one is given, else to process.stdout; without `protocolInput`, requests
+   * are read from process.stdin. The `apifn` binary uses the process streams.
+   */
+  protocolInput?: Readable;
+  protocolOutput?: Writable;
+}
+
+/** A Writable over a `stdout` callback, for a protocol channel an embedder gave only as text. */
+function callbackWritable(write: (text: string) => void): Writable {
+  return new Writable({
+    decodeStrings: false,
+    write(chunk: string | Buffer, _encoding, callback) {
+      try {
+        write(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+        callback();
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+  });
 }
 
 function toArray(value: string | string[] | undefined): string[] | undefined {
@@ -550,6 +582,48 @@ export async function runCli(
       }
     });
 
+  let mcpArgs: McpArgs | undefined;
+  const mcpCommand = cli
+    .command("mcp [routerPath]", "Serve the router's or a spec's operations as an MCP server")
+    .option("--spec <path>", "OpenAPI document to serve instead of the router")
+    .option("--base-url <url>", "API base URL (default: the spec's single servers entry)")
+    .option("--include <selector>", "Expose only matching operations: operationId, tag:<name> or 'METHOD /path' (repeatable)")
+    .option("--exclude <selector>", "Never expose matching operations (repeatable)")
+    .option("--allow-mutations", "Expose methods other than GET and HEAD")
+    .option("--include-deprecated", "Expose deprecated operations")
+    .option("--prefix <prefix>", "Prefix for generated tool names")
+    .option("--header-env <headerEnv>", "Send header <Header> with the value of environment variable <ENV_VAR>: <Header>=<ENV_VAR> (repeatable)")
+    .option("--timeout <ms>", "Per-call upstream timeout in milliseconds (default: 30000)")
+    .option("--max-response-bytes <n>", "Largest upstream response body (default: 1048576)")
+    .option("--http <port>", "Serve Streamable HTTP on 127.0.0.1:<port>/mcp instead of stdio")
+    .option("--list", "Print the tools and skipped operations, then exit")
+    // The options above are declared for help and for cac's own parse errors; the action reads
+    // the arguments itself (see mcp-args.ts), so cac's number coercion never reaches the command.
+    .action(async () => {
+      const globals = getGlobals();
+      const writeStderr = runOptions.stderr ?? ((text: string) => process.stderr.write(text));
+      const args = mcpArgs ?? parseMcpArgv(argv);
+      // The command loads the config and router in a child process whose output goes to stderr:
+      // on stdio, stdout carries only protocol messages (and with --list only the table).
+      runOptions.onMcpRunning?.(true);
+      let result: number;
+      try {
+        result = await runMcpCommand({
+          args,
+          cwd: runOptions.cwd,
+          quiet: globals.quiet,
+          writeStdout: runOptions.stdout,
+          writeStderr,
+          signal: runOptions.signal,
+          stdin: runOptions.protocolInput,
+          stdout: runOptions.protocolOutput ?? (runOptions.stdout ? callbackWritable(runOptions.stdout) : undefined),
+        });
+      } finally {
+        runOptions.onMcpRunning?.(false);
+      }
+      if (result !== 0) exitCode = result;
+    });
+
   cli.help();
   cli.version(version);
 
@@ -572,7 +646,25 @@ export async function runCli(
       ? "--allowScripts=true"
       : arg
   );
-  if (isCheckInvocation(argv)) {
+  // `apifn mcp` runs only when cac's own parse claims argv for mcp and for no other command: cac
+  // runs the last command that claims it, and mcp, registered last, must not take an invocation
+  // a sibling claimed before mcp existed (`apifn --force init mcp`). An invocation the check
+  // pre-parser recognises stays check's, as before mcp existed (`apifn --config -x check mcp`).
+  const checkInvocation = isCheckInvocation(argv);
+  const claimed = checkInvocation ? ["check"] : commandsClaiming(cli, cacArgv);
+  const runsMcp = claimed.length === 1 && claimed[0] === "mcp";
+  if (!runsMcp && (checkInvocation || claimed.includes("mcp"))) cli.commands.splice(cli.commands.indexOf(mcpCommand), 1);
+  if (runsMcp) {
+    try {
+      mcpArgs = parseMcpArgv(argv);
+      cacArgv = attachMcpValues(argv);
+    } catch (error) {
+      createOutput({ writeStdout: runOptions.stdout, writeStderr: runOptions.stderr, color: false }).error(
+        error instanceof Error ? error.message : String(error)
+      );
+      return 2;
+    }
+  } else if (checkInvocation) {
     try {
       parseCheckArgv(argv);
       cacArgv = attachCheckValues(argv);
@@ -588,7 +680,7 @@ export async function runCli(
     cli.parse(["node", "apifn", ...cacArgv], { run: false });
     await cli.runMatchedCommand();
   } catch (error) {
-    const usageExit = cli.matchedCommandName === "check" || cli.matchedCommandName === "test" ? 2 : 1;
+    const usageExit = ["check", "test", "mcp"].includes(cli.matchedCommandName ?? "") ? 2 : 1;
     const message = error instanceof Error ? error.message : String(error);
     const output = createOutput({
       writeStdout: runOptions.stdout,
