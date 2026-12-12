@@ -1,0 +1,19 @@
+uifn/release-lanes.json
+  s_90d4c6e8733b23::t_dc40903231f66e 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "22dedc6e7771ef7803400d2e009b7ebd64371064",
+  "prompts": {},
+  "sessions": {
+    "s_90d4c6e8733b23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8c1779e4-7d40-4f29-bac3-87f7f438d32d",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
