@@ -7,7 +7,7 @@ import { ensureWorkbenchServer } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
-import { assertVisual } from "./assertions/visual.mjs";
+import { assertVisual, readChromeMask } from "./assertions/visual.mjs";
 
 const viewports = {
   mobile: { width: 390, height: 844 },
@@ -26,15 +26,23 @@ const styledOverlays = new Set([
   "menu", "menubar", "popover", "toast", "tooltip",
 ]);
 
+const styledSelection = new Set([
+  "checkbox", "checkbox-group", "combobox", "command", "listbox", "radio-group",
+  "segment-group", "select", "switch", "tabs", "toggle-group",
+]);
+// Selection controls whose options live in a popup: the selection matrix also captures them open.
+const styledSelectionPopups = new Set(["combobox", "select"]);
+
 function visualMatrixOptions(shared, filters) {
-  const styledMatrix = filters.controlsOnly || filters.overlaysOnly;
+  const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly;
   const themes = filters.shapeOnly || styledMatrix ? shapeThemes : shared.workbenchThemes;
   return {
     themes: filters.theme ? [filters.theme] : themes,
     viewportIds: filters.viewport ? [filters.viewport] : styledMatrix ? ["desktop", "mobile"] : Object.keys(viewports),
     shapes: styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
-    captureSelector: filters.controlsOnly ? ".fixture-grid" : undefined,
+    captureSelector: filters.controlsOnly || filters.selectionOnly ? ".fixture-grid" : undefined,
     openOverlay: filters.overlaysOnly,
+    popupSlugs: filters.selectionOnly ? styledSelectionPopups : undefined,
   };
 }
 
@@ -264,9 +272,11 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
-  const { themes, viewportIds, shapes } = filters.scope === "visual"
+  const { themes, viewportIds, shapes, popupSlugs } = filters.scope === "visual"
     ? visualMatrixOptions(shared, filters)
     : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
+  // A route with an open-popup capture runs each cell twice: closed, then with the popup open.
+  const routeVariants = routes.reduce((count, route) => count + (popupSlugs?.has(route.slug) ? 2 : 1), 0);
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -288,7 +298,7 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      plannedCells: frameworks.length * routes.length * themes.length * viewportIds.length *
+      plannedCells: frameworks.length * routeVariants * themes.length * viewportIds.length *
         shapes.length,
       executedCells: filters.scope === "visual"
         ? checks.reduce((count, check) => count + (check.evidence.visualMatrix?.length ?? 0), 0)
@@ -1315,7 +1325,23 @@ async function openOverlayForVisual(page, route, selector) {
   return `${surfaceSelector}[data-uifn-visual-surface]`;
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay) {
+// Open a selection popup from the keyboard: ArrowDown on the trigger opens it and moves the
+// highlight past the selected option, so the capture shows the selected and highlighted rows apart.
+async function openSelectionPopupForVisual(page, selector) {
+  const surfaceSelector = `${selector}[data-uifn-part="content"]:not([hidden])`;
+  const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  await surface.waitFor();
+  // The popup binding marks its floating node once Floating UI has placed it.
+  await page.locator(`${surfaceSelector}[data-uifn-positioned], [data-uifn-positioned]:has(> ${surfaceSelector})`).first().waitFor();
+  await surface.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await surface.evaluate((node) => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
+}
+
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay, variant) {
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
   if (shape) params.set("shape", shape);
@@ -1333,7 +1359,9 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     await document.fonts?.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  const surface = openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
+  const surface = variant === "popup-open"
+    ? await openSelectionPopupForVisual(page, selector)
+    : openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
   const geometry = await assertNoMajorClipping(page, surface ?? selector, {
     containInViewport: Boolean(surface),
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
@@ -1349,6 +1377,8 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     a11ySelector,
   );
   const surfaceA11y = surfaceOutsideA11yScope ? await assertA11y(page, surface) : undefined;
+  // Only the open overlay is under test; see readChromeMask for the workbench chrome.
+  const chromeMask = surface && shape && !captureSelector ? await readChromeMask(page, surface) : undefined;
   const visual = await assertVisual(page, {
     framework,
     family: route.family,
@@ -1358,7 +1388,9 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     theme,
     viewport: page.viewportSize(),
     shape,
+    variant,
     captureSelector,
+    chromeMask,
     // Text behind a modal scrim intentionally shares screen coordinates with the modal.
     foregroundSelector,
     allowBaselineUpdate: surface ? geometry.ok && a11y.ok && surfaceA11y?.ok !== false : undefined,
@@ -1367,38 +1399,46 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   return { geometry, a11y, surfaceA11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay }, entries) {
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay, popupSlugs }, entries) {
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
+  // A popup is portalled out of the fixture grid, so its open capture is the full viewport.
+  const variants = [
+    { captureSelector, openOverlay },
+    ...(popupSlugs?.has(route.slug) ? [{ captureSelector: undefined, openOverlay: false, variant: "popup-open" }] : []),
+  ];
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
       for (const shape of shapes) {
-        const evidence = await withRouteTimeout(
-          assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay),
-          { route, framework, timeoutMs, theme, viewport: viewportId }
-        );
-        entries.push({
-          theme,
-          viewport: viewportId,
-          shape,
-          screenshotBytes: evidence.visual.screenshotBytes,
-          screenshotHash: evidence.visual.screenshotHash,
-          nonblank: evidence.visual.nonblank,
-          clippingOk: evidence.visual.clipping?.ok,
-          textOverlapOk: evidence.visual.textOverlap?.ok,
-          themeTokensOk: evidence.visual.themeTokens?.ok,
-          baselineOk: evidence.visual.baseline?.ok,
-          baselineStatus: evidence.visual.baseline?.status,
-          baseline: evidence.visual.baseline,
-          geometryOk: evidence.geometry.ok,
-          a11yOk: evidence.a11y.ok && evidence.surfaceA11y?.ok !== false,
-          a11yViolations: evidence.a11y.violationCount + (evidence.surfaceA11y?.violationCount ?? 0),
-          ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
-          ...(evidence.surfaceA11y?.ok === false ? { surfaceA11yDetails: evidence.surfaceA11y } : {}),
-          ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
-          ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
-          ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
-        });
+        for (const cell of variants) {
+          const evidence = await withRouteTimeout(
+            assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, cell.captureSelector, cell.openOverlay, cell.variant),
+            { route, framework, timeoutMs, theme, viewport: viewportId }
+          );
+          entries.push({
+            theme,
+            viewport: viewportId,
+            shape,
+            ...(cell.variant ? { variant: cell.variant } : {}),
+            screenshotBytes: evidence.visual.screenshotBytes,
+            screenshotHash: evidence.visual.screenshotHash,
+            nonblank: evidence.visual.nonblank,
+            clippingOk: evidence.visual.clipping?.ok,
+            textOverlapOk: evidence.visual.textOverlap?.ok,
+            themeTokensOk: evidence.visual.themeTokens?.ok,
+            baselineOk: evidence.visual.baseline?.ok,
+            baselineStatus: evidence.visual.baseline?.status,
+            baseline: evidence.visual.baseline,
+            geometryOk: evidence.geometry.ok,
+            a11yOk: evidence.a11y.ok && evidence.surfaceA11y?.ok !== false,
+            a11yViolations: evidence.a11y.violationCount + (evidence.surfaceA11y?.violationCount ?? 0),
+            ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
+            ...(evidence.surfaceA11y?.ok === false ? { surfaceA11yDetails: evidence.surfaceA11y } : {}),
+            ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
+            ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
+            ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
+          });
+        }
       }
     }
   }
@@ -1428,9 +1468,10 @@ export async function runBrowserQa({ command, argv }) {
     filters.shapeOnly && "--shape-only",
     filters.controlsOnly && "--controls-only",
     filters.overlaysOnly && "--overlays-only",
+    filters.selectionOnly && "--selection-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
-  if (filters.controlsOnly || filters.overlaysOnly) {
+  if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly) {
     const flag = matrixFlags[0];
     for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
       if (filters[name] && filters[name] !== value) throw new Error(`${flag} requires --${name} ${value}`);
@@ -1454,8 +1495,9 @@ export async function runBrowserQa({ command, argv }) {
   let routes = shared.workbenchRoutes.filter((route) =>
     routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
       && (!filters.overlaysOnly || styledOverlays.has(route.slug))
+      && (!filters.selectionOnly || styledSelection.has(route.slug))
   );
-  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly) {
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;

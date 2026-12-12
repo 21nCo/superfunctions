@@ -32,3 +32,28 @@ export function DocsRootLayout({
     </html>
   );
 }
+
+export type DocsSidebarFooterProps = {
+  /** The product's live host, for example "datafn.dev"; links to its landing page. */
+  host: string;
+};
+
+const FOOTER_LINK_CLASS_NAME = "sf-docs-link";
+
+/**
+ * The sidebar footer every Superfunctions docs site shows: the product's landing page,
+ * Superfunctions and 21n. Plain anchors, because the landing is a different app.
+ */
+export function DocsSidebarFooter({ host }: DocsSidebarFooterProps) {
+  return (
+    <p className="sf-docs-footer">
+      <a href="/" className={FOOTER_LINK_CLASS_NAME}>{host}</a>
+      <span>
+        Part of <a href="https://superfunctions.com" className={FOOTER_LINK_CLASS_NAME}>Superfunctions</a>
+      </span>
+      <span>
+        Built at <a href="https://21n.co" className={FOOTER_LINK_CLASS_NAME}>21n</a>
+      </span>
+    </p>
+  );
+}

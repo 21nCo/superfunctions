@@ -2654,6 +2654,8 @@ interface AuthFnEvent {
 | `authfn.account_linking.conflict` | A link was attempted but the policy declined. |
 | `authfn.account.deleted` | A user was deleted. Carries cascade counts in `metadata`. |
 | `authfn.password.signup.rollback_failed` | A password sign-up failed mid-write and the rollback could not be completed cleanly. |
+| `authfn.password.hash_invalid` | A password sign-in found a stored hash AuthFn cannot read; the caller gets invalid credentials. |
+| `authfn.password.hash_upgrade_failed` | Writing an upgraded password hash failed; sign-in continued with the legacy hash. |
 | `authfn.session.issued` | A session was just issued. |
 | `authfn.session.revoked` | A session was just revoked. |
 | `authfn.otp.sent` | An OTP was generated and handed to delivery. |
@@ -5280,7 +5282,7 @@ The plaintext follows `<secretPrefix><base64url(random)>`. Display it once, then
 
 ## Scopes
 
-A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `memotron`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
+A scope is `<owner>:<action>`: the owner is an app or API (`repo`, `account`) and the action is what it allows (`read`, `write`). Declare every scope your app accepts as a registry on `authfn()`; each owner maps to its actions:
 
 ```ts
 import { authfn, authFnPlugins, defineAuthFnScopes } from 'authfn';
@@ -6193,7 +6195,7 @@ If you don't supply a lookup store, the plugin falls back to reading `authfn_use
 
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/regions/lookup` | `lookupRegion` | Look up the right region for an identifier. Used by the client SDK for pre-routing. |
+| `POST` | `/auth/regions/lookup` | `lookupRegion` | Look up the right region for an identifier. Used by the client SDK for pre-routing. The answer never includes a user id. On a server with a configured region, an account in that region that the server can serve gets the same answer body as an unknown identifier (the Python SDK answers an account of this region stored under another authority with its redirect, and the TypeScript kernel does so only when the server has just a default region); a server with no configured region still answers known and unknown identifiers differently. Response timing, and the `Server-Timing` and `x-authfn-*` headers added when `observability` is configured, are not made uniform: strip those headers at your edge for public traffic. In non-gateway mode, an answer pointing to another region does show that the identifier is registered there, so use gateway routing where that must not be visible. Region-mismatch errors don't name the user either. On a server with a configured region, an account owned by another region carries `ownedElsewhere: true`, even when both regions share an authority. The regional client therefore only knows about accounts in other regions before sign-up; by default sign-up itself reports an existing local account. Two account-linking options change that: with `accountLinking.otpSignUpExistingUser`, an OTP sign-up for it signs the user in, and with `accountLinking.passwordForAuthenticatedUser`, a signed-in user without a password can add one through password sign-up. |
 | `GET` | `/auth/environment` | `getEnvironment` | Returns the resolved request environment: `{ regionId, issuer, baseUrl, … }`. |
 
 ## Schema
@@ -6457,6 +6459,7 @@ authApp.createServer({
 | --- | --- | --- | --- |
 | `compromisedPasswordChecker` | factory | `undefined` | A function that checks the password against breach data (e.g. HIBP). Called on sign-up and reset. Throws `AuthFnValidationError` if compromised. |
 | `requireEmailVerifiedForSignIn` | factory | `false` | If `true`, sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. A wrong password or a missing account returns `AUTHFN_INVALID_CREDENTIALS` with no account id. |
+| `passwordHashCost` | factory | `'current'` | Choose `'legacy'` while deploying to a mix of old and updated servers. See [Rolling deployments](#rolling-deployments). |
 | `pluginRuntime.password.otp.delivery` | runtime | required for reset | Per-flow OTP delivery for password resets. |
 | `pluginRuntime.password.otp.challengeTtlSeconds` | runtime | `600` (10 min) | TTL for password-reset OTPs. |
 | `pluginRuntime.password.otp.maxAttempts` | runtime | `5` | Maximum verification attempts per challenge. |
@@ -6485,7 +6488,13 @@ Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments
 
 ## Hashing
 
-The TypeScript kernel uses **scrypt** with N=16384, r=8, p=1, a 16-byte salt and a 64-byte digest. New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Sign-in applies the byte limit and verifies the stored hash at that fixed cost. On Node.js, the derivation runs off the event loop. Each runtime allows up to four active operations and sixteen waiting operations. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
+The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash upgrades it when the credential still matches the record that was verified. Concurrent sign-ins can continue through that upgrade. A password reset invalidates an in-flight sign-in that verified the old credential, even when the new password is the same.
+
+New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Every sign-in applies the byte limit and runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
+
+### Rolling deployments
+
+Deploy the updated servers with `authFnPasswordPlugin({ passwordHashCost: 'legacy' })` first. This keeps sign-ups and password resets compatible with earlier TypeScript servers and disables upgrades on sign-in during the rollout. Once every server that reads or writes those credentials runs the updated version, switch the option to `'current'` or remove it to begin upgrading hashes. Updated servers can verify both costs in either mode. Once a current-cost hash is written, keep a version that can verify it available if you need to roll back. If you store `password_credentials.password_hash` in a column with a length limit instead of the schema's unbounded string, widen it to at least 160 characters (or use `TEXT`) before enabling upgrades: a legacy hash is 126 characters, and an upgraded one, which also records the salt it replaced, is 149.
 
 ## Sign-up flow
 
@@ -6581,6 +6590,8 @@ The `profile` sent to `/sign-up/password` (and to `/otp/verify` with purpose `si
 - `authfn.session.issued` — session issued (sign-up or sign-in).
 - `authfn.account_linked` — sign-up linked into an existing account.
 - `authfn.password.signup.rollback_failed` — sign-up failed mid-write and rollback was incomplete.
+- `authfn.password.hash_invalid` — sign-in found a stored hash it cannot read.
+- `authfn.password.hash_upgrade_failed` — writing an upgraded hash failed; sign-in continued.
 - `authfn.session.revoked` — covered by sign-out paths, not by this plugin specifically.
 
 ## Compromised password check
@@ -9619,7 +9630,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   placementDirectory,
   identityKeyForUserId: identityKeys.fromUserId,
   subjectSecret: await secrets.resolve('authfn-placement-subject'),
-  audiences: ['nucleum-datafn'],
+  audiences: ['example-datafn'],
   keyring, // optional; required only for the signed private-service form
   ttlSeconds: 60,
 });
@@ -9644,7 +9655,7 @@ await issuer.withContext(request, async (context) => {
 // every verifier as a trusted co-issuer. Do not reuse gateway-routing keys.
 const { assertion } = await issuer.issueSigned(request);
 const remote = createAuthFnPlacementContextVerifier({
-  audiences: ['nucleum-datafn'],
+  audiences: ['example-datafn'],
   publicAuthority: 'https://account.example.com',
   keyring, // dedicated placement-context keys only
 });
@@ -9664,14 +9675,14 @@ issuer = create_placement_context_issuer(
     placement_directory=directory,
     identity_key_for_user_id=identity_keys.from_user_id,
     subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
     keyring=keyring,
 )
 
 context = await issuer.derive(request)
 issued = await issuer.issue_signed(request)
 remote = create_placement_context_verifier(
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
     public_authority="https://account.example.com",
     keyring=keyring,
 )
@@ -9695,7 +9706,7 @@ The context is frozen and contains:
 | `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
 | `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
 | `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `audience` | Consumer allowlist entry such as `example-datafn`. |
 | `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
 | `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
 | `requestId` | Correlation id. |
@@ -10127,7 +10138,7 @@ const authApp = authfn({
   cookie: { /* ... */ },
   accountLinking: { /* ... */ },
   openApi: { title: "AuthFn API", version: "1.0.0" },
-  scopes: { memotron: ["read", "write"] }, // scopes API keys may be granted
+  scopes: { notes: ["read", "write"] }, // scopes API keys may be granted
   plugins: authFnPlugins(
     authFnPasswordPlugin(),
     authFnEmailOtpPlugin(),
@@ -10193,12 +10204,12 @@ When enabled, the server exposes `auth.openApi()`. The kernel composes the spec 
 
 ```ts
 scopes: defineAuthFnScopes({
-  memotron: ['read', 'write'],
-  pointron: ['read', 'write'],
+  notes: ['read', 'write'],
+  analytics: ['read', 'write'],
 })
 ```
 
-The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `memotron:read`, `memotron:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `notes:read`, `notes:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## `app.createServer(config)` — runtime
 
@@ -10510,6 +10521,8 @@ type AuthFnEvent = {
 | `authfn.account_linking.conflict` | The kernel refused to link two records and returned `AUTHFN_CONFLICT`. | failure | `existingUserId`, `attemptedVia` |
 | `authfn.account.deleted` | A user was cascade-deleted (self or admin). | success | `userId`, `actorId`, `counts.{table}` |
 | `authfn.password.signup.rollback_failed` | After a password sign-up cascade failed and the rollback also failed. Operator alarm. | failure | `userId`, `tableErrors` |
+| `authfn.password.hash_invalid` | A password sign-in found a stored hash AuthFn cannot read (corrupt, truncated or an unknown format). The caller gets `AUTHFN_INVALID_CREDENTIALS`. | error | `userId` |
+| `authfn.password.hash_upgrade_failed` | Writing the upgraded hash after a legacy-cost sign-in failed: the write threw (`reason` is the error name) left the legacy hash in place without an error (`reason` is `NotApplied`, for example a trigger that ignores the update), was cut short by a column that is too narrow (`reason` is `Truncated`; AuthFn restores the legacy hash), or could not be confirmed because the read after the write failed (`reason` is `Unconfirmed`; the sign-in fails, and AuthFn tries to put the legacy hash back if the stored value is a truncated upgrade). The sign-in continues and a later one retries; a persistent failure usually means the hash column is too short. | error | `userId`, `reason` |
 | `authfn.session.issued` | A new session was created. | success | `methods`, `regionId` |
 | `authfn.session.revoked` | A session was revoked (sign-out, manual revoke, expiry sweep). | success | `cause` |
 | `authfn.otp.sent` | An OTP was sent. | success / failure | `purpose`, `provider` |
@@ -11369,7 +11382,7 @@ if (!session) {
 }
 ```
 
-To authorize, call `requireScopes(session, 'memotron:read')`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+To authorize, call `requireScopes(session, 'repo:read', { registry: scopes })`: it throws `AUTHFN_UNAUTHENTICATED` (401) without a session and `AUTHFN_INSUFFICIENT_SCOPE` (403) when the session lacks a needed scope. `hasScopes` returns the same answer as a boolean. Scopes come from the `scopes` registry on `authfn()`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## Placement-bound auth context
 
@@ -11385,7 +11398,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   identityKeyForUserId: (userId) => `person:${userId}`,
   publicAuthority: "https://account.example.com",
   subjectSecret,
-  audiences: ["nucleum-datafn"],
+  audiences: ["example-datafn"],
 });
 const context = await issuer.derive(request);
 ```
@@ -11689,7 +11702,7 @@ issuer = create_placement_context_issuer(
     placement_directory=directory,
     identity_key_for_user_id=identity_keys.from_user_id,
     subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
 )
 context = await issuer.derive(request)
 ```

@@ -60,6 +60,7 @@ dev = [
   "mypy>=1.7.0",
   "ruff>=0.1.6",
   "black>=23.11.0",
+  "boto3>=1.34.0",  # the SES lifecycle tests drive the real SDK against a local server
   "types-boto3>=1.0.0",
 ]
 fastapi = [

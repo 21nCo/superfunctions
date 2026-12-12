@@ -7,6 +7,7 @@ import {
   type UIFnPositioner,
   type UIFnPositionStrategy,
 } from './positioning';
+import { findUIFnItemScrollport, revealUIFnItemInScrollport } from './scrollport';
 
 type ResolveElement = HTMLElement | (() => HTMLElement | null) | null;
 type PopupController = UIFnController<
@@ -37,6 +38,12 @@ export interface UIFnPopupDomBindingOptions {
   readonly portalTarget?: UIFnPortalTarget;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;
+  /**
+   * The element of the option the keyboard highlights while focus stays on the trigger or input
+   * (`aria-activedescendant`). When given, the binding scrolls it into view inside the popup
+   * after it opens and after each keyboard move.
+   */
+  readonly getHighlightedElement?: () => HTMLElement | null;
   readonly getOpen: (state: Record<string, unknown>) => boolean;
   readonly setOpen: (open: boolean) => void;
 }
@@ -71,12 +78,41 @@ export function createUIFnPopupDomBinding(
   let positioner: UIFnPositioner | null = null;
   let portal: UIFnPortalHandle | null = null;
   let cancelDeferredStart: () => void = () => undefined;
+  let cancelReveal: () => void = () => undefined;
+  let keyDown: Event | null = null;
+  // A reveal owed once positioning settles (the popup's height is capped only then). A refresh can
+  // replace the opening timer, so it carries the reveal too.
+  let revealPending = false;
+  const revealAfterPositioning = () => {
+    if (!revealPending) return;
+    revealPending = false;
+    revealHighlighted();
+  };
 
   const trigger = () => resolve(options.trigger);
   const reference = () => resolve(options.reference) ?? trigger();
   const content = () => resolve(options.content);
   const floating = () => resolve(options.positioner) ?? content();
 
+  // Scroll the highlighted option into view inside the popup only (never the page) after the
+  // framework has committed the state that moved it.
+  const revealHighlighted = () => {
+    // A positioning promise can settle after the binding or its scope is gone.
+    if (!options.getHighlightedElement || destroyed || scope.destroyed) return;
+    cancelReveal();
+    cancelReveal = scope.requestAnimationFrame(() => {
+      cancelReveal = () => undefined;
+      if (destroyed || !options.getOpen(controller.getState())) return;
+      const item = options.getHighlightedElement?.();
+      const contentElement = content();
+      if (!item || !contentElement?.contains(item)) return;
+      // The scroll cap may sit on the content or on a positioner that wraps it; never search past them.
+      const positionerElement = floating();
+      const boundary = positionerElement?.contains(contentElement) ? positionerElement : contentElement;
+      const scrollport = findUIFnItemScrollport(scope, item, boundary);
+      if (scrollport) revealUIFnItemInScrollport(scope, scrollport, item);
+    });
+  };
   const floatingElement = floating();
   if (!content() || !floatingElement) {
     throw new TypeError('Popup DOM binding requires content and floating elements.');
@@ -141,6 +177,8 @@ export function createUIFnPopupDomBinding(
 
   const openResources = () => {
     layer.bringToFront();
+    portal?.refreshContext();
+    revealPending = true;
     cancelDeferredStart();
     const floatingNode = floating();
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
@@ -150,7 +188,9 @@ export function createUIFnPopupDomBinding(
       cancelDeferredStart = () => undefined;
       if (!destroyed && options.getOpen(controller.getState())) {
         positioner?.start();
-        void positioner?.update().catch((error) => scope.environment.error(error));
+        const positioned = positioner?.update() ?? Promise.resolve();
+        // The popup's height is capped once it is positioned: show the highlighted option then.
+        void positioned.then(revealAfterPositioning, (error) => scope.environment.error(error));
       }
     }, 0);
   };
@@ -167,7 +207,8 @@ export function createUIFnPopupDomBinding(
         if (destroyed || !options.getOpen(controller.getState())) return;
         positioner?.stop();
         positioner?.start();
-        void positioner?.update().catch((error) => scope.environment.error(error));
+        const positioned = positioner?.update() ?? Promise.resolve();
+        void positioned.then(revealAfterPositioning, (error) => scope.environment.error(error));
       });
     }, 0);
   };
@@ -175,6 +216,10 @@ export function createUIFnPopupDomBinding(
   const closeResources = () => {
     cancelDeferredStart();
     cancelDeferredStart = () => undefined;
+    cancelReveal();
+    cancelReveal = () => undefined;
+    keyDown = null;
+    revealPending = false;
     positioner?.stop();
     const floatingNode = floating();
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
@@ -202,16 +247,42 @@ export function createUIFnPopupDomBinding(
       dismissOnEscape: options.closeOnEscape ?? true,
     });
     if (nextOpen && !open) openResources();
-    else if (nextOpen && open) refreshOpenResources();
+    else if (nextOpen && open) {
+      // The root's size or density may have changed while the popup is open.
+      portal?.refreshContext();
+      refreshOpenResources();
+      // `eventPhase` is 0 once dispatch ends, so only a change made while the keydown is
+      // being handled counts as a keyboard move.
+      if (keyDown?.eventPhase) {
+        revealPending = true;
+        revealHighlighted();
+      }
+    }
     else if (!nextOpen && open) closeResources();
     open = nextOpen;
   };
+
+  // Registered once every other resource exists, so a setup that throws leaves no listener.
+  // Record keydowns aimed at the popup before the primitive's handler moves the highlight, so
+  // only keyboard moves scroll: a pointer resting over the list must not scroll it.
+  const releaseKeyDown = options.getHighlightedElement
+    ? scope.on('keydown', (event) => {
+      if (!open) return;
+      // The composed path lists every ancestor, including a trigger inside a shadow root, where
+      // `target` is only the shadow host.
+      const path = event.composedPath();
+      const entries: readonly EventTarget[] = path.length > 0 ? path : event.target ? [event.target] : [];
+      const nodes = [trigger(), reference(), content()];
+      if (entries.some((entry) => nodes.includes(entry as HTMLElement))) keyDown = event;
+    }, { capture: true })
+    : () => undefined;
 
   const unsubscribe = controller.subscribe(sync, { emitInitial: false });
   try {
     sync();
   } catch (error) {
     unsubscribe();
+    releaseKeyDown();
     releaseTriggerBranch();
     positioner?.destroy();
     portal?.destroy();
@@ -232,6 +303,7 @@ export function createUIFnPopupDomBinding(
       destroyed = true;
       cancelDeferredStart();
       unsubscribe();
+      releaseKeyDown();
       closeResources();
       releaseTriggerBranch();
       positioner?.destroy();

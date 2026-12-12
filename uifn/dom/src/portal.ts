@@ -16,6 +16,8 @@ export interface UIFnPortalHandle {
   readonly id: string;
   readonly mounted: boolean;
   readonly target: Element | ShadowRoot | null;
+  /** Re-reads the size and density the node carries from where it was rendered (see `createUIFnPortal`). */
+  refreshContext(): void;
   update(options: Partial<Omit<UIFnPortalOptions, 'id' | 'node'>>): void;
   destroy(): void;
 }
@@ -26,6 +28,33 @@ function isElement(value: unknown): value is Element {
 
 function escapeAttribute(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+}
+
+// Styled layers size rows from their component root's `data-uifn-size` and from the nearest
+// `data-uifn-density`. A node portalled out of that subtree loses both, so it carries them.
+const CONTEXT_ATTRIBUTES = ['data-uifn-size', 'data-uifn-density'] as const;
+type ContextAttribute = typeof CONTEXT_ATTRIBUTES[number];
+
+function contextValue(origin: Element | null, component: string | null, name: ContextAttribute): string | null {
+  if (!origin) return null;
+  if (name === 'data-uifn-density') return origin.closest('[data-uifn-density]')?.getAttribute(name) ?? null;
+  // Size belongs to the root of the node's own component, never to an unrelated sized ancestor.
+  if (!component) return null;
+  return origin.closest(`[data-uifn-component="${escapeAttribute(component)}"][data-uifn-part="root"]`)?.getAttribute(name) ?? null;
+}
+
+/**
+ * The size and density attributes a node of `component` rendered at `origin` would inherit there,
+ * for a framework that portals the node itself: its own component root's `data-uifn-size` and the
+ * nearest `data-uifn-density`.
+ */
+export function readUIFnPortalContext(origin: Element | null, component: string | null): Partial<Record<ContextAttribute, string>> {
+  const context: Partial<Record<ContextAttribute, string>> = {};
+  for (const name of CONTEXT_ATTRIBUTES) {
+    const value = contextValue(origin, component, name);
+    if (value !== null) context[name] = value;
+  }
+  return context;
 }
 
 function isDomScope(value: UIFnDomScope | UIFnDomRoot): value is UIFnDomScope {
@@ -65,6 +94,38 @@ export function createUIFnPortal(
   if (originalParent) originalParent.insertBefore(placeholder, node);
   const element = isElement(node) ? node : null;
   const previousPortalId = element?.getAttribute('data-uifn-portal-id') ?? null;
+  // The portal only carries an attribute the node does not declare itself, and remembers each value
+  // it wrote: an attribute the caller set (at any time) differs from that value and is left alone.
+  // Carried attributes are removed again when the node returns to its own subtree.
+  const written = new Map<ContextAttribute, string>();
+  const ownedByPortal = (name: ContextAttribute) => {
+    const current = element?.getAttribute(name) ?? null;
+    return current === null || written.get(name) === current;
+  };
+  const clearContext = () => {
+    for (const [name, value] of written) {
+      if (element?.getAttribute(name) === value) element.removeAttribute(name);
+    }
+    written.clear();
+  };
+  const applyContext = () => {
+    if (!element || !mountedTarget) return;
+    const origin = placeholder.parentElement ?? (isElement(originalParent) ? originalParent : null);
+    for (const name of CONTEXT_ATTRIBUTES) {
+      if (!ownedByPortal(name)) {
+        written.delete(name);
+        continue;
+      }
+      const value = contextValue(origin, element.getAttribute('data-uifn-component'), name);
+      if (value === null) {
+        element.removeAttribute(name);
+        written.delete(name);
+      } else {
+        if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+        written.set(name, value);
+      }
+    }
+  };
   const releaseResource = scope.track('portal', () => undefined, options.id);
 
   const assertAlive = (operation: string) => {
@@ -96,6 +157,7 @@ export function createUIFnPortal(
         originalParent.insertBefore(node, placeholder.nextSibling);
       }
       mountedTarget = null;
+      clearContext();
       return;
     }
     if (element) {
@@ -117,6 +179,7 @@ export function createUIFnPortal(
     // observable to the branch callback.
     if (element && options.registerBranch) releaseBranch = options.registerBranch(element);
     mountedTarget = target;
+    applyContext();
     scope.environment.trace({
       kind: 'dom-portal',
       operation: 'mount',
@@ -129,6 +192,7 @@ export function createUIFnPortal(
     move();
   } catch (error) {
     releaseBranch();
+    clearContext();
     if (element) {
       if (previousPortalId === null) element.removeAttribute('data-uifn-portal-id');
       else element.setAttribute('data-uifn-portal-id', previousPortalId);
@@ -147,6 +211,9 @@ export function createUIFnPortal(
     get target() {
       return mountedTarget;
     },
+    refreshContext() {
+      if (!destroyed) applyContext();
+    },
     update(next) {
       assertAlive('update portal');
       options = { ...options, ...next };
@@ -156,6 +223,7 @@ export function createUIFnPortal(
       if (destroyed) return;
       destroyed = true;
       releaseBranch();
+      clearContext();
       if (element) {
         if (previousPortalId === null) element.removeAttribute('data-uifn-portal-id');
         else element.setAttribute('data-uifn-portal-id', previousPortalId);

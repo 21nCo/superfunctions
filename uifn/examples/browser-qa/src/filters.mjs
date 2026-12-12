@@ -16,6 +16,7 @@ export function parseFilters(argv) {
     shapeOnly: false,
     controlsOnly: false,
     overlaysOnly: false,
+    selectionOnly: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -30,16 +31,18 @@ export function parseFilters(argv) {
       else if (inlineKey === "shape-only") filters.shapeOnly = true;
       else if (inlineKey === "controls-only") filters.controlsOnly = true;
       else if (inlineKey === "overlays-only") filters.overlaysOnly = true;
+      else if (inlineKey === "selection-only") filters.selectionOnly = true;
       else filters[inlineKey] = inlineValue;
       continue;
     }
     if (!arg.startsWith("--")) continue;
     const key = arg.slice(2);
-    if (key === "list-shards" || key === "shape-only" || key === "controls-only" || key === "overlays-only") {
+    if (key === "list-shards" || key === "shape-only" || key === "controls-only" || key === "overlays-only" || key === "selection-only") {
       if (key === "list-shards") filters.listShards = true;
       else if (key === "shape-only") filters.shapeOnly = true;
       else if (key === "controls-only") filters.controlsOnly = true;
-      else filters.overlaysOnly = true;
+      else if (key === "overlays-only") filters.overlaysOnly = true;
+      else filters.selectionOnly = true;
       continue;
     }
     const value = argv[index + 1];

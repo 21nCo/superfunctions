@@ -5,18 +5,12 @@ description: Use SearchFn effectively with Claude Code and Claude Projects.
 
 ## Claude Code
 
-Add the MCP server:
-
-```bash
-claude mcp add searchfn https://searchfn.com/api/mcp
-```
-
 Drop this into `CLAUDE.md` at the repo root:
 
 ```markdown
 # SearchFn
 
-Use the `searchfn` MCP server for documentation lookups.
+For documentation lookups, read https://searchfn.com/docs/llms.txt for the page list, then fetch the pages you need.
 
 ## Adapter selection
 - Tests, CLIs, in-process server search → `@searchfn/adapter-memory`
@@ -40,9 +34,9 @@ Use the `searchfn` MCP server for documentation lookups.
 
 ## Claude Projects
 
-Create a project, attach `https://searchfn.com/llms-full.txt` as a knowledge document. Pin a system prompt with the same adapter selection matrix as above.
+Create a project, attach `https://searchfn.com/docs/llms-full.txt` as a knowledge document. Pin a system prompt with the same adapter selection matrix as above.
 
 ## See also
 
-- [MCP server](/docs/ai-resources/mcp)
+- [llms.txt and llms-full.txt](/docs/ai-resources/llms-txt)
 - [Architecture](/docs/architecture)

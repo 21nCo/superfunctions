@@ -9,11 +9,15 @@ const sourceAttrs = {
   mdfnPreservation: { default: null },
 } as const;
 
+// The live editor keeps source spans in a side table instead of node attributes,
+// so projections for it are built with `source: false`.
+let projectSource = true;
+
 const attrsFromSource = (source: SourceSpan | undefined): Record<string, unknown> => ({
-  mdfnFrom: source?.from ?? null,
-  mdfnTo: source?.to ?? null,
-  mdfnRaw: source?.raw ?? null,
-  mdfnPreservation: source?.preservation ?? null,
+  mdfnFrom: projectSource ? source?.from ?? null : null,
+  mdfnTo: projectSource ? source?.to ?? null : null,
+  mdfnRaw: projectSource ? source?.raw ?? null : null,
+  mdfnPreservation: projectSource ? source?.preservation ?? null : null,
 });
 
 const block = (spec: NodeSpec): NodeSpec => ({ ...spec, attrs: { ...sourceAttrs, ...(spec.attrs ?? {}) } });
@@ -32,7 +36,7 @@ export const mdfnSchema = new Schema({
     list_item: { attrs: { checked: { default: null } }, content: "paragraph block*", defining: true, parseDOM: [{ tag: "li" }], toDOM: (node) => ["li", node.attrs.checked === null ? {} : { "data-checked": String(node.attrs.checked) }, 0] },
     image: { inline: true, attrs: { src: { default: "" }, sourceSrc: { default: "" }, blocked: { default: false }, alt: { default: "" }, title: { default: "" }, referenceIdentifier: { default: "" }, referenceLabel: { default: "" }, referenceType: { default: "" } }, group: "inline", draggable: true, parseDOM: [{ tag: "img[src]", getAttrs: (element) => { const image = element as HTMLImageElement; const src = image.getAttribute("src") ?? ""; return { src, sourceSrc: src, blocked: false, alt: image.getAttribute("alt") ?? "", title: image.getAttribute("title") ?? "" }; } }], toDOM: (node) => node.attrs.blocked ? ["span", { "data-mdfn-blocked-image": "true", "aria-label": node.attrs.alt || "Blocked image" }, String(node.attrs.alt || "")] : ["img", { src: node.attrs.src, alt: node.attrs.alt, title: node.attrs.title || null }] },
     asset: { inline: true, attrs: { ...sourceAttrs, provider: { default: "" }, assetId: { default: "" }, documentId: { default: "" }, versionId: { default: "" }, sourceUrl: { default: "" }, alt: { default: "" }, title: { default: "" } }, group: "inline", atom: true, selectable: true, draggable: true, toDOM: (node) => ["span", { "data-mdfn-asset": node.attrs.assetId, "data-mdfn-provider": node.attrs.provider, contenteditable: "false" }, String(node.attrs.alt || "Asset")] },
-    opaque_inline: { inline: true, attrs: { ...sourceAttrs, syntax: { default: "unknown" }, raw: { default: "" } }, group: "inline", atom: true, selectable: true, toDOM: (node) => ["code", { "data-mdfn-opaque-inline": node.attrs.syntax, contenteditable: "false" }, String(node.attrs.raw)] },
+    opaque_inline: { inline: true, attrs: { ...sourceAttrs, syntax: { default: "unknown" }, raw: { default: "" } }, group: "inline", atom: true, selectable: true, leafText: (node) => String(node.attrs.raw), parseDOM: [{ tag: "code[data-mdfn-opaque-inline]", priority: 100, getAttrs: (element) => ({ syntax: (element as HTMLElement).getAttribute("data-mdfn-opaque-inline") ?? "unknown", raw: element.textContent ?? "" }) }], toDOM: (node) => ["code", { "data-mdfn-opaque-inline": node.attrs.syntax, contenteditable: "false" }, String(node.attrs.raw)] },
     hard_break: { inline: true, group: "inline", selectable: false, parseDOM: [{ tag: "br" }], toDOM: () => ["br"] },
     opaque_block: block({ attrs: { ...sourceAttrs, syntax: { default: "unknown" }, raw: { default: "" } }, group: "block", atom: true, selectable: true, draggable: false, parseDOM: [{ tag: "pre[data-mdfn-opaque]", getAttrs: (element) => ({ syntax: (element as HTMLElement).dataset.mdfnOpaque, raw: element.textContent ?? "" }) }], toDOM: (node) => ["pre", { "data-mdfn-opaque": node.attrs.syntax, contenteditable: "false" }, ["code", String(node.attrs.raw)]] }),
     extension_block: block({ attrs: { ...sourceAttrs, nodeType: { default: "unknown" }, nodeAttrs: { default: "{}" }, nodeContent: { default: "[]" }, raw: { default: "" }, text: { default: "" } }, group: "block", atom: true, selectable: true, draggable: false, parseDOM: [{ tag: "aside[data-mdfn-extension]", getAttrs: (element) => ({ nodeType: (element as HTMLElement).dataset.mdfnExtension ?? "unknown", raw: (element as HTMLElement).dataset.mdfnRaw ?? "", text: element.textContent ?? "" }) }], toDOM: (node) => ["aside", { "data-mdfn-extension": node.attrs.nodeType, "data-mdfn-raw": node.attrs.raw, contenteditable: "false" }, ["strong", String(node.attrs.nodeType)], node.attrs.text ? ["pre", String(node.attrs.text)] : ["span", "Opaque extension block"]] }),
@@ -76,7 +80,13 @@ function inlineNodes(nodes: readonly MdfnNode[] | undefined, active: readonly Ma
     if (node.type === "asset") return [mdfnSchema.nodes.asset.create({ ...attrsFromSource(node.source), provider: String(node.attrs?.provider ?? ""), assetId: String(node.attrs?.id ?? ""), documentId: String(node.attrs?.documentId ?? ""), versionId: String(node.attrs?.versionId ?? ""), sourceUrl: String(node.attrs?.url ?? ""), alt: String(node.attrs?.alt ?? ""), title: String(node.attrs?.title ?? "") }, undefined, marks)];
     if (node.type === "opaque") return [mdfnSchema.nodes.opaque_inline.create({ ...attrsFromSource(node.source), syntax: String(node.attrs?.syntax ?? "unknown"), raw: node.source?.raw ?? node.text ?? "" }, undefined, marks)];
     if (node.type === "hardBreak") return [mdfnSchema.nodes.hard_break.create(undefined, undefined, marks)];
-    return inlineNodes(node.content, marks);
+    const inner = inlineNodes(node.content, marks);
+    // A link with no text would vanish from the view and then from the source on the next edit,
+    // so show it as its raw source instead.
+    if (inner.length === 0 && (node.type === "link" || node.type === "linkReference") && node.source?.raw) {
+      return [mdfnSchema.nodes.opaque_inline.create({ ...attrsFromSource(node.source), syntax: node.type, raw: node.source.raw }, undefined, active)];
+    }
+    return inner;
   });
 }
 
@@ -106,9 +116,20 @@ function blockNode(node: MdfnNode): PmNode {
   }
 }
 
-export function documentToProseMirror(document: MdfnDocument): PmNode {
-  const content = document.content.map(blockNode);
-  return mdfnSchema.nodes.doc.create(undefined, content.length > 0 ? content : [mdfnSchema.nodes.paragraph.create()]);
+export interface ProjectionOptions {
+  /** Store each block's source span in node attributes (default). The live editor passes false. */
+  readonly source?: boolean;
+}
+
+export function documentToProseMirror(document: MdfnDocument, options: ProjectionOptions = {}): PmNode {
+  const previous = projectSource;
+  projectSource = options.source ?? true;
+  try {
+    const content = document.content.map((node) => blockNode(node));
+    return mdfnSchema.nodes.doc.create(undefined, content.length > 0 ? content : [mdfnSchema.nodes.paragraph.create()]);
+  } finally {
+    projectSource = previous;
+  }
 }
 
 function sourceFromAttrs(node: PmNode, dirty: boolean): SourceSpan | undefined {
@@ -150,8 +171,8 @@ function inlineFromPm(node: PmNode): MdfnNode[] {
   return output;
 }
 
-function pmToBlock(node: PmNode, dirty: boolean): MdfnNode {
-  const source = sourceFromAttrs(node, dirty);
+function pmToBlock(node: PmNode, dirty: boolean, topLevelSource?: SourceSpan): MdfnNode {
+  const source = topLevelSource ?? sourceFromAttrs(node, dirty);
   if (node.type === mdfnSchema.nodes.paragraph) return { type: "paragraph", source, content: inlineFromPm(node) };
   if (node.type === mdfnSchema.nodes.heading) return { type: "heading", source, attrs: { level: node.attrs.level }, content: inlineFromPm(node) };
   if (node.type === mdfnSchema.nodes.blockquote) return { type: "blockquote", source, content: node.content.content.map((child) => pmToBlock(child, dirty)) };
@@ -171,6 +192,11 @@ function pmToBlock(node: PmNode, dirty: boolean): MdfnNode {
     return { type: String(node.attrs.nodeType), source, attrs, content, text: String(node.attrs.text ?? "") || undefined };
   }
   return { type: "paragraph", source, content: inlineFromPm(node) };
+}
+
+/** Converts one top-level block to an MDFN node that carries the given source span. */
+export function blockToMdfnNode(node: PmNode, source: SourceSpan): MdfnNode {
+  return pmToBlock(node, Boolean(source.dirty), source);
 }
 
 export function proseMirrorToDocument(current: PmNode, previous?: PmNode, schemaVersion = 1): MdfnDocument {

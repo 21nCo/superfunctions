@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-experimental.16
+
+- Align exact UIfn dependencies with the styled selection follow-ups.
+
+## 0.1.0-experimental.15
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
 ## 0.1.0-experimental.14
 
 - Align exact UIfn dependencies with the styled overlay update.

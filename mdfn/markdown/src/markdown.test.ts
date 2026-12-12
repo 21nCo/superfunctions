@@ -113,4 +113,30 @@ describe("@mdfn/markdown", () => {
     expect(parsed.document.content[0].content?.[0]).toMatchObject({ type: "asset", attrs: { provider: "filefn", id: "asset-1", documentId: "doc", versionId: "v1" } });
     expect(parsed.diagnostics.map((entry) => entry.code)).not.toContain("MDFN_UNSAFE_URL");
   });
+
+  describe("edited blocks", () => {
+    const paragraph = (text: string, source?: { from: number; to: number; dirty?: boolean; removes?: { from: number; to: number }[] }) => ({
+      type: "paragraph", content: [{ type: "text", text }],
+      ...(source ? { source: { preservation: "semantic" as const, ...source } } : {}),
+    });
+    const run = (original: string, edit: (nodes: ReturnType<typeof parseMarkdown>["document"]["content"]) => unknown[]): string => {
+      const parsed = parseMarkdown(original);
+      return serializeMarkdown({ document: { ...parsed.document, content: edit(parsed.document.content) as never }, originalSource: original }).markdown;
+    };
+
+    it("writes an opaque block that replaces existing source verbatim", () => {
+      const original = "a\n";
+      const html = "<div>raw</div>";
+      expect(run(original, () => [{ type: "opaque", text: html, source: { from: 0, to: 1, preservation: "opaque", dirty: true } }])).toBe(`${html}\n`);
+    });
+
+    it("keeps the original list marker when an edited list gains an item", () => {
+      const original = "- a\n- b\n";
+      const parsed = parseMarkdown(original);
+      const list = parsed.document.content[0];
+      const item = list.content![0];
+      const edited = { ...list, source: { ...list.source!, dirty: true }, content: [...list.content!, item] };
+      expect(serializeMarkdown({ document: { ...parsed.document, content: [edited] }, originalSource: original }).markdown).toBe("- a\n- b\n- a\n");
+    });
+  });
 });

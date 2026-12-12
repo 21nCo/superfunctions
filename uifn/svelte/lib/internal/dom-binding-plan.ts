@@ -50,12 +50,14 @@ export const RANGE_GESTURE: Readonly<Record<string, Readonly<Record<string, unkn
   Splitter: { entries: ['resizeHandle'], numericEntryValues: true },
 };
 const CONTROL_REFERENCE = ['control', 'input', 'trigger'];
+// The option the keyboard highlights while focus stays on the trigger or input, kept in view.
+const HIGHLIGHTED_ITEM = { stateKey: 'highlightedItem', part: 'item' };
 export const POPUP: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  Autocomplete: { trigger: 'input', reference: CONTROL_REFERENCE, matchReferenceWidth: true },
+  Autocomplete: { trigger: 'input', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   ColorPicker: { trigger: 'trigger', reference: CONTROL_REFERENCE },
-  Combobox: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true },
+  Combobox: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   DatePicker: { trigger: 'trigger', reference: ['input', 'trigger'] },
-  Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true },
+  Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
 };
 
 function described(installer: SvelteDomBindingKind, factory: string, descriptor: string | Readonly<Record<string, unknown>>): SvelteDomBindingSpec {

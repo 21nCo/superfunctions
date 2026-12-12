@@ -6,6 +6,7 @@ import type {
   AuthFnHookContext,
   AuthFnPasswordCompromiseCheckResult,
   AuthFnPasswordCompromiseChecker,
+  AuthFnPasswordHashCost,
   AuthFnPasswordCredentialRecord,
   AuthFnEnvironment,
   AuthFnSession,
@@ -27,6 +28,7 @@ import {
   emitAccountLinkingConflictEvent
 } from './account-linking.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
+import { updateRowIfMatches } from './conditional-update.js';
 import {
   getMultiRegionPluginConfig,
   unregisterRegionLookupForIdentifier
@@ -40,23 +42,20 @@ import {
 const PASSWORD_HASH_ALGO = 'scrypt';
 const PASSWORD_HASH_N = 16384;
 const PASSWORD_HASH_R = 8;
-const PASSWORD_HASH_P = 1;
+// OWASP's 16 MiB scrypt setting increases CPU work at the same memory cost.
+const PASSWORD_HASH_PARALLELISM = { current: 5, legacy: 1 } as const;
 const PASSWORD_HASH_KEY_LENGTH = 64;
 const PASSWORD_HASH_SALT_BYTES = 16;
-/** Node's default scrypt memory ceiling. Parameters above the stored cost never reach it. */
+/** Node's default scrypt memory ceiling, including room for overhead. */
 const PASSWORD_HASH_MAXMEM_BYTES = 32 * 1024 * 1024;
 const MIN_PASSWORD_LENGTH = 12;
 /** UTF-8 byte cap enforced before any scrypt work. */
 export const AUTHFN_PASSWORD_MAX_BYTES = 1024;
-/** How many scrypt operations may run at once. Further calls wait. */
+/** How many password requests can run scrypt at once. Further requests wait. */
 export const AUTHFN_PASSWORD_KDF_CONCURRENCY = 4;
 const MAX_PENDING_PASSWORD_OPERATIONS = 16;
 
-/**
- * Same cost and size as a real hash, with a fixed fake digest. Sign-in of a
- * missing account or a missing password runs scrypt against this value so the
- * work matches a real verification.
- */
+/** Fixed salt and digest for derivations that have no stored hash to verify. */
 const DUMMY_PASSWORD_HASH = {
   salt: Buffer.from('test-password!!!').toString('base64url'),
   digest: Buffer.alloc(PASSWORD_HASH_KEY_LENGTH, 0x2e)
@@ -89,6 +88,7 @@ export interface PasswordSignInResult {
 
 export interface PasswordPolicyOptions {
   compromisedPasswordChecker?: AuthFnPasswordCompromiseChecker;
+  passwordHashCost?: AuthFnPasswordHashCost;
   requireEmailVerifiedForSignIn?: boolean;
   email?: string;
   purpose?: 'sign-up' | 'reset-password' | 'update-password';
@@ -146,7 +146,7 @@ export async function signUpWithPassword(
     });
   }
 
-  const passwordHash = await hashPassword(input.password, context.request?.signal);
+  const passwordHash = await hashPassword(input.password, context.request?.signal, context.policy?.passwordHashCost);
 
   return runUserCredentialTransaction(async () => {
     const user = await createUser(config, {
@@ -258,7 +258,7 @@ async function linkPasswordCredentialForExistingUser(
 
   const credential = await createPasswordCredential(config, {
     userId: context.existingUser.id,
-    passwordHash: await hashPassword(password, context.request?.signal)
+    passwordHash: await hashPassword(password, context.request?.signal, context.policy?.passwordHashCost)
   });
 
   return {
@@ -276,34 +276,158 @@ export async function signInWithPassword(
   const email = normalizeEmail(input.email);
   assertPasswordInput(email, input.password);
   assertPasswordByteLimit(input.password);
+  const writeCost = options.passwordHashCost === undefined ? 'current' : options.passwordHashCost;
+  assertPasswordHashCost(writeCost);
 
   const user = await findUserByPrimaryEmail(config, email);
   const credential = user ? await getPasswordCredentialByUserId(config, user.id) : null;
-  // A missing account and a missing password do the same scrypt work as a real
-  // check, then return the same error. Verification status is reported only
-  // after the password matches.
-  if (!user || !credential) {
-    await deriveScryptKey(input.password, DUMMY_PASSWORD_HASH.salt, options.request?.signal);
+  const stored = credential ? parseStoredPasswordHash(credential.passwordHash) : null;
+  const signal = options.request?.signal;
+  const password = input.password;
+  const freshSalt = randomPasswordSalt();
+  const currentHash = stored?.cost === 'current' ? stored : DUMMY_PASSWORD_HASH;
+  const legacyHash = stored?.cost === 'legacy' ? stored : DUMMY_PASSWORD_HASH;
+  // Keep both derivations in one queue slot. Their order and cost match even
+  // when the account or credential is missing or its stored hash is unusable.
+  const [currentKey, legacyKey] = await withScryptSlot(async () => {
+    const currentKey = await deriveScryptKey(password, stored?.cost === 'current' ? stored.salt : freshSalt, 'current');
+    signal?.throwIfAborted();
+    const legacyKey = await deriveScryptKey(password, legacyHash.salt, 'legacy');
+    signal?.throwIfAborted();
+    return [currentKey, legacyKey] as const;
+  }, signal);
+  const matchesCurrent = timingSafeEqual(currentKey, currentHash.digest);
+  const matchesLegacy = timingSafeEqual(legacyKey, legacyHash.digest);
+  if (!user || !credential || !stored || !(stored.cost === 'current' ? matchesCurrent : matchesLegacy)) {
+    if (user && credential && stored === undefined) {
+      // The caller gets the usual answer; operators learn the stored hash is
+      // unusable. Not awaited, so a slow event sink cannot change the timing.
+      void emitAuthEvent(config, {
+        type: 'authfn.password.hash_invalid',
+        requestId: eventRequestId(options.request),
+        userId: user.id,
+        outcome: 'error'
+      });
+    }
     throw new AuthFnInvalidCredentialsError('Invalid email or password');
   }
 
-  const valid = await verifyPassword(input.password, credential.passwordHash, options.request?.signal);
-  if (!valid) {
-    throw new AuthFnInvalidCredentialsError('Invalid email or password');
-  }
-  const current = await getPasswordCredentialByUserId(config, user.id);
-  if (current?.id !== credential.id || current.passwordHash !== credential.passwordHash) {
-    throw new AuthFnInvalidCredentialsError('Invalid email or password');
+  const needsEmailVerification = options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt;
+  const upgradeAttempted = stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification;
+  let upgradeFailureReported = false;
+  let upgradedHash: string | undefined;
+  if (upgradeAttempted) {
+    // A cancelled sign-in never writes an upgrade.
+    signal?.throwIfAborted();
+    upgradedHash = encodePasswordHash('current', freshSalt, currentKey, stored.salt);
+    // A failed upgrade can be retried on a later sign-in. Always confirm the
+    // credential below, including when a write throws or reports no outcome.
+    await updateRowIfMatches(config, 'password_credentials', credential.id, [
+      { field: 'passwordHash', operator: 'eq', value: credential.passwordHash }
+    ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch((error: unknown) => {
+      upgradeFailureReported = true;
+      // Not awaited, so a slow event sink cannot hold up the sign-in.
+      void emitAuthEvent(config, {
+        type: 'authfn.password.hash_upgrade_failed',
+        requestId: eventRequestId(options.request),
+        userId: user.id,
+        outcome: 'error',
+        metadata: { reason: error instanceof Error ? error.name : 'UnknownError' }
+      });
+      return false;
+    });
   }
 
-  if (options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt) {
+  let current: AuthFnPasswordCredentialRecord | null;
+  try {
+    current = await getPasswordCredentialByUserId(config, user.id);
+  } catch (error) {
+    if (upgradedHash) {
+      // The upgrade may have been cut short by a narrow column, and cannot be
+      // confirmed. Put the verified legacy hash back (best effort) so a
+      // truncated value cannot lock the account; the upgrade retries on the
+      // next sign-in. The guard matches only strict prefixes of the upgraded
+      // hash, which can never be read: a complete upgrade that another
+      // sign-in may already rely on, or a concurrent reset, is kept.
+      const written: string[] = [];
+      for (let length = Math.min(credential.passwordHash.length, upgradedHash.length); length < upgradedHash.length; length += 1) {
+        written.push(upgradedHash.slice(0, length));
+      }
+      await updateRowIfMatches(config, 'password_credentials', credential.id, [
+        { field: 'passwordHash', operator: 'in', value: written }
+      ], { passwordHash: credential.passwordHash, updatedAt: new Date() }).catch(() => false);
+      if (!upgradeFailureReported) {
+        void emitAuthEvent(config, {
+          type: 'authfn.password.hash_upgrade_failed',
+          requestId: eventRequestId(options.request),
+          userId: user.id,
+          outcome: 'error',
+          metadata: { reason: 'Unconfirmed' }
+        });
+      }
+    }
+    throw error;
+  }
+  if (upgradedHash && current?.id === credential.id && typeof current.passwordHash === 'string'
+    && current.passwordHash.length < upgradedHash.length && upgradedHash.startsWith(current.passwordHash)) {
+    // The column cut the upgraded hash short (for example a non-strict MySQL
+    // column that is too narrow). Put the verified legacy hash back, even for
+    // a cancelled request, so the account keeps a usable password.
+    await updateRowIfMatches(config, 'password_credentials', credential.id, [
+      { field: 'passwordHash', operator: 'eq', value: current.passwordHash }
+    ], { passwordHash: credential.passwordHash, updatedAt: new Date() }).catch(() => false);
+    upgradeFailureReported = true;
+    void emitAuthEvent(config, {
+      type: 'authfn.password.hash_upgrade_failed',
+      requestId: eventRequestId(options.request),
+      userId: user.id,
+      outcome: 'error',
+      metadata: { reason: 'Truncated' }
+    });
+    current = await getPasswordCredentialByUserId(config, user.id);
+  }
+  signal?.throwIfAborted();
+  if (!isSamePasswordCredential(credential, current)) {
+    throw new AuthFnInvalidCredentialsError('Invalid email or password');
+  }
+  if (upgradeAttempted && !upgradeFailureReported && current.passwordHash === credential.passwordHash) {
+    // The write reported no error but left the legacy hash in place (a
+    // trigger or adapter ignored it). A concurrent rehash would have changed it.
+    void emitAuthEvent(config, {
+      type: 'authfn.password.hash_upgrade_failed',
+      requestId: eventRequestId(options.request),
+      userId: user.id,
+      outcome: 'error',
+      metadata: { reason: 'NotApplied' }
+    });
+  }
+
+  if (needsEmailVerification) {
     throw new AuthFnEmailNotVerifiedError('Email address must be verified before signing in', {
       userId: user.id,
       primaryEmail: user.primaryEmail
     });
   }
 
-  return { user, credential };
+  return { user, credential: current };
+}
+
+/** Checks whether a verified credential is still current, allowing a concurrent rehash. */
+export function isSamePasswordCredential(
+  verified: AuthFnPasswordCredentialRecord,
+  current: AuthFnPasswordCredentialRecord | null
+): current is AuthFnPasswordCredentialRecord {
+  if (!current || current.id !== verified.id || current.userId !== verified.userId
+    || typeof current.passwordHash !== 'string') return false;
+  if (current.passwordHash === verified.passwordHash) return true;
+
+  // A legacy salt identifies one password write. A rehash derives a new key
+  // with a fresh salt and records the previous salt as its source. A reset
+  // uses a fresh salt and has no rehash source, even for the same password.
+  const previous = parseStoredPasswordHash(verified.passwordHash);
+  if (previous?.cost !== 'legacy') return false;
+  const replacement = parseStoredPasswordHash(current.passwordHash);
+  return replacement?.cost === 'current' && replacement.upgradedFromSalt === previous.salt;
 }
 
 export async function createPasswordCredential(
@@ -374,7 +498,7 @@ export async function preparePasswordCredentialUpdate(
     ...options,
     purpose: options.purpose ?? 'update-password'
   });
-  const passwordHash = await hashPassword(password, options.request?.signal);
+  const passwordHash = await hashPassword(password, options.request?.signal, options.passwordHashCost);
   return () => storeUpdatedPasswordCredential(config, userId, passwordHash);
 }
 
@@ -416,29 +540,62 @@ async function storeUpdatedPasswordCredential(
   });
 }
 
-export async function hashPassword(password: string, signal?: AbortSignal): Promise<string> {
+export async function hashPassword(
+  password: string,
+  signal?: AbortSignal,
+  cost: AuthFnPasswordHashCost = 'current'
+): Promise<string> {
   assertPasswordWithinLimits(password);
-  const salt = randomBytes(PASSWORD_HASH_SALT_BYTES).toString('base64url');
-  const derived = await deriveScryptKey(password, salt, signal);
+  assertPasswordHashCost(cost);
+  const salt = randomPasswordSalt();
+  const derived = await withScryptSlot(() => deriveScryptKey(password, salt, cost), signal);
+  return encodePasswordHash(cost, salt, derived);
+}
 
-  return [
+export function assertPasswordHashCost(cost: unknown): asserts cost is AuthFnPasswordHashCost {
+  if (cost !== 'current' && cost !== 'legacy') {
+    throw new AuthFnValidationError('passwordHashCost must be current or legacy', { field: 'passwordHashCost' });
+  }
+}
+
+function randomPasswordSalt(): string {
+  return randomBytes(PASSWORD_HASH_SALT_BYTES).toString('base64url');
+}
+
+function encodePasswordHash(
+  cost: AuthFnPasswordHashCost,
+  salt: string,
+  digest: Buffer,
+  upgradedFromSalt?: string
+): string {
+  const encoded = [
     PASSWORD_HASH_ALGO,
     String(PASSWORD_HASH_N),
     String(PASSWORD_HASH_R),
-    String(PASSWORD_HASH_P),
+    String(PASSWORD_HASH_PARALLELISM[cost]),
     salt,
-    derived.toString('base64url')
+    digest.toString('base64url')
   ].join('$');
+  return upgradedFromSalt === undefined ? encoded : `${encoded}$${upgradedFromSalt}`;
 }
 
 export async function verifyPassword(password: string, storedHash: string, signal?: AbortSignal): Promise<boolean> {
   assertPasswordByteLimit(password);
   const parsed = parseStoredPasswordHash(storedHash);
-  // Python's hex-encoded hashes have always failed verification here.
-  // Preserve that result without deriving a longer key for those hashes.
-  const supported = parsed ?? DUMMY_PASSWORD_HASH;
-  const derived = await deriveScryptKey(password, supported.salt, signal);
+  if (parsed === undefined) {
+    throw new AuthFnInternalError('Stored password hash format is invalid');
+  }
+  // Preserve the invalid-credentials result for Python's hex-encoded hashes.
+  const supported: StoredPasswordHash = parsed ?? { ...DUMMY_PASSWORD_HASH, cost: 'legacy' };
+  const derived = await withScryptSlot(() => deriveScryptKey(password, supported.salt, supported.cost), signal);
   return timingSafeEqual(derived, supported.digest) && parsed !== null;
+}
+
+interface StoredPasswordHash {
+  cost: AuthFnPasswordHashCost;
+  salt: string;
+  digest: Buffer;
+  upgradedFromSalt?: string;
 }
 
 /**
@@ -565,12 +722,12 @@ async function assertValidPassword(
   }
 }
 
-function deriveScryptKey(password: string, salt: string, signal?: AbortSignal): Promise<Buffer> {
-  return withScryptSlot(() => new Promise((resolve, reject) => {
+function deriveScryptKey(password: string, salt: string, cost: AuthFnPasswordHashCost): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
     nodeCrypto.scrypt(password, salt, PASSWORD_HASH_KEY_LENGTH, {
       N: PASSWORD_HASH_N,
       r: PASSWORD_HASH_R,
-      p: PASSWORD_HASH_P,
+      p: PASSWORD_HASH_PARALLELISM[cost],
       maxmem: PASSWORD_HASH_MAXMEM_BYTES
     }, (error, derived) => {
       if (error || !Buffer.isBuffer(derived)) {
@@ -579,7 +736,7 @@ function deriveScryptKey(password: string, salt: string, signal?: AbortSignal): 
       }
       resolve(derived);
     });
-  }), signal);
+  });
 }
 
 function withScryptSlot<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -615,28 +772,22 @@ function withScryptSlot<T>(work: () => Promise<T>, signal?: AbortSignal): Promis
   return run();
 }
 
-function parseStoredPasswordHash(storedHash: string): { salt: string; digest: Buffer } | null {
-  const parts = storedHash.split('$');
-  if (
-    parts.length !== 6
-    || parts[0] !== PASSWORD_HASH_ALGO
-    || parts[1] !== String(PASSWORD_HASH_N)
-    || parts[2] !== String(PASSWORD_HASH_R)
-    || parts[3] !== String(PASSWORD_HASH_P)
-  ) {
-    throw new AuthFnInternalError('Stored password hash format is invalid');
-  }
+// A null result recognizes the legacy Python encoding. Undefined means malformed.
+function parseStoredPasswordHash(storedHash: unknown): StoredPasswordHash | null | undefined {
+  if (typeof storedHash !== 'string') return undefined;
+  const [algorithm, n, r, p, salt, digestText, upgradedFromSalt, ...extra] = storedHash.split('$');
+  if (algorithm !== PASSWORD_HASH_ALGO || n !== String(PASSWORD_HASH_N) || r !== String(PASSWORD_HASH_R)
+    || salt === undefined || digestText === undefined || extra.length > 0) return undefined;
 
-  const salt = parts[4] ?? '';
-  const digestText = parts[5] ?? '';
-  if (/^[0-9a-f]{32}$/.test(salt) && /^[0-9a-f]{128}$/.test(digestText)) {
-    return null;
-  }
+  const cost = p === String(PASSWORD_HASH_PARALLELISM.current) ? 'current'
+    : p === String(PASSWORD_HASH_PARALLELISM.legacy) ? 'legacy' : undefined;
+  if (!cost) return undefined;
+  if (upgradedFromSalt !== undefined
+    && (cost !== 'current' || !decodeExactBase64Url(upgradedFromSalt, PASSWORD_HASH_SALT_BYTES))) return undefined;
+  if (cost === 'legacy' && /^[0-9a-f]{32}$/.test(salt) && /^[0-9a-f]{128}$/.test(digestText)) return null;
   const digest = decodeExactBase64Url(digestText, PASSWORD_HASH_KEY_LENGTH);
-  if (!decodeExactBase64Url(salt, PASSWORD_HASH_SALT_BYTES) || !digest) {
-    throw new AuthFnInternalError('Stored password hash format is invalid');
-  }
-  return { salt, digest };
+  if (!decodeExactBase64Url(salt, PASSWORD_HASH_SALT_BYTES) || !digest) return undefined;
+  return { cost, salt, digest, upgradedFromSalt };
 }
 
 function decodeExactBase64Url(value: string, expectedBytes: number): Buffer | null {
