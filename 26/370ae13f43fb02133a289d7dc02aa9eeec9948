@@ -1,0 +1,19 @@
+devfn/core/package.json
+  s_a9f007505d4204::t_28f96dfc75e115 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26370ae13f43fb02133a289d7dc02aa9eeec9948",
+  "prompts": {},
+  "sessions": {
+    "s_a9f007505d4204": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc996b26-f530-440d-8d36-443b57de19e8",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
