@@ -1,0 +1,21 @@
+uifn/components-svelte/src/composed/Menu.svelte
+  s_7fc42d6030a673::t_07910a810909fa 61,103
+uifn/components-svelte/tests/composed.test.ts
+  s_7fc42d6030a673::t_07910a810909fa 187-205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0ae5af6181ff0063d890d3da81693982c8870f6d",
+  "prompts": {},
+  "sessions": {
+    "s_7fc42d6030a673": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8fd8bcc9-1c41-4f06-899b-d8ae6d883ca8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
