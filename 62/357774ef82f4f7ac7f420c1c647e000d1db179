@@ -1,0 +1,19 @@
+probefn/docs/macos-flows.md
+  s_a1c2dc2cf79bed::t_5326890bc233f6 40-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "62357774ef82f4f7ac7f420c1c647e000d1db179",
+  "prompts": {},
+  "sessions": {
+    "s_a1c2dc2cf79bed": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9d340db2-2878-4929-9c83-555e89eafa92",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
