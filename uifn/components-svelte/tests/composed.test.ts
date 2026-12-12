@@ -184,6 +184,25 @@ describe('composed Menu', () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
+  it('does not call onSelect for an activation the app cancelled', async () => {
+    const onSelect = vi.fn();
+    render(MenuHarness, { onSelect });
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
+    await settle();
+    const cancel = (event: Event) => event.preventDefault();
+    document.addEventListener('click', cancel, true);
+    document.addEventListener('keydown', cancel, true);
+    try {
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Duplicate' }));
+      await key(screen.getByRole('menu'), 'Enter');
+    } finally {
+      document.removeEventListener('click', cancel, true);
+      document.removeEventListener('keydown', cancel, true);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('labels groups and separates sections', async () => {
     render(MenuHarness, {});
     await settle();

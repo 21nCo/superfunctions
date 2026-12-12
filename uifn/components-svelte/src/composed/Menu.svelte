@@ -58,7 +58,7 @@
 
   // The menu activates its highlighted item on Enter or Space, wherever focus sits inside the content.
   function handleContentKeydown(event: KeyboardEvent): void {
-    if ((event.key !== 'Enter' && event.key !== ' ') || event.isComposing) return;
+    if ((event.key !== 'Enter' && event.key !== ' ') || event.isComposing || event.defaultPrevented) return;
     const content = event.currentTarget as HTMLElement | null;
     choose(content?.getAttribute('data-active-item') ?? null);
   }
@@ -100,7 +100,7 @@
 
 {#snippet entries(sectionItems: readonly TItem[])}
   {#each sectionItems as entry (entry.value)}
-    <Menu.Item {...recipe} value={entry.value} onclick={() => choose(entry.value)}>
+    <Menu.Item {...recipe} value={entry.value} onclick={(event: MouseEvent) => { if (!event.defaultPrevented) choose(entry.value); }}>
       {#if itemSnippet}
         {@render itemSnippet(entry)}
       {:else}
