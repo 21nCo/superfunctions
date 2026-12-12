@@ -418,13 +418,14 @@ function convertNodeToMdast(node: MdfnNode, registry: ResolvedExtensionRegistry)
   }
 }
 
-function stringifyMdast(root: MdastNode, dialect: MarkdownDialect): string {
+function stringifyMdast(root: MdastNode, dialect: MarkdownDialect, bullet?: "-" | "*" | "+"): string {
   const handlers = {
     mdfnRaw(node: MdastNode): string { return node.value ?? ""; },
   };
   return toMarkdown(root as never, {
     extensions: dialect === "gfm" ? [gfmToMarkdown()] : [],
     handlers: handlers as never,
+    ...(bullet ? { bullet } : {}),
   });
 }
 
@@ -432,10 +433,124 @@ function isDirty(node: MdfnNode): boolean {
   return Boolean(node.source?.dirty) || (node.content?.some(isDirty) ?? false);
 }
 
+const isBreak = (char: string | undefined): boolean => char === "\n" || char === "\r";
+
+/** Number of line breaks (CRLF counts once) in the run of break characters at the start or end of `text`. */
+function breakRun(text: string, side: "start" | "end"): { readonly count: number; readonly length: number } {
+  let count = 0;
+  let length = 0;
+  let index = side === "start" ? 0 : text.length - 1;
+  const step = side === "start" ? 1 : -1;
+  while (index >= 0 && index < text.length && isBreak(text[index])) {
+    const next = text[index + step];
+    const pair = (text[index] === "\r" && next === "\n" && side === "start") || (text[index] === "\n" && next === "\r" && side === "end");
+    count += 1;
+    length += pair ? 2 : 1;
+    index += pair ? 2 * step : step;
+  }
+  return { count, length };
+}
+
 function normalizeRegion(value: string, original: string): string {
-  if (original.endsWith("\n") && !value.endsWith("\n")) return `${value}\n`;
-  if (!original.endsWith("\n") && value.endsWith("\n")) return value.slice(0, -1);
+  const ending = /(\r\n|\r|\n)$/.exec(original)?.[1];
+  if (ending && !isBreak(value[value.length - 1])) return `${value}${ending}`;
+  if (!ending && isBreak(value[value.length - 1])) return value.slice(0, value.length - breakRun(value, "end").length);
   return value;
+}
+
+interface SourceEdit {
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+  /** Keep a blank line between the output before this edit and its text. */
+  readonly gapBefore?: boolean;
+  /** Keep a blank line between its text and the source that follows. */
+  readonly gapAfter?: boolean;
+}
+
+/** Line breaks across the join of `left` and `right`, counting a CR+LF formed at the join once. */
+function breaksAcross(left: string, right: string): number {
+  const end = breakRun(left, "end").count;
+  const start = breakRun(right.slice(0, 16), "start").count;
+  return end + start - (left.endsWith("\r") && right.startsWith("\n") ? 1 : 0);
+}
+
+/** The shortest run of `eol` that leaves a blank line (two breaks) across the join of `left` and `right`. */
+function blankLinePad(left: string, right: string, eol: string): string {
+  for (let count = 0; count < 2; count += 1) {
+    const pad = eol.repeat(count);
+    if (breaksAcross(left + pad, right) >= 2) return pad;
+  }
+  return eol.repeat(2);
+}
+
+function listMarker(region: string): "-" | "*" | "+" | undefined {
+  const match = /^[ \t]*([-*+])[ \t]/m.exec(region);
+  return match ? (match[1] as "-" | "*" | "+") : undefined;
+}
+
+/**
+ * Patches the original source with one edit per touched top-level block, each in the
+ * block's own span. Returns undefined when the spans cannot be trusted, so the caller
+ * can normalize the whole document.
+ */
+function patchSource(
+  nodes: readonly MdfnNode[],
+  original: string,
+  render: (node: MdfnNode, region: string) => string,
+  diagnostics: MdfnDiagnostic[],
+  blockCount: (markdown: string) => number,
+): string | undefined {
+  const spanValid = (span: SourceSpan | undefined): span is SourceSpan => Boolean(span)
+    && span!.from >= 0 && span!.to >= span!.from && span!.to <= original.length
+    && (!span!.raw || original.slice(span!.from, span!.to) === span!.raw);
+  if (!nodes.every((node) => spanValid(node.source))) return undefined;
+
+  const edits: SourceEdit[] = [];
+  const eol = /\r\n/.test(original) ? "\r\n" : /\r/.test(original) && !/\n/.test(original) ? "\r" : "\n";
+  const lineStart = (offset: number): number => Math.max(original.lastIndexOf("\n", offset - 1), original.lastIndexOf("\r", offset - 1)) + 1;
+  const indentStart = (offset: number): number => {
+    const start = lineStart(offset);
+    return /^[ \t]*$/.test(original.slice(start, offset)) ? start : offset;
+  };
+  nodes.forEach((node) => {
+    const span = node.source!;
+    if (!span.dirty && !node.content?.some(isDirty)) return;
+    const region = original.slice(span.from, span.to);
+    if (node.type === "opaque") {
+      const verbatim = node.text ?? "";
+      if (verbatim.length > 0 && verbatim !== region) {
+        edits.push({ from: indentStart(span.from), to: span.to, text: normalizeRegion(verbatim, region), gapBefore: true, gapAfter: true });
+      } else diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
+      return;
+    }
+    const replacement = normalizeRegion(render(node, region), region);
+    // A block whose type changed may now need a blank line on either side to stay a separate block,
+    // and must not inherit the old block's indentation.
+    const retyped = span.syntax?.retyped === true;
+    edits.push(retyped
+      ? { from: indentStart(span.from), to: span.to, text: replacement, gapBefore: true, gapAfter: true }
+      : { from: span.from, to: span.to, text: replacement });
+  });
+
+  edits.sort((a, b) => a.from - b.from || Number(b.from === b.to) - Number(a.from === a.to));
+  let output = "";
+  let cursor = 0;
+  for (const edit of edits) {
+    if (edit.from < cursor) return undefined;
+    output += original.slice(cursor, edit.from);
+    let text = edit.text;
+    if (edit.gapBefore && text.length > 0 && output.trim().length > 0) text = blankLinePad(output, text, eol) + text;
+    const rest = original.slice(edit.to);
+    if (edit.gapAfter && rest.trim().length > 0 && (text.length > 0 || output.trim().length > 0)) text += blankLinePad(text.length > 0 ? output + text : output, rest, eol);
+    output += text;
+    cursor = edit.to;
+  }
+  const patched = output + original.slice(cursor);
+  // A block whose type changed can merge with a neighbour (two lists, say) or be swallowed by an
+  // open construct, so check the patch still parses to the same blocks.
+  const retyped = nodes.some((node) => node.source?.syntax?.retyped === true);
+  return retyped && blockCount(patched) !== nodes.length ? undefined : patched;
 }
 
 export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResult {
@@ -452,27 +567,16 @@ export function serializeMarkdown(input: MarkdownSerializeInput): SerializeResul
   }
 
   const nodes = input.document.content;
-  const patchable = nodes.every((node) => {
-    const span = node.source;
-    return span && span.from >= 0 && span.to >= span.from && span.to <= input.originalSource.length && (!span.raw || input.originalSource.slice(span.from, span.to) === span.raw);
-  });
-  if (patchable) {
-    let output = input.originalSource;
-    for (const node of [...nodes].sort((a, b) => (b.source?.from ?? 0) - (a.source?.from ?? 0))) {
-      if (!isDirty(node)) continue;
-      const span = node.source!;
-      if (node.type === "opaque") {
-        diagnostics.push(diagnostic("MDFN_OPAQUE_EDIT_UNSUPPORTED", "Opaque content remained unchanged because no active extension can serialize the edit", "error", { from: span.from, to: span.to }));
-        continue;
-      }
-      const replacement = normalizeRegion(
-        stringifyMdast({ type: "root", children: [convertNodeToMdast(node, registry)] }, dialect),
-        input.originalSource.slice(span.from, span.to),
-      );
-      output = `${output.slice(0, span.from)}${replacement}${output.slice(span.to)}`;
-    }
+  const patched = patchSource(
+    nodes,
+    input.originalSource,
+    (node, region) => stringifyMdast({ type: "root", children: [convertNodeToMdast(node, registry)] }, dialect, listMarker(region)),
+    diagnostics,
+    (markdown) => parseMarkdown(markdown, options).document.content.length,
+  );
+  if (patched !== undefined) {
     return {
-      markdown: output,
+      markdown: patched,
       diagnostics,
       preservation: { exactUntouched: false, semanticSupported: true, opaqueUnsupported: true, touchedRegionOnly: true },
     };
