@@ -1,0 +1,48 @@
+datafn/server/src/routes/sync.ts
+  s_f89c997a71697c::t_11fff079f5cc53 9,223
+  s_f89c997a71697c::t_7cfde3d8a0e113 503
+datafn/server/src/routes/query/execute.ts
+  s_f89c997a71697c::t_7d9bfa01667b3a 26,205,316-320,323
+  s_f89c997a71697c::t_73bc019332ba48 335,337-338
+datafn/server/src/execution/transact.ts
+  s_f89c997a71697c::t_7cfde3d8a0e113 241
+datafn/server/src/execution/sync/push.ts
+  s_f89c997a71697c::t_7cfde3d8a0e113 5,18-19,280,641,1210,1224,1300-1306,1318-1321
+datafn/server/src/routes/mutation.ts
+  s_f89c997a71697c::t_7cfde3d8a0e113 227-230
+datafn/server/src/kv-key-access.ts
+  s_f89c997a71697c::t_11fff079f5cc53 19,37-41,94
+datafn/server/src/server.ts
+  s_f89c997a71697c::t_11fff079f5cc53 261-263,1544
+datafn/server/src/ws.ts
+  s_f89c997a71697c::t_11fff079f5cc53 123-127,337
+datafn/server/src/routes/query.ts
+  s_f89c997a71697c::t_11fff079f5cc53 977
+  s_f89c997a71697c::t_3358ced8540312 664,1064
+datafn/server/src/execution/idempotency.ts
+  s_f89c997a71697c::t_7cfde3d8a0e113 24-25,30,35,41-48,57
+datafn/server/src/execution/mutation/execute.ts
+  s_f89c997a71697c::t_7cfde3d8a0e113 11,1236,1395-1403
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_f89c997a71697c::t_aa34ecdbe66d41 95-131,142-144,151-156
+datafn/server/src/execution/search/native-fallback.ts
+  s_f89c997a71697c::t_7d9bfa01667b3a 1,112,114-116,254,268-269
+datafn/server/src/routes/search.ts
+  s_f89c997a71697c::t_cf2af27fd4c540 4,414-435
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5e9875b6bbb48a1681f5a0227cf528fbe4ce2f48",
+  "prompts": {},
+  "sessions": {
+    "s_f89c997a71697c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2694c-3e21-76f2-8913-839164592475",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
