@@ -1,0 +1,29 @@
+uifn/examples/browser-qa/src/assertions/visual.test.mjs
+  s_cd5ecc270a168b::t_d463484c8d986c 209-234
+uifn/components/styles.css
+  s_cd5ecc270a168b::t_24114c77e0c363 4518-4522
+uifn/components/src/styles.css
+  s_cd5ecc270a168b::t_24114c77e0c363 4518-4522
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_cd5ecc270a168b::t_480719733bafb8 210-215,221,243-246,462-469
+uifn/components/src/__tests__/styled-presentation.test.ts
+  s_cd5ecc270a168b::t_24114c77e0c363 220
+uifn/registry/generated/delivery-manifest.json
+  s_cd5ecc270a168b::t_24114c77e0c363 3398-3399
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eae5169977a0cbd48305378dca0b638f8161eaae",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
