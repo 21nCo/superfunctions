@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.31
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.0.29
+
+- Align exact UIfn dependencies with the styled data display release.
+
+## 0.0.28
+
+- Align exact UIfn dependencies with the Combobox filter fix.
+
+## 0.0.27
+
+- Align exact UIfn dependencies with the styled selection follow-ups.
+
+## 0.0.26
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
 ## 0.0.25
 
 - Align exact UIfn dependencies with the styled overlay update.

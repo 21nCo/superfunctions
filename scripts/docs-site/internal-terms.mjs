@@ -24,7 +24,7 @@ export const INTERNAL_TERMS = [
   { id: "verify-script", pattern: /\bnpm run verify:[a-z0-9:-]+/i, hint: "repository verification commands belong in the repo README" },
   { id: "turbo", pattern: /\bturbo run\b/i, hint: "monorepo build commands belong in the repo README" },
   { id: "workspace-flag", pattern: /--workspaces?\b|\bnpm\b[^\n\x60]*\s-w\s/, hint: "monorepo workspace commands belong in the repo README" },
-  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+["']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)\//, hint: "commands run inside the repository belong in the repo README" },
+  { id: "repo-prefix", pattern: /\bnpm\b[^\n`]*--prefix[= ]+["']?(?:\.{1,2}\/)*(?:[a-z]+fn|packages)(?:\/(?![\w-]+\/examples\/|examples\/)|(?=["'\s]|$))/, hint: "commands run inside the repository belong in the repo README; running an example app from a clone is fine" },
   { id: "keep-aligned", pattern: /keep (?:the )?source and site copies aligned/i, hint: "maintainer note; remove it" },
   { id: "source-aligned", pattern: /\bsource-aligned\b/i, hint: "say what the page covers" },
   { id: "origin-dev", pattern: /\borigin\/dev\b/, hint: "document the published version, not a branch" },
@@ -36,7 +36,11 @@ export const INTERNAL_TERMS = [
   { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed (?:until|pending) (?:(?:the|a|its) )?(?:next )?(?:release|publication)\b/i, hint: "internal release wording; say what is supported" },
   { id: "fail-closed", pattern: /\b(?:remains?|stays?) fail-closed until [^.\n]* is (?:released|published|shipped)\b/i, hint: "internal release wording; say what is supported" },
   { id: "super-console", pattern: /\bSuper ?Console\b/i, hint: "internal product; remove it or say what the package does" },
+  // Capitalised names as words. Lowercase "nucleus" stays allowed because FileFn's public API uses
+  // it (createNucleusPolicies, the "nucleus" render profile), and @mdfn/contentfn is a public package.
   { id: "internal-product", pattern: /\b(?:Nucleus|Nucleum|Memotron|Pointron|ContentFn)\b/, hint: "internal product name; use a neutral example" },
+  // These never appear in a public API, so any case and inside identifiers.
+  { id: "internal-product", pattern: /nucleum|memotron|pointron/i, hint: "internal product name; use a neutral example" },
   { id: "next-repo", pattern: /super-functions\.next|\bnext snapshot\b|\bthe next (?:repository|repo)\b/i, hint: "private repository; remove the reference" },
   { id: "old-repo", pattern: /21nCo\/super-functions(?![\w-]|\.next\b)/i, hint: "the repository is 21nCo/superfunctions" },
   { id: "old-domain", pattern: /\b[a-z]+fn\.21n\.co\b/i, hint: "use the product's own domain, for example datafn.dev" },
@@ -50,7 +54,7 @@ export const INTERNAL_TERMS = [
  * Sites whose docs still carry internal text. Each one comes off this list in the change that cleans
  * it; internal-terms.test.mjs fails when a listed site is already clean, and the deploy check skips listed sites, so the list only shrinks.
  */
-export const PENDING_SITES = new Set(["billfn", "datafn", "hostfn", "searchfn"]);
+export const PENDING_SITES = new Set([]);
 
 const MARKDOWN = /\.(?:md|mdx)$/;
 
@@ -99,10 +103,12 @@ export function findInternalTerms(text) {
  * @param {string[]} dirs
  */
 export async function scanInternalTerms(dirs) {
-  const files = [];
-  for (const dir of dirs) {
-    for await (const file of markdownFiles(dir)) files.push(file);
-  }
+  const listDir = async (dir) => {
+    const found = [];
+    for await (const file of markdownFiles(dir)) found.push(file);
+    return found;
+  };
+  const files = (await Promise.all(dirs.map(listDir))).flat();
   const texts = await Promise.all(files.map((file) => readFile(file, "utf8")));
   return files.flatMap((file, i) => findInternalTerms(texts[i]).map((finding) => ({ file, ...finding })));
 }

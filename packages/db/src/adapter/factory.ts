@@ -3,6 +3,7 @@
  */
 
 import { mergeCapabilities } from './capabilities.js';
+import { OperationNotSupportedError } from './errors.js';
 import type {
   Adapter,
   AdapterFactoryConfig,
@@ -11,6 +12,7 @@ import type {
   AdapterImplementation,
   LibraryOptions,
   Logger,
+  WhereClause,
 } from './types.js';
 import {  NamespaceManager } from '../utils/namespace.js';
 import {
@@ -148,6 +150,20 @@ function wrapAdapter(
 ): Adapter {
   const capabilities = mergeCapabilities(config.capabilities ?? {});
 
+  function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
+    for (const clause of where ?? []) {
+      if (clause.operator !== 'eq_exact') continue;
+      if (upsert || !capabilities.operations.exactStringEquality) {
+        throw new OperationNotSupportedError(upsert ? 'upsert with eq_exact' : 'eq_exact', config.adapterId);
+      }
+      // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
+      if (typeof clause.value !== 'string' || /[\uD800-\uDFFF]/u.test(clause.value)) {
+        throw new TypeError('eq_exact requires a well-formed string');
+      }
+    }
+    return (transformWhereForStorage(context.schema, model, where) ?? where) as T;
+  }
+
   return {
     // Metadata
     id: config.adapterId,
@@ -167,7 +183,7 @@ function wrapAdapter(
       context.log.debug('findOne', params);
       const result = await implementation.findOne({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
       return result ? context.transformOutput(result, params.model) : null;
     },
@@ -176,7 +192,7 @@ function wrapAdapter(
       context.log.debug('findMany', params);
       const results = await implementation.findMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
       return Promise.all(results.map((r) => context.transformOutput(r, params.model)));
     },
@@ -186,7 +202,7 @@ function wrapAdapter(
       const transformed = await context.transformInput(params.data, params.model, 'update');
       const result = await implementation.update({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
         data: transformed,
       });
       return context.transformOutput(result, params.model);
@@ -196,7 +212,7 @@ function wrapAdapter(
       context.log.debug('delete', params);
       return implementation.delete({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -215,7 +231,7 @@ function wrapAdapter(
       const transformed = await context.transformInput(params.data, params.model, 'update');
       return implementation.updateMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
         data: transformed,
       });
     },
@@ -224,7 +240,7 @@ function wrapAdapter(
       context.log.debug('deleteMany', params);
       return implementation.deleteMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -243,7 +259,7 @@ function wrapAdapter(
       );
       const result = await implementation.upsert({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where, true),
         create: transformedCreate,
         update: transformedUpdate,
       });
@@ -254,7 +270,7 @@ function wrapAdapter(
       context.log.debug('count', params);
       return implementation.count({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 

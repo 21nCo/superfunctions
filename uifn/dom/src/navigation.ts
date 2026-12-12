@@ -10,6 +10,7 @@ import type { UIFnFocusScopeHandle } from './focus-scope';
 import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence } from './presence';
+import { revealUIFnItemInScrollport } from './scrollport';
 
 type ResolveElement = HTMLElement | (() => HTMLElement | null);
 
@@ -246,6 +247,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   if (managesContextViewport) rootContent.setAttribute(scrollAttribute, '');
 
   const openRootResources = () => {
+    portal?.refreshContext();
     if (!rootFocus) {
       rootFocus = platform.focusScopes.register({
         id: `${controller.getState().primitive.toLowerCase()}-root-focus`,
@@ -306,14 +308,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
         const scrollport = content();
         // The binding positions flyouts independently of the root scrollport.
-        if (!scrollport || target.closest('[role="menu"]') !== scrollport || scrollport.scrollHeight <= scrollport.clientHeight) return;
+        if (!scrollport || target.closest('[role="menu"]') !== scrollport) return;
         // Reveal the active row without moving the page behind the menu.
-        const item = target.getBoundingClientRect();
-        const padding = scope.window.getComputedStyle(scrollport);
-        const innerTop = scrollport.getBoundingClientRect().top + scrollport.clientTop;
-        const top = innerTop + Number.parseFloat(padding.paddingTop);
-        const bottom = innerTop + scrollport.clientHeight - Number.parseFloat(padding.paddingBottom);
-        scrollport.scrollTop += item.top < top ? item.top - top : Math.max(0, item.bottom - bottom);
+        revealUIFnItemInScrollport(scope, scrollport, target);
       });
     }
   };

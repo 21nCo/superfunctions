@@ -90,7 +90,7 @@ export function fileFnUrl(url: string): string {
 
 Each browser installation gets its own `clientId`, kept in `localStorage`; two devices or browser profiles must never share one, since DataFn tracks sync state per client.
 
-`createFileFnClient` sends requests with `credentials: "same-origin"` by default, so a session cookie for the same origin authenticates FileFn too. When the FileFn server authenticates with AuthFn (as in FileFn's [Workers with AuthFn, R2 and Queues](https://filefn.21n.co/docs/recipes/workers-authfn-r2-queues) recipe), uploads and deletes are mutations, and AuthFn rejects a cookie-authenticated mutation without the `x-authfn-csrf` header; `getAuthHeaders` adds it to every FileFn request.
+`createFileFnClient` sends requests with `credentials: "same-origin"` by default, so a session cookie for the same origin authenticates FileFn too. When the FileFn server authenticates with AuthFn (as in FileFn's [Workers with AuthFn, R2 and Queues](https://filefn.com/docs/recipes/workers-authfn-r2-queues) recipe), uploads and deletes are mutations, and AuthFn rejects a cookie-authenticated mutation without the `x-authfn-csrf` header; `getAuthHeaders` adds it to every FileFn request.
 
 Mount FileFn on the app's origin if you can. FileFn's router does not answer CORS preflights or add CORS headers, so a FileFn API on another origin needs the host to do both. With an `Authorization` header from `getAuthHeaders` (no cookies, so no CSRF header), the host answers `OPTIONS` for the app's origin:
 
@@ -319,6 +319,6 @@ For full-text search across file *contents*, you need a search provider that ind
 
 ## See also
 
-- [FileFn docs](https://filefn.21n.co/docs)
+- [FileFn docs](https://filefn.com/docs)
 - [Custom Plugins](/docs/documentation/plugins/custom-plugins)
 - [Capabilities](/docs/documentation/capabilities)

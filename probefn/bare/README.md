@@ -112,6 +112,7 @@ checkpoint.
 - [Agent consumption](https://github.com/21nCo/superfunctions/blob/dev/probefn/docs/agent-consumption.md)
 - [Artifacts](https://github.com/21nCo/superfunctions/blob/dev/probefn/docs/artifacts.md)
 - [Visual baselines](https://github.com/21nCo/superfunctions/blob/dev/probefn/docs/baselines.md)
+- [macOS app flows](https://github.com/21nCo/superfunctions/blob/dev/probefn/docs/macos-flows.md)
 
 ## Packages
 

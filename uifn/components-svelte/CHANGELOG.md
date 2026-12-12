@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.29
+
+- Add `@uifn/components-svelte/composed`: `Select`, `Combobox`, `Menu`, `Dialog`, `Tabs` and `Tooltip` assembled from the styled parts, with items as props, bindable `value` and `open`, and snippets for custom item rendering.
+- A composed `Combobox` input shows the chosen item's label for an initial or app-set value and for the non-nullable default; composed `Tabs` triggers are `type="button"` so switching tabs inside a form never submits it.
+
+## 0.0.28
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.0.27
+
+- Depend on @uifn/components 0.0.21 for the styled data display components.
+
+## 0.0.26
+
+- Use @uifn/svelte with the Combobox `filter` fix.
+
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled selection follow-ups.
+
+## 0.0.24
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
 ## 0.0.23
 
 - Align exact UIfn dependencies with the styled overlay update.

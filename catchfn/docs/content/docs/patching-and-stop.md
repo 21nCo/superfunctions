@@ -1,5 +1,5 @@
 ---
-title: "Patching and `stop()`"
+title: "Patching and stop()"
 description: "What each collector replaces while it runs, and what stop() puts back."
 ---
 

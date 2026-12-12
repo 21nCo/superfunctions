@@ -13,6 +13,7 @@ import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
+  observeUIFnPortalContext,
   type UIFnAdapterDomBinding,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
@@ -155,6 +156,9 @@ function inertScheduler() {
     queueMicrotask: () => undefined,
   };
 }
+
+/** Function inputs whose change alters derived controller state; the controller skips an update that changes nothing. */
+const DERIVING_FUNCTION_INPUTS: ReadonlySet<string> = new Set(['filter']);
 
 function inputProxy<TInputs extends object>(latest: { current: TInputs }): TInputs {
   const functions = new Map<PropertyKey, (...args: unknown[]) => unknown>();
@@ -345,7 +349,11 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     const next = inputs as AnyRecord;
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
     const changedKeys = [...keys].filter((key) => {
-      if (typeof previous[key] === 'function' || typeof next[key] === 'function') return false;
+      if (typeof previous[key] === 'function' || typeof next[key] === 'function') {
+        // Callbacks reach the controller through the live inputs proxy. A function that derives state (filter)
+        // must also reach update(), so the controller recomputes when only that function changes.
+        return DERIVING_FUNCTION_INPUTS.has(key) && !Object.is(previous[key], next[key]);
+      }
       return !equalInput(previous[key], next[key]);
     });
     this.latestInputs.current = inputs;
@@ -553,6 +561,23 @@ export interface ReactPrimitivePartBehavior {
   use(context: ReactPrimitivePartBehaviorContext): React.ReactNode;
 }
 
+function PortalContextObserver({
+  bridge,
+  nodeRef,
+  elementVersion,
+}: {
+  readonly bridge: ReactPrimitiveBridge<any>;
+  readonly nodeRef: React.RefObject<HTMLElement | null>;
+  readonly elementVersion: number;
+}): null {
+  React.useLayoutEffect(() => {
+    const node = nodeRef.current;
+    const origin = bridge.getElement(bridge.definition.rootPart);
+    if (node && origin) return observeUIFnPortalContext(node, origin);
+  }, [bridge, nodeRef, elementVersion]);
+  return null;
+}
+
 export function ReactPrimitivePart({
   definition,
   part,
@@ -565,7 +590,7 @@ export function ReactPrimitivePart({
   const bridge = React.useContext(definition.context);
   const positionerOwner = React.useContext(PositionerOwner);
   if (!bridge) throw new TypeError(`${definition.name}.${part} MUST be rendered inside ${definition.name}.Root.`);
-  React.useSyncExternalStore(bridge.subscribeElements, bridge.getElementVersion, () => 0);
+  const elementVersion = React.useSyncExternalStore(bridge.subscribeElements, bridge.getElementVersion, () => 0);
   React.useSyncExternalStore(bridge.subscribe, bridge.getSnapshot, bridge.getServerSnapshot);
   const { asChild, render, children, value, forceMount, container, ...userProps } = props as ReactPrimitivePartProps<unknown, ElementName, boolean> & AnyRecord;
   if (many && value === undefined) {
@@ -577,12 +602,16 @@ export function ReactPrimitivePart({
   delete coreProps.ref;
   const latestRefs = React.useRef([forwardedRef, coreRef] as React.Ref<HTMLElement>[]);
   latestRefs.current = [forwardedRef, coreRef as React.Ref<HTMLElement>];
+  const nodeRef = React.useRef<HTMLElement | null>(null);
   const ref = React.useCallback((node: HTMLElement | null) => {
+    nodeRef.current = node;
     composeReactRefs(...latestRefs.current)(node);
     bridge.registerElement(part, many ? value : undefined, node);
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
+  const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
+    (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;
@@ -600,14 +629,18 @@ export function ReactPrimitivePart({
   if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {
     throw new Error('Pass container to Positioner when Content is nested inside Positioner.');
   }
-  const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
-    (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
   const subtree = part === 'positioner' ? <PositionerOwner.Provider value={bridge}>{rendered}</PositionerOwner.Provider> : rendered;
   if (part === 'portal' || automaticPortal) {
     const ownerDocument = bridge.getElement(definition.rootPart)?.ownerDocument;
     const ownerBody = ownerDocument?.body ?? ownerDocument?.documentElement;
     if (container == null && !ownerBody) return null;
-    return <Portal container={container ?? ownerBody}>{subtree}</Portal>;
+    return (
+      <Portal container={container ?? ownerBody}>
+        {subtree}
+        {/* Portal mounts this after the host ref is attached, and skips it during SSR. */}
+        {automaticPortal && <PortalContextObserver bridge={bridge} nodeRef={nodeRef} elementVersion={elementVersion} />}
+      </Portal>
+    );
   }
   return subtree;
 }

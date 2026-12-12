@@ -3,7 +3,7 @@ title: Reference
 description: "API reference for every @mdfn package."
 ---
 
-All packages are at 0.1.1. Start with the [overview](/docs/reference/overview) for what MdFn guarantees.
+All packages are on a 0.1.x version. Start with the [overview](/docs/reference/overview) for what MdFn guarantees.
 
 | Area | Packages |
 | --- | --- |

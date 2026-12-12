@@ -395,6 +395,15 @@ export function ${sourceIdentifier(`${primitive.name}Example`, `${primitive.id} 
 }`);
 }
 
+// Styling notes for parts whose styled look differs from what a caller renders into them.
+const ITEM_INDICATOR_NOTE = (name) => `The styled \`${name}ItemIndicator\` is a 1rem icon slot that draws its own check. Text children, including the default glyph, are hidden; \`svg\` or \`img\` children replace the drawn check, and an \`unstyled\` indicator keeps whatever you render.`;
+const STYLED_PART_NOTES = Object.freeze({
+  Combobox: ITEM_INDICATOR_NOTE('Combobox'),
+  Command: ITEM_INDICATOR_NOTE('Command'),
+  Listbox: ITEM_INDICATOR_NOTE('Listbox'),
+  Select: ITEM_INDICATOR_NOTE('Select'),
+});
+
 function docsSections(primitive, registryArtifact, samples) {
   const access = primitive.accessibility.rules;
   const anatomy = partRecords(primitive);
@@ -423,6 +432,7 @@ function docsSections(primitive, registryArtifact, samples) {
   const dataAttributeRows = api.dataAttributes.map((attribute) => `- \`${attribute.name}="${attribute.value}"\` on ${attribute.parts}; ${attribute.stability}.`).join('\n');
   const cssVariableRows = api.cssVariables.map((variable) => `- \`${variable.name}\` (${variable.scope})`).join('\n');
   const limitationRows = api.limitations.map((limitation) => `- ${limitation}`).join('\n');
+  const stylingNote = STYLED_PART_NOTES[primitive.name] ? `\n\n${STYLED_PART_NOTES[primitive.name]}` : '';
   const sampleBlocks = samples.map((sample) => `#### ${pascal(sample.framework)} · ${sample.deliveryMode}\n\n\`\`\`${sample.language}\n${sample.code.trimEnd()}\n\`\`\``).join('\n\n');
   return {
     overview: `${primitive.name} is the stable styled ${primitive.behaviorFamily} primitive. Behavior is owned by \`@uifn/core\`; framework packages adapt that behavior and the styled packages add public parts and tokens. Implementation kind: \`${primitive.implementationKind}\`.`,
@@ -434,7 +444,7 @@ function docsSections(primitive, registryArtifact, samples) {
     forms: `Participation: \`${primitive.formSemantics.participation}\`; value shape: \`${primitive.formSemantics.valueShape}\`; reset: \`${primitive.formSemantics.reset}\`; validation: \`${primitive.formSemantics.validation}\`.`,
     'direction-locale': `RTL contract: ${access.preferences.rtl} Direction is supplied through DOM \`dir\`; locale-sensitive labels and formatting stay application-owned unless a primitive input says otherwise.`,
     'ssr-hydration': `The controller is deterministic and DOM access is adapter-owned. Render the same controlled/default inputs on server and first client render. Portal, presence, root-scope, modality, and tabbability services (${primitive.domServices.join(', ') || 'none'}) activate only after the DOM is available.`,
-    'composition-styling': `Use the compound root \`${primitive.name}\` or named parts shown above. Import \`@uifn/components/styles.css\` once, then override tokens or low-specificity part selectors in a later CSS layer.\n\nStable data attributes:\n\n${dataAttributeRows}\n\nCSS variables:\n\n${cssVariableRows}`,
+    'composition-styling': `Use the compound root \`${primitive.name}\` or named parts shown above. Import \`@uifn/components/styles.css\` once, then override tokens or low-specificity part selectors in a later CSS layer.${stylingNote}\n\nStable data attributes:\n\n${dataAttributeRows}\n\nCSS variables:\n\n${cssVariableRows}`,
     'package-install': `Published package version: \`${registryArtifact.version}\`; canonical catalog version: \`${primitive.release.channel}\`.\n\n| Framework | Public import | Source-install target |\n|---|---|---|\n${frameworksTable}\n\n${sampleBlocks}`,
     'source-install': `Use \`uifn add ${primitive.id} --framework <react|svelte|solid>\` through \`@uifn/registry\`. The lockfile records the catalog, generator, template, and output hashes. Source-install files have the same public component contract as package delivery; edit intentionally and let \`uifn diff\` report local divergence.`,
     'known-constraints': `Required release channel: \`${primitive.release.channel}\`. Catalog status: \`${primitive.release.catalogStatus}\`. Compatibility certification is still pending external runner/device-lab evidence; this page documents current generated compatibility evidence and is not a complete release certification. Declared exceptions: ${primitive.exceptions.length ? primitive.exceptions.join('; ') : 'none'}.\n\nExplicit limitations:\n\n${limitationRows}`,

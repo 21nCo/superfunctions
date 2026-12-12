@@ -10,6 +10,7 @@
 import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SearchProvider } from "../search-provider.js";
+import { allowMissingResourcePolicy, canReadKv, isKvModel, kvAccessDenied, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse, okResponse } from "../http/errors.js";
 import {
@@ -590,6 +591,7 @@ export function createQueryHandler(
     actorId: string | undefined,
     timer: ExecutionTimer | null | undefined,
     cache: RequestPrincipalResolutions,
+    kvReadIds?: ReadonlySet<string>,
   ): Promise<unknown> => {
     if (query.groupBy) {
       return { groups: [], nextCursor: null };
@@ -651,7 +653,7 @@ export function createQueryHandler(
       const result = await executeSingleQuery(
         queryWithAutoFilters as unknown as Record<string, unknown>,
         validatedSchema,
-        db as Adapter,
+        scopeKvReads(db as Adapter, kvReadIds),
         sourceNamespace,
         actorId,
         searchProvider,
@@ -681,6 +683,7 @@ export function createQueryHandler(
     resource: string,
     recordId: string,
     namespace: string,
+    exactId: boolean,
   ): Promise<Record<string, unknown>[]> => {
     if (!db) {
       return [];
@@ -743,7 +746,7 @@ export function createQueryHandler(
               where: [{ field: "resourceId", operator: "eq", value: recordId }],
               namespace,
             })
-          ).map((row) => {
+          ).filter((row) => !exactId || row.resourceId === recordId).map((row) => {
             const principalId =
               typeof row.userId === "string"
                 ? row.userId
@@ -783,7 +786,7 @@ export function createQueryHandler(
     return async (
       req: Request,
       ctx?: { parsedBody?: unknown },
-      options?: { postWriteReadProbe?: PostWriteReadProbe },
+      options?: { postWriteReadProbe?: PostWriteReadProbe; kvAccess?: KvKeyAccess },
     ): Promise<Response> => {
       const startTime = Date.now();
       let resource: string | undefined;
@@ -850,6 +853,9 @@ export function createQueryHandler(
         // PHASE_11: Enforce read permissions for each query (VAL-001: deny-by-default)
         for (let i = 0; i < transformedQueries.length; i++) {
           const query = transformedQueries[i] as Record<string, unknown>;
+          if (options?.kvAccess && query.search !== undefined) {
+            return kvAccessDenied(isBatch ? `[${i}].search` : "search");
+          }
           const metadata =
             query.metadata &&
             typeof query.metadata === "object" &&
@@ -932,7 +938,7 @@ export function createQueryHandler(
             ? { ...query, select: relationQuerySelectTokens(query.relation, query.select) }
             : query;
           const authzResult = validateQueryAuthz(authzQuery, validatedSchema, {
-            allowUnknownResources: handlerOpts?.allowUnknownResources,
+            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options?.kvAccess, validatedSchema, query.resource),
             debug: handlerOpts?.debug,
           });
           if (!authzResult.ok) {
@@ -970,15 +976,22 @@ export function createQueryHandler(
                   : undefined;
               const accessMode =
                 metadata?.accessMode === "sharedWithMe" ? "sharedWithMe" : "namespace";
+              const kvReadIds = options?.kvAccess?.readIds;
               if (query.operation === "getPermissions") {
+                if (!canReadKv(kvReadIds, query.resource, query.id)) return Promise.resolve([]);
                 return (async () => {
                   if (typeof query.id !== "string") {
                     throw new Error("Invalid DFQL: id must be string");
                   }
+                  const resource = String(query.resource);
+                  const exactId = kvReadIds !== undefined && isKvModel(resource);
+                  // A key grant applies to the requested spelling, even when
+                  // the allowlist also includes a collating alias.
+                  const inspectionDb = exactId ? scopeKvReads(db, new Set([query.id])) : db;
                   const accessLevel = await resolveAccessLevel(
-                    db,
+                    inspectionDb,
                     validatedSchema,
-                    String(query.resource),
+                    resource,
                     query.id,
                     actorId,
                     namespace,
@@ -986,11 +999,7 @@ export function createQueryHandler(
                   if (accessLevel !== "owner") {
                     throw new Error("FORBIDDEN:getPermissions");
                   }
-                  return listPermissionsForInspection(
-                    String(query.resource),
-                    query.id,
-                    namespace,
-                  );
+                  return listPermissionsForInspection(resource, query.id, namespace, exactId);
                 })().then((result) => {
                   queryDurations.push(Date.now() - queryStart);
                   return result;
@@ -1005,6 +1014,7 @@ export function createQueryHandler(
                   actorId,
                   timer,
                   principalResolverCache,
+                  kvReadIds,
                 ).then((result) => {
                   queryDurations.push(Date.now() - queryStart);
                   // DATA-41: shared rows come from other namespaces, whose
@@ -1060,7 +1070,7 @@ export function createQueryHandler(
                 );
               };
               const versioned = { indexes: versionedIndexes, index: queryIndex };
-              return executeWithRevisions(query, validatedSchema, db, namespace, run, versioned).then((result) => {
+              return executeWithRevisions(query, validatedSchema, scopeKvReads(db, kvReadIds), namespace, run, versioned).then((result) => {
                 queryDurations.push(Date.now() - queryStart);
                 return result;
               });

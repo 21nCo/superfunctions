@@ -204,17 +204,43 @@ class MultiRegionService:
         normalized = _normalize_identifier(identifier)
         runtime = self.resolve_runtime(request or _default_request())
         located = await self._lookup_record(normalized, request, runtime)
-        if located is None:
-            raise RegionNotFoundError("Region routing information not found")
-        continue_locally = _normalize_authority(runtime.base_url) == _normalize_authority(located["authority"])
+        current = _normalize_authority(runtime.base_url)
+        current_region = runtime.region_id or self.plugin_config.default_region_id
+        target = _normalize_authority(located["authority"]) if located else current
+        if located is None or (located["regionId"] == current_region and target == current):
+            if not current_region:
+                # With no region configured there is no region to answer
+                # with: unknown identifiers and local accounts both get the
+                # not-found error, so clients fall back to their default.
+                raise RegionNotFoundError("Region routing information not found")
+            # An unknown identifier and an account this server serves get the
+            # same answer: the route needs no sign-in. Unlike the TypeScript
+            # kernel, an account of this region stored with another authority
+            # is answered as owned elsewhere, with its redirect: this server
+            # cannot sign it in, because ensure_region_alignment compares
+            # authorities, not region ids.
+            return {
+                "identifier": normalized,
+                # Internal only (for the lookup event): the route drops it.
+                "userId": located.get("userId") if located else None,
+                "regionId": current_region or "unknown",
+                "authority": current,
+                "domain": None,
+                "continueLocally": True,
+                "redirectTo": None,
+            }
+        continue_locally = current == target
         return {
             "identifier": normalized,
+            # Internal only: the route drops it from the response.
             "userId": located.get("userId"),
             "regionId": located["regionId"],
-            "authority": _normalize_authority(located["authority"]),
+            "authority": target,
             "domain": located.get("domain"),
             "continueLocally": continue_locally,
-            "redirectTo": None if continue_locally else _normalize_authority(located["authority"]),
+            # Owned by another region or authority than this server.
+            "ownedElsewhere": True,
+            "redirectTo": None if continue_locally else target,
         }
 
     async def ensure_region_alignment(self, *, user_id: str, request: Optional[Any] = None) -> Dict[str, Any]:
@@ -238,7 +264,6 @@ class MultiRegionService:
             raise RegionMismatchError(
                 "Request must continue on a different region authority",
                 {
-                    "userId": user_id,
                     "regionId": located["regionId"],
                     "authority": target,
                     "redirectTo": target,
