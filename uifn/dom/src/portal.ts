@@ -39,14 +39,16 @@ const CONTEXT_ATTRIBUTES = {
 type ContextAttribute = keyof typeof CONTEXT_ATTRIBUTES;
 const contextAttributes = Object.keys(CONTEXT_ATTRIBUTES) as ContextAttribute[];
 
-function contextValue(origin: Element | null, component: string | null, name: ContextAttribute): string | null {
+function contextValue(origin: Element | null, component: string | null, name: ContextAttribute, ownRoot: boolean): string | null {
   if (!origin) return null;
   if (name === 'data-uifn-density') {
     const nearest = origin.closest('[data-uifn-density], [data-uifn-portal-density]');
     return nearest?.getAttribute(name) ?? nearest?.getAttribute(CONTEXT_ATTRIBUTES[name]) ?? null;
   }
-  // Size belongs to the root of the node's own component, never to an unrelated sized ancestor.
+  // Size belongs to the root of the node's own component, never to an unrelated sized ancestor. An origin that is
+  // that root itself (a framework-owned portal's committed root) gives its explicit size even without a styled marker.
   if (!component) return null;
+  if (ownRoot && origin.hasAttribute(name)) return origin.getAttribute(name);
   return origin.closest(`[data-uifn-component="${escapeAttribute(component)}"][data-uifn-part="root"]`)?.getAttribute(name) ?? null;
 }
 
@@ -55,18 +57,18 @@ function contextValue(origin: Element | null, component: string | null, name: Co
  * for a framework that portals the node itself: its own component root's `data-uifn-size` and the
  * nearest `data-uifn-density`.
  */
-export function readUIFnPortalContext(origin: Element | null, component: string | null): Partial<Record<ContextAttribute, string>> {
+export function readUIFnPortalContext(origin: Element | null, component: string | null, ownRoot = false): Partial<Record<ContextAttribute, string>> {
   const context: Partial<Record<ContextAttribute, string>> = {};
   for (const name of contextAttributes) {
-    const value = contextValue(origin, component, name);
+    const value = contextValue(origin, component, name, ownRoot);
     if (value !== null) context[name] = value;
   }
   return context;
 }
 
 /** Write inherited styling defaults without touching attributes owned by the caller. */
-function syncUIFnPortalContext(element: Element, origin: Element | null): void {
-  const context = readUIFnPortalContext(origin, element.getAttribute('data-uifn-component'));
+function syncUIFnPortalContext(element: Element, origin: Element | null, ownRoot = false): void {
+  const context = readUIFnPortalContext(origin, element.getAttribute('data-uifn-component'), ownRoot);
   for (const name of contextAttributes) {
     const attribute = CONTEXT_ATTRIBUTES[name];
     const value = context[name];
@@ -75,9 +77,12 @@ function syncUIFnPortalContext(element: Element, origin: Element | null): void {
   }
 }
 
-/** Keep a framework-owned portal in sync with changes to its committed source ancestors. */
+/**
+ * Keep a framework-owned portal in sync with changes to its committed source ancestors. `origin` is the
+ * committed root of the portal's own compound, so its explicit size applies even when the root is headless.
+ */
 export function observeUIFnPortalContext(element: Element, origin: Element): () => void {
-  const sync = () => syncUIFnPortalContext(element, origin);
+  const sync = () => syncUIFnPortalContext(element, origin, true);
   sync();
   const Observer = origin.ownerDocument.defaultView?.MutationObserver;
   if (!Observer) return () => syncUIFnPortalContext(element, null);

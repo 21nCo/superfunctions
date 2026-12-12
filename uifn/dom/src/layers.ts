@@ -223,13 +223,13 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
   // that receives the close request around the keydown's target is canceled instead, and only that
   // dialog's. Both listeners end with the task that dispatched the keydown.
   let releasePendingEscape: (() => void) | null = null;
-  const consumeNativeEscape = (event: Event, layer: LayerRecord) => {
+  // The keydown's composed path reaches through open shadow roots; a closed one hides its dialog from it, so the
+  // layer's own element is walked out instead. Resolve it before the layer dismisses, which may detach that element.
+  const closeRequestTarget = (event: Event, layer: LayerRecord) =>
+    (event.composedPath() as Node[]).find(receivesCloseRequest) ?? closeRequestDialog(resolveElement(layer));
+  const consumeNativeEscape = (event: Event, dialog: HTMLDialogElement | null) => {
     releasePendingEscape?.();
     const target = scope.window;
-    // The keydown's composed path reaches through open shadow roots; a closed one hides its dialog from it, so the
-    // layer's own element is walked out instead.
-    const dialog = (event.composedPath() as Node[]).find(receivesCloseRequest)
-      ?? closeRequestDialog(resolveElement(layer));
     const release = () => {
       target.removeEventListener('keydown', cancelKey);
       dialog?.removeEventListener('cancel', cancelRequest);
@@ -306,8 +306,9 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       layer.options.onEscapeKeyDown?.(escape);
       trace('escape', layer, { canceled: escape.defaultPrevented });
       if (layer.options.dismissOnEscape !== false && !escape.defaultPrevented && layer.options.onDismiss) {
+        const dialog = closeRequestTarget(event, layer);
         layer.options.onDismiss('escape', event);
-        consumeNativeEscape(event, layer);
+        consumeNativeEscape(event, dialog);
       }
     }, true),
   ];

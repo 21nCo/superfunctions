@@ -71,6 +71,24 @@ describe('React Select portal context', () => {
     expect(content.getAttribute('data-uifn-portal-density')).toBe('spacious');
   });
 
+  it('carries a headless root\'s explicit size onto styled portalled content', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <Select defaultOpen defaultValue="alpha" items={items} data-uifn-size="lg">
+          <Select.Trigger>Role</Select.Trigger>
+          <Select.Content {...styled('content')}>
+            <Select.Item value="alpha" {...styled('item')}>Alpha</Select.Item>
+          </Select.Content>
+        </Select>,
+      );
+    });
+    const content = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(content.getAttribute('data-uifn-portal-size')).toBe('lg');
+  });
+
   it('carries the root size and the ancestor density onto the portalled content', async () => {
     const content = await renderSelect();
     expect(content.parentElement).toBe(document.body);
