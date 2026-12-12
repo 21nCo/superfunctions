@@ -38,10 +38,12 @@ export interface MdfnEditorProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   readonly onLoadError?: (error: Error) => void;
   readonly onReady?: (handle: MdfnEditorHandle) => void;
   readonly onFiles?: (files: readonly File[]) => void | Promise<void>;
+  /** Turn typed Markdown (`*a*`, `# `, `- `, `> `) into formatting in the visual editor. Default: true. */
+  readonly markdownInputRules?: boolean;
 }
 
 export const MdfnEditor = React.forwardRef<MdfnEditorHandle, MdfnEditorProps>(function MdfnEditor(
-  { controller, mode = "visual", readOnly = false, ariaLabel = "Markdown editor", onLoadError, onReady, onFiles, className, ...props },
+  { controller, mode = "visual", readOnly = false, ariaLabel = "Markdown editor", onLoadError, onReady, onFiles, markdownInputRules = true, className, ...props },
   forwardedRef,
 ) {
   const effectiveReadOnly = readOnly || mode === "read-only";
@@ -76,7 +78,7 @@ export const MdfnEditor = React.forwardRef<MdfnEditorHandle, MdfnEditorProps>(fu
         if ((mode === "visual" || mode === "split") && visualRef.current) {
           const { createDomEditor } = await import("@mdfn/dom");
           if (cancelled || !visualRef.current) return;
-          const mountedVisual = createDomEditor({ target: visualRef.current, controller, readOnly: effectiveReadOnly, attributes: { "aria-label": ariaLabel }, onFiles });
+          const mountedVisual = createDomEditor({ target: visualRef.current, controller, readOnly: effectiveReadOnly, attributes: { "aria-label": ariaLabel }, onFiles, markdownInputRules });
           visual.current = mountedVisual;
           destroyers.push(() => {
             mountedVisual.destroy();
@@ -109,7 +111,7 @@ export const MdfnEditor = React.forwardRef<MdfnEditorHandle, MdfnEditorProps>(fu
     };
     void mount();
     return () => { cancelled = true; cleanup(); visual.current = null; source.current = null; };
-  }, [ariaLabel, controller, createHandle, effectiveReadOnly, mode, onFiles, onLoadError, onReady]);
+  }, [ariaLabel, controller, createHandle, effectiveReadOnly, markdownInputRules, mode, onFiles, onLoadError, onReady]);
 
   React.useEffect(() => {
     if ((mode !== "preview" && mode !== "read-only") || !previewRef.current) return;

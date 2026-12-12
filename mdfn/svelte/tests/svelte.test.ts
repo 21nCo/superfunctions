@@ -7,13 +7,14 @@ import MdfnEditor from "../src/MdfnEditor.svelte";
 import ReactiveHarness from "./ReactiveHarness.svelte";
 
 const sourceMount = vi.hoisted(() => ({ failNext: false }));
-const domMount = vi.hoisted(() => ({ destroy: vi.fn() }));
+const domMount = vi.hoisted(() => ({ destroy: vi.fn(), options: [] as { markdownInputRules?: boolean }[] }));
 
 vi.mock("@mdfn/dom", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@mdfn/dom")>();
   return {
     ...actual,
     createDomEditor: (...args: Parameters<typeof actual.createDomEditor>) => {
+      domMount.options.push(args[0]);
       const editor = actual.createDomEditor(...args);
       const destroy = editor.destroy.bind(editor);
       editor.destroy = () => { domMount.destroy(); destroy(); };
@@ -70,6 +71,19 @@ describe("@mdfn/svelte", () => {
     expect(target.textContent).toContain("Changed");
     await unmount(component);
     expect(target.children).toHaveLength(0);
+  });
+
+  it.each([[undefined, true], [false, false]])("passes markdownInputRules=%s to the visual editor as %s", async (prop, expected) => {
+    const controller = createEditor({ markdown: "x", projector: createMarkdownProjector() });
+    const target = document.createElement("div");
+    document.body.append(target);
+    let ready = (): void => {};
+    const readyPromise = new Promise<void>((resolve) => { ready = resolve; });
+    domMount.options.length = 0;
+    const component = mount(MdfnEditor, { target, props: { controller, mode: "visual", markdownInputRules: prop, editorRef: (handle) => { if (handle) ready(); } } });
+    await readyPromise;
+    expect(domMount.options.at(-1)?.markdownInputRules).toBe(expected);
+    await unmount(component);
   });
 
   it("reacts to controller, read-only, label, and ref prop changes after async loading", async () => {

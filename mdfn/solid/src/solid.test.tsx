@@ -8,6 +8,18 @@ import { MdfnEditor } from "./index";
 import { render } from "solid-js/web";
 
 const sourceMount = vi.hoisted(() => ({ failNext: false }));
+const domMount = vi.hoisted(() => ({ options: [] as { markdownInputRules?: boolean }[] }));
+
+vi.mock("@mdfn/dom", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mdfn/dom")>();
+  return {
+    ...actual,
+    createDomEditor: (...args: Parameters<typeof actual.createDomEditor>) => {
+      domMount.options.push(args[0]);
+      return actual.createDomEditor(...args);
+    },
+  };
+});
 
 vi.mock("@mdfn/source", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@mdfn/source")>();
@@ -77,6 +89,19 @@ describe("@mdfn/solid", () => {
     expect(target.textContent).toContain("Changed");
     dispose();
     expect(target.children).toHaveLength(0);
+  });
+
+  it.each([[undefined, true], [false, false]])("passes markdownInputRules=%s to the visual editor as %s", async (prop, expected) => {
+    const controller = createEditor({ markdown: "x", projector: createMarkdownProjector() });
+    const target = document.createElement("div");
+    document.body.append(target);
+    let ready = (): void => {};
+    const readyPromise = new Promise<void>((resolve) => { ready = resolve; });
+    domMount.options.length = 0;
+    const dispose = render(() => <MdfnEditor controller={controller} mode="visual" markdownInputRules={prop} editorRef={(handle) => { if (handle) ready(); }} />, target);
+    await readyPromise;
+    expect(domMount.options.at(-1)?.markdownInputRules).toBe(expected);
+    dispose();
   });
 
   it("reacts to controller, read-only, label, and ref prop changes after async loading", async () => {
