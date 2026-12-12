@@ -1,0 +1,35 @@
+uifn/components-svelte/CHANGELOG.md
+  s_fcfd12755e5860::t_1ee9f54438df1e 6
+uifn/components-svelte/README.md
+  s_fcfd12755e5860::t_4a5ed2bbd030e9 23,53-60
+uifn/components-svelte/src/composed/Combobox.svelte
+  s_fcfd12755e5860::t_1156a9c66f7a2a 44,81-83,88-113
+uifn/components-svelte/src/composed/Tabs.svelte
+  s_fcfd12755e5860::t_8f1b5d231ae643 83
+uifn/components-svelte/tests/composed.test.ts
+  s_fcfd12755e5860::t_ded48174ce09b5 18,262-267,334,343-345,350-394,435
+uifn/components-svelte/tests/fixtures/ComboboxValueHarness.svelte
+  s_fcfd12755e5860::t_a4b3f53536e378 1-15
+uifn/components-svelte/tests/fixtures/UnsetBindingsHarness.svelte
+  s_fcfd12755e5860::t_7d048695fb66e6 7,18
+uifn/components-svelte/tests/packed.test.ts
+  s_fcfd12755e5860::t_844c085f7b089f 51-53,65
+uifn/components-svelte/tests/ssr.test.ts
+  s_fcfd12755e5860::t_b7c51d65f37c50 3,11,14-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "263baebd65c3a9f29a346a9b0ff56d722b00a6e0",
+  "prompts": {},
+  "sessions": {
+    "s_fcfd12755e5860": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "328f0102-8fbd-4e1b-b036-a91c1181263b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
