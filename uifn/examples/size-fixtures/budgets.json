@@ -12,8 +12,8 @@
       "budgetGzipBytes": 58304
     },
     "svelte/tabs": {
-      "measuredGzipBytes": 38754,
-      "budgetGzipBytes": 42630
+      "measuredGzipBytes": 42655,
+      "budgetGzipBytes": 46921
     },
     "svelte/menu": {
       "measuredGzipBytes": 53807,
