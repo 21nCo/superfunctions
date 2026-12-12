@@ -42,7 +42,8 @@
   const values = $derived(tabs.map((entry) => entry.value));
   const disabledValues = $derived(tabs.filter((entry) => entry.disabled).map((entry) => entry.value));
   const enabledValues = $derived(tabs.filter((entry) => !entry.disabled).map((entry) => entry.value));
-  const selected = $derived(value ?? enabledValues[0]);
+  // With no enabled tab the root gets an empty value, so a tab that was just disabled does not stay selected.
+  const selected = $derived(value ?? enabledValues[0] ?? '');
 
   // The headless root syncs a value before it takes new items, and rejects a value it does not yet know as an
   // enabled tab. A value that is new to the root waits one update, until the root has the current tabs.

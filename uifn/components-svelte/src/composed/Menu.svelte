@@ -40,6 +40,9 @@
   }: ComposedMenuProps<TItem> = $props();
 
   const recipe = $derived({ size, variant, density });
+  // The popup is named by the trigger's content, whatever the trigger renders.
+  const instanceId = $props.id();
+  const triggerLabelId = `${instanceId}-trigger-label`;
   const sections = $derived(composedSections(items));
   const menuItems = $derived(sections.flatMap((section) => section.items.map((entry) => ({
     id: entry.value,
@@ -68,14 +71,16 @@
 
 <Menu.Root {...rest} {...recipe} class={className} items={menuItems} open={open ?? false} onOpenChange={handleOpenChange}>
   <Menu.Trigger {...recipe} type="button" aria-label={ariaLabel}>
-    {#if typeof trigger === 'function'}
-      {@render trigger()}
-    {:else}
-      {trigger ?? ''}
-    {/if}
+    <span id={triggerLabelId} style="display: contents">
+      {#if typeof trigger === 'function'}
+        {@render trigger()}
+      {:else}
+        {trigger ?? ''}
+      {/if}
+    </span>
   </Menu.Trigger>
   <Menu.Positioner {...recipe}>
-    <Menu.Content {...recipe} aria-label={ariaLabel ?? (typeof trigger === 'string' ? trigger : undefined)} onkeydown={handleContentKeydown}>
+    <Menu.Content {...recipe} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : triggerLabelId} onkeydown={handleContentKeydown}>
       {#each sections as section, sectionIndex (section.group ?? null)}
         {#if sectionIndex > 0}
           <Menu.Separator {...recipe} value={`separator-${sectionIndex}`} />

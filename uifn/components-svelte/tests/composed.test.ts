@@ -423,5 +423,18 @@ describe('composed components with unset bindings', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Unset menu' }));
     await settle();
     expect(screen.getByRole('menu', { name: 'Unset menu' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Snippet menu' }));
+    await settle();
+    expect(screen.getByRole('menu', { name: 'Snippet menu' })).toBeTruthy();
+  });
+
+  it('deselects a selected tab once it is disabled', async () => {
+    render(UnsetBindingsHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByTestId('disable'));
+    await settle();
+    await settle();
+    expect(screen.getByRole('tab', { name: 'One' }).getAttribute('aria-selected')).toBe('false');
+    expect(screen.queryByRole('tabpanel')).toBeNull();
   });
 });
