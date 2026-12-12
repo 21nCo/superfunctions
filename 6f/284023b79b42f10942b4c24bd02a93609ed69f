@@ -1,0 +1,29 @@
+uifn/dom/browser/harness.ts
+  s_b3f69ecc383b7f::t_76637b2a2ce5f7 224-251
+uifn/dom/src/layers.ts
+  s_cbef152c56fd9d::t_1c4bf8102d426b 230,232-233,241,243-244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f284023b79b42f10942b4c24bd02a93609ed69f",
+  "prompts": {},
+  "sessions": {
+    "s_b3f69ecc383b7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e938726c-e658-44a4-9fbc-b7366675fd86",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    },
+    "s_cbef152c56fd9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d14813fb-faf3-4508-af33-4b8db2d34d34",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
