@@ -577,9 +577,9 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
     { name: "ready-receipt cancellation releases its lease", during: "ready-receipt" },
     { name: "uncancelled startup reaches ready", during: "none" },
     ...(process.platform === "linux" ? [
-      { name: "activation cancellation releases its lease after ESRCH", during: "activation", scanError: "ESRCH" },
-      { name: "ready-receipt cancellation releases its lease after ESRCH", during: "ready-receipt", scanError: "ESRCH" },
-      { name: "activation cancellation retains its lease after EACCES", during: "activation", scanError: "EACCES" },
+      { name: "ESRCH during activation releases the lease", during: "activation", scanError: "ESRCH" },
+      { name: "ESRCH during the ready write releases the lease", during: "ready-receipt", scanError: "ESRCH" },
+      { name: "EACCES during activation retains the lease", during: "activation", scanError: "EACCES" },
     ] : []),
   ])("settles startup: $name", async ({ during, scanError }) => {
     const env = await fixture(`commit-${during}`);
@@ -611,6 +611,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
         releasedPorts, errors: releasedPorts ? [] : [expect.stringMatching(/did not exit when stopped/)],
       } } });
       expect(receipt).toMatchObject({ state: "failed", error: { code: "DEVFN_CANCELLED" } });
+      expect(invocation?.state).toBe(releasedPorts ? "failed" : "ready");
       expect(lease?.state).toBe(releasedPorts ? "released" : "active");
       expect(alive(receipt!.processes[0].pid)).toBe(false);
     } finally {
