@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.29
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
 ## 0.0.28
 
 - Keep portal styling defaults separate from caller attributes and let an input anchor a popup when the trigger is omitted.

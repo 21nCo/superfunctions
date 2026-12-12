@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.30
+
+- Release alongside @uifn/registry 0.0.30 so the uifn front door matches both; no behaviour change.
+
 ## 0.0.29
 
 - Align the core version with the source installer and the UIfn front-door package.
