@@ -24,6 +24,12 @@ function defaultPackageRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 }
 
+/** The package root, then (when running from the source tree) `probefn/bare`, where `build.sh` stages the binaries. */
+function workspaceRoots(): string[] {
+  const root = defaultPackageRoot();
+  return [root, path.resolve(root, '..', '..', 'bare')];
+}
+
 /**
  * Picks the packaged helper binary for this machine's architecture. A path in `override` (or `PROBEFN_MACOS_HELPER`)
  * wins, so a locally built helper can be used. Throws `E_CONFIG_INVALID` on another platform, for an architecture the
@@ -40,9 +46,12 @@ export function resolveMacosHelperPath(options: ResolveMacosHelperOptions = {}):
   if (!(SHIPPED_ARCHITECTURES as readonly string[]).includes(arch)) {
     throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `No macOS helper is packaged for architecture '${arch}' (expected ${SHIPPED_ARCHITECTURES.join(' or ')}).`, retryable: false });
   }
-  const file = path.join(options.packageRoot ?? defaultPackageRoot(), 'macos-helper', arch, HELPER_NAME);
-  if (!(options.fileExists ?? existsSync)(file)) {
-    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper for ${arch} is missing at ${file}. Set PROBEFN_MACOS_HELPER to a locally built probefn-macos-helper.`, retryable: false });
+  const exists = options.fileExists ?? existsSync;
+  const roots = options.packageRoot ? [options.packageRoot] : workspaceRoots();
+  const candidates = roots.map(root => path.join(root, 'macos-helper', arch, HELPER_NAME));
+  const file = candidates.find(candidate => exists(candidate));
+  if (!file) {
+    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper for ${arch} is missing (looked in ${candidates.join(', ')}). Set PROBEFN_MACOS_HELPER to a locally built probefn-macos-helper.`, retryable: false });
   }
   return file;
 }

@@ -17,6 +17,16 @@ describe('resolveMacosHelperPath', () => {
       .toBe(path.join(root, 'macos-helper', 'x64', 'probefn-macos-helper'));
   });
 
+  it('falls back from the package root to probefn/bare when running from the source tree', () => {
+    const seen: string[] = [];
+    const found = resolveMacosHelperPath({
+      arch: 'arm64', platform: 'darwin', override: '',
+      fileExists: file => { seen.push(file); return file.includes(`${path.sep}bare${path.sep}`); },
+    });
+    expect(found).toBe(path.resolve(import.meta.dirname, '..', '..', '..', 'bare', 'macos-helper', 'arm64', 'probefn-macos-helper'));
+    expect(seen).toHaveLength(2);
+  });
+
   it('lets an override win', () => {
     expect(resolveMacosHelperPath({ override: '/test/custom-helper', platform: 'linux' })).toBe(path.resolve('/test/custom-helper'));
   });

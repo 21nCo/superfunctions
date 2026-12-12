@@ -28,6 +28,6 @@ test('the adapter resolver agrees with the layout', async () => {
   const source = await import('node:fs/promises').then(fs => fs.readFile(new URL('../../packages/core/src/macos-helper-path.ts', import.meta.url), 'utf8'));
   assert.match(source, /const HELPER_NAME = 'probefn-macos-helper'/);
   assert.match(source, /SHIPPED_ARCHITECTURES = \['arm64', 'x64'\]/);
-  assert.match(source, /path\.join\(options\.packageRoot \?\? defaultPackageRoot\(\), 'macos-helper', arch, HELPER_NAME\)/);
+  assert.match(source, /path\.join\(root, 'macos-helper', arch, HELPER_NAME\)/);
   assert.deepEqual(Object.keys(ARCHITECTURES), ['arm64', 'x64']);
 });

@@ -28,8 +28,8 @@ async function request(body) {
   return JSON.parse(next.value);
 }
 
-function step(name, response, expectOk = true) {
-  const ok = response.ok === expectOk;
+function step(name, response, expectOk = true, errorCode) {
+  const ok = response.ok === expectOk && (expectOk || response.error.code === errorCode);
   console.log(`fixture-flow: ${ok ? 'ok' : 'FAIL'} ${name}${response.ok ? '' : ` (${response.error.code})`}`);
   if (!ok) throw new Error(`${name}: ${JSON.stringify(response)}`);
 }
@@ -43,10 +43,11 @@ try {
     console.log('fixture-flow: DEFERRED Accessibility permission is not granted on this runner; the flow runs in the acceptance issue');
   } else {
     step('launch', launch);
+    step('field ready', await request({ type: 'wait', identifier: 'name-field', condition: 'exists', timeoutMs: 10000 }));
     step('type', await request({ type: 'type', identifier: 'name-field', text: 'Ada' }));
     step('click', await request({ type: 'click', identifier: 'greet-button' }));
     step('expect passes', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Hello, Ada!', timeoutMs: 5000 }));
-    step('expect fails', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Goodbye', timeoutMs: 500 }), false);
+    step('expect fails', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Goodbye', timeoutMs: 500 }), false, 'timeout');
     step('quit', await request({ type: 'quit' }));
   }
 } catch (error) {

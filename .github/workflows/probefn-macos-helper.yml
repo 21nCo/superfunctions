@@ -59,10 +59,22 @@ jobs:
           out="$(printf '{"id":"1","type":"ping"}\n' | probefn/bare/macos-helper/arm64/probefn-macos-helper)"
           echo "$out"
           echo "$out" | grep -q '"protocol":1'
+      - name: Protocol smoke (x86_64 binary, when Rosetta is available)
+        run: |
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            out="$(printf '{"id":"1","type":"ping"}\n' | arch -x86_64 probefn/bare/macos-helper/x64/probefn-macos-helper)"
+            echo "$out"
+            echo "$out" | grep -q '"protocol":1'
+          else
+            echo "Rosetta is not available on this runner; the x86_64 binary is checked with lipo only."
+          fi
+      # upload-artifact drops file modes, so the binaries travel in a tar that keeps their 0755.
+      - name: Archive the packaged binaries
+        run: tar -C probefn/bare -cf probefn-macos-helper.tar macos-helper
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: probefn-macos-helper
-          path: probefn/bare/macos-helper
+          path: probefn-macos-helper.tar
           if-no-files-found: error
       - name: Build the fixture app
         run: probefn/macos-helper/fixture/build-app.sh
