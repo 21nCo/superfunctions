@@ -35,25 +35,34 @@ function step(name, response, expectOk = true, errorCode) {
 }
 
 let exitCode = 0;
+let launched = false;
 try {
   const ping = await request({ type: 'ping' });
   step('ping', ping);
+  // A fixture left running by an earlier failed run would keep its typed text: close it, then start a fresh one.
+  if ((await request({ type: 'attach', bundleId: 'dev.probefn.fixture' })).ok) {
+    await request({ type: 'quit' });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
   const launch = await request({ type: 'launch', bundleId: 'dev.probefn.fixture' });
   if (!launch.ok && launch.error.code === 'permission_denied') {
     console.log('fixture-flow: DEFERRED Accessibility permission is not granted on this runner; the flow runs in the acceptance issue');
   } else {
     step('launch', launch);
+    launched = true;
     step('field ready', await request({ type: 'wait', identifier: 'name-field', condition: 'exists', timeoutMs: 10000 }));
     step('type', await request({ type: 'type', identifier: 'name-field', text: 'Ada' }));
     step('click', await request({ type: 'click', identifier: 'greet-button' }));
     step('expect passes', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Hello, Ada!', timeoutMs: 5000 }));
     step('expect fails', await request({ type: 'wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'Goodbye', timeoutMs: 500 }), false, 'timeout');
     step('quit', await request({ type: 'quit' }));
+    launched = false;
   }
 } catch (error) {
   console.error(`fixture-flow: ${error.message}`);
   exitCode = 1;
 } finally {
+  if (launched) await request({ type: 'quit' }).catch(() => undefined);
   child.stdin.end();
 }
 process.exit(exitCode);

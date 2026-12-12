@@ -11,9 +11,9 @@ const present = () => true;
 
 describe('resolveMacosHelperPath', () => {
   it('picks the binary by architecture', () => {
-    expect(resolveMacosHelperPath({ packageRoot: root, arch: 'arm64', platform: 'darwin', fileExists: present }))
+    expect(resolveMacosHelperPath({ packageRoot: root, arch: 'arm64', platform: 'darwin', override: '', fileExists: present }))
       .toBe(path.join(root, 'macos-helper', 'arm64', 'probefn-macos-helper'));
-    expect(resolveMacosHelperPath({ packageRoot: root, arch: 'x64', platform: 'darwin', fileExists: present }))
+    expect(resolveMacosHelperPath({ packageRoot: root, arch: 'x64', platform: 'darwin', override: '', fileExists: present }))
       .toBe(path.join(root, 'macos-helper', 'x64', 'probefn-macos-helper'));
   });
 
@@ -25,6 +25,16 @@ describe('resolveMacosHelperPath', () => {
     });
     expect(found).toBe(path.resolve(import.meta.dirname, '..', '..', '..', 'bare', 'macos-helper', 'arm64', 'probefn-macos-helper'));
     expect(seen).toHaveLength(2);
+  });
+
+  it('keeps an installed or bundled package inside its own directory', () => {
+    const seen: string[] = [];
+    const installed = path.resolve('/test-project/node_modules/probefn');
+    expect(() => resolveMacosHelperPath({
+      moduleRoot: installed, arch: 'arm64', platform: 'darwin', override: '',
+      fileExists: file => { seen.push(file); return false; },
+    })).toThrow(/missing/);
+    expect(seen).toEqual([path.join(installed, 'macos-helper', 'arm64', 'probefn-macos-helper')]);
   });
 
   it('lets an override win', () => {

@@ -19,7 +19,6 @@ build() { # <process.arch name> <swift arch name>
     echo "expected $swift_arch but $bin is $found" >&2
     exit 1
   fi
-  rm -rf "${out:?}/$node_arch"
   mkdir -p "$out/$node_arch"
   cp "$bin" "$out/$node_arch/probefn-macos-helper"
   chmod 755 "$out/$node_arch/probefn-macos-helper"
