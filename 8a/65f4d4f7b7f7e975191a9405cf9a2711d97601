@@ -1,0 +1,23 @@
+uifn/dom/src/layers.ts
+  s_b3f69ecc383b7f::t_21455764fd531c 226-230,309,311
+uifn/dom/src/portal.ts
+  s_b3f69ecc383b7f::t_24995ded6e3f1d 42,48-49,51,60,63,70-71,80-83,85
+uifn/react/src/__tests__/select-portal-context.test.tsx
+  s_b3f69ecc383b7f::t_44a7d9c972f12b 74-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8a65f4d4f7b7f7e975191a9405cf9a2711d97601",
+  "prompts": {},
+  "sessions": {
+    "s_b3f69ecc383b7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e938726c-e658-44a4-9fbc-b7366675fd86",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
