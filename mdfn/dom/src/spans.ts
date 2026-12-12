@@ -84,6 +84,21 @@ export function fallbackPlan(after: PmNode, hadSource: boolean): SpanPlan {
   return { spans, clearsSource: hadSource && spans.every((span) => !span) };
 }
 
+/** The spans of the blocks before and after the changed region, which keep their source untouched. */
+function untouchedSpans(table: SpanTable, newCount: number, prefix: number, suffix: number, oldEnd: number, newEnd: number): (SourceSpan | undefined)[] {
+  const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
+  const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
+  for (let index = 0; index < prefix; index += 1) {
+    const span = table.spans[index];
+    if (span) spans[index] = keep(span);
+  }
+  for (let offset = 0; offset < suffix; offset += 1) {
+    const span = table.spans[oldEnd + offset];
+    if (span) spans[newEnd + offset] = keep(span);
+  }
+  return spans;
+}
+
 /**
  * Where blocks new to a changed region start in the source: right after the block before the
  * region, or else right before the block after it. Undefined when the document has no other
@@ -132,30 +147,13 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
   } else if (oldSourced.length === 0 && newSourced.length > 0 && insertionPoint(table, prefix, oldEnd) !== undefined) {
     // Only view-only blocks (or none) were replaced by blocks with text: they are new in the source.
     const point = insertionPoint(table, prefix, oldEnd)!;
-    const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
-    const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
-    for (let index = 0; index < prefix; index += 1) {
-      const span = table.spans[index];
-      if (span) spans[index] = keep(span);
-    }
-    for (let offset = 0; offset < suffix; offset += 1) {
-      const span = table.spans[oldEnd + offset];
-      if (span) spans[newEnd + offset] = keep(span);
-    }
+    const spans = untouchedSpans(table, newCount, prefix, suffix, oldEnd, newEnd);
     for (const index of newSourced) spans[index] = { from: point, to: point, preservation: "semantic", dirty: true, syntax: { retyped: true } };
     return { spans, clearsSource: false };
   } else return fallbackPlan(after, hadSource);
 
-  const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
+  const spans = untouchedSpans(table, newCount, prefix, suffix, oldEnd, newEnd);
   const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
-  for (let index = 0; index < prefix; index += 1) {
-    const span = table.spans[index];
-    if (span) spans[index] = keep(span);
-  }
-  for (let offset = 0; offset < suffix; offset += 1) {
-    const span = table.spans[oldEnd + offset];
-    if (span) spans[newEnd + offset] = keep(span);
-  }
   for (const [oldIndex, newIndex] of pairs) {
     const span = table.spans[oldIndex]!;
     const { raw: _raw, ...rest } = span;

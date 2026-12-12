@@ -536,6 +536,12 @@ function patchSource(
     // A block whose type changed may now need a blank line on either side to stay a separate block,
     // and must not inherit the old block's indentation.
     const retyped = span.syntax?.retyped === true;
+    if (span.from === span.to && retyped) {
+      // A block inserted between others: it replaces nothing and goes before the next block's indentation and its line breaks follow the file's.
+      const at = indentStart(span.from);
+      edits.push({ from: at, to: at, text: replacement.replace(/\r\n|\r|\n/g, eol), gapBefore: true, gapAfter: true });
+      return;
+    }
     edits.push(retyped
       ? { from: indentStart(span.from), to: span.to, text: replacement, gapBefore: true, gapAfter: true }
       : { from: span.from, to: span.to, text: replacement });

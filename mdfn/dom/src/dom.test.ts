@@ -501,6 +501,28 @@ describe("@mdfn/dom", () => {
         m.editor.destroy();
       });
 
+      it("inserts Markdown at the caret of a new quoted paragraph as a quoted paragraph", () => {
+        const m = mount("> abc\n");
+        m.select(5);
+        m.enter();
+        expect(m.editor.insertMarkdown("**bold**")).toBe(true);
+        expect(m.markdown()).toBe("> abc\n>\n> **bold**\n");
+        m.editor.destroy();
+      });
+
+      it("keeps the indentation of the block after an inserted paragraph, and CRLF line endings", () => {
+        const indented = mount("   # a\n");
+        indented.view.dispatch(indented.view.state.tr.insert(0, mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("new"))));
+        expect(indented.markdown()).toBe("new\n\n   # a\n");
+        indented.editor.destroy();
+        const crlf = mount("# a\r\nb\r\n");
+        const first = mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("first"));
+        const second = mdfnSchema.nodes.paragraph.create(null, mdfnSchema.text("second"));
+        crlf.view.dispatch(crlf.view.state.tr.insert(crlf.view.state.doc.child(0).nodeSize, mdfnSchema.nodes.blockquote.create(null, [first, second])));
+        expect(crlf.markdown()).toBe("# a\r\n\r\n> first\r\n>\r\n> second\r\n\r\nb\r\n");
+        crlf.editor.destroy();
+      });
+
       it("inserts a paragraph above a list without touching the list", () => {
         const m = mount(demo);
         const caret = endOf(m, "Select some text and press Bold, or edit the Markdown directly.");
@@ -595,7 +617,6 @@ describe("@mdfn/dom", () => {
       const cases: [string, (m: ReturnType<typeof mount>) => void][] = [
         ["# a\nb\n", (m) => m.view.dispatch(m.view.state.tr.insert(m.view.state.doc.child(0).nodeSize, para()))],
         ["a\n# divider\nb\n", (m) => m.view.dispatch(m.view.state.tr.delete(3, 3 + m.view.state.doc.child(1).nodeSize))],
-        ["   # a\n", (m) => m.view.dispatch(m.view.state.tr.insert(0, para()))],
         ["a\n:::note\nbody\n:::\nb\n", (m) => m.view.dispatch(m.view.state.tr.delete(3, 3 + m.view.state.doc.child(1).nodeSize))],
       ];
       for (const [original, edit] of cases) {

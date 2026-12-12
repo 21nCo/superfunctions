@@ -428,6 +428,34 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     syncing = false;
   });
 
+  // The caret is in the view-only empty paragraph of a top-level quote: the Markdown becomes a new quoted paragraph.
+  const quoteInsertion = (markdown: string, current: ReturnType<EditorController["getState"]>): { at: number; text: string; caret: number } | undefined => {
+    const caret = view.state.selection.$from;
+    if (caret.depth !== 2 || caret.parent.type !== mdfnSchema.nodes.paragraph || caret.parent.content.size > 0 || caret.node(1).type !== mdfnSchema.nodes.blockquote || !spanTable) return undefined;
+    const quote = caret.node(1);
+    const kept = quotedBlocks(quote);
+    if (kept.includes(caret.parent) || markdown.length === 0) return undefined;
+    const documentIndex = spanTable.documentIndex[caret.index(0)];
+    const children = documentIndex >= 0 ? current.document.content[documentIndex]?.content : undefined;
+    const slot = caret.index(1);
+    let paired = 0;
+    quote.forEach((child, _offset, index) => { if (index < slot && kept.includes(child)) paired += 1; });
+    const before = paired > 0 ? children?.[paired - 1]?.source : undefined;
+    const after = children?.[paired]?.source;
+    const anchor = before ?? after;
+    if (!anchor || children?.length !== kept.length) return undefined;
+    const source = current.markdown;
+    const lineBreak = /\r\n/.test(source) ? "\r\n" : "\n";
+    const lineStart = Math.max(source.lastIndexOf("\n", anchor.from - 1), source.lastIndexOf("\r", anchor.from - 1)) + 1;
+    const prefix = /^[ \t]*(?:>[ \t]?)+/.exec(source.slice(lineStart, anchor.from))?.[0];
+    if (!prefix) return undefined;
+    const quotedText = markdown.split(/\r\n|\r|\n/).join(`${lineBreak}${prefix}`);
+    const blank = `${lineBreak}${prefix.trimEnd()}${lineBreak}${prefix}`;
+    return before
+      ? { at: before.to, text: `${blank}${quotedText}`, caret: before.to + blank.length + quotedText.length }
+      : { at: after!.from, text: `${quotedText}${blank}`, caret: after!.from + quotedText.length };
+  };
+
   const insertMarkdownAt = (markdown: string): boolean => {
     if (readOnly) return false;
     const caret = view.state.selection.$from;
@@ -448,6 +476,11 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
       view.updateState(controllerStateToPmState(options.controller.getState()));
     }
     const state = options.controller.getState();
+    const quoted = quoteInsertion(markdown, state);
+    if (quoted) {
+      options.controller.dispatch(new MdfnTransaction().replaceSource(quoted.at, quoted.at, quoted.text).setSelection({ kind: "text", anchor: quoted.caret, head: quoted.caret }).withSource("command:insert-markdown"));
+      return true;
+    }
     if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
     const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
     const from = Math.min(selection.anchor, selection.head);
