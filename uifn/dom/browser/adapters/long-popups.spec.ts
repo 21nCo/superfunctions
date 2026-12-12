@@ -33,10 +33,11 @@ async function highlighted(page: Page, control: Locator): Promise<string | null>
 
 /**
  * Mounts the scenario inside a modal <dialog> and opens the Combobox without a Trigger. With `stop`, a caller's handler
- * stops Escape before it reaches the window; `stop-and-close-other` also asks a separate open dialog to close.
+ * stops Escape before it reaches the window; `stop-and-close-other` also asks a separate open dialog to close;
+ * `prevent-and-close` cancels Escape at the window and asks the modal itself to close.
  */
 async function openComboboxInModal(page: Page, framework: AdapterFramework,
-  escape: 'pass' | 'stop' | 'stop-in-nonmodal' | 'stop-and-close-other' = 'pass') {
+  escape: 'pass' | 'stop' | 'stop-in-nonmodal' | 'stop-and-close-other' | 'prevent-and-close' = 'pass') {
   await mountAdapterScenario(page, framework, 'long-popups');
   await page.evaluate((mode) => {
     const dialog = document.createElement('dialog');
@@ -55,6 +56,15 @@ async function openComboboxInModal(page: Page, framework: AdapterFramework,
       dialog.showModal();
     }
     if (mode === 'pass') return;
+    if (mode === 'prevent-and-close') {
+      // A handler after the layer cancels the key itself and asks the modal to close.
+      window.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        dialog.requestClose();
+      });
+      return;
+    }
     const other = document.createElement('dialog');
     other.id = 'other-dialog';
     dialog.append(other);
@@ -181,6 +191,14 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       await unmountAdapterScenario(page);
     });
   }
+
+  test(`${framework} Combobox without a Trigger lets a handler that cancels Escape close its native modal`, async ({ page }) => {
+    const { list, modalOpen } = await openComboboxInModal(page, framework, 'prevent-and-close');
+    await page.keyboard.press('Escape');
+    await expect(list).toBeHidden();
+    await expect.poll(modalOpen).toBe(false);
+    await unmountAdapterScenario(page);
+  });
 
   test(`${framework} Combobox without a Trigger leaves another dialog's close request alone`, async ({ page }) => {
     const { list, modalOpen } = await openComboboxInModal(page, framework, 'stop-and-close-other');

@@ -245,9 +245,11 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       next.preventDefault();
       release();
     };
+    // A handler that already canceled the keydown has suppressed the key's own close request, so a close request the
+    // dialog then receives is the handler's own (requestClose()) and goes through.
     const cancelRequest = (next: Event) => {
       if (next.target !== dialog) return;
-      next.preventDefault();
+      if (!event.defaultPrevented) next.preventDefault();
       release();
     };
     target.addEventListener('keydown', cancelKey);
