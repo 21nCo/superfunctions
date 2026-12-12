@@ -50,6 +50,25 @@ const publishedJournal: JournalRecord = {
   },
 };
 
+function journalAt(generation: number): JournalRecord {
+  const operationId = `test-operation-${generation}`;
+  const dataFile = `g${generation}.bin`;
+  return {
+    ...publishedJournal,
+    entryId: `test-entry-${generation}`,
+    current: {
+      ...publishedJournal.current, generation, operationId, dataFile,
+      localSource: { ...publishedJournal.current.localSource, opfsDataFile: dataFile },
+    },
+    holds: [{ holdId: `test-hold-${generation}`, generation, operationId }],
+  };
+}
+
+function tombstoneAt(generation: number) {
+  const entry = snapshot(journalAt(generation));
+  return { entryId: entry.entryId, generation, removedAt: timestamp, entry };
+}
+
 describe('durable queue state', () => {
   it('reads a known journal and defaults older journals to both hooks', () => {
     expect(decodeJournal(JSON.stringify(journal), partitionId, identity)).toEqual({ state: 'ok', record: journal });
@@ -115,8 +134,8 @@ describe('durable queue state', () => {
   it('keeps revision epochs and normalizes older partition metadata', () => {
     const meta = { journalVersion: JOURNAL_VERSION, partitionId, lastGeneration: 7, revision: 14, epoch: 'test-epoch' };
     const defaults = { migrated: [], migratedKeys: [], tombstones: [] };
-    expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toEqual({ state: 'ok', meta: { ...meta, ...defaults } });
-    expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: 7 }), partitionId)).toEqual({
+    expect(decodePartitionMeta(JSON.stringify(meta), partitionId, [])).toEqual({ state: 'ok', meta: { ...meta, ...defaults } });
+    expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: 7 }), partitionId, [])).toEqual({
       state: 'ok', meta: { ...meta, ...defaults, revision: 0, epoch: '' },
     });
   });
@@ -133,10 +152,10 @@ describe('durable queue state', () => {
       migrated: ['test-legacy-id'], migratedKeys: ['test-legacy-key'], revision: 14, epoch: 'test-epoch',
       tombstones: [incomplete, null, tombstone, brokenHold, staleTombstone],
     };
-    expect(decodePartitionMeta(JSON.stringify(meta), partitionId)).toEqual({
+    expect(decodePartitionMeta(JSON.stringify(meta), partitionId, [])).toEqual({
       state: 'ok', meta: { ...meta, tombstones: [tombstone] },
     });
-    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: {} }), partitionId)).toEqual({
+    expect(decodePartitionMeta(JSON.stringify({ ...meta, tombstones: {} }), partitionId, [])).toEqual({
       state: 'ok', meta: { ...meta, tombstones: [] },
     });
   });
@@ -149,7 +168,73 @@ describe('durable queue state', () => {
     [JSON.stringify({ partitionId, lastGeneration: 7, journalVersion: 2 }), 'foreign'],
     [JSON.stringify({ partitionId: 'other-partition', lastGeneration: 7 }), 'foreign'],
   ])('classifies partition metadata input %#', (text, state) => {
-    expect(decodePartitionMeta(text, partitionId)).toEqual({ state });
+    expect(decodePartitionMeta(text, partitionId, [])).toEqual({ state });
+  });
+
+  it('retains a published tombstone above the stored counter and reserves its generation', () => {
+    const tombstone = tombstoneAt(7);
+    expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: 6, tombstones: [tombstone] }), partitionId, []))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 7, tombstones: [tombstone] } });
+  });
+
+  it('accepts matching journal and tombstone evidence during removal and rejects generation exhaustion', () => {
+    const tombstone = tombstoneAt(7);
+    const journalRead = decodeJournal(JSON.stringify(journalAt(7)), partitionId, identity);
+    expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: 6, tombstones: [tombstone] }), partitionId, [journalRead]))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 7, tombstones: [tombstone] } });
+    expect(decodePartitionMeta(null, partitionId, [journalRead]))
+      .toEqual({ state: 'unrecoverable', reason: 'Partition generation counter is missing with existing journal evidence' });
+    expect(decodePartitionMeta(JSON.stringify({ partitionId, lastGeneration: Number.MAX_SAFE_INTEGER }), partitionId, []))
+      .toEqual({ state: 'unrecoverable', reason: 'Queue generation counter is exhausted' });
+  });
+
+  it('preserves sound recovery evidence or fails closed across seeded corruptions', () => {
+    let seed = 0x81c613;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % limit;
+    };
+    for (let sample = 0; sample < 200; sample += 1) {
+      const base = next(200) + 1;
+      const first = tombstoneAt(base);
+      const second = tombstoneAt(base + 1);
+      const holdGeneration = base + 3 + next(20);
+      const candidate = tombstoneAt(base + 2);
+      const withMalformedHolds = { ...candidate, removedAt: null, entry: { ...candidate.entry, holds: [null,
+        { holdId: 'test-retired-hold', generation: holdGeneration },
+        { holdId: 'test-out-of-range-hold', generation: Number.MAX_SAFE_INTEGER + 1 },
+      ] } };
+      const storedCounter = next(base * 2);
+      const journalGeneration = base + 30 + next(20);
+      const active = journalAt(journalGeneration);
+      const live = decodeJournal(JSON.stringify(active), partitionId, identity);
+      const malformed = [null, { entryId: first.entryId }, { ...second, generation: -1 },
+        { ...second, generation: Number.MAX_SAFE_INTEGER + 1 }];
+      const before = next(2) === 0 ? [first, second] : [second, first];
+      const tombstones = [...malformed.slice(next(malformed.length)), before[0], withMalformedHolds, before[1]];
+      const meta = {
+        journalVersion: JOURNAL_VERSION, partitionId, lastGeneration: storedCounter,
+        migrated: [`test-migrated-${sample}`], migratedKeys: [`test-migrated-key-${sample}`],
+        revision: next(100), epoch: 'test-recovery-epoch', tombstones,
+      };
+      const journals = next(3) === 0 ? [] : [live];
+      const text = JSON.stringify(meta);
+      expect(decodePartitionMeta(text, partitionId, journals), `seeded sample ${sample}`).toEqual({
+        state: 'ok',
+        meta: { ...meta, tombstones: before, lastGeneration: Math.max(storedCounter, holdGeneration,
+          journals.length ? journalGeneration : 0) },
+      });
+      const broken = [
+        '{',
+        JSON.stringify({ ...active, current: { ...active.current, generation: Number.MAX_SAFE_INTEGER + 1 } }),
+        JSON.stringify({ ...active, holds: [{ ...active.holds[0], generation: journalGeneration + 1 }] }),
+      ][next(3)];
+      expect(decodePartitionMeta(text, partitionId, [...journals, decodeJournal(broken!, partitionId, identity)]))
+        .toMatchObject({ state: 'unrecoverable', reason: expect.stringContaining('generation history') });
+      const conflicting = decodeJournal(JSON.stringify({ ...active, entryId: 'other-entry' }), partitionId, identity);
+      expect(decodePartitionMeta(text, partitionId, [live, conflicting]))
+        .toMatchObject({ state: 'unrecoverable', reason: expect.stringContaining('Conflicting identities') });
+    }
   });
 
   it('orders generation before revision and absence after the last generation', () => {

@@ -175,8 +175,8 @@ const isCounter = (value: unknown, min = 0): value is number =>
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= ID_MAX_LENGTH;
 
-const matchesHoldGeneration = (hold: OfflineQueueEntry['holds'][number], generation: number): boolean =>
-  Boolean(hold && isId(hold.holdId) && hold.generation === generation);
+const isStoredHold = (hold: OfflineQueueEntry['holds'][number]): boolean =>
+  Boolean(hold && isId(hold.holdId) && isCounter(hold.generation, 1));
 
 const QUEUE_PHASES: ReadonlySet<unknown> = new Set<OfflineQueuePhase>([
   'staged', 'uploading', 'uploaded', 'verifying', 'verified', 'publishing', 'published', 'rejected', 'failed',
@@ -208,8 +208,8 @@ export function decodeJournal(text: string | null, partitionId: string, identity
       cur.dataFile !== `g${cur.generation}.bin` || !QUEUE_PHASES.has(cur.phase) ||
       cur.localSource?.opfsDataFile !== cur.dataFile || (cur.phase === 'publishing' && !isId(cur.publicationAttempt)) ||
       typeof record.createdAt !== 'string' || typeof record.updatedAt !== 'string' ||
-      !Array.isArray(record.holds) || !record.holds.every((hold) => matchesHoldGeneration(hold, cur.generation) &&
-        hold.operationId === cur.operationId && [undefined, true].includes(hold.admission)) ||
+      !Array.isArray(record.holds) || !record.holds.every((hold) => isStoredHold(hold) &&
+        hold.generation === cur.generation && hold.operationId === cur.operationId && [undefined, true].includes(hold.admission)) ||
       !isValidIdempotencyKey(cur.replay?.idempotencyKey) || (cur.replay.scope !== undefined && !isReplayScope(cur.replay.scope)) ||
       !Array.isArray(cur.replay.retiredKeys) || !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key)) ||
       (['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase) && !hasStoredUpload(cur)) ||
@@ -219,27 +219,55 @@ export function decodeJournal(text: string | null, partitionId: string, identity
   return { state: 'ok', record: record as JournalRecord };
 }
 
-export type PartitionMetaRead = { state: 'ok'; meta: PartitionMeta } | { state: 'missing' | 'corrupt' | 'foreign' | 'invalid' };
+export type PartitionMetaRead = { state: 'ok'; meta: PartitionMeta } | { state: 'missing' | 'corrupt' | 'foreign' | 'invalid' }
+  | { state: 'unrecoverable'; reason: string };
 
-export function decodePartitionMeta(text: string | null, partitionId: string): PartitionMetaRead {
-  if (text === null) return { state: 'missing' };
+/** Supply every journal read under the partition lock. An established partition must never rebuild from a failed read. */
+export function decodePartitionMeta(text: string | null, partitionId: string, journals: readonly JournalRead[]): PartitionMetaRead {
+  if (text === null) return journals.length === 0 ? { state: 'missing' }
+    : { state: 'unrecoverable', reason: 'Partition generation counter is missing with existing journal evidence' };
   const meta = parseStoredJson(text) as Partial<PartitionMeta> | null;
   if (!meta || typeof meta.partitionId !== 'string') return { state: 'corrupt' };
   if (meta.partitionId !== partitionId || (meta.journalVersion !== undefined && meta.journalVersion !== JOURNAL_VERSION))
     return { state: 'foreign' };
-  const { lastGeneration, revision = 0 } = meta;
+  let { lastGeneration } = meta;
+  const { revision = 0 } = meta;
   if (!isCounter(lastGeneration) || !isCounter(revision) ||
       (meta.epoch !== undefined && typeof meta.epoch !== 'string') ||
       ![meta.migrated, meta.migratedKeys].every((ids) => ids === undefined ||
         (Array.isArray(ids) && ids.every((id) => typeof id === 'string')))) return { state: 'invalid' };
-  const tombstones = Array.isArray(meta.tombstones) ? meta.tombstones.filter((tombstone) =>
-    tombstone && isId(tombstone.entryId) && isCounter(tombstone.generation, 1) && tombstone.generation <= lastGeneration &&
+  const storedTombstones = Array.isArray(meta.tombstones) ? meta.tombstones : [];
+  const snapshots = storedTombstones.filter((tombstone) =>
+    tombstone && isId(tombstone.entryId) && isCounter(tombstone.generation, 1) &&
     tombstone.entry?.entryId === tombstone.entryId && tombstone.entry.generation === tombstone.generation &&
     typeof tombstone.removedAt === 'string' && typeof tombstone.entry.createdAt === 'string' &&
     typeof tombstone.entry.updatedAt === 'string' && hasEntryFields(tombstone.entry) &&
-    Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every((hold) => matchesHoldGeneration(hold, tombstone.generation)) &&
     tombstone.entry.verification?.verified === true && hasStoredUpload(tombstone.entry) &&
-    tombstone.entry.phase === 'published' && tombstone.entry.state === 'published') : [];
+    tombstone.entry.phase === 'published' && tombstone.entry.state === 'published');
+  const entries: Array<Pick<OfflineQueueEntry, 'entryId' | 'operationId' | 'generation' | 'fileId' | 'upload'>> =
+    snapshots.map(({ entry }) => entry);
+  for (const journal of journals) {
+    if (journal.state !== 'ok' || journal.record.binding.partitionId !== partitionId) {
+      return { state: 'unrecoverable', reason: 'Cannot establish generation history from an unverified journal' };
+    }
+    entries.push({ ...journal.record.current, entryId: journal.record.entryId });
+  }
+  const generations = new Map<number, string>();
+  for (const { generation, entryId, operationId, fileId, upload } of entries) {
+    const owner = JSON.stringify([entryId, operationId, fileId, upload?.versionId]);
+    if (generations.has(generation) && generations.get(generation) !== owner) {
+      return { state: 'unrecoverable', reason: `Conflicting identities for generation ${generation}` };
+    }
+    generations.set(generation, owner);
+    lastGeneration = Math.max(lastGeneration, generation);
+  }
+  for (const tombstone of storedTombstones) {
+    if (!Array.isArray(tombstone?.entry?.holds)) continue;
+    for (const hold of tombstone.entry.holds) if (isStoredHold(hold)) lastGeneration = Math.max(lastGeneration, hold.generation);
+  }
+  if (lastGeneration === Number.MAX_SAFE_INTEGER) return { state: 'unrecoverable', reason: 'Queue generation counter is exhausted' };
+  const tombstones = snapshots.filter(({ entry, generation }) => Array.isArray(entry.holds) &&
+    entry.holds.every((hold) => isStoredHold(hold) && hold.generation === generation));
   return { state: 'ok', meta: {
     journalVersion: JOURNAL_VERSION, partitionId, lastGeneration,
     migrated: meta.migrated ?? [], migratedKeys: meta.migratedKeys ?? [], tombstones,
