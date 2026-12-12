@@ -258,8 +258,9 @@ export type DatafnAuthorizationResult = boolean | { kvKeys: DatafnKvKeyAllowlist
 export interface DatafnServerConfig<TContext = any> {
   /**
    * Attest that the configured storage compares KV IDs exactly, including
-   * writes and uniqueness. Enable only after verifying its adapter, column
-   * type and collation. Without this, scoped KV writes are refused.
+   * writes, uniqueness and historical change identities. Enable only after
+   * verifying its adapter, column type and collation. Without this, scoped
+   * KV writes and KV cursor notifications are disabled, and pulls omit KV.
    */
   databaseSupportsExactKvIds?: true;
 
@@ -1540,7 +1541,7 @@ export async function createDatafnServer<TContext = any>(
   );
 
   // WebSocket Manager (SCA-005 limits, REL-007 heartbeat)
-  const wsManager = new WebSocketManager(config.ws ?? {}, logger);
+  const wsManager = new WebSocketManager(config.ws ?? {}, logger, config.databaseSupportsExactKvIds === true);
 
   const pushHandler = createPushHandler(
     validatedSchema,

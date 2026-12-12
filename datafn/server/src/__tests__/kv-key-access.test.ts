@@ -92,6 +92,43 @@ describe("KV key authorization", () => {
     expect(JSON.stringify(canonicalPull)).toContain(b.id);
   });
 
+  it("rejects a receipt for a different record and avoids comparing write-only values on insert", async () => {
+    const { send, call } = await serve({
+      authorize: (ctx) => ctx.scoped ? { kvKeys: { write: ["a"] } } : true,
+    });
+    const a = makeWrite("a", "existing");
+    const b = makeWrite("b", "other");
+    await call("mutation", a, false);
+    await call("mutation", b, false);
+    const replay = await send("mutation", { ...a, mutationId: b.mutationId });
+    expect((await replay.json())).toMatchObject({ ok: false, error: { code: "CONFLICT" } });
+    for (const value of ["existing", "different"]) {
+      const freshInsert = { ...makeWrite("a", value), mutationId: `test-insert-${value}`, operation: "insert" };
+      const response = await send("push", { clientId: a.clientId, mutations: [freshInsert] });
+      expect((await response.json())).toMatchObject({ ok: false, error: { code: "CONFLICT" } });
+    }
+  });
+
+  it("ranks only the readable records when searching KV", async () => {
+    const search = vi.fn(async () => [kvId("c")]);
+    const searchAll = vi.fn(async () => [{ id: kvId("c"), resource: "kv", score: 1 }]);
+    const { call } = await serve({
+      searchProvider: {
+        name: "test-legacy-search",
+        search,
+        searchAll,
+        updateIndices: async () => undefined,
+      },
+    });
+    await call("mutation", [makeWrite("a", "alpha"), makeWrite("c", "charlie")], false);
+    const result = await call("search", { query: "kv", resources: ["kv"], limit: 1 });
+    expect(result.results).toMatchObject([{ id: kvId("a") }]);
+    expect(searchAll).not.toHaveBeenCalled();
+    const selected = await call("query", { ...query, search: { type: "fullText", query: "kv", topK: 1 } });
+    expect(selected.data).toEqual([{ id: kvId("a"), value: "alpha" }]);
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it("omits a collation alias from reads and refuses all scoped writes without exact storage attestation", async () => {
     const sqlite = new Database(":memory:");
     sqliteConnections.push(sqlite);
@@ -102,12 +139,20 @@ describe("KV key authorization", () => {
       value: text("value", { mode: "json" }),
     });
     const db = drizzleAdapter({ db: drizzle(sqlite, { schema: { kv } }), dialect: "sqlite" });
-    const { send, call } = await serve({ database: db, databaseSupportsExactKvIds: undefined, rowLevelNamespace: false });
+    const { server, send, call } = await serve({ database: db, databaseSupportsExactKvIds: undefined, rowLevelNamespace: false });
+    const scopedClient = { send: vi.fn() };
+    server.websocketHandler.addClient(scopedClient, { namespace: "datafn", kvReadKeys: ["a", "b"] });
     // SQLite resolves the lower-case filter to the stored upper-case row.
     const byId = { ...query, filters: { id: "kv:a" }, count: true };
     expect((await call("query", byId, false)).data).toEqual([{ id: "kv:A", value: "private" }]);
     expect(await call("query", byId)).toMatchObject({ data: [], count: 0 });
     expect((await send("mutation", makeWrite("a", "must-not-overwrite"))).status).toBe(403);
     expect((await call("query", byId, false)).data).toEqual([{ id: "kv:A", value: "private" }]);
+    const legacyWrite = { ...makeWrite("a", "updated"), operation: "replace" };
+    await call("push", { clientId: legacyWrite.clientId, mutations: [legacyWrite] }, false);
+    expect(scopedClient.send).not.toHaveBeenCalled();
+    const pulled = await call("pull", { clientId: legacyWrite.clientId, cursor: "0" });
+    expect(pulled.changes).toEqual([]);
+    expect(pulled.nextCursor).not.toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import type { DatafnPlugin, DatafnSchema } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import {
+  KV_RESOURCE_NAME,
   TIMEZONE_CHANGE_RESOURCE_NAME,
   createTimezoneResolver,
   normalizeTemporalQuery,
@@ -410,25 +411,28 @@ export function createSearchHandler(
       };
 
       const readDb = scopeKvReads(db, options?.kvAccess?.readIds);
-      const results = searchProvider
-        ? await executeCrossResourceSearch(
-            searchParams,
-            searchProvider,
-            readDb,
-            validatedSchema,
-            namespace,
-            logger,
-            multiRegionRuntime,
-          )
-        : await executeDbNativeCrossResourceSearch(
-            searchParams,
-            readDb,
-            validatedSchema,
-            namespace,
-            logger,
-          );
-
-      return okResponse(results);
+      const runSearch = (params: typeof searchParams) => searchProvider
+        ? executeCrossResourceSearch(params, searchProvider, readDb, validatedSchema, namespace, logger, multiRegionRuntime)
+        : executeDbNativeCrossResourceSearch(params, readDb, validatedSchema, namespace, logger);
+      const resources = searchParams.resources ?? validatedSchema.resources.map((resource) => resource.name);
+      if (!options?.kvAccess || !resources.includes(KV_RESOURCE_NAME)) {
+        return okResponse(await runSearch(searchParams));
+      }
+      // The legacy provider cannot rank an exact key allowlist. Use only
+      // scoped database rows for KV, and search the remaining resources normally.
+      const otherResources = resources.filter((resource) => resource !== KV_RESOURCE_NAME);
+      const [kv, other] = await Promise.all([
+        executeDbNativeCrossResourceSearch(
+          { ...searchParams, resources: [KV_RESOURCE_NAME] },
+          readDb, validatedSchema, namespace, logger, true,
+        ),
+        otherResources.length === 0 ? { results: [] } : runSearch({ ...searchParams, resources: otherResources }),
+      ]);
+      return okResponse({
+        results: [...kv.results, ...other.results]
+          .sort((a, b) => b.score - a.score || a.resource.localeCompare(b.resource) || a.id.localeCompare(b.id))
+          .slice(0, limit),
+      });
     } catch (err) {
       if (err instanceof DatafnExecutionError) {
         return errorResponse({

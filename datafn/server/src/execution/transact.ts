@@ -238,6 +238,7 @@ export async function executeTransaction(
           ? (sync) => deferredPermissionDirectorySyncs.push(sync)
           : undefined,
         prequeuedUnshareTasks.get(step.mutation),
+        kvReadIds !== undefined,
       );
       // Expose the first error as a top-level `.error` property so that
       // transact callers can access result.results[i].error.code directly

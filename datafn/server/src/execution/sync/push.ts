@@ -2,6 +2,7 @@
  * Push implementation - upload local mutations with change tracking
  */
 
+import { canReadKv } from "../../kv-key-access.js";
 import { runBounded } from "../../routes/query/batch-executor.js";
 import type { DatafnSchema } from "../../core-types.js";
 import {
@@ -14,6 +15,8 @@ import type { Adapter } from "@superfunctions/db";
 import {
   isRetryableMutationResult,
   replayedRevision,
+  receiptMatchesTarget,
+  withRevisionTarget,
   scopeIdempotencyStore,
   type IdempotencyStore,
   type MutationResult,
@@ -274,6 +277,7 @@ export async function executePush(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
   postWriteRead?: { read: PostWriteRowReader; concurrency: number },
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PushResult> {
   const readPostWriteRows = postWriteRead?.read;
   // DFN-01: idempotency records belong to the request's namespace and actor.
@@ -634,6 +638,7 @@ export async function executePush(
         });
         if (
           existing &&
+          canReadKv(kvReadIds, mut.resource, mut.id) &&
           providedFieldsMatchExisting(existing as Record<string, unknown>, {
             id: mut.id,
             ...strippedRecord,
@@ -1202,7 +1207,7 @@ export async function executePush(
       ok: false, mutationId: mut.mutationId, affectedIds: [],
       errors: [{ code, message, path, retryable }], deduped: false,
     };
-    await idempotencyStore.set(mut.clientId, mut.mutationId, failResult);
+    await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(failResult, mut));
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, false);
   }
 
@@ -1216,7 +1221,7 @@ export async function executePush(
       ...(revision ? { rev: revision.rev, revTarget: { resource: revision.resource, id: revision.id } } : {}),
     };
     if (revision) revisions[mut.mutationId] = revision;
-    await idempotencyStore.set(mut.clientId, mut.mutationId, result);
+    await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(result, mut));
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
   }
 
@@ -1292,7 +1297,13 @@ export async function executePush(
     const batchKey = `${mut.clientId}:${mut.mutationId}`;
     // A mutation without a record id (a scope operation) never matches a record's key.
     const target = JSON.stringify([mut.resource ?? null, typeof mut.id === "string" ? mut.id : null]);
-    if ((revisionTargets.get(mut.mutationId) ?? target) !== target) ambiguousRevisionIds.add(mut.mutationId);
+    if ((revisionTargets.get(mut.mutationId) ?? target) !== target) {
+      if (kvReadIds !== undefined) {
+        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+        continue;
+      }
+      ambiguousRevisionIds.add(mut.mutationId);
+    }
     revisionTargets.set(mut.mutationId, target);
 
     // Intra-batch dedup
@@ -1304,6 +1315,10 @@ export async function executePush(
     // Cross-batch dedup
     const cached = await idempotencyStore.get(mut.clientId, mut.mutationId);
     if (cached) {
+      if (kvReadIds !== undefined && !receiptMatchesTarget(cached, mut)) {
+        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+        continue;
+      }
       if (cached.ok) {
         applied.push(mut.mutationId);
         // A deduplicated reply carries the stored revision without a row, so

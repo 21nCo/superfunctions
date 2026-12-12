@@ -224,6 +224,10 @@ export function createMutationHandler(
             actorId,
             logger,
             searchProvider,
+            false,
+            undefined,
+            undefined,
+            options?.kvAccess !== undefined,
         );
         results.push(result);
         }

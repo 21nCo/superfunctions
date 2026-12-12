@@ -6,7 +6,7 @@ import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { IdempotencyStore } from "../execution/idempotency.js";
 import type { SequenceStore } from "../execution/sync/sequence-store.js";
-import { canReadKv, kvAccessDenied, permitsKvWrite, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
+import { canReadKv, kvAccessDenied, kvSyncReadIds, permitsKvWrite, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse } from "../http/errors.js";
 import { executeClone } from "../execution/sync/clone.js";
@@ -220,7 +220,7 @@ export function createPullHandler(
         namespace,
         sequenceStore,
         maxPullLimit,
-        options?.kvAccess?.readIds,
+        kvSyncReadIds(options?.kvAccess),
         );
 
         timer?.startPhase("buildResult");
@@ -500,6 +500,7 @@ export function createPushHandler(
         logger,
         getDatafnMultiRegionRuntimeConfig(plugins),
         postWriteReadOf(options.readPostWriteRows, handlerOpts?.maxPostWriteReadConcurrency, options.kvAccess?.readIds),
+        options.kvAccess?.readIds,
         );
 
         timer?.startPhase("changeLog");

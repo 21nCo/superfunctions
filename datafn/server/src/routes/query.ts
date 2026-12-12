@@ -661,7 +661,7 @@ export function createQueryHandler(
         timer,
         multiRegionRuntime,
         // Timezone "user" means the viewer's timezone history, not the owner's.
-        { timezoneNamespace: namespace, allowUnknownResources: handlerOpts?.allowUnknownResources === true },
+        { timezoneNamespace: namespace, allowUnknownResources: handlerOpts?.allowUnknownResources === true, hasKvReadScope: kvReadIds !== undefined },
       );
       if (
         result &&
@@ -974,7 +974,7 @@ export function createQueryHandler(
                 metadata?.accessMode === "sharedWithMe" ? "sharedWithMe" : "namespace";
               const kvReadIds = options?.kvAccess?.readIds;
               if (query.operation === "getPermissions") {
-                if (!canReadKv(kvReadIds, query.resource, query.id)) return Promise.resolve({ data: [] });
+                if (!canReadKv(kvReadIds, query.resource, query.id)) return Promise.resolve([]);
                 return (async () => {
                   if (typeof query.id !== "string") {
                     throw new Error("Invalid DFQL: id must be string");
@@ -1061,7 +1061,7 @@ export function createQueryHandler(
                   logger,
                   timer,
                   multiRegionRuntime,
-                  { allowUnknownResources: handlerOpts?.allowUnknownResources === true, projectRecords },
+                  { allowUnknownResources: handlerOpts?.allowUnknownResources === true, projectRecords, hasKvReadScope: kvReadIds !== undefined },
                 );
               };
               const versioned = { indexes: versionedIndexes, index: queryIndex };

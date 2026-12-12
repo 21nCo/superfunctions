@@ -8,6 +8,7 @@ import { randomUUID } from "crypto";
 import {
   isRetryableMutationResult,
   replayedRevision,
+  receiptMatchesTarget,
   scopeIdempotencyStore,
   withRevisionTarget,
   type IdempotencyStore,
@@ -1232,6 +1233,7 @@ export async function executeMutation(
     sync: (committedDb: Adapter) => Promise<void>,
   ) => void,
   prequeuedPermissionDirectoryTaskId?: string,
+  scopedKv = false,
 ): Promise<MutationResult> {
   // DFN-01: idempotency records belong to the request's namespace and actor.
   idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
@@ -1390,6 +1392,15 @@ export async function executeMutation(
       mutation.clientId,
       mutation.mutationId,
     );
+    if (cached && scopedKv && !receiptMatchesTarget(cached, mutation)) {
+      return {
+        ok: false,
+        mutationId: effectiveMutationId,
+        affectedIds: [],
+        errors: [{ code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false }],
+        deduped: false,
+      };
+    }
     if (cached && !isRetryableMutationResult(cached)) {
       // DATA-41: a stored revision is issued only while the current server
       // and resource issue revisions, and only to a retry of the record the

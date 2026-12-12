@@ -16,7 +16,7 @@ export interface KvKeyAccess {
 
 export function kvKeyIds(keys: readonly string[] | undefined): ReadonlySet<string> {
   if (keys === undefined) return new Set();
-  if (!Array.isArray(keys) || keys.some((key) => typeof key !== "string")) {
+  if (!Array.isArray(keys) || [...keys].some((key) => typeof key !== "string" || /[\uD800-\uDFFF]/u.test(key))) {
     throw new TypeError("KV allowlists must be arrays of strings");
   }
   return new Set(keys.map(kvId));
@@ -32,6 +32,11 @@ export function canReadKv(
   id: unknown,
 ): boolean {
   return !readIds || !isKvModel(resource) || (typeof id === "string" && readIds.has(id));
+}
+
+/** Legacy sync entries carry the requested ID, which only exact storage can vouch for. */
+export function kvSyncReadIds(access: KvKeyAccess | undefined): ReadonlySet<string> | undefined {
+  return access && (access.exactStorage ? access.readIds : new Set());
 }
 
 export function kvAccessDenied(path: string): Response {
@@ -86,6 +91,7 @@ export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<strin
             ? (await findMany({ ...params, limit: 1 }))[0] ?? null
             : db.findOne(params);
         case "count":
+          if (typeof db.count !== "function") return undefined;
           return async (params: Parameters<Adapter["count"]>[0]) => isKvModel(params.model)
             ? (await findMany({ ...params, where: params.where ?? [], select: ["id"] })).length
             : db.count(params);

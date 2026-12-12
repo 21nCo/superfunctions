@@ -1,3 +1,4 @@
+import { KV_RESOURCE_NAME } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 import type { DatafnSchema } from "../../core-types.js";
 import type { DatafnLogger } from "../../logger.js";
@@ -108,8 +109,11 @@ export async function executeDbNativeCrossResourceSearch(
   schema: DatafnSchema,
   namespace: string,
   logger?: DatafnLogger,
+  verifiedKvReadScope = false,
 ): Promise<SearchResult> {
-  if (!hasDbNativeSearchSupport(db)) {
+  const boundedKv = verifiedKvReadScope &&
+    params.resources?.length === 1 && params.resources[0] === KV_RESOURCE_NAME;
+  if (!boundedKv && !hasDbNativeSearchSupport(db)) {
     throw new DatafnExecutionError(
       "DFQL_UNSUPPORTED",
       NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
@@ -247,6 +251,7 @@ export async function executeDbNativeResourceSearch(
     limit?: number;
     signal?: AbortSignal;
   },
+  verifiedKvReadScope = false,
 ): Promise<string[]> {
   const result = await executeDbNativeCrossResourceSearch(
     {
@@ -260,6 +265,8 @@ export async function executeDbNativeResourceSearch(
     db,
     schema,
     namespace,
+    undefined,
+    verifiedKvReadScope,
   );
   return result.results.map((item) => item.id);
 }

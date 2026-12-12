@@ -120,7 +120,11 @@ export class WebSocketManager {
   private readonly heartbeatTimeoutMs: number;
   private readonly logger?: import("./logger.js").DatafnLogger;
 
-  constructor(config: WsManagerConfig = {}, logger?: import("./logger.js").DatafnLogger) {
+  constructor(
+    config: WsManagerConfig = {},
+    logger?: import("./logger.js").DatafnLogger,
+    private readonly exactKvStorage = false,
+  ) {
     this.logger = logger;
     this.maxConnections = config.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
     this.maxConnectionsPerNamespace =
@@ -330,7 +334,7 @@ export class WebSocketManager {
       this.namespaceClients.set(namespace, nsSet);
     }
     const { kvReadKeys } = authContext;
-    if (kvReadKeys !== undefined) this.clientKvReadIds.set(client, kvKeyIds(kvReadKeys));
+    if (kvReadKeys !== undefined) this.clientKvReadIds.set(client, kvKeyIds(this.exactKvStorage ? kvReadKeys : []));
     nsSet.add(client);
     // SEC-002: Server-derived namespace locked in at connection time
     this.clientNamespace.set(client, namespace);
