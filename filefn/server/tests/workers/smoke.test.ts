@@ -201,6 +201,21 @@ describe('FileFn on workerd under Hono at /files', () => {
     }, { timeout: 2500 }).toBe(1);
   });
 
+  it('seals and resumes a built-in list cursor after a rejected store match', async () => {
+    const url = `${ORIGIN}/sealed-list/?limit=5`;
+    const first = await call(url);
+    expect(first.status).toBe(200);
+    expect(first.body.data.files).toEqual([]);
+    const cursor = first.body.data.nextCursor as string;
+    expect(cursor).toMatch(/^lc1\./);
+    expect(Buffer.from(cursor.slice(4), 'base64url').toString()).not.toContain('file_denied');
+
+    const next = await call(`${url}&cursor=${encodeURIComponent(cursor)}`);
+    expect(next.status).toBe(200);
+    expect(next.body.data.files.map((file: { fileId: string }) => file.fileId)).toEqual(['file_allowed']);
+    expect(next.body.data.nextCursor).toBeUndefined();
+  });
+
   it('runs expired-session cleanup from a cron trigger', async () => {
     const expiring = await call(`${ORIGIN}/expiring/upload/init`, {
       method: 'POST',

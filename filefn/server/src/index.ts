@@ -10,6 +10,7 @@ import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEven
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
 import { createUploadSessionRoutes } from './upload-sessions/routes.js';
 import { createFileService, type Authorizer, type FileService } from './files/service.js';
+import type { ListCursorKey } from './files/list-cursor.js';
 import { createFileRoutes } from './files/routes.js';
 import { createDeduplicationService } from './dedup/service.js';
 import { createGrantsService, type GrantsService } from './authz/grants.service.js';
@@ -74,6 +75,20 @@ export interface FileFnConfig {
   };
   observability?: ObservabilityInput<FileFnObservationEvent>;
   authorizer?: Authorizer;
+  /**
+   * Rejected-row budget for a built-in list request (`GET /`, default 500).
+   * Counts rows the database matched that FileFn rejects, including files
+   * whose grants were revoked. A page can end early at this limit.
+   */
+  listScanLimit?: number;
+  /**
+   * Optional secret of at least 32 bytes (UTF-8 for strings). Built-in list
+   * pages can resume after a rejected row using an AES-256-GCM cursor bound
+   * to the caller's principal and tenant. Without a key, such a page can
+   * resume only from its last listed file. Rotating the key invalidates
+   * outstanding sealed cursors.
+   */
+  listCursorKey?: ListCursorKey;
   /**
    * Share links. `enabled: false` removes the share-link routes (creating,
    * listing, revoking and downloading); `requireAuth` makes every new link
@@ -192,6 +207,8 @@ export function createFileFn(config: FileFnConfig): FileFn {
     rateLimit,
     observability,
     authorizer,
+    listScanLimit,
+    listCursorKey,
     namespace = 'filefn',
     basePath,
     runtime,
@@ -280,6 +297,8 @@ export function createFileFn(config: FileFnConfig): FileFn {
     logger,
     quota,
     authorizer,
+    listScanLimit,
+    listCursorKey,
     namespace,
     signedUrlTtlSeconds,
     databaseIdentity: inputDatabase,
@@ -626,6 +645,7 @@ export type { AuthConfig, AuthProvider, FileFnPrincipal } from './auth.js';
 export { createUploadSessionService } from './upload-sessions/service.js';
 export type { QuotaProvider, UploadSessionService, CreateSessionInput, UploadSession } from './upload-sessions/service.js';
 export { createFileService } from './files/service.js';
+export type { ListCursorKey } from './files/list-cursor.js';
 export type { FileService, FileRecord, FileVersionRecord, Authorizer } from './files/service.js';
 export { DEFAULT_IMPORT_POLICY } from './files/import.js';
 export type { ImportObjectInput, ImportObjectResult } from './files/import.js';

@@ -27,6 +27,11 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     indexes: [
       { name: `${ns}_files_owner_idx`, fields: ['ownerId'] },
       { name: `${ns}_files_tenant_idx`, fields: ['tenantId'] },
+      // List reads for `GET /` (`updatedAt` and file ID, scanned backward for
+      // older rows and forward inside one `updatedAt` group) for tenant
+      // visibility and ownership.
+      { name: `${ns}_files_tenant_list_idx`, fields: ['tenantId', 'visibility', 'updatedAt', 'fileId'] },
+      { name: `${ns}_files_owner_list_idx`, fields: ['ownerId', 'tenantId', 'updatedAt', 'fileId'] },
     ],
   };
 
@@ -158,7 +163,9 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
   };
 
   return {
-    version: 1,
+    // 2: the files list indexes (FILE-99), so `superfunctions generate`
+    // emits them for existing installs.
+    version: 2,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };
 }

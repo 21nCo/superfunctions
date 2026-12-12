@@ -694,7 +694,7 @@ describe('@filefn/server upload sessions', () => {
     it('should return all required schemas (TV-DB-SCHEMA-001)', () => {
       const { version, schemas } = fileFn.getSchema();
 
-      expect(version).toBe(1);
+      expect(version).toBe(2);
 
       const modelNames = schemas.map(s => s.modelName);
       expect(modelNames).toContain('files');

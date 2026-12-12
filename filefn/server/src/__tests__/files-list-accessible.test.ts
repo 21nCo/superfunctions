@@ -230,7 +230,9 @@ describe('PHASE_03 FILE-001 deterministic list semantics', () => {
     const page1 = await service.listFiles({ principalId: 'user_123', tenantId: 'org_123' }, { limit: 2 });
     const page2 = await service.listFiles({ principalId: 'user_123', tenantId: 'org_123' }, { limit: 2, cursor: page1.nextCursor });
 
-    expect(page1.files.map((file) => file.fileId)).toEqual(['file_a', 'file_B']);
+    // Ties are ordered by file ID in code-unit order, the order the store
+    // applies (FILE-99), so `file_B` comes before `file_a`.
+    expect(page1.files.map((file) => file.fileId)).toEqual(['file_B', 'file_a']);
     expect(page2.files.map((file) => file.fileId)).toEqual(['file_c']);
   });
 });

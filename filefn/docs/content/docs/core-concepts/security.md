@@ -47,8 +47,9 @@ auth: {
 
 Every unauthenticated caller is the same principal, `anonymous`, so FileFn treats an anonymous upload as owned by nobody:
 
-- an unauthenticated caller can upload, but owns nothing: it has no owner's access to what was uploaded (a `public` upload stays readable and listable by anyone; under the default authorizer, a private one needs a read grant made to the principal `anonymous`), it cannot replace or delete it (the default authorizer decides writes and deletes by ownership; only a configured `authorizer` can allow more), and it can never create, list or revoke share links or grants, even with a `canShare` grant;
-- the file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
+- An unauthenticated caller can upload. A public upload is readable by URL and appears in built-in lists for its tenant scope. A private upload can be read by ID through a grant to `anonymous` and is excluded from built-in guest lists.
+- Ownership controls replacement and deletion under the default authorizer. A configured `authorizer` can allow those operations. Unauthenticated callers cannot create, list or revoke share links or grants, even with a `canShare` grant.
+- The file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
 
 Use anonymous mode for public drop-offs. For uploads people should manage afterwards, configure `auth.resolveSession`.
 
