@@ -243,7 +243,8 @@ jobs:
                 process.exitCode = 127;
                 return;
               }
-              process.exitCode = result.status ?? 1;
+              // A command killed by a signal reports 128 + the signal number, as a shell would.
+              process.exitCode = result.status ?? (result.signal ? 128 + (require("node:os").constants.signals[result.signal] ?? 0) : 1);
             });
           '
 
