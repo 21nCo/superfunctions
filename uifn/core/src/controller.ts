@@ -290,6 +290,7 @@ export function createUIFnController<
   const now = options.now ?? (() => Date.now());
   const subscriptions = new Set<Subscription<TState, TEvent>>();
   const pendingChanges: PendingChange<TState, TEvent>[] = [];
+  const updateOperations = new WeakSet<object>();
   let destroyed = false;
   let notifying = false;
   let transactionId = 0;
@@ -359,8 +360,10 @@ export function createUIFnController<
     try {
       meta = changeMeta(normalized.requestedValue);
     } catch (error) {
-      // An update() with a function or another value that can't be copied still notifies subscribers.
-      if (!normalized.requestedValue || typeof normalized.requestedValue !== 'object') throw error;
+      // An update() whose inputs hold a function or another value that can't be copied still notifies subscribers.
+      // Only update() inputs take this path; action and backend metadata keep failing as before.
+      const updateInputs = updateOperations.has(operation) && normalized.requestedValue === operation.requestedValue;
+      if (!updateInputs || !normalized.requestedValue || typeof normalized.requestedValue !== 'object') throw error;
       meta = changeMeta(serializableInputs(normalized.requestedValue));
     }
     pendingChanges.push({ snapshot, meta });
@@ -429,15 +432,14 @@ export function createUIFnController<
       return snapshot;
     },
     update(inputs) {
-      runOperation(
-        Object.freeze({
-          event: operationEvent<TEvent>('controller.update'),
-          source: 'controlled-sync',
-          reason: 'controlled-input-sync',
-          requestedValue: inputs,
-        }),
-        () => options.update(Object.freeze({ ...inputs }) as Partial<TInputs>),
-      );
+      const updateOperation: Readonly<UIFnControllerBackendMeta<TEvent>> = Object.freeze({
+        event: operationEvent<TEvent>('controller.update'),
+        source: 'controlled-sync',
+        reason: 'controlled-input-sync',
+        requestedValue: inputs,
+      });
+      updateOperations.add(updateOperation);
+      runOperation(updateOperation, () => options.update(Object.freeze({ ...inputs }) as Partial<TInputs>));
     },
     subscribe<TSelected = TState>(
       subscriber: UIFnSubscriber<TSelected, TEvent, TState>,
