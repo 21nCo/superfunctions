@@ -104,7 +104,14 @@ jobs:
             } finally {
               fs.closeSync(fd);
             }
-            const { nonce, argv } = JSON.parse(text);
+            let parsed;
+            try {
+              parsed = JSON.parse(text);
+            } catch {
+              // A fixed message: the parse error can quote the raw input, newlines and all, into the log.
+              throw new Error(file + " is not valid JSON");
+            }
+            const { nonce, argv } = parsed ?? {};
             if (typeof nonce !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(nonce)) throw new Error("bad nonce");
             if (!Array.isArray(argv) || !argv.length || argv.length > 200 ||
                 argv.some((arg) => typeof arg !== "string" || !arg.length || arg.length > 4096 || arg.includes("\0") || !arg.isWellFormed())) {
@@ -232,7 +239,7 @@ jobs:
             process.stdout.write(`REMOTE_CHECK_COMMAND nonce=${nonce} argv=${JSON.stringify(argv)}\n`, () => {
               const result = spawnSync(argv[0], argv.slice(1), { stdio: "inherit", env });
               if (result.error) {
-                console.error(`could not run ${argv[0]}: ${result.error.message}`);
+                console.error(`could not run ${JSON.stringify(argv[0])}: ${result.error.code ?? "error"}`);
                 process.exitCode = 127;
                 return;
               }
