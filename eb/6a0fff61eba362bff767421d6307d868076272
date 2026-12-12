@@ -1,0 +1,23 @@
+devfn/compose/package.json
+  s_a9f007505d4204::t_9fb06b9402d926 3
+devfn/core/package.json
+  s_a9f007505d4204::t_00810f6c2cf3ac 17
+package-lock.json
+  s_a9f007505d4204::t_07b40fae09c8fd 12773,12867
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb6a0fff61eba362bff767421d6307d868076272",
+  "prompts": {},
+  "sessions": {
+    "s_a9f007505d4204": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc996b26-f530-440d-8d36-443b57de19e8",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
