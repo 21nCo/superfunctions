@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28
+
+- Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.
+
 ## 0.0.27
 
 - Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom, and carry the root size and nearest density onto the Select, Menu and ContextMenu popups React portals itself.
