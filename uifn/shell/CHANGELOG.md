@@ -2,7 +2,7 @@
 
 ## 0.1.0-experimental.4
 
-- Align exact UIfn dependencies with the popup fixes.
+- Use the current UIfn core.
 
 ## 0.1.0-experimental.3
 

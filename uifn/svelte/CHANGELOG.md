@@ -2,7 +2,7 @@
 
 ## 0.0.28
 
-- Bind the Combobox popup to its input when the trigger is omitted.
+- Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.
 
 ## 0.0.27
 

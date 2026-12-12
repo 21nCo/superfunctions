@@ -157,6 +157,9 @@ function inertScheduler() {
   };
 }
 
+/** Function inputs whose change alters derived controller state; the controller skips an update that changes nothing. */
+const DERIVING_FUNCTION_INPUTS: ReadonlySet<string> = new Set(['filter']);
+
 function inputProxy<TInputs extends object>(latest: { current: TInputs }): TInputs {
   const functions = new Map<PropertyKey, (...args: unknown[]) => unknown>();
   return new Proxy({} as TInputs, {
@@ -346,7 +349,11 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     const next = inputs as AnyRecord;
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
     const changedKeys = [...keys].filter((key) => {
-      if (typeof previous[key] === 'function' || typeof next[key] === 'function') return false;
+      if (typeof previous[key] === 'function' || typeof next[key] === 'function') {
+        // Callbacks reach the controller through the live inputs proxy. A function that derives state (filter)
+        // must also reach update(), so the controller recomputes when only that function changes.
+        return DERIVING_FUNCTION_INPUTS.has(key) && !Object.is(previous[key], next[key]);
+      }
       return !equalInput(previous[key], next[key]);
     });
     this.latestInputs.current = inputs;

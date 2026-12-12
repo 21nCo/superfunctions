@@ -10,6 +10,8 @@ type StateChannelSubscriber<TState, TValue = unknown> = (
 
 export interface StateChannel<TState, TValue = unknown> {
   getState(): TState;
+  /** The state after every queued update: equal to getState() except while subscribers are being notified. */
+  getQueuedState(): TState;
   setState(nextState: TState, meta?: ChangeMeta<TValue>): void;
   patchState(partial: Partial<TState>, meta?: ChangeMeta<TValue>): void;
   subscribe(listener: StateChannelSubscriber<TState, TValue>): () => void;
@@ -96,6 +98,7 @@ export function createStateChannel<TState, TValue = unknown>(
 
   return {
     getState,
+    getQueuedState: () => projectedState,
     setState,
     patchState(partial, meta) {
       setState({ ...projectedState, ...partial }, meta);

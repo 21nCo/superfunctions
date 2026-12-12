@@ -1,5 +1,5 @@
 import { applyExtensionTextRules, Transaction as MdfnTransaction, inspectMdfnUrl, type EditorController, type ExtensionRenderNode, type MdfnDocument, type MdfnNode, type SourceSpan } from "@mdfn/core";
-import { baseKeymap, createParagraphNear, exitCode, liftEmptyBlock, newlineInCode, setBlockType, splitBlock, toggleMark, wrapIn } from "prosemirror-commands";
+import { baseKeymap, chainCommands, createParagraphNear, exitCode, liftEmptyBlock, newlineInCode, setBlockType, splitBlock, toggleMark, wrapIn } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
@@ -7,6 +7,7 @@ import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirr
 import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTextSelection, type Command as PmCommand } from "prosemirror-state";
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
+import { markdownInputRules, undoInputRule } from "./input-rules";
 import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
 import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, sameShapeAsProjection, type SpanPlan, type SpanTable } from "./spans";
 
@@ -20,6 +21,8 @@ export interface DomEditorOptions {
   readonly target: HTMLElement;
   readonly controller: EditorController;
   readonly readOnly?: boolean;
+  /** Turn typed Markdown (`*a*`, `# `, `- `, `1. `, `> `, `[ ] `) into formatting. Default: true. */
+  readonly markdownInputRules?: boolean;
   readonly attributes?: Readonly<Record<string, string>>;
   readonly onFocus?: () => void;
   readonly onBlur?: () => void;
@@ -216,8 +219,9 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
   const plugins = [
     new PmPlugin({ filterTransaction: (transaction) => !readOnly || !transaction.docChanged }),
     keymap(extensionKeymap),
+    ...(options.markdownInputRules === false ? [] : [markdownInputRules(() => readOnly), keymap({ Backspace: whenEditable(undoInputRule) })]),
     keymap({
-      "Mod-z": whenEditable(commands.undo),
+      "Mod-z": whenEditable(options.markdownInputRules === false ? commands.undo : chainCommands(undoInputRule, commands.undo)),
       "Shift-Mod-z": whenEditable(commands.redo),
       "Mod-y": whenEditable(commands.redo),
       "Mod-b": whenEditable(commands.bold),
@@ -493,4 +497,4 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
 }
 
 export { mdfnSchema, documentToProseMirror, proseMirrorToDocument } from "./schema";
-export const MDFN_DOM_VERSION = "0.1.1" as const;
+export const MDFN_DOM_VERSION = "0.1.2" as const;

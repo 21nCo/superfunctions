@@ -67,7 +67,6 @@ export type { CollapsibleProps, CollapsibleState, CollapsibleActions } from './c
 export {
   createComboboxController,
   type ComboboxItem,
-  type ComboboxVirtualizationOptions,
   type ComboboxProps,
   type ComboboxIds,
   type ComboboxState,

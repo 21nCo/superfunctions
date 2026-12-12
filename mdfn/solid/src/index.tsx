@@ -32,6 +32,8 @@ export interface MdfnEditorProps extends JSX.HTMLAttributes<HTMLDivElement> {
   readonly onLoadError?: (error: Error) => void;
   readonly editorRef?: (value: MdfnEditorHandle | null) => void;
   readonly onFiles?: (files: readonly File[]) => void | Promise<void>;
+  /** Turn typed Markdown (`*a*`, `# `, `- `, `> `) into formatting in the visual editor. Default: true. */
+  readonly markdownInputRules?: boolean;
 }
 
 export interface MdfnEditorHandle { focus(): void; run(command: DomCommand): boolean; can(command: DomCommand): boolean; setLink(href: string, title?: string): boolean; removeLink(): boolean; insertTable(rows?: number, columns?: number): boolean; insertMarkdown(markdown: string): boolean; }
@@ -47,7 +49,7 @@ export const MdfnEditor: Component<MdfnEditorProps> = (props) => {
   };
   const [local, , rest] = splitProps(
     props as ShellForwardedProps,
-    ["controller", "mode", "readOnly", "ariaLabel", "onLoadError", "editorRef", "onFiles"],
+    ["controller", "mode", "readOnly", "ariaLabel", "onLoadError", "editorRef", "onFiles", "markdownInputRules"],
     ["toolbarGroups", "hideToolbar", "hideAuthoringChrome", "actor", "onSelectFiles", "onModeChange"],
   );
   let visualTarget: HTMLDivElement | undefined;
@@ -77,6 +79,7 @@ export const MdfnEditor: Component<MdfnEditorProps> = (props) => {
     const readOnly = local.readOnly === true || mode === "read-only";
     const ariaLabel = local.ariaLabel ?? "Markdown editor";
     const onFiles = local.onFiles;
+    const markdownInputRules = local.markdownInputRules ?? true;
     const editorRef = local.editorRef;
     const onLoadError = local.onLoadError;
     let cancelled = false;
@@ -102,7 +105,7 @@ export const MdfnEditor: Component<MdfnEditorProps> = (props) => {
         if ((mode === "visual" || mode === "split") && visualTarget) {
           const module = await import("@mdfn/dom");
           if (cancelled) return;
-          mountedVisual = module.createDomEditor({ target: visualTarget, controller, readOnly, attributes: { "aria-label": ariaLabel }, onFiles });
+          mountedVisual = module.createDomEditor({ target: visualTarget, controller, readOnly, attributes: { "aria-label": ariaLabel }, onFiles, markdownInputRules });
           visual = mountedVisual;
         }
         if ((mode === "source" || mode === "split") && sourceTarget) {
@@ -179,4 +182,4 @@ export const MdfnEditor: Component<MdfnEditorProps> = (props) => {
   );
 };
 
-export const MDFN_SOLID_VERSION = "0.1.1" as const;
+export const MDFN_SOLID_VERSION = "0.1.2" as const;

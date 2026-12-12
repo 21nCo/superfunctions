@@ -25,7 +25,7 @@
   "dependencies": {
     "@uifn/registry": "0.0.27",
     "@uifn/components-react": "0.0.26",
-    "@uifn/components": "0.0.21",
+    "@uifn/components": "0.0.20",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "@uifn/react": "0.0.28"

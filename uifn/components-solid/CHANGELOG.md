@@ -2,7 +2,7 @@
 
 ## 0.0.26
 
-- Align exact UIfn dependencies with the popup fixes.
+- Use @uifn/solid with the Combobox `filter` fix.
 
 ## 0.0.25
 

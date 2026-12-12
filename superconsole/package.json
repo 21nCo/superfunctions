@@ -27,7 +27,7 @@
     "@mcpfn/core": "0.3.1",
     "@superfunctions/admin": "0.1.9",
     "@sveltejs/kit": "2.69.3",
-    "@uifn/components": "0.0.21",
+    "@uifn/components": "0.0.20",
     "@uifn/components-svelte": "0.0.26",
     "@uifn/theme": "0.0.14",
     "@uifn/theme-tailwind": "0.0.17",

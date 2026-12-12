@@ -2,7 +2,7 @@
 
 ## 0.0.28
 
-- Align exact UIfn dependencies with the popup fixes.
+- Align exact UIfn dependencies with the Combobox filter fix.
 
 ## 0.0.27
 

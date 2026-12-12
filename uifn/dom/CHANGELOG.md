@@ -2,7 +2,7 @@
 
 ## 0.0.26
 
-- Keep portal styling defaults separate from caller attributes and let an input anchor a popup when the trigger is omitted.
+- Use @uifn/core 0.0.27.
 
 ## 0.0.25
 
