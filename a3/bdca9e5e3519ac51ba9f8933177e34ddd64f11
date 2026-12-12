@@ -1,0 +1,23 @@
+uifn/components-svelte/src/composed/Combobox.svelte
+  s_fcfd12755e5860::t_75b1dffb2ea589 96-100,103,110,112-117,119-120
+uifn/components-svelte/tests/composed.test.ts
+  s_fcfd12755e5860::t_b809f34f7dcfce 375,384-415
+uifn/components-svelte/tests/fixtures/ComboboxValueHarness.svelte
+  s_fcfd12755e5860::t_f64f27688e194f 6,8-9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a3bdca9e5e3519ac51ba9f8933177e34ddd64f11",
+  "prompts": {},
+  "sessions": {
+    "s_fcfd12755e5860": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "328f0102-8fbd-4e1b-b036-a91c1181263b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
