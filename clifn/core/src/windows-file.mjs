@@ -31,6 +31,7 @@ function win32() {
     truncate: kernel.func("int __stdcall SetEndOfFile(intptr_t handle)"),
     reopen: kernel.func("intptr_t __stdcall ReOpenFile(intptr_t handle, uint32_t access, uint32_t share, uint32_t flags)"),
     finalPath: kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t handle, void *path, uint32_t length, uint32_t flags)"),
+    longPath: kernel.func("uint32_t __stdcall GetLongPathNameW(str16 path, void *longPath, uint32_t length)"),
     disposition: kernel.func("int __stdcall SetFileInformationByHandle(intptr_t handle, int kind, void *info, uint32_t length)"),
     error: kernel.func("uint32_t __stdcall GetLastError()"),
   };
@@ -61,11 +62,13 @@ function regularFileIdentity(fs, handle, path) {
 export function openWindowsFile(path, mode) {
   if (path.includes("\0")) throw new TypeError("A filesystem path cannot contain a null byte.");
   const permission = mode === "read" || mode === "identify" ? "fs.read" : "fs.write";
-  if (process.permission?.has(permission, resolve(path)) === false) {
+  const requestedPath = resolve(path);
+  const nativePath = toNamespacedPath(requestedPath);
+  if (process.permission?.has(permission, requestedPath) === false) {
     throw Object.assign(new Error(`Node denied ${permission} access to '${path}'`), { code: "ERR_ACCESS_DENIED" });
   }
   const fs = win32();
-  const handle = fs.open(toNamespacedPath(path), ACCESS[mode], SHARE_ALL, null, mode === "create" ? CREATE_NEW : OPEN_EXISTING, OPEN_REPARSE_POINT, null);
+  const handle = fs.open(nativePath, ACCESS[mode], SHARE_ALL, null, mode === "create" ? CREATE_NEW : OPEN_EXISTING, OPEN_REPARSE_POINT, null);
   if (handle === -1 || handle === -1n) fail(path, "open", fs.error());
 
   let identity = "";
@@ -118,17 +121,24 @@ export function openWindowsFile(path, mode) {
       if (mode !== "create") return;
       // Reopen the created object without delete sharing to keep its final name stable through disposition.
       const removable = fs.reopen(handle, DELETE | READ_ATTRIBUTES, SHARE_READ_WRITE, OPEN_REPARSE_POINT);
-      if (removable === -1 || removable === -1n) return;
+      if (removable === -1 || removable === -1n) fail(path, "reopen for rollback", fs.error());
       try {
         const name = Buffer.alloc(65_536);
         const capacity = name.length / 2;
         const length = fs.finalPath(removable, name, capacity, 0); // Normalized DOS path, in UTF-16 code units.
-        if (length === 0 || length >= capacity) return;
+        if (length === 0 || length >= capacity) fail(path, "get rollback path", length === 0 ? fs.error() : 206);
         const currentPath = name.toString("utf16le", 0, length * 2);
-        if (process.permission?.has("fs.write", currentPath) === false) return;
-        fs.disposition(removable, 4, Buffer.from([1]), 1); // FileDispositionInfo contains one BOOLEAN.
+        const permissions = process.permission;
+        if (permissions?.has("fs.write", currentPath) === false) {
+          // An exact Node write grant can use an 8.3 spelling of the same path.
+          const expanded = fs.longPath(nativePath, name, capacity);
+          if (expanded === 0 || expanded >= capacity || name.toString("utf16le", 0, expanded * 2) !== currentPath ||
+              !permissions.has("fs.write", requestedPath)) fail(path, "authorize rollback", 0, "ERR_ACCESS_DENIED");
+        }
+        // FileDispositionInfo contains one BOOLEAN.
+        if (!fs.disposition(removable, 4, Buffer.from([1]), 1)) fail(path, "delete during rollback", fs.error());
       } finally {
-        fs.close(removable);
+        if (!fs.close(removable)) fail(path, "close rollback handle", fs.error());
       }
     },
   };

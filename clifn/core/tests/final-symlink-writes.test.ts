@@ -109,7 +109,7 @@ it.skipIf(process.platform !== "win32").each([
   ["native addons denied", false, true, "write", "ERR_DLOPEN_DISABLED"],
   ["both permissions granted", true, true, "write", undefined],
   ["rollback at the granted path", true, true, "rollback", undefined],
-  ["rollback after a move outside the write grant", true, true, "move", undefined],
+  ["rollback after a move outside the write grant", true, true, "move", "ERR_ACCESS_DENIED"],
 ] as const)("enforces Node permissions for the shared Windows writer: %s", async (_, addons, writes, action, errorCode) => {
   const { project } = fixture();
   const target = join(realpathSync(project), "config.json");
@@ -144,9 +144,9 @@ it.skipIf(process.platform !== "win32").each([
   if (errorCode !== undefined || action === "rollback") {
     if (errorCode !== undefined) expect(stderr).toContain(errorCode);
     expect(existsSync(target)).toBe(false);
-  } else {
-    expect(readFileSync(action === "move" ? moved : target, "utf8")).toBe("test-content");
   }
+  if (action === "move") expect(readFileSync(moved, "utf8")).toBe("test-content");
+  else if (action === "write" && errorCode === undefined) expect(readFileSync(target, "utf8")).toBe("test-content");
 }, 15_000);
 
 describe("scaffold write-file with a final symbolic link", () => {
