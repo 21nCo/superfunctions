@@ -1,0 +1,34 @@
+datafn/server/src/routes/query/execute.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 26,205,316,319,331-340,342-350
+datafn/server/src/execution/search/native-fallback.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 112,137,225
+datafn/server/src/server.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 14,432,2064-2069
+datafn/server/src/kv-key-access.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 25,67-70,76-82
+datafn/server/src/routes/query.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 13,664,686,749,856-858,986-990,992,994,1002,1069
+datafn/server/src/routes/search.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 183,407-425
+datafn/server/src/routes/transact.ts
+  s_f89c997a71697c::t_5d13912e8b9e16 125-127
+datafn/server/src/__tests__/kv-key-access.test.ts
+  s_f89c997a71697c::t_12ef45d0ec750e 209
+  s_f89c997a71697c::t_b6f257c5ac3270 113-116,124-126,128-130,132,134-139,146-147,152,155-157,193-208,210-217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66f3855d60eaa3aefacddf22b8cc2bbdfe89155d",
+  "prompts": {},
+  "sessions": {
+    "s_f89c997a71697c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2694c-3e21-76f2-8913-839164592475",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
