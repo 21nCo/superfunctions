@@ -1,0 +1,131 @@
+<script lang="ts" module>
+  import type { Snippet } from 'svelte';
+  import type { ComposedItem, ComposedRecipeProps } from './items.js';
+
+  /** Decides whether an item stays visible for a non-empty query; `textValue` is the item's label. */
+  export type ComposedComboboxFilter = (item: { value: string; label: string; textValue: string }, query: string) => boolean;
+
+  export interface ComposedComboboxProps<TItem extends ComposedItem = ComposedItem> extends ComposedRecipeProps {
+    items: readonly TItem[];
+    /** The chosen item's value, or null. Bindable. */
+    value?: string | null;
+    /** The text in the input. Bindable. */
+    inputValue?: string;
+    /** Whether the list is open. Bindable. */
+    open?: boolean;
+    /** Shown in the empty input. */
+    placeholder?: string;
+    /** Visible label; without one, pass `aria-label`. */
+    label?: string;
+    'aria-label'?: string;
+    /** Replaces the default locale-aware "contains" match. */
+    filter?: ComposedComboboxFilter;
+    /** Shown when no item matches the query. */
+    emptyText?: string;
+    /** Accessible name of the button that opens the list. */
+    triggerLabel?: string;
+    disabled?: boolean;
+    required?: boolean;
+    /** Whether the value may be empty (default true). With `false`, the first enabled item is chosen when none is. */
+    nullable?: boolean;
+    name?: string;
+    form?: string;
+    class?: string;
+    onValueChange?: (value: string | null) => void;
+    onInputValueChange?: (value: string) => void;
+    onOpenChange?: (open: boolean) => void;
+    /** Renders an item's content in place of its icon and label; the selected indicator stays. */
+    item?: Snippet<[TItem]>;
+    [key: string]: unknown;
+  }
+</script>
+
+<script lang="ts" generics="TItem extends ComposedItem = ComposedItem">
+  import { Combobox } from '../generated/combobox/index.js';
+  import { composedSections, composedSelectionItems, singleComposedValue } from './items.js';
+
+  let {
+    items,
+    value = $bindable(null),
+    inputValue = $bindable(),
+    open = $bindable(false),
+    placeholder,
+    nullable = true,
+    label,
+    'aria-label': ariaLabel,
+    filter,
+    emptyText = 'No results',
+    triggerLabel = 'Show options',
+    size,
+    variant,
+    density,
+    class: className,
+    onValueChange,
+    onInputValueChange,
+    onOpenChange,
+    item: itemSnippet,
+    ...rest
+  }: ComposedComboboxProps<TItem> = $props();
+
+  const recipe = $derived({ size, variant, density });
+  const sections = $derived(composedSections(items));
+  const selectionItems = $derived(composedSelectionItems(sections));
+
+  function handleValueChange(next: unknown): void {
+    value = singleComposedValue(next);
+    onValueChange?.(value);
+  }
+
+  function handleInputValueChange(next: string): void {
+    inputValue = next;
+    onInputValueChange?.(next);
+  }
+
+  function handleOpenChange(next: boolean): void {
+    open = next;
+    onOpenChange?.(next);
+  }
+</script>
+
+<Combobox.Root
+  {...rest}
+  {...recipe}
+  class={className}
+  items={selectionItems}
+  value={value ?? null}
+  {...(inputValue === undefined ? {} : { inputValue })}
+  {open}
+  {placeholder}
+  {nullable}
+  {...(filter ? { filter } : {})}
+  onValueChange={handleValueChange}
+  onInputValueChange={handleInputValueChange}
+  onOpenChange={handleOpenChange}
+>
+  {#if label}
+    <Combobox.Label {...recipe}>{label}</Combobox.Label>
+  {/if}
+  <Combobox.Control {...recipe}>
+    <Combobox.Input {...recipe} aria-label={ariaLabel} />
+    <Combobox.Trigger {...recipe} aria-label={triggerLabel} />
+  </Combobox.Control>
+  <Combobox.Positioner {...recipe}>
+    <Combobox.Content {...recipe}>
+      <!-- Combobox has no group part: grouped items keep their group order but get no heading. -->
+      {#each sections as section, sectionIndex (section.group ?? `ungrouped-${sectionIndex}`)}
+        {#each section.items as entry (entry.value)}
+          <Combobox.Item {...recipe} value={entry.value}>
+            {#if itemSnippet}
+              {@render itemSnippet(entry)}
+            {:else}
+              {@render entry.icon?.()}
+              <span>{entry.label}</span>
+            {/if}
+            <Combobox.ItemIndicator {...recipe} value={entry.value} />
+          </Combobox.Item>
+        {/each}
+      {/each}
+      <Combobox.Empty {...recipe}>{emptyText}</Combobox.Empty>
+    </Combobox.Content>
+  </Combobox.Positioner>
+</Combobox.Root>

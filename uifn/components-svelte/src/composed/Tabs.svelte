@@ -1,0 +1,82 @@
+<script lang="ts" module>
+  import type { Snippet } from 'svelte';
+  import type { ComposedRecipeProps, ComposedTab } from './items.js';
+
+  export interface ComposedTabsProps<TTab extends ComposedTab = ComposedTab> extends ComposedRecipeProps {
+    tabs: readonly TTab[];
+    /** The selected tab's value. Bindable; defaults to the first enabled tab. */
+    value?: string;
+    orientation?: 'horizontal' | 'vertical';
+    activationMode?: 'automatic' | 'manual';
+    /** Accessible name of the tab list. */
+    'aria-label'?: string;
+    class?: string;
+    onValueChange?: (value: string) => void;
+    /** Renders a tab's label in place of its icon and label. */
+    tab?: Snippet<[TTab]>;
+    /** Renders a tab's panel; without it each tab renders its own `content`. */
+    panel?: Snippet<[TTab]>;
+    [key: string]: unknown;
+  }
+</script>
+
+<script lang="ts" generics="TTab extends ComposedTab = ComposedTab">
+  import { Tabs } from '../generated/tabs/index.js';
+
+  let {
+    tabs,
+    value = $bindable(),
+    'aria-label': ariaLabel,
+    size,
+    variant,
+    density,
+    class: className,
+    onValueChange,
+    tab: tabSnippet,
+    panel,
+    ...rest
+  }: ComposedTabsProps<TTab> = $props();
+
+  const recipe = $derived({ size, variant, density });
+  const values = $derived(tabs.map((entry) => entry.value));
+  const disabledValues = $derived(tabs.filter((entry) => entry.disabled).map((entry) => entry.value));
+  const selected = $derived(value ?? tabs.find((entry) => !entry.disabled)?.value ?? tabs[0]?.value);
+
+  function handleValueChange(next: string): void {
+    value = next;
+    onValueChange?.(next);
+  }
+</script>
+
+<Tabs.Root
+  {...rest}
+  {...recipe}
+  class={className}
+  items={values}
+  disabledItems={disabledValues}
+  {...(selected === undefined ? {} : { value: selected })}
+  onValueChange={handleValueChange}
+>
+  <Tabs.List {...recipe} aria-label={ariaLabel}>
+    {#each tabs as entry (entry.value)}
+      <Tabs.Trigger {...recipe} value={entry.value}>
+        {#if tabSnippet}
+          {@render tabSnippet(entry)}
+        {:else}
+          {@render entry.icon?.()}
+          {#if entry.icon}<span>{entry.label}</span>{:else}{entry.label}{/if}
+        {/if}
+      </Tabs.Trigger>
+    {/each}
+    <Tabs.Indicator {...recipe} />
+  </Tabs.List>
+  {#each tabs as entry (entry.value)}
+    <Tabs.Content {...recipe} value={entry.value}>
+      {#if panel}
+        {@render panel(entry)}
+      {:else}
+        {@render entry.content?.()}
+      {/if}
+    </Tabs.Content>
+  {/each}
+</Tabs.Root>

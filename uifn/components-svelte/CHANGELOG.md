@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28
+
+- Add `@uifn/components-svelte/composed`: `Select`, `Combobox`, `Menu`, `Dialog`, `Tabs` and `Tooltip` assembled from the styled parts, with items as props, bindable `value` and `open`, and snippets for custom item rendering.
+
 ## 0.0.27
 
 - Depend on @uifn/components 0.0.21 for the styled data display components.
