@@ -785,6 +785,134 @@ import { toExpress } from "@superfunctions/http-express";
 app.use("/", toExpress(server.router));
 ```
 
+### Erasing a namespace
+
+`server.eraseNamespace(namespace, options?)` removes everything DataFn stores
+for one namespace, for example from an account-deletion job:
+
+```typescript
+const { deleted, total, tombstones, pendingDirectoryTasks, pendingPlanParts } =
+  await server.eraseNamespace("user:alice");
+// pendingPlanParts > 0: the erase is incomplete; call again.
+```
+
+It removes the namespace's resource rows (including KV and other built-ins),
+many-many join rows, change-log payloads, revisions, idempotency and seed
+rows; its public links (with their directory entries) and the grants and
+sharing edges it issued, legacy per-resource grant tables included; and the
+grants, memberships and hierarchy edges its principals hold in other
+namespaces. Legacy `__datafn_permissions_<resource>` tables are covered for
+every schema resource and, on SQL adapters with raw SQL (Kysely, Drizzle),
+for every such table the database lists, including those of resources no
+longer in the schema, by its `userId` or `user_id` column (a listed table
+with neither fails the call), whatever characters the resource name holds
+(`client-notes`); on other adapters only schema resources' tables are. A
+schema resource or join table whose name has the prefix is
+never treated as a grant table. The namespace itself is taken as its principal (`user:alice`);
+pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
+Every resource's records are removed from the search provider first, and
+again as they are deleted (a write in between may have indexed one again).
+
+What clients see:
+
+- Each erased record gets an id-only delete change (no payload), and each
+  join edge a join delete change (its two endpoints), so every device that
+  still syncs the namespace, its own or a grantee's, drops them on its next
+  pull. Delete changes already in the namespace's change log keep no payload
+  either (a join delete keeps its endpoints). Pass `{ tombstones: false }` to keep nothing in
+  the change log when no client can sync the namespace again.
+- A grant, membership or hierarchy edge removed from another namespace gets
+  the delete change an unshare or membership removal records there, with
+  only the fields pull reads.
+- Each actor of another namespace that held an erased principal (directly
+  or through the hierarchy, as pull and access checks resolve it) gets one
+  revocation change there, which only its own pull reads, on any page: it
+  revokes the records the actor could read only through the principals it
+  lost, never one it could not read. The plan is computed before those rows
+  are removed and kept in the erased namespace's idempotency rows until the
+  changes are recorded, so a retry still revokes what an interrupted call
+  removed. A plan part is recorded (and dropped) only once its rows are
+  confirmed gone and the actor no longer holds what it lists; one an earlier
+  call for other `principalIds` left with its rows still there stays, and the
+  result's `pendingPlanParts` counts it: the erase is incomplete until a call
+  with those principals finishes it. Check `pendingPlanParts` and call again
+  until it is 0: each part is dropped as soon as it is recorded, so a retry
+  records none twice, and a call reads at most 100 principals' grants,
+  leaving the parts past that to the next call. Idempotency retention dates the plan and
+  tombstone cursors of an unfinished erase anew instead of pruning them.
+- Connected WebSocket clients of the erased namespace, and of each namespace
+  that got one of these changes, receive a cursor message to pull, as after
+  a push (an interrupted call's changes included).
+- The namespace's sequence counter (`__datafn_meta`, or the atomic store's
+  key) is kept: a reused namespace id continues above every cursor a client
+  holds, instead of restarting at 1.
+
+Behavior:
+
+- Idempotent: each step deletes by predicate, so a call after a partial
+  failure completes the erase, and a later call returns `total: 0`. Records
+  are tombstoned before they are deleted, table by table in key order from a
+  cursor saved after each page (in the namespace's idempotency rows), so each
+  call (such as a Workers invocation with a fixed query budget) continues
+  where the last one stopped. Records written behind a cursor are tombstoned
+  from their changes; the erase reads no change written before it began.
+- From before the first tombstone until the erase finishes, a clone of the
+  namespace is refused with `CONFLICT` (reason `namespace_erase_running`),
+  and so is a clone during which an erase ran: it would hold a tombstoned
+  record past its tombstone. An interrupted erase keeps refusing clones until
+  a retry completes; pulls keep working and return the deletes. The erase
+  state lives in reserved `__datafn_meta` rows (`erase:<namespace>`,
+  `erase-start:<generation>:<namespace>`, `erase-scrub:<namespace>`, with
+  `namespace` NULL), outside idempotency retention; the generation and scrub
+  rows stay after the erase, like the sequence counter.
+- Each call takes the erase over. Every delete is bounded by the change-log
+  sequence the call read after its tombstones: a record (or change) written
+  after it stays. A call another one took over fails with
+  `DATAFN_NAMESPACE_ERASE_SUPERSEDED` before its next write; calling again
+  completes the erase.
+- The payload scrub of retained delete changes saves its position after each
+  page, so a retry (and a later erase) continues it.
+- Public links and grants go first, so an interrupted erase stops serving
+  them before it reaches the records. Every record is tombstoned before any
+  is deleted. Join rows go before records, and a record that references
+  another resource's record goes before it, so the foreign keys
+  drizzle-codegen emits (`integrity: "database"`) hold: a cycle is broken by
+  dropping application-only and cascading references from the order, then
+  by clearing the namespace's nullable references that close it; a blocking
+  self-reference is cleared first, or its rows are deleted leaves first when
+  its column is not nullable; rows left in a cycle then point at
+  themselves before they are deleted. On SQLite and D1, where a RESTRICT key
+  is checked as each row goes and a unique column leaves no value to point
+  at, such a cycle cannot be deleted: the erase fails with
+  `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, naming the resource, and the cycle's
+  rows stay as they were (every retry fails the same way until the host
+  breaks the cycle). An adapter-confirmed rename for this case is tracked in
+  DATA-130.
+- A grant's permission-directory entry is removed by a durable outbox task
+  written before the grant row is deleted and applied after, so a drainer
+  writing the entry back concurrently cannot revive it, and a task an
+  interrupted call leaves behind is applied by the background drainer.
+- Other pending permission-directory work of the namespace is applied, not
+  discarded. A task another drainer holds (or one waiting to retry) is left
+  to it and counted in `pendingDirectoryTasks`; a later call settles it too.
+- Emits `datafn.namespace.erased` with the rows removed per table, the
+  tombstones written, the pending directory tasks and the pending plan parts.
+- Stop accepting the namespace's requests first (for example by revoking its
+  sessions), and run one erase of a namespace at a time: a write that commits
+  during the erase can leave rows that a second call removes, and the
+  adapters have no conditional write that would fence an overlapping call.
+- Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
+  the adapter does not map) counts as empty, and only when a plain read of
+  that step's own table fails the same way: a trigger or view that
+  references a missing table, the search provider or a directory fails the
+  call.
+- A server without the public-links plugin still erases the default
+  `publicLink` table's rows, so the token is refused everywhere (resolving
+  reads the row). A custom `modelName` needs the plugin.
+- Requires row-level namespace isolation; otherwise it throws
+  `DatafnNamespaceEraseError` with code `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`.
+- FileFn files and bytes are not DataFn data; delete them through FileFn.
+
 ---
 
 ## Exports

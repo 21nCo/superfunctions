@@ -678,12 +678,15 @@ export class SyncEngine {
           if (msg.type === "cursor" && msg.cursor) {
             const stored =
               (await this.storage.getCursor(GLOBAL_CURSOR_KEY)) || "0";
+            // After stop() during the read, this cursor wakes nothing.
+            if (!this.started) return;
             const serverSeq = parseInt(msg.cursor, 10);
             const storedSeq = parseInt(stored, 10);
 
           if (serverSeq > storedSeq) {
-              // REL-015: use .catch() to prevent unhandled promise rejection in WS message handler
-              this.pullNow().catch((err) =>
+              // REL-015: use .catch() to prevent unhandled promise rejection in WS message handler.
+              // A pull already running may have read before this cursor: queue one behind it.
+              this.pullNow(true).catch((err) =>
                 console.warn("[datafn] pullNow error in WS message handler:", err)
               );
             }
