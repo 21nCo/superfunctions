@@ -144,8 +144,6 @@
     display: flex;
     flex: none;
     inline-size: var(--uifn-shell-sidebar-width, 16rem);
-    /* On a just-wide-enough screen a wide sidebar must not squeeze out the content. */
-    max-inline-size: 40%;
   }
 
   :where([data-uifn-shell-part="sidebar"][data-state="collapsed"]) {
@@ -362,7 +360,6 @@
     inset-block: var(--uifn-shell-gap);
     inset-inline-start: var(--uifn-shell-gap);
     inline-size: var(--uifn-shell-overlay-width);
-    max-inline-size: none;
   }
 
   :where([data-uifn-shell-part="panel"][data-sheet]) {

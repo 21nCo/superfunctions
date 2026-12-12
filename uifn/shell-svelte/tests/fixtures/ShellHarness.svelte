@@ -6,12 +6,14 @@
     layout,
     withPanel = true,
     withSidebar = true,
+    panelToggleDisabled = false,
     topBarMode,
     onItemClick,
   }: {
     layout: ShellLayout;
     withPanel?: boolean;
     withSidebar?: boolean;
+    panelToggleDisabled?: boolean;
     topBarMode?: TopBarMode;
     onItemClick?: (event: MouseEvent) => void;
   } = $props();
@@ -32,7 +34,7 @@
 {#snippet topbar()}
   <TopBar title="Inbox" mode={topBarMode}>
     <span>Search</span>
-    {#snippet actions()}<PanelToggle />{/snippet}
+    {#snippet actions()}<PanelToggle disabled={panelToggleDisabled} />{/snippet}
   </TopBar>
 {/snippet}
 

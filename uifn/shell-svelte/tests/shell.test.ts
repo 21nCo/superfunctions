@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { createShellLayout, type ShellLayoutOptions } from '@uifn/shell';
 import ShellHarness from './fixtures/ShellHarness.svelte';
 
@@ -9,6 +9,7 @@ afterEach(() => cleanup());
 
 function viewport(narrow: boolean) {
   const listeners = new Set<() => void>();
+  const count = () => listeners.size;
   const media = {
     matches: narrow,
     addEventListener: (_type: 'change', listener: () => void) => listeners.add(listener),
@@ -16,6 +17,7 @@ function viewport(narrow: boolean) {
   };
   return {
     matchMedia: () => media,
+    count,
     set(next: boolean) {
       media.matches = next;
       for (const listener of listeners) listener();
@@ -23,15 +25,16 @@ function viewport(narrow: boolean) {
   };
 }
 
-function setup(options: { narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
+function setup(options: { target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
   const media = viewport(options.narrow ?? false);
   const layout = createShellLayout({ ...(options.rightPanel === false ? {} : { rightPanel: {} }), ...options.layout, matchMedia: media.matchMedia });
   const result = render(ShellHarness, {
-    layout,
+    ...(options.target ? { target: options.target as HTMLElement } : {}),
+    props: { layout,
     withPanel: options.withPanel,
     withSidebar: options.withSidebar,
     onItemClick: options.onItemClick,
-    topBarMode: options.topBarMode,
+    topBarMode: options.topBarMode },
   });
   return { ...result, layout, media };
 }
@@ -336,6 +339,112 @@ describe('AppShell', () => {
     expect(layout.state.sidebarOverlayOpen).toBe(false);
   });
 
+  it('keeps Tab inside an open overlay', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(sidebarToggle());
+    await tick();
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    expect(document.activeElement).toBe(nav);
+    const inbox = screen.getByRole('link', { name: 'Inbox, 3 unread' });
+    const projects = screen.getByRole('link', { name: 'Projects' });
+    const archive = screen.getByRole('button', { name: 'Archive' });
+    expect(archive.hasAttribute('disabled')).toBe(true);
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    nav.dispatchEvent(forward);
+    expect(forward.defaultPrevented).toBe(false);
+    projects.focus();
+    const wrap = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    projects.dispatchEvent(wrap);
+    expect(wrap.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(inbox);
+    const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    inbox.dispatchEvent(back);
+    expect(document.activeElement).toBe(projects);
+  });
+
+  it('keeps focus on a panel sheet with nothing to tab to', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    panel.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(panel);
+  });
+
+  it('falls back to main when the opener can no longer take focus', async () => {
+    const { rerender } = setup({ narrow: true });
+    await tick();
+    const panelToggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    panelToggle.focus();
+    await fireEvent.click(panelToggle);
+    await tick();
+    await rerender({ panelToggleDisabled: true });
+    expect(panelToggle.matches(':disabled')).toBe(true);
+    await fireEvent.keyDown(document.querySelector('aside')!, { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('moves focus to main when narrowing hides the focused desktop panel', async () => {
+    const { media } = setup({ layout: { rightPanel: { open: true } } });
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    panel.focus();
+    media.set(true);
+    await tick();
+    await Promise.resolve();
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('ignores a sidebar overlay the layout opens when the shell has no sidebar', async () => {
+    const { layout } = setup({ narrow: true, withSidebar: false });
+    await tick();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    expect(document.querySelector('[data-uifn-shell-part="scrim"]')).toBeNull();
+    expect((screen.getByRole('main') as HTMLElement & { inert: boolean }).inert).toBe(false);
+  });
+
+  it('follows the layout when a subscriber turns down a panel change', async () => {
+    const { layout } = setup();
+    await tick();
+    const unsubscribe = layout.subscribe((state) => {
+      if (state.rightPanelOpen) layout.setRightPanelOpen(false);
+    });
+    const toggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    await fireEvent.click(toggle);
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    unsubscribe();
+  });
+
+  it('finds its parts inside a shadow root', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    setup({ narrow: true, target: shadow });
+    await tick();
+    const panelToggle = shadow.querySelector<HTMLElement>('[data-uifn-shell-part="panel-toggle"]')!;
+    panelToggle.focus();
+    await fireEvent.click(panelToggle);
+    await tick();
+    expect(shadow.activeElement).toBe(shadow.querySelector('aside'));
+    const skip = shadow.querySelector<HTMLElement>('[data-uifn-shell-part="skip-link"]')!;
+    await fireEvent.keyDown(shadow.querySelector('aside')!, { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(shadow.activeElement).toBe(panelToggle);
+    await fireEvent.click(skip);
+    expect(shadow.activeElement).toBe(shadow.querySelector('main'));
+    host.remove();
+  });
+
   it('creates and destroys its own layout when none is given', async () => {
     const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
     const { unmount } = render(OwnLayout);
@@ -343,5 +452,24 @@ describe('AppShell', () => {
     expect(sidebarRoot().style.getPropertyValue('--uifn-shell-sidebar-width')).toBe('');
     expect(shellRoot().style.getPropertyValue('--uifn-shell-sidebar-width')).toBe('232px');
     unmount();
+  });
+  it('listens to the viewport only while its own layout is mounted', async () => {
+    const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
+    const media = viewport(false);
+    const target = document.createElement('div');
+    document.body.append(target);
+    const early = mount(OwnLayout, { target, props: { options: { matchMedia: media.matchMedia } } });
+    void unmount(early);
+    expect(media.count()).toBe(0);
+
+    const mounted = mount(OwnLayout, { target, props: { options: { matchMedia: media.matchMedia } } });
+    flushSync();
+    expect(media.count()).toBe(1);
+    media.set(true);
+    flushSync();
+    expect(target.querySelector('[data-uifn-shell="root"]')?.hasAttribute('data-narrow')).toBe(true);
+    void unmount(mounted);
+    expect(media.count()).toBe(0);
+    target.remove();
   });
 });

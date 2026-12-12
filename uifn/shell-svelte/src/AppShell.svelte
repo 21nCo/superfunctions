@@ -26,6 +26,7 @@
   import { untrack } from 'svelte';
   import { createShellLayout } from '@uifn/shell';
   import { setShellContext } from './context.js';
+  import { deferMatchMedia } from './deferred-media.js';
 
   let {
     layout: providedLayout,
@@ -42,12 +43,15 @@
     ...rest
   }: AppShellProps = $props();
 
-  // The layout is fixed for the shell's lifetime, like the controller it wraps.
+  // The layout is fixed for the shell's lifetime, like the controller it wraps. A layout the shell creates starts
+  // listening to the viewport only in the effect that also tears it down.
+  const media = untrack(() => providedLayout ? undefined : deferMatchMedia(options?.matchMedia ?? globalThis.matchMedia?.bind(globalThis)));
   const layout = untrack(() => providedLayout ?? createShellLayout({
     ...options,
+    matchMedia: media?.matchMedia,
     rightPanel: options?.rightPanel ?? (panel ? {} : undefined),
   }));
-  const ownsLayout = untrack(() => providedLayout === undefined);
+  const ownsLayout = media !== undefined;
   const id = $props.id();
   const sidebarId = `${id}-sidebar`;
   const panelId = `${id}-panel`;
@@ -57,68 +61,104 @@
   let sheetOpen = $state(false);
   // Panel state for a supplied layout created without `rightPanel`, which ignores setRightPanelOpen.
   let fallbackPanelOpen: boolean | undefined = $state();
+  let panelChanged = false;
   let root: HTMLDivElement | undefined = $state();
+  let main: HTMLElement | undefined = $state();
   let returnFocus: HTMLElement | undefined;
 
   const hasSidebar = $derived(Boolean(sidebar));
   const hasPanel = $derived(Boolean(panel));
+  // Without a sidebar there is nothing to open over the content, whatever the layout says.
+  const sidebarOverlayOpen = $derived(hasSidebar && current.sidebarOverlayOpen);
   const panelColumnOpen = $derived(fallbackPanelOpen ?? current.rightPanelOpen);
   const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen : panelColumnOpen));
   const sheetShown = $derived(current.narrow && panelOpen);
-  const overlayShown = $derived(current.sidebarOverlayOpen || sheetShown);
+  const overlayShown = $derived(sidebarOverlayOpen || sheetShown);
 
   $effect(() => {
-    const unsubscribe = layout.subscribe((next) => {
+    const unsubscribe = layout.subscribe((next) => untrack(() => {
+      if (next.rightPanelOpen !== current.rightPanelOpen) {
+        panelChanged = true;
+        fallbackPanelOpen = undefined;
+      }
       // One overlay at a time: the sidebar overlay, however it was opened, replaces the panel sheet.
-      if (!next.narrow || next.sidebarOverlayOpen) sheetOpen = false;
+      if (!next.narrow || (next.sidebarOverlayOpen && hasSidebar)) sheetOpen = false;
       current = next;
-    });
+    }));
+    media?.connect();
     return () => {
       unsubscribe();
       if (ownsLayout) layout.destroy();
     };
   });
 
+  /** Looks up the shell's own elements in its document or shadow root. */
+  function scope(): Document | ShadowRoot | undefined {
+    return root?.getRootNode() as Document | ShadowRoot | undefined;
+  }
+
+  function byId(elementId: string): HTMLElement | null {
+    return scope()?.getElementById(elementId) ?? null;
+  }
+
+  function activeElement(): HTMLElement | null {
+    return (scope()?.activeElement as HTMLElement | null | undefined) ?? null;
+  }
+
+  function focusOr(target: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
+    if (target?.isConnected && !target.matches(':disabled') && !target.closest('[hidden], [inert]')) {
+      target.focus({ preventScroll: true });
+      if (activeElement() === target) return;
+    }
+    fallback?.focus({ preventScroll: true });
+  }
+
   // Moves focus into an overlay when it opens, and back to what opened it when it closes,
   // however it was opened or closed (toggle, Escape, scrim, navigation, a wider viewport or the layout itself).
-  const overlayTarget = $derived(current.sidebarOverlayOpen ? sidebarId : sheetShown ? panelId : undefined);
+  const overlayTarget = $derived(sidebarOverlayOpen ? sidebarId : sheetShown ? panelId : undefined);
   let shownOverlay: string | undefined;
   $effect(() => {
     const target = overlayTarget;
     untrack(() => {
-      const doc = root?.ownerDocument;
       const previous = shownOverlay;
       shownOverlay = target;
-      if (!doc || previous === target) return;
-      const active = doc.activeElement as HTMLElement | null;
+      if (!root || previous === target) return;
+      const active = activeElement();
       if (previous && !target) {
-        const closed = doc.getElementById(previous);
-        const lost = !active || active === doc.body || !active.isConnected || (closed?.hidden === true && closed.contains(active));
+        const closed = byId(previous);
+        const lost = !active || !active.isConnected || active === root.ownerDocument.body || (closed?.hidden === true && closed.contains(active));
         if (lost) restoreFocus();
         else returnFocus = undefined;
         return;
       }
       if (!target) return;
-      const container = doc.getElementById(target);
-      if (!returnFocus && active && active !== doc.body && !container?.contains(active)) returnFocus = active;
+      const container = byId(target);
+      if (!returnFocus && active && active !== root.ownerDocument.body && !container?.contains(active)) returnFocus = active;
       const focusTarget = target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
       focusTarget?.focus({ preventScroll: true });
     });
   });
 
+  // A breakpoint or the layout can hide a pane that holds focus, such as the desktop panel when the screen narrows.
+  // Once any overlay focus return has run, focus left in a hidden part of the shell moves to main.
+  $effect(() => {
+    void current;
+    void panelOpen;
+    queueMicrotask(() => {
+      const active = activeElement();
+      if (active && root?.contains(active) && active.closest('[hidden]')) main?.focus({ preventScroll: true });
+    });
+  });
+
   function rememberTrigger(trigger: HTMLElement | undefined): void {
     if (overlayShown) return;
-    returnFocus = trigger ?? (root?.ownerDocument.activeElement as HTMLElement | null) ?? undefined;
+    returnFocus = trigger ?? activeElement() ?? undefined;
   }
 
   function restoreFocus(): void {
     const target = returnFocus;
     returnFocus = undefined;
-    const fallback = root?.ownerDocument.getElementById(mainId);
-    queueMicrotask(() => {
-      const next = target?.isConnected && !target.closest('[hidden], [inert]') ? target : fallback;
-      next?.focus({ preventScroll: true });
-    });
+    queueMicrotask(() => focusOr(target, main));
   }
 
   function closeOverlays(): boolean {
@@ -130,14 +170,40 @@
     return false;
   }
 
+  const tabbable = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
+
+  /** Keeps Tab inside the open overlay, so focus can't leave it for the page around the shell. */
+  function trapTab(event: KeyboardEvent): void {
+    const container = overlayTarget ? byId(overlayTarget) : null;
+    if (!container) return;
+    const items = Array.from(container.querySelectorAll<HTMLElement>(tabbable))
+      .filter((element) => !element.closest('[hidden], [inert]'));
+    const active = activeElement();
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!first || !last) {
+      event.preventDefault();
+      if (!container.contains(active)) container.focus({ preventScroll: true });
+      return;
+    }
+    const inside = active ? container.contains(active) : false;
+    if (event.shiftKey && (!inside || active === first || active === container || active?.tagName === 'NAV')) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (!inside || active === last)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
     userKeydown?.(event);
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
-    if (closeOverlays()) event.preventDefault();
+    if (event.defaultPrevented || !overlayShown) return;
+    if (event.key === 'Tab') trapTab(event);
+    else if (event.key === 'Escape' && closeOverlays()) event.preventDefault();
   }
 
   function skipToMain(event: MouseEvent): void {
-    const main = root?.ownerDocument.getElementById(mainId);
     if (!main) return;
     event.preventDefault();
     main.focus();
@@ -162,9 +228,10 @@
       if (!hasPanel) return;
       if (!current.narrow) {
         const next = !panelColumnOpen;
+        panelChanged = false;
         layout.setRightPanelOpen(next);
-        // A supplied layout without `rightPanel` keeps the panel closed; the shell then tracks it itself.
-        if (fallbackPanelOpen !== undefined || layout.state.rightPanelOpen !== next) fallbackPanelOpen = next;
+        // A supplied layout without `rightPanel` never reports a panel change; the shell then tracks it itself.
+        if (!panelChanged) fallbackPanelOpen = next;
         return;
       }
       if (!sheetOpen) {
@@ -186,7 +253,7 @@
   data-uifn-shell="root"
   data-sidebar={current.sidebar}
   data-narrow={current.narrow ? '' : undefined}
-  data-sidebar-overlay={current.sidebarOverlayOpen ? 'open' : undefined}
+  data-sidebar-overlay={sidebarOverlayOpen ? 'open' : undefined}
   data-panel={hasPanel ? (panelOpen ? 'open' : 'closed') : undefined}
   data-topbar={current.topBar}
   style:--uifn-shell-sidebar-width={`${current.sidebarWidth}px`}
@@ -201,7 +268,7 @@
       <div data-uifn-shell-part="topbar-slot" inert={overlayShown}>{@render topbar()}</div>
     {/if}
     <div data-uifn-shell-part="body">
-      <main id={mainId} tabindex="-1" aria-label={mainLabel} data-uifn-shell-part="main" inert={overlayShown}>
+      <main bind:this={main} id={mainId} tabindex="-1" aria-label={mainLabel} data-uifn-shell-part="main" inert={overlayShown}>
         {@render children()}
       </main>
       {#if panel}
@@ -212,7 +279,7 @@
           data-uifn-shell-part="panel"
           data-sheet={sheetShown ? '' : undefined}
           hidden={!panelOpen}
-          inert={current.sidebarOverlayOpen}
+          inert={sidebarOverlayOpen}
         >
           {@render panel()}
         </aside>
