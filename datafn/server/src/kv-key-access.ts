@@ -83,6 +83,9 @@ export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<strin
   // adapter-generated bindings. Existing requests keep their own predicates.
   const TOTAL_FILTER_BIND_BUDGET = 64;
   const ids = [...readIds];
+  // PostgreSQL text cannot bind NUL. Preserve those keys on storage that can
+  // represent them by leaving the exact stored-ID filter to JavaScript.
+  const canBindIds = ids.every((id) => !id.includes("\0"));
   const findMany = async <T>(params: FindManyParams): Promise<T[]> => {
     if (!isKvModel(params.model)) return db.findMany<T>(params);
     if (!readIds.size) return [];
@@ -92,7 +95,7 @@ export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<strin
       const isArrayPredicate = clause.operator === "in" || clause.operator === "not_in";
       return count + (isArrayPredicate && Array.isArray(clause.value) ? clause.value.length : 1);
     }, 0);
-    const idRestriction: WhereClause[] = callerBinds + ids.length <= TOTAL_FILTER_BIND_BUDGET
+    const idRestriction: WhereClause[] = canBindIds && callerBinds + ids.length <= TOTAL_FILTER_BIND_BUDGET
       ? [{ field: "id", operator: "in", value: ids }]
       : [];
     const rows = await db.findMany<Record<string, unknown>>({
@@ -106,8 +109,10 @@ export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<strin
       ? visible.map((row) => Object.fromEntries(selectedFields.map((field) => [field, row[field]])))
       : visible) as T[];
   };
-  return new Proxy(db, {
-    get(target, key) {
+  // Hosts can freeze their adapter. Use a facade whose properties may be
+  // overridden and keep the real adapter as the receiver for delegated calls.
+  return new Proxy({ ...db }, {
+    get(_facade, key) {
       switch (key) {
         case "findMany":
           return findMany;
@@ -125,8 +130,8 @@ export function scopeKvReads(db: Adapter | undefined, readIds: ReadonlySet<strin
           return <T>(callback: (trx: TransactionAdapter) => Promise<T>, options?: Parameters<Adapter["transaction"]>[1]) =>
             db.transaction((trx) => callback(scopeKvReads(trx as unknown as Adapter, readIds) as unknown as TransactionAdapter), options);
         default: {
-          const value = Reflect.get(target, key, target);
-          return typeof value === "function" ? value.bind(target) : value;
+          const value = Reflect.get(db, key, db);
+          return typeof value === "function" ? value.bind(db) : value;
         }
       }
     },

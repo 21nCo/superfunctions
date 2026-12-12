@@ -298,6 +298,36 @@ describe("KV key authorization", () => {
       .toEqual([{ id: kvId("a"), value: "alpha" }]);
   });
 
+  it("reads allowed keys even when the adapter cannot bind NUL in a text filter", async () => {
+    const database = memoryAdapter();
+    const findMany = database.findMany.bind(database);
+    vi.spyOn(database, "findMany").mockImplementation((params) => {
+      for (const clause of params.where) {
+        const values = Array.isArray(clause.value) ? clause.value : [clause.value];
+        if (values.some((value) => typeof value === "string" && value.includes("\0"))) {
+          throw new Error("test adapter cannot bind NUL in a text filter");
+        }
+      }
+      return findMany(params);
+    });
+    const read = ["a", "b\0"];
+    const { call } = await serve({ database, authorize: (ctx) => ctx.scoped ? { kvKeys: { read } } : true });
+    await call("mutation", [
+      makeWrite("a", "visible"), makeWrite("b\0", "also visible"), makeWrite("b", "excluded"),
+    ], false);
+    const expected = [{ id: kvId("a"), value: "visible" }, { id: kvId("b\0"), value: "also visible" }];
+    expect((await call("query", query)).data).toEqual(expected);
+    expect((await call("clone", { clientId: "test-client", tables: ["kv"] })).data.kv).toEqual(expected);
+  });
+
+  it("filters scoped reads through a frozen adapter", async () => {
+    const database = Object.freeze({ ...memoryAdapter() });
+    const { call } = await serve({ database, rowLevelNamespace: false });
+    await call("mutation", [makeWrite("a", "visible"), makeWrite("c", "excluded")], false);
+    expect(await call("query", { ...query, count: true }))
+      .toMatchObject({ data: [{ id: kvId("a"), value: "visible" }], count: 1 });
+  });
+
   it("replays the same guard refusal when scoped KV storage has no transactions", async () => {
     const database = memoryAdapter();
     database.capabilities.transactions!.supported = false;
