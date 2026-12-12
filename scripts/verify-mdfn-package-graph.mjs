@@ -23,7 +23,11 @@ const frameworkPeerNames = { react: ["react", "react-dom"], svelte: ["svelte"], 
 function uifnComponentsAdapter(framework) {
   const manifestPath = path.join(root, "uifn", `components-${framework}`, "package.json");
   let manifest;
-  try { manifest = JSON.parse(readFileSync(manifestPath, "utf8")); } catch (error) { return { error: "MDFN_GRAPH_UIFN_MANIFEST_INVALID", detail: { manifest: path.relative(root, manifestPath), message: error.message } }; }
+  const invalid = (message) => ({ error: "MDFN_GRAPH_UIFN_MANIFEST_INVALID", detail: { manifest: path.relative(root, manifestPath), message } });
+  try { manifest = JSON.parse(readFileSync(manifestPath, "utf8")); } catch (error) { return invalid(error.message); }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return invalid("not a JSON object");
+  if (manifest.name !== `@uifn/components-${framework}`) return invalid(`name is ${json(manifest.name)}, expected @uifn/components-${framework}`);
+  if (typeof manifest.version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(manifest.version)) return invalid(`version ${json(manifest.version)} is not an exact version`);
   const missing = frameworkPeerNames[framework].filter((name) => typeof manifest.peerDependencies?.[name] !== "string");
   if (missing.length) return { error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { dependency: manifest.name, missing } };
   return { name: manifest.name, version: manifest.version, peers: Object.fromEntries(frameworkPeerNames[framework].map((name) => [name, manifest.peerDependencies[name]])) };
@@ -265,7 +269,9 @@ const fixtureUifnSvelte = () => ({ name: "@uifn/components-svelte", version: "0.
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.0.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.2" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH"), fixtureUifnSvelte);
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: { svelte: ">=5.20.0 <6" }, dependencies: { "@uifn/components-svelte": "0.0.1" }, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PIN_DRIFT"), fixtureUifnSvelte);
 checkFrameworkPlacement({ name: "@mdfn/components-svelte", layer: "components-adapter" }, { peerDependencies: {}, dependencies: {}, devDependencies: { svelte: "5.20.0" }, mdfn: { framework: "svelte" } }, capture("MDFN_GRAPH_UIFN_PEER_MISSING"), () => ({ error: "MDFN_GRAPH_UIFN_PEER_MISSING", detail: { missing: ["svelte"] } }));
-for (const required of ["MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH", "MDFN_GRAPH_UIFN_PIN_DRIFT", "MDFN_GRAPH_UIFN_PEER_MISSING"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
+const manifestControl = uifnComponentsAdapter("fixture-missing");
+if (manifestControl.error === "MDFN_GRAPH_UIFN_MANIFEST_INVALID") negativeControls.push(manifestControl.error);
+for (const required of ["MDFN_GRAPH_UIFN_MANIFEST_INVALID", "MDFN_GRAPH_LAYER_EDGE_FORBIDDEN", "MDFN_GRAPH_INTERNAL_VERSION_MISMATCH", "MDFN_GRAPH_FRAMEWORK_PEERS_INVALID", "MDFN_GRAPH_COMPONENTS_PEERS_MISMATCH", "MDFN_GRAPH_UIFN_PIN_DRIFT", "MDFN_GRAPH_UIFN_PEER_MISSING"]) if (!negativeControls.includes(required)) fail("MDFN_GRAPH_SELF_TEST_FAILED", { expected: required });
 
 if (failures.length) {
   console.error(JSON.stringify({ ok: false, failures }, null, 2));
