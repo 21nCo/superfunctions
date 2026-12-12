@@ -94,6 +94,18 @@ describe('Combobox filter', () => {
     combobox.destroy();
   });
 
+  it('keeps update metadata serializable: functions named, toJSON honoured, undefined left out', () => {
+    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app' });
+    const metas: unknown[] = [];
+    combobox.subscribe((_state, meta) => metas.push(meta?.requestedValue), { emitInitial: false });
+    const placeholder = { toJSON: () => 'Pick a fruit' } as unknown as string;
+    combobox.update({ filter: (item, query) => item.value.startsWith(query), placeholder });
+    expect(metas.at(-1)).toEqual({ filter: '[function]', placeholder: 'Pick a fruit' });
+    combobox.update({ filter: undefined });
+    expect(metas.at(-1)).toEqual({});
+    combobox.destroy();
+  });
+
   it('hides filtered-out items from the item part', () => {
     const combobox = createComboboxController({ items: fruit, filter: (item, query) => item.value === query });
     combobox.actions.setInputValue('banana');
