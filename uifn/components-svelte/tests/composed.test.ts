@@ -11,6 +11,8 @@ import TooltipHarness from './fixtures/TooltipHarness.svelte';
 import FormHarness from './fixtures/FormHarness.svelte';
 import InputResetHarness from './fixtures/InputResetHarness.svelte';
 import TabsLoadHarness from './fixtures/TabsLoadHarness.svelte';
+import TabsEditHarness from './fixtures/TabsEditHarness.svelte';
+import IconDialogHarness from './fixtures/IconDialogHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -341,5 +343,40 @@ describe('composed Tabs with changing tabs', () => {
     await fireEvent.click(screen.getByTestId('load'));
     await settle();
     expect(screen.getAllByRole('tab').map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'false']);
+  });
+});
+
+describe('composed Tabs updates in place', () => {
+  it('keeps panel state and focus when a tab is added, and binds the default tab', async () => {
+    render(TabsEditHarness, {});
+    await settle();
+    expect(screen.getByTestId('bound').textContent).toBe('one');
+    const notes = screen.getByRole('textbox', { name: 'One notes' }) as HTMLInputElement;
+    notes.value = 'draft';
+    notes.focus();
+    await fireEvent.click(screen.getByTestId('add'));
+    notes.focus();
+    await settle();
+    expect(screen.getByRole('textbox', { name: 'One notes' })).toBe(notes);
+    expect(notes.value).toBe('draft');
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual(['One', 'Two', 'Three']);
+  });
+
+  it('selects a tab that becomes enabled after the app picked it', async () => {
+    render(TabsEditHarness, {});
+    await settle();
+    await fireEvent.click(screen.getByTestId('enable'));
+    await settle();
+    await fireEvent.click(screen.getByTestId('pick-two'));
+    await settle();
+    expect(screen.getByRole('tab', { name: 'Two' }).getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('composed Dialog trigger', () => {
+  it('names an icon-only trigger', async () => {
+    render(IconDialogHarness, {});
+    await settle();
+    expect(screen.getByRole('button', { name: 'Open settings' })).toBeTruthy();
   });
 });

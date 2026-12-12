@@ -4,7 +4,7 @@
 
   export interface ComposedTabsProps<TTab extends ComposedTab = ComposedTab> extends ComposedRecipeProps {
     tabs: readonly TTab[];
-    /** The selected tab's value. Bindable; defaults to the first enabled tab. */
+    /** The selected tab's value. Bindable; defaults to (and the binding takes) the first enabled tab. */
     value?: string;
     orientation?: 'horizontal' | 'vertical';
     activationMode?: 'automatic' | 'manual';
@@ -21,6 +21,7 @@
 </script>
 
 <script lang="ts" generics="TTab extends ComposedTab = ComposedTab">
+  import { untrack } from 'svelte';
   import { Tabs } from '../generated/tabs/index.js';
 
   let {
@@ -40,9 +41,21 @@
   const recipe = $derived({ size, variant, density });
   const values = $derived(tabs.map((entry) => entry.value));
   const disabledValues = $derived(tabs.filter((entry) => entry.disabled).map((entry) => entry.value));
-  const selected = $derived(value ?? tabs.find((entry) => !entry.disabled)?.value);
-  // The headless root applies a value before new items, so a changed tab set starts a fresh root that sees both together.
-  const tabSetKey = $derived(values.join('\u0000'));
+  const enabledValues = $derived(tabs.filter((entry) => !entry.disabled).map((entry) => entry.value));
+  const selected = $derived(value ?? enabledValues[0]);
+
+  // The headless root syncs a value before it takes new items, and rejects a value it does not yet know as an
+  // enabled tab. A value that is new to the root waits one update, until the root has the current tabs.
+  let rootEnabled = $state(untrack(() => enabledValues));
+  $effect(() => {
+    rootEnabled = enabledValues;
+  });
+  const rootValue = $derived(selected !== undefined && rootEnabled.includes(selected) ? { value: selected } : {});
+
+  // The binding follows the default tab once there is one.
+  $effect(() => {
+    if (value === undefined && enabledValues[0] !== undefined) value = enabledValues[0];
+  });
 
   function handleValueChange(next: string): void {
     value = next;
@@ -50,14 +63,13 @@
   }
 </script>
 
-{#key tabSetKey}
 <Tabs.Root
   {...rest}
   {...recipe}
   class={className}
   items={values}
   disabledItems={disabledValues}
-  {...(selected === undefined ? {} : { value: selected })}
+  {...rootValue}
   onValueChange={handleValueChange}
 >
   <Tabs.List {...recipe} aria-label={ariaLabel}>
@@ -83,4 +95,3 @@
     </Tabs.Content>
   {/each}
 </Tabs.Root>
-{/key}

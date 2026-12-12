@@ -10,6 +10,8 @@
     open?: boolean;
     /** Content of a trigger button that opens the dialog; leave it out to open the dialog only through `open`. */
     trigger?: string | Snippet;
+    /** Accessible name for a trigger without text, such as an icon. */
+    triggerLabel?: string;
     /** Accessible name of the close button; `false` leaves the button out. */
     closeLabel?: string | false;
     class?: string;
@@ -30,6 +32,7 @@
     description,
     open = $bindable(false),
     trigger,
+    triggerLabel,
     closeLabel = 'Close',
     size,
     variant,
@@ -51,7 +54,7 @@
 
 <Dialog.Root {...rest} {...recipe} {open} onOpenChange={handleOpenChange}>
   {#if trigger !== undefined}
-    <Dialog.Trigger {...recipe} type="button">
+    <Dialog.Trigger {...recipe} type="button" aria-label={triggerLabel}>
       {#if typeof trigger === 'function'}
         {@render trigger()}
       {:else}

@@ -78,11 +78,11 @@
   });
   const controlledInput = $derived(inputValue !== undefined || inputControlled ? { inputValue: inputValue ?? '' } : {});
 
-  // A non-nullable Combobox starts on its first enabled item, in the binding as well as in the list.
+  // A non-nullable Combobox starts on its first enabled item: rendered from the first pass (also on the server),
+  // and written to the binding once mounted.
+  const effectiveValue = $derived(value ?? (nullable ? null : items.find((entry) => !entry.disabled)?.value ?? null));
   $effect.pre(() => {
-    if (nullable || value != null) return;
-    const first = items.find((entry) => !entry.disabled);
-    if (first) value = first.value;
+    if (value == null && effectiveValue != null) value = effectiveValue;
   });
   const selectionItems = $derived(composedSelectionItems(sections));
 
@@ -107,7 +107,7 @@
   {...recipe}
   class={className}
   items={selectionItems}
-  value={value ?? null}
+  value={effectiveValue}
   {...controlledInput}
   {open}
   {placeholder}

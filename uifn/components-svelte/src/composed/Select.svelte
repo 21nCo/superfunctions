@@ -55,14 +55,14 @@
   const recipe = $derived({ size, variant, density });
   const sections = $derived(composedSections(items));
 
-  // A non-nullable Select starts on its first enabled item, in the binding as well as in the list.
+  // A non-nullable Select starts on its first enabled item: rendered from the first pass (also on the server),
+  // and written to the binding once mounted.
+  const effectiveValue = $derived(value ?? (nullable ? null : items.find((entry) => !entry.disabled)?.value ?? null));
   $effect.pre(() => {
-    if (nullable || value != null) return;
-    const first = items.find((entry) => !entry.disabled);
-    if (first) value = first.value;
+    if (value == null && effectiveValue != null) value = effectiveValue;
   });
   const selectionItems = $derived(composedSelectionItems(sections));
-  const selected = $derived(value != null && items.some((entry) => entry.value === value));
+  const selected = $derived(effectiveValue != null && items.some((entry) => entry.value === effectiveValue));
 
   function handleValueChange(next: unknown): void {
     value = singleComposedValue(next);
@@ -80,7 +80,7 @@
   {...recipe}
   class={className}
   items={selectionItems}
-  value={value ?? null}
+  value={effectiveValue}
   {open}
   {placeholder}
   {nullable}
