@@ -20,13 +20,16 @@ if (!existsSync(helperPath)) {
 const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'inherit'] });
 const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let counter = 0;
-// A helper that stops answering must fail the job instead of hanging it; the longest step waits 10 s on its own.
-const REQUEST_TIMEOUT_MS = 30000;
+// A helper that stops answering must fail the job instead of hanging it. The deadline sits above the longest wait the
+// helper has on its own (launch 30 s, quit 5 s, wait `timeoutMs`), so the helper's own `timeout` answer wins.
+const MARGIN_MS = 15000;
+const requestTimeoutMs = body => MARGIN_MS + (body.type === 'launch' ? 30000 : body.timeoutMs ?? 5000);
 async function request(body) {
   const id = String(++counter);
   child.stdin.write(`${JSON.stringify({ id, ...body })}\n`);
+  const limit = requestTimeoutMs(body);
   let timer;
-  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`helper did not answer ${body.type} within ${REQUEST_TIMEOUT_MS} ms`)), REQUEST_TIMEOUT_MS); });
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`helper did not answer ${body.type} within ${limit} ms`)), limit); });
   const next = await Promise.race([lines.next(), deadline]).finally(() => clearTimeout(timer));
   if (next.done) throw new Error('helper closed its output');
   return JSON.parse(next.value);
@@ -52,12 +55,14 @@ try {
       await new Promise(resolve => setTimeout(resolve, 250));
     }
   }
+  // Mark the fixture as possibly running before asking for it, so a launch that times out is still cleaned up.
+  launched = true;
   const launch = await request({ type: 'launch', bundleId: 'dev.probefn.fixture' });
   if (!launch.ok && launch.error.code === 'permission_denied') {
+    launched = false;
     console.log('fixture-flow: DEFERRED Accessibility permission is not granted on this runner; the flow runs in the acceptance issue');
   } else {
     step('launch', launch);
-    launched = true;
     step('field ready', await request({ type: 'wait', identifier: 'name-field', condition: 'exists', timeoutMs: 10000 }));
     step('type', await request({ type: 'type', identifier: 'name-field', text: 'Ada' }));
     step('click', await request({ type: 'click', identifier: 'greet-button' }));
