@@ -1,0 +1,29 @@
+uifn/components/styles.css
+  s_cd5ecc270a168b::t_00a3cfb4b85596 809-810,823-824,875-888,2027,2985,2991-2994
+  s_cd5ecc270a168b::t_5b06968212755f 2982-2984
+  s_cd5ecc270a168b::t_878b1633c56fab 2986,2995
+uifn/components/src/styles.css
+  s_cd5ecc270a168b::t_5b06968212755f 2982-2984
+  s_cd5ecc270a168b::t_00a3cfb4b85596 809-810,823-824,875-888,2027,2985,2991-2994
+  s_cd5ecc270a168b::t_e7526215b6f13b 2986,2995
+uifn/examples/svelte-workbench/src/styles.css
+  s_cd5ecc270a168b::t_3ca51523263bff 7-16
+uifn/examples/browser-qa/src/assertions/visual.mjs
+  s_cd5ecc270a168b::t_8820f6220cdd68 414-428,443-448,461-464
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4ebe81d1996c45ba4ccab049fa87c9240c670a16",
+  "prompts": {},
+  "sessions": {
+    "s_cd5ecc270a168b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1d1d2b05-f3e1-4aed-b829-176969951d01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
