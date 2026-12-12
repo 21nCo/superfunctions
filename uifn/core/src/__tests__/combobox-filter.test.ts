@@ -116,6 +116,21 @@ describe('Combobox filter', () => {
     combobox.destroy();
   });
 
+  it('lets the last filter update win when a subscriber swaps the filter during a notification', () => {
+    const combobox = createComboboxController({ items: fruit, defaultInputValue: 'app' });
+    let swapped = false;
+    combobox.subscribe(() => {
+      if (swapped) return;
+      swapped = true;
+      combobox.update({ filter: (item, query) => item.value.startsWith(query) });
+      combobox.update({ filter: undefined });
+    }, { emitInitial: false });
+    combobox.update({ placeholder: 'Pick a fruit' });
+    expect(swapped).toBe(true);
+    expect(combobox.state.visibleItems).toEqual(['apple', 'pineapple']);
+    combobox.destroy();
+  });
+
   it('hides filtered-out items from the item part', () => {
     const combobox = createComboboxController({ items: fruit, filter: (item, query) => item.value === query });
     combobox.actions.setInputValue('banana');

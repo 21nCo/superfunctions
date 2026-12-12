@@ -1138,7 +1138,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (Object.keys(patchable).length > 0) patch(patchable);
       else if (filterChanged) {
         // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
-        const current = store.getState();
+        // Compare against the queued tail: a subscriber can swap filters while an earlier update is still queued.
+        const current = store.getQueuedState();
         const recomputed = materialize(current);
         if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
       }
