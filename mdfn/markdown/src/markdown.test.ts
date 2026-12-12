@@ -34,6 +34,16 @@ describe("@mdfn/markdown", () => {
     expect(result.preservation.touchedRegionOnly).toBe(true);
   });
 
+  it("keeps each list's own marker when the whole document is serialized again", () => {
+    const original = "- a\n- b\n\nMiddle\n\n+ c\n+ d\n";
+    const parsed = parseMarkdown(original);
+    const unplaced = { type: "paragraph" as const, content: [{ type: "text" as const, text: "New" }], source: { from: -1, to: -1, preservation: "semantic" as const, dirty: true } };
+    const document = { ...parsed.document, content: [unplaced, ...parsed.document.content] };
+    const result = serializeMarkdown({ document, originalSource: original });
+    expect(result.diagnostics.some((entry) => entry.code === "MDFN_DOCUMENT_NORMALIZED")).toBe(true);
+    expect(result.markdown).toBe("New\n\n- a\n- b\n\nMiddle\n\n+ c\n+ d\n");
+  });
+
   it("enforces resource limits and supports explicit formatting", () => {
     expect(() => parseMarkdown("12345", { maxBytes: 4 })).toThrowError(/MDFN_SOURCE_TOO_LARGE/);
     expect(() => parseMarkdown(`${"> ".repeat(32)}deep`, { maxDepth: 8 })).toThrowError(/MDFN_DEPTH_LIMIT_EXCEEDED:8/);
