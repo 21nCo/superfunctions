@@ -37,12 +37,18 @@ function workspaceRoots(root: string): string[] {
 
 /**
  * Picks the packaged helper binary for this machine's architecture. A path in `override` (or `PROBEFN_MACOS_HELPER`)
- * wins, so a locally built helper can be used. Throws `E_CONFIG_INVALID` on another platform, for an architecture the
- * package does not ship, or when the binary is missing.
+ * wins, so a locally built helper can be used. Throws `E_CONFIG_INVALID` when the override does not exist, on another
+ * platform, for an architecture the package does not ship, or when the packaged binary is missing.
  */
 export function resolveMacosHelperPath(options: ResolveMacosHelperOptions = {}): string {
   const override = options.override ?? process.env.PROBEFN_MACOS_HELPER;
-  if (override) return path.resolve(override);
+  if (override) {
+    const file = path.resolve(override);
+    if (!(options.fileExists ?? existsSync)(file)) {
+      throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `PROBEFN_MACOS_HELPER points at ${file}, which does not exist.`, retryable: false });
+    }
+    return file;
+  }
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   if (platform !== 'darwin') {

@@ -38,7 +38,16 @@ describe('resolveMacosHelperPath', () => {
   });
 
   it('lets an override win', () => {
-    expect(resolveMacosHelperPath({ override: '/test/custom-helper', platform: 'linux' })).toBe(path.resolve('/test/custom-helper'));
+    expect(resolveMacosHelperPath({ override: '/test/custom-helper', platform: 'linux', fileExists: present })).toBe(path.resolve('/test/custom-helper'));
+  });
+
+  it('refuses an override that does not exist with E_CONFIG_INVALID', () => {
+    try {
+      resolveMacosHelperPath({ override: '/test/mistyped-helper', fileExists: () => false });
+      throw new Error('expected a refusal');
+    } catch (error) {
+      expect(isProbefnError(error) && error.code).toBe('E_CONFIG_INVALID');
+    }
   });
 
   it('refuses other platforms, other architectures and a missing binary with E_CONFIG_INVALID', () => {

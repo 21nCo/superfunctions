@@ -20,10 +20,14 @@ if (!existsSync(helperPath)) {
 const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'inherit'] });
 const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let counter = 0;
+// A helper that stops answering must fail the job instead of hanging it; the longest step waits 10 s on its own.
+const REQUEST_TIMEOUT_MS = 30000;
 async function request(body) {
   const id = String(++counter);
   child.stdin.write(`${JSON.stringify({ id, ...body })}\n`);
-  const next = await lines.next();
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`helper did not answer ${body.type} within ${REQUEST_TIMEOUT_MS} ms`)), REQUEST_TIMEOUT_MS); });
+  const next = await Promise.race([lines.next(), deadline]).finally(() => clearTimeout(timer));
   if (next.done) throw new Error('helper closed its output');
   return JSON.parse(next.value);
 }
@@ -68,5 +72,6 @@ try {
 } finally {
   if (launched) await request({ type: 'quit' }).catch(() => undefined);
   child.stdin.end();
+  child.kill();
 }
 process.exit(exitCode);
