@@ -1,0 +1,27 @@
+.github/workflows/probefn-macos-helper.yml
+  s_cc1b39a4e371af::t_a805ef5c3bf4a9 62-73,77
+probefn/packages/core/test/macos-helper-path.test.ts
+  s_cc1b39a4e371af::t_a805ef5c3bf4a9 20-29
+probefn/macos-helper/scripts/fixture-flow.mjs
+  s_cc1b39a4e371af::t_a805ef5c3bf4a9 31-32,46,50
+probefn/packages/core/src/macos-helper-path.ts
+  s_cc1b39a4e371af::t_a805ef5c3bf4a9 27-32,49-54
+probefn/macos-helper/scripts/resolve.test.mjs
+  s_cc1b39a4e371af::t_2edc9db3cdab7f 31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5059f90c109a0df94aea391d93b7f30923002ff3",
+  "prompts": {},
+  "sessions": {
+    "s_cc1b39a4e371af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "31b352a6-9d33-4c9e-92ec-83166828caa6",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind S <52457571+thyaravind@users.noreply.github.com>"
+    }
+  }
+}
