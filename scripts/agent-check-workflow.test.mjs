@@ -445,7 +445,7 @@ liveTest('a probe that runs out of time stops the step and leaves nothing runnin
   assert.match(result.stdout, /::error::the credential probe did not finish in 1 s/);
   assert.doesNotMatch(result.stdout, confirmation);
   assert.equal(result.left, false, 'no process of the isolated user is left');
-  // The root lister is gone too (sudo passes the signal on; give it a moment).
+  // The root lister is gone too (it stops at its own time limit; give it a moment).
   let lister = true;
   for (let attempt = 0; attempt < 20 && lister; attempt += 1) {
     lister = spawnSync('pgrep', ['-u', 'root', '-f', 'function list\\(roots'], { stdio: 'ignore' }).status === 0;

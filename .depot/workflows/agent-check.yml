@@ -569,8 +569,12 @@ jobs:
             const software = ["/usr", "/opt", "/snap", "/boot", "/var/lib/docker", "/var/lib/containerd"];
             const booted = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
             if (!booted) fail("cannot read when the machine started");
-            const budgetMs = Number(process.env.AGENT_CHECK_PROBE_SECONDS || 900) * 1000;
-            const lister = spawn("sudo", ["-n", "--", process.execPath, "-e", `(${list})(...JSON.parse(process.argv[1]))`,
+            const budget = Number(process.env.AGENT_CHECK_PROBE_SECONDS || 900);
+            if (!Number.isInteger(budget) || budget < 1) fail("AGENT_CHECK_PROBE_SECONDS must be a whole number of seconds");
+            const budgetMs = budget * 1000;
+            // The lister runs as root, so it carries its own time limit (coreutils timeout, as root, started before the probe
+            // timer) rather than being signalled later by a saved process number.
+            const lister = spawn("sudo", ["-n", "--", "timeout", "-k", "5", String(budget), process.execPath, "-e", `(${list})(...JSON.parse(process.argv[1]))`,
               JSON.stringify([["/", "/dev/shm"], ["/proc", "/sys", "/dev"], ["/dev/shm"], software, booted - 3600])], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "inherit"] });
             const [probeCommand, ...probeArgs] = asUser(["node", "-e", `(${probe})(...JSON.parse(process.argv[1]))`, JSON.stringify([4 * 1024 * 1024, OVERLAP])]);
             const child = spawn(probeCommand, probeArgs, { cwd: "/", env: SYSTEM, stdio: ["pipe", "pipe", "inherit"] });
@@ -586,12 +590,11 @@ jobs:
               }
               return !left();
             };
-            const timer = setTimeout(() => {
-              // The lister runs as root under sudo, so only root can signal it; sudo passes SIGTERM on to it.
-              if (lister.pid) spawnSync("sudo", ["-n", "kill", "-TERM", String(lister.pid)], { cwd: "/", env: SYSTEM, stdio: "ignore" });
+            const timedOut = () => {
               stopUser();
-              fail(`the credential probe did not finish in ${budgetMs / 1000} s`);
-            }, budgetMs);
+              fail(`the credential probe did not finish in ${budget} s`);
+            };
+            const timer = setTimeout(timedOut, budgetMs);
             const found = new Map();
             // -> whether any credential turned up.
             const look = (credential, where) => {
@@ -659,6 +662,8 @@ jobs:
             });
             child.on("close", (code, signal) => {
               clearTimeout(timer);
+              // timeout exits 124 when the lister ran out of time.
+              if (listerCode === "exit 124") timedOut();
               if (code !== 0 || buffered || !access) fail(`the credential probe did not finish (${signal ?? `exit ${code}`})`);
               if (listerCode !== 0) fail(`the file listing for the credential probe did not finish (${listerCode ?? "still running"})`);
               if (found.size) fail(`the isolated user can read ${[...found].map(([name, where]) => `${name} (in ${where})`).join(", ")}`);
