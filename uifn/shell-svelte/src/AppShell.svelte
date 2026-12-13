@@ -171,11 +171,14 @@
 
   /** A shell part that was removed and rendered again, such as a toggle, is found again by its part name. */
   function remounted(target: HTMLElement | undefined): HTMLElement | undefined {
-    if (!target || target.isConnected) return target;
+    if (!target || target.isConnected || !root) return target;
     const part = openerParts.get(target);
     if (!part) return target;
-    const matches = root?.querySelectorAll<HTMLElement>(`[data-uifn-shell-part="${part}"]`);
-    return matches?.length === 1 ? matches[0] : target;
+    // Only this shell's own parts count, not those of a shell nested in it.
+    const matches = [...root.querySelectorAll<HTMLElement>('[data-uifn-shell-part]')].filter(
+      (element) => element.dataset.uifnShellPart === part && element.closest('[data-uifn-shell="root"]') === root,
+    );
+    return matches.length === 1 ? matches[0] : target;
   }
 
   function focusOr(candidate: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
@@ -188,6 +191,10 @@
   // however it was opened or closed (toggle, Escape, scrim, navigation, a wider viewport or the layout itself).
   const overlayTarget = $derived(sidebarOverlayOpen ? sidebarId : sheetShown ? panelId : undefined);
   let shownOverlay: string | undefined;
+  // A focus return still queued when the shell goes away goes to its opener, not to an overlay that is gone.
+  $effect(() => () => {
+    shownOverlay = undefined;
+  });
   $effect(() => {
     const target = overlayTarget;
     untrack(() => {
@@ -204,8 +211,8 @@
         if (previous === sidebarId && sidebarsMounted === 0 && current.sidebarOverlayOpen) {
           // The <Sidebar> went away under an open overlay. Keep the opener for a replacement that reopens it.
           suspendedReturn = returnFocus;
-          returnFocus = undefined;
-          if (lost) main?.focus({ preventScroll: true });
+          if (lost) restoreFocus();
+          else returnFocus = undefined;
           return;
         }
         if (lost) restoreFocus();
@@ -253,7 +260,9 @@
 
   function rememberTrigger(trigger: HTMLElement | undefined): void {
     if (overlayShown) return;
-    returnFocus = keepOpener(trigger ?? activeElement() ?? undefined);
+    const active = activeElement();
+    // Focus on the page itself is no opener, so a focus return still pending can carry its own forward.
+    returnFocus = keepOpener(trigger ?? (lostFocus(active) ? undefined : active ?? undefined));
   }
 
   function restoreFocus(): void {

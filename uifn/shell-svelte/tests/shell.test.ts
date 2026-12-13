@@ -28,7 +28,7 @@ function viewport(narrow: boolean) {
   };
 }
 
-function setup(options: { onPanelToggleClick?: (event: MouseEvent) => void; target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
+function setup(options: { oncontext?: (context: ShellContext) => void; onPanelToggleClick?: (event: MouseEvent) => void; target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
   const media = viewport(options.narrow ?? false);
   const layout = createShellLayout({ ...(options.rightPanel === false ? {} : { rightPanel: {} }), ...options.layout, matchMedia: media.matchMedia });
   const result = render(ShellHarness, {
@@ -38,7 +38,8 @@ function setup(options: { onPanelToggleClick?: (event: MouseEvent) => void; targ
     withSidebar: options.withSidebar,
     onPanelToggleClick: options.onPanelToggleClick,
     onItemClick: options.onItemClick,
-    topBarMode: options.topBarMode },
+    topBarMode: options.topBarMode,
+    oncontext: options.oncontext },
   });
   return { ...result, layout, media };
 }
@@ -1023,6 +1024,48 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(screen.getByRole('main'));
   });
 
+  it('returns focus to an opener in main when the last <Sidebar> under the open overlay goes away', async () => {
+    let shell: ShellContext | undefined;
+    const { rerender } = parts({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const opener = document.createElement('button');
+    screen.getByRole('main').append(opener);
+    opener.focus();
+    shell!.toggleSidebar(opener);
+    await tick();
+    expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('finds a toggle rendered again only among its own shell parts', async () => {
+    let shell: ShellContext | undefined;
+    parts({ narrow: true, customSidebar: true, oncontext: (context) => { shell = context; } });
+    const unregister = shell!.registerSidebar();
+    await tick();
+    expect(sidebarToggle()).toBeTruthy();
+    // A nested shell's part and a part name a selector can't hold are both ignored.
+    const nested = document.createElement('div');
+    nested.dataset.uifnShell = 'root';
+    nested.innerHTML = '<button data-uifn-shell-part="sidebar-toggle">Nested</button>';
+    screen.getByRole('main').append(nested);
+    const odd = document.createElement('button');
+    odd.dataset.uifnShellPart = 'odd"part]';
+    screen.getByRole('main').append(odd);
+    odd.focus();
+    shell!.toggleSidebar(odd);
+    await tick();
+    odd.remove();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    unregister();
+    flushSync();
+  });
+
   it('stops watching a shadow root once its component leaves the open overlay', async () => {
     const { panel, host, inner } = await focusInShadowComponent();
     const removeListener = vi.spyOn(inner, 'removeEventListener');
@@ -1224,5 +1267,50 @@ describe('AppShell edge cases', () => {
     render(OwnLayout, { props: { options: { sidebar: { minWidth: 200 } } } });
     await tick();
     expect(shellRoot().style.getPropertyValue('--uifn-shell-sidebar-width')).toBe('232px');
+  });
+});
+
+describe('AppShell pending focus returns', () => {
+  it('carries a pending sidebar opener into a panel sheet opened without a trigger', async () => {
+    let shell: ShellContext | undefined;
+    const { layout } = setup({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    shell!.toggleSidebar(outside);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    (document.activeElement as HTMLElement | null)?.blur();
+    shell!.togglePanel();
+    flushSync();
+    await Promise.resolve();
+    expect(document.querySelector('aside')!.hasAttribute('data-sheet')).toBe(true);
+    await fireEvent.keyDown(document.querySelector('aside')!, { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it('returns a pending focus to its opener when the shell unmounts with an overlay reopened', async () => {
+    let shell: ShellContext | undefined;
+    const { layout, unmount } = setup({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    shell!.toggleSidebar(outside);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    layout.setSidebarOverlayOpen(true);
+    flushSync();
+    unmount();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
   });
 });
