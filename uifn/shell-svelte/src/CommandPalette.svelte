@@ -7,7 +7,7 @@
     commands: CommandRegistry<Context>;
     /** Registers the open shortcut and labels command shortcuts; defaults to the one `useShortcuts` shares. */
     shortcuts?: ShortcutRegistry;
-    /** Passed to each command's `when` and `run`, and to the search sources. */
+    /** Passed to each command's `when` and `run`, and to the search sources. Pass a new object to search again. */
     context?: Context;
     /** Whether the palette is open. Bindable. */
     open?: boolean;
@@ -31,6 +31,8 @@
     /** Renders a result's icon from its `icon` name. Render `aria-hidden` artwork. */
     icon?: Snippet<[name: string, result: CommandResult<Context>]>;
     class?: string;
+    /** Where the palette is portalled (default the document body); put it inside a scoped `useShortcuts` target. */
+    container?: HTMLElement | null;
     onOpenChange?: (open: boolean) => void;
     /** Called after a chosen result ran, with whether it succeeded. */
     onRun?: (result: CommandResult<Context>, succeeded: boolean) => void;
@@ -60,6 +62,7 @@
     groupLabel = (group: string) => group,
     icon,
     class: className,
+    container,
     onOpenChange,
     onRun,
   }: CommandPaletteProps<Context> = $props();
@@ -79,15 +82,6 @@
 
   let query = $state('');
   let snapshot = $state.raw<CommandSnapshot<Context>>(untrack(() => commands.getSnapshot()));
-
-  // Reads every field of plain objects and arrays, so an effect that calls it depends on all of them.
-  function readDeep(value: unknown, seen = new Set<unknown>()): void {
-    if (value === null || typeof value !== 'object' || seen.has(value)) return;
-    const prototype = Object.getPrototypeOf(value);
-    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return;
-    seen.add(value);
-    for (const field of Object.values(value)) readDeep(field, seen);
-  }
 
   function setOpen(next: boolean): void {
     if (open === next) return;
@@ -141,9 +135,8 @@
     const source = commands;
     const text = query;
     const value = context;
-    // A change to any field of a `$state` context searches again; what the registry and its sources read or write
-    // while searching is not tracked, so their own bookkeeping never reruns the search.
-    readDeep(value);
+    // Only the query, the registry and the context object itself are tracked: pass a new context to search again.
+    // What commands and sources read or write while searching never reruns the search.
     untrack(() => {
       void source.search(text, value);
       snapshot = source.getSnapshot();
@@ -153,7 +146,10 @@
   // Search sources answer later; their results arrive through the subscription.
   $effect(() => {
     if (!open) return;
-    return commands.subscribe((next) => { snapshot = next; });
+    // A search for another query on the same registry is not this palette's.
+    return commands.subscribe((next) => {
+      if (next.query === untrack(() => query)) snapshot = next;
+    });
   });
 
   function tokenFor(result: CommandResult<Context>): string {
@@ -210,7 +206,7 @@
   const showAll = () => true;
 
   let committing = false;
-  let discarding = false;
+  let discarding: { input: HTMLInputElement; start: number; end: number } | false = false;
 
   async function choose(key: string): Promise<void> {
     // A second Enter or click before the palette has closed runs nothing.
@@ -231,12 +227,15 @@
     const key = Array.isArray(value) ? value[0] : value;
     selection = typeof key === 'string' ? key : null;
     if (discarding) {
-      // Put the list back as it was: nothing selected and the field showing the query.
+      // Put the list back as it was, before the browser handles the key: nothing selected, the field showing the
+      // query and the caret where it was.
+      const restore = discarding;
       committing = true;
       queueMicrotask(() => {
         committing = false;
         selection = null;
         fieldText = query;
+        void tick().then(() => restore.input.setSelectionRange(restore.start, restore.end));
       });
       return;
     }
@@ -274,19 +273,12 @@
 
   function handleInputKeydown(event: KeyboardEvent): void {
     const input = event.currentTarget as HTMLInputElement;
-    // Space types a space in the search field and never runs the highlighted result, with or without modifiers;
-    // a Space that is part of an input method composition is left to it.
-    if (event.key === ' ' && !event.isComposing) {
-      // Ctrl or Meta with Space stays uncancelled so a shortcut bound to it still sees it; the selection the
-      // command list makes from it is discarded.
-      if (event.ctrlKey || event.metaKey) {
-        discarding = true;
-        queueMicrotask(() => { discarding = false; });
-        return;
-      }
-      event.preventDefault();
-      input.setRangeText(' ', input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ' ', inputType: 'insertText' }));
+    // Space never runs the highlighted result. The event stays uncancelled, so the browser types the space and a
+    // shortcut bound to Space still sees it; the selection the command list makes from it is discarded.
+    if (event.key === ' ') {
+      const end = input.value.length;
+      discarding = { input, start: input.selectionStart ?? end, end: input.selectionEnd ?? end };
+      queueMicrotask(() => { discarding = false; });
       return;
     }
     // Keep the highlighted result in view as the keyboard moves through a long list.
@@ -310,7 +302,7 @@
 </script>
 
 <Dialog.Root open={open} onOpenChange={setOpen}>
-  <Dialog.Portal>
+  <Dialog.Portal {container}>
     <Dialog.Backdrop data-uifn-shell-part="command-palette-backdrop" />
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
       <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">

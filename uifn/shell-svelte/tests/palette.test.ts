@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { createCommands, type CommandOptions, type CommandSource, type ShortcutRegistry } from '@uifn/shell';
 import PaletteHarness from './fixtures/PaletteHarness.svelte';
-import { createReactiveContext, createReactiveCounter } from './fixtures/reactive-context.svelte.js';
+import { createReactiveCounter } from './fixtures/reactive-counter.svelte.js';
+import ScopedHarness from './fixtures/ScopedHarness.svelte';
 
 afterEach(() => cleanup());
 
@@ -244,13 +245,18 @@ describe('CommandPalette', () => {
     await openWithShortcut();
     await type('new');
     const input = field() as HTMLInputElement;
-    input.setSelectionRange(3, 3);
+    input.setSelectionRange(1, 1);
+    // The event stays uncancelled, so the browser types the space; the field and caret are left as they were.
     const notCancelled = await fireEvent.keyDown(input, { key: ' ' });
     await settle();
-    expect(notCancelled).toBe(false);
+    expect(notCancelled).toBe(true);
     expect(runs).toEqual([]);
     expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(input.value).toBe('new ');
+    expect(input.value).toBe('new');
+    expect(input.selectionStart).toBe(1);
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await settle();
+    expect(runs).toEqual(['new-issue:test-user']);
   });
 
   it('keeps results out of the Tab order and marks the active one', async () => {
@@ -298,17 +304,47 @@ describe('CommandPalette', () => {
     expect(runs).toEqual([]);
   });
 
-  it('searches again when a reactive context changes in place', async () => {
-    const context = createReactiveContext();
+  it('searches again when it is given a new context', async () => {
     const commands = createCommands<{ user: string; section?: string }>();
     commands.register({ id: 'archive', label: 'Archive message', when: (value) => value.section === 'inbox', run: () => undefined });
     commands.register({ id: 'complete', label: 'Complete task', when: (value) => value.section === 'tasks', run: () => undefined });
-    render(PaletteHarness, { props: { commands, open: true, context } });
+    const { rerender } = render(PaletteHarness, { props: { commands, open: true, context: { user: 'test-user', section: 'inbox' } } });
     await settle();
     expect(options().map((option) => option.textContent?.trim())).toEqual(['Archive message']);
-    context.section = 'tasks';
+    await rerender({ context: { user: 'test-user', section: 'tasks' } });
     await settle();
     expect(options().map((option) => option.textContent?.trim())).toEqual(['Complete task']);
+  });
+
+  it('ignores a search for another query on the same registry', async () => {
+    const run = vi.fn();
+    const { commands } = setup({ source: { id: 'people', search: (query) => (query === 'zz' ? [{ id: 'p1', label: 'Zz Test Person', run }] : []) } });
+    await openWithShortcut();
+    await type('> new');
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue']);
+    await commands.search('zz', { user: 'other-user' });
+    await settle();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue']);
+  });
+
+  it('portals into a given container, so a shortcut scoped to it closes the palette from the field', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const commands = createCommands<Context>();
+      render(ScopedHarness, { props: { commands, target: host }, target: host });
+      await settle();
+      const opener = screen.getByRole('button', { name: 'Scoped' });
+      opener.focus();
+      await fireEvent.keyDown(opener, { key: 'k', ctrlKey: true });
+      await settle();
+      expect(host.contains(screen.getByRole('dialog'))).toBe(true);
+      await fireEvent.keyDown(field(), { key: 'k', ctrlKey: true });
+      await settle();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      host.remove();
+    }
   });
 
   it('offers a named close button that returns focus', async () => {
