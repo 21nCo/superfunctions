@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,6 +79,17 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expect(readdirSync(directory)).toEqual([]);
   }
 
+  function expectDisplacedUnchanged(component: "root" | "parent" | "external alias"): void {
+    const displaced = join(scratch, "displaced");
+    if (component === "external alias") expect(readlinkSync(displaced)).toBe(cwd);
+    if (component === "parent") {
+      expectEmpty(displaced);
+    } else {
+      expect(readdirSync(displaced)).toEqual(["nested"]);
+      expectEmpty(join(displaced, "nested"));
+    }
+  }
+
   async function expectCollision(file: string): Promise<void> {
     await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_EXISTS");
     expect(readFileSync(file, "utf8")).toBe("other writer");
@@ -112,6 +123,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
     expect(openAt).toHaveBeenCalledTimes(1);
     expectEmpty(redirect);
+    expectDisplacedUnchanged(component);
   });
 
   it.skipIf(process.getuid?.() === 0).each([
@@ -174,7 +186,9 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     });
 
     await expectScaffoldRejection([{ kind: "mkdir", path: "nested/generated/deeper" }], "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(mkdirAt).toHaveBeenCalledTimes(1);
     expectEmpty();
+    expectDisplacedUnchanged("parent");
   });
 
   it.each([
