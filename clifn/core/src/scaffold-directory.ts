@@ -184,6 +184,8 @@ export function withScaffoldRoot<T>(
             try {
               mkdirAt(mutationParent(), logical, physical, verify);
             } catch (error) {
+              // Distinguish a stale ancestor from a native failure on the verified path.
+              verify();
               if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
             }
             identity = lstatCurrentEntry(physical, verify);

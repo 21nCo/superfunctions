@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mkdirAt, openAt } from "../src/scaffold-at.js";
+import { mkdirAt, openAt, openDirectoryAt } from "../src/scaffold-at.js";
 import { createScaffold, type ScaffoldErrorCode, type ScaffoldOperation } from "../src/scaffold.js";
 
 vi.mock("../src/scaffold-at.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/scaffold-at.js")>(),
   mkdirAt: vi.fn(),
   openAt: vi.fn(),
+  openDirectoryAt: vi.fn(),
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -22,6 +23,7 @@ const nativeFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const posix = process.platform === "linux" || process.platform === "darwin";
 const operations = [{ kind: "write-file", path: "nested/result.txt", content: "scaffold output" }] as const;
+const recursiveMkdir = { kind: "mkdir", path: "nested/generated/deeper" } as const;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
 const permissionsSupported = [permissionFlag, "--allow-addons"].every((flag) => process.allowedNodeEnvironmentFlags.has(flag));
 
@@ -33,6 +35,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
   beforeEach(() => {
     vi.mocked(openAt).mockImplementation(native.openAt);
     vi.mocked(mkdirAt).mockImplementation(native.mkdirAt);
+    vi.mocked(openDirectoryAt).mockImplementation(native.openDirectoryAt);
     scratch = mkdtempSync(join(realpathSync(tmpdir()), "clifn-scaffold-race-"));
     cwd = join(scratch, "project");
     outside = join(scratch, "separate");
@@ -45,6 +48,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     vi.mocked(writeFileSync).mockReset();
     vi.mocked(openAt).mockReset();
     vi.mocked(mkdirAt).mockReset();
+    vi.mocked(openDirectoryAt).mockReset();
     rmSync(scratch, { recursive: true, force: true });
   });
 
@@ -185,8 +189,29 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
       native.mkdirAt(...args);
     });
 
-    await expectScaffoldRejection([{ kind: "mkdir", path: "nested/generated/deeper" }], "CLIFN_SCAFFOLD_INVALID_PATH");
+    await expectScaffoldRejection([recursiveMkdir], "CLIFN_SCAFFOLD_INVALID_PATH");
     expect(mkdirAt).toHaveBeenCalledTimes(1);
+    expectEmpty();
+    expectDisplacedUnchanged("parent");
+  });
+
+  it.each([
+    { change: "linked outside", operation: recursiveMkdir },
+    { change: "removed", operation: recursiveMkdir },
+    { change: "linked outside", operation: { ...operations[0], path: "nested/sub/result.txt" } },
+  ] as const)("classifies a failed ancestor open for $operation.kind when the checked parent is $change", async ({ change, operation }) => {
+    const parent = join(cwd, "nested");
+    vi.mocked(openDirectoryAt).mockImplementationOnce((dir, path, flags, verify) =>
+      native.openDirectoryAt(dir, path, flags, () => {
+        verify();
+        if (change === "linked outside") replaceEntry(parent, { link: outside });
+        else renameSync(parent, join(scratch, "displaced"));
+      }));
+
+    await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(openDirectoryAt).toHaveBeenCalledTimes(1);
+    expect(mkdirAt).not.toHaveBeenCalled();
+    expect(openAt).not.toHaveBeenCalled();
     expectEmpty();
     expectDisplacedUnchanged("parent");
   });
