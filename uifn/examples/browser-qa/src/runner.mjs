@@ -283,8 +283,11 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
   const { themes, viewportIds, shapes, popupSlugs } = filters.scope === "visual"
     ? visualMatrixOptions(shared, filters)
     : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
-  // A route with an open-popup capture runs each cell twice: closed, then with the popup open.
-  const routeVariants = routes.reduce((count, route) => count + (popupSlugs?.has(route.slug) ? 2 : 1), 0);
+  // A route with an open-popup capture runs each cell twice: closed, then with the popup open. In the visual
+  // scope the app shell also runs each cell with the command palette open.
+  const routeVariants = routes.reduce((count, route) => count + 1
+    + (popupSlugs?.has(route.slug) ? 1 : 0)
+    + (filters.scope === "visual" && route.family === "shell" ? 1 : 0), 0);
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -1350,6 +1353,20 @@ async function openSelectionPopupForVisual(page, selector) {
   return `${surfaceSelector}[data-uifn-visual-surface]`;
 }
 
+// The app shell's command palette, opened with its shortcut from the page. The pinned container is not an Apple
+// platform, so its shortcut is Control+K; ControlOrMeta also opens it on a Mac.
+async function openCommandPaletteForVisual(page) {
+  const surfaceSelector = `[data-uifn-shell-part="command-palette"]:not([hidden], [data-state="closed"])`;
+  await page.keyboard.press("ControlOrMeta+k");
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  await surface.waitFor();
+  // The dialog focuses its search field a task after it opens.
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "combobox");
+  await surface.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await surface.evaluate((node) => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
+}
+
 async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay, variant) {
   await page.setViewportSize(viewports[viewportId]);
   const params = new URLSearchParams({ theme });
@@ -1370,12 +1387,14 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   });
   const surface = variant === "popup-open"
     ? await openSelectionPopupForVisual(page, selector)
-    : openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
+    : variant === "palette-open"
+      ? await openCommandPaletteForVisual(page)
+      : openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
   const geometry = await assertNoMajorClipping(page, surface ?? selector, {
     containInViewport: Boolean(surface),
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
-  const modal = openOverlay && ["alert-dialog", "dialog", "drawer"].includes(route.slug);
+  const modal = (openOverlay && ["alert-dialog", "dialog", "drawer"].includes(route.slug)) || variant === "palette-open";
   const foregroundSelector = modal ? surface : undefined;
   const a11ySelector = route.slug === "button" && captureSelector ? captureSelector : selector;
   const a11y = await assertA11y(page, a11ySelector, {
@@ -1415,6 +1434,8 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
   const variants = [
     { captureSelector, openOverlay },
     ...(popupSlugs?.has(route.slug) ? [{ captureSelector: undefined, openOverlay: false, variant: "popup-open" }] : []),
+    // The app shell page is also captured with its command palette open.
+    ...(route.family === "shell" ? [{ captureSelector: undefined, openOverlay: false, variant: "palette-open" }] : []),
   ];
   for (const theme of themes) {
     for (const viewportId of viewportIds) {

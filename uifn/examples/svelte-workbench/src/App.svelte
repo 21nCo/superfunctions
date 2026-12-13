@@ -119,7 +119,8 @@
   });
 
   $effect(() => {
-    if (!shape) return;
+    // The app shell page's command palette portals to body too, with or without a shape.
+    if (!shape && path !== "/shell") return;
     // Overlays portal to body, outside the themed workbench shell.
     const body = document.body;
     const previousShape = body.getAttribute("data-uifn-shape");
@@ -132,7 +133,7 @@
       body.style.setProperty(property, value);
       return previous;
     });
-    body.setAttribute("data-uifn-shape", shape);
+    if (shape) body.setAttribute("data-uifn-shape", shape);
     return () => {
       if (previousShape === null) body.removeAttribute("data-uifn-shape");
       else body.setAttribute("data-uifn-shape", previousShape);

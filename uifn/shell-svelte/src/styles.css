@@ -387,6 +387,111 @@
     justify-content: flex-end;
   }
 
+  /*
+   * Command palette: a dialog near the top of the viewport whose content is the command list. These rules use
+   * plain attribute selectors, so they win over the dialog and command styles whichever stylesheet loads first.
+   */
+  [data-uifn-shell-part="command-palette-positioner"] {
+    place-items: start center;
+    padding-block-start: min(12dvh, calc(var(--uifn-space-4, 1rem) * 6));
+  }
+
+  [data-uifn-shell-part="command-palette"] {
+    position: relative;
+    inline-size: min(100%, var(--uifn-shell-palette-width, 40rem));
+    gap: 0;
+    overflow: hidden;
+    padding: 0;
+  }
+
+  /* The close button sits at the end of the search row; the field leaves room for it. */
+  [data-uifn-shell-part="command-palette-close"] {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: var(--uifn-space-2, .5rem);
+    inset-inline-end: var(--uifn-space-2, .5rem);
+    display: inline-grid;
+    place-items: center;
+    inline-size: var(--uifn-shell-palette-close-size, 2rem);
+    min-block-size: var(--uifn-shell-palette-close-size, 2rem);
+    block-size: var(--uifn-shell-palette-close-size, 2rem);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--uifn-component-fg-muted, currentColor);
+  }
+
+  [data-uifn-shell-part="command-palette-close"] > svg {
+    inline-size: var(--uifn-space-4, 1rem);
+    block-size: var(--uifn-space-4, 1rem);
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-width: var(--uifn-border-width-strong, 2px);
+  }
+
+  [data-uifn-shell-part="command-palette-command"] > [data-uifn-part="input"] {
+    padding-inline-end: calc(var(--uifn-shell-palette-close-size, 2rem) + var(--uifn-space-4, 1rem));
+  }
+
+  [data-uifn-shell-part="command-palette-command"] {
+    inline-size: 100%;
+    min-block-size: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  [data-uifn-shell-part="command-palette-command"] > [data-uifn-part="list"] {
+    max-block-size: min(calc(var(--uifn-space-4, 1rem) * 24), 60dvh);
+  }
+
+  [data-uifn-shell-part="command-palette-icon"] {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    inline-size: var(--uifn-icon-size-md, 1rem);
+    block-size: var(--uifn-icon-size-md, 1rem);
+    color: var(--uifn-component-fg-muted, inherit);
+  }
+
+  [data-uifn-shell-part="command-palette-icon"] > :is(svg, img) {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
+  [data-uifn-shell-part="command-palette-label"] {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  [data-uifn-shell-part="command-palette-status"] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* ShortcutHint outside the palette, such as in a menu or a tooltip. */
+  :where(kbd[data-uifn-shell-part="shortcut"]) {
+    display: inline-block;
+    border: var(--uifn-border-width-default, 1px) solid var(--uifn-color-border-default, color-mix(in srgb, CanvasText 28%, Canvas));
+    border-radius: var(--uifn-radius-sm, .25rem);
+    background: var(--uifn-color-surface-sunken, color-mix(in srgb, CanvasText 6%, Canvas));
+    color: var(--uifn-color-text-secondary, inherit);
+    font-family: var(--uifn-typography-family-mono, ui-monospace, monospace);
+    font-size: var(--uifn-typography-size-xs, .75rem);
+    line-height: var(--uifn-typography-lineHeight-normal, 1.45);
+    padding: 0 var(--uifn-space-1, .25rem);
+    white-space: nowrap;
+  }
+
   /* Forced colors repaint backgrounds, so focus and the current item need outlines. */
   @media (forced-colors: active) {
     :where([data-uifn-shell-part="resize-handle"]):focus-visible {
