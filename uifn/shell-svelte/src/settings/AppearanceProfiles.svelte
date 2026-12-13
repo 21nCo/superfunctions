@@ -42,7 +42,7 @@
   import { AlertDialog } from '@uifn/components-svelte/alert-dialog';
   import { Button } from '@uifn/components-svelte/button';
   import { Input } from '@uifn/components-svelte/input';
-  import { isThenable, mergeLabels, withChoices } from './appearance.js';
+  import { mergeLabels, withChoices } from './appearance.js';
   import { AppearanceProfileError } from '@uifn/theme';
   import { mergeProfileLabels, nameErrorMessage, profileSummary } from './profiles.js';
 
@@ -237,8 +237,8 @@
     try {
       const result = appearanceStore?.save(next);
       // A store that saves asynchronously fails when its promise rejects or resolves to false.
-      if (isThenable(result)) Promise.resolve(result).then((saved) => { if (saved === false) fail(); }, fail);
-      else if (result === false) fail();
+      if (result === false) fail();
+      else void Promise.resolve(result).then((saved) => { if (saved === false) fail(); }, fail);
     } catch {
       fail();
     }

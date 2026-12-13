@@ -56,12 +56,6 @@ export type FrozenLabels<T> = {
   readonly [K in keyof T]: T[K] extends Record<string, string> ? Readonly<T[K]> : T[K];
 };
 
-/** Whether a store's answer is a promise or another thenable, so its outcome arrives later. */
-export function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return value !== null && (typeof value === 'object' || typeof value === 'function') &&
-    typeof (value as { then?: unknown }).then === 'function';
-}
-
 /** Freezes a set of labels and each label map inside it, so no consumer can change the defaults for later instances. */
 export function freezeLabels<T extends object>(labels: T): FrozenLabels<T> {
   for (const value of Object.values(labels)) {

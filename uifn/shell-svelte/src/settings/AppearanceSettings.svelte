@@ -43,7 +43,6 @@
     editableOptions,
     effectiveAppearance,
     humanize,
-    isThenable,
     registryDefaults,
     schemeChoices,
     mergeLabels,
@@ -100,7 +99,8 @@
     if (!store) return;
     try {
       const result = store.save(next);
-      if (isThenable(result)) Promise.resolve(result).catch((error: unknown) => failed(error, next));
+      // Promise.resolve reads a thenable's `then` once; a plain result settles at once.
+      void Promise.resolve(result).catch((error: unknown) => failed(error, next));
     } catch (error) {
       failed(error, next);
     }

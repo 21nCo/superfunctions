@@ -245,6 +245,15 @@ describe('AppearanceSettings', () => {
     expect(onerror).not.toHaveBeenCalled();
   });
 
+  it('reads the then of a save result once', async () => {
+    let reads = 0;
+    const result = Object.defineProperty({}, 'then', { get() { reads += 1; return (resolve: (value: unknown) => void) => resolve(undefined); } });
+    setup({}, { save: () => result });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toBe(1);
+  });
+
   it('keeps a default label when a label map entry is undefined', () => {
     setup({}, { labels: { families: { uifn: undefined, 'uifn-high-contrast': 'Contraste élevé' } } });
     expect(within(group('Color scheme')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Standard', 'Contraste élevé']);
