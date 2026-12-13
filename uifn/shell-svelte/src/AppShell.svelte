@@ -15,6 +15,8 @@
     /** Content of the side panel, an `aside` landmark named by `panelLabel`. */
     panel?: Snippet;
     panelLabel?: string;
+    /** Accessible name of the button that closes the panel sheet on narrow screens. */
+    panelCloseLabel?: string;
     /** Accessible name of the `main` landmark. */
     mainLabel?: string;
     skipLinkLabel?: string;
@@ -28,6 +30,7 @@
   import { createShellLayout } from '@uifn/shell';
   import { setShellContext } from './context.js';
   import { deferMatchMedia } from './deferred-media.js';
+  import OverlayClose from './OverlayClose.svelte';
 
   let {
     layout: providedLayout,
@@ -36,6 +39,7 @@
     topbar,
     panel,
     panelLabel = 'Details',
+    panelCloseLabel = 'Close details',
     mainLabel,
     skipLinkLabel = 'Skip to main content',
     children,
@@ -161,7 +165,8 @@
       const active = activeElement();
       if (previous && !target) {
         const closed = byId(previous);
-        const lost = lostFocus(active) || (closed?.hidden === true && within(closed, active));
+        // Focus inside the overlay returns to its opener even when the part stays visible, as on a wider screen.
+        const lost = lostFocus(active) || within(closed, active);
         if (lost) restoreFocus();
         else returnFocus = undefined;
         return;
@@ -360,6 +365,9 @@
           hidden={!panelOpen}
           inert={sidebarOverlayOpen}
         >
+          {#if sheetShown}
+            <OverlayClose label={panelCloseLabel} onclose={closeOverlays} />
+          {/if}
           {@render panel()}
         </aside>
       {/if}

@@ -49,7 +49,7 @@ Pass `layout` to share a controller you created with `createShellLayout` (for ex
 
 ## Narrow screens
 
-Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and the panel open over the content with a scrim. Only one is open at a time. Opening one moves focus into it, keeps Tab inside it and makes the rest of the shell inert; Escape or a click on the scrim closes it. However it closes (Escape, the scrim, an item, a wider viewport or the layout), focus that was inside it returns to the control that opened it, or to `main`. Choosing a sidebar item closes the sidebar unless its `onclick` handler calls `preventDefault()`. The panel's narrow-screen sheet does not change the saved desktop preference.
+Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and the panel open over the content with a scrim. Only one is open at a time. Opening one moves focus into it, keeps Tab inside it and makes the rest of the shell inert; Escape, a click on the scrim or the overlay's own close button closes it. The close buttons are named by `closeLabel` on `<Sidebar>` ("Close sidebar") and `panelCloseLabel` on `AppShell` ("Close details"), so touch screen reader and switch users have a control to dismiss the overlay. However it closes (Escape, the scrim, its close button, an item, a wider viewport or the layout), focus that was inside it returns to the control that opened it, or to `main`. Choosing a sidebar item closes the sidebar unless its `onclick` handler calls `preventDefault()`. The panel's narrow-screen sheet does not change the saved desktop preference.
 
 ## Custom parts
 

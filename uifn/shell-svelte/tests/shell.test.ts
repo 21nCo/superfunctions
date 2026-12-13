@@ -364,32 +364,86 @@ describe('AppShell', () => {
     expect(document.activeElement).toBe(nav);
     const inbox = screen.getByRole('link', { name: 'Inbox, 3 unread' });
     const projects = screen.getByRole('link', { name: 'Projects' });
+    const close = screen.getByRole('button', { name: 'Close sidebar' });
     const archive = screen.getByRole('button', { name: 'Archive' });
     expect(archive.hasAttribute('disabled')).toBe(true);
     const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     nav.dispatchEvent(forward);
     expect(forward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(close);
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(inbox);
     projects.focus();
     const wrap = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     projects.dispatchEvent(wrap);
     expect(wrap.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(inbox);
+    expect(document.activeElement).toBe(close);
     const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
-    inbox.dispatchEvent(back);
+    close.dispatchEvent(back);
     expect(document.activeElement).toBe(projects);
   });
 
-  it('keeps focus on a panel sheet with nothing to tab to', async () => {
+  it('keeps Tab on the close button of a panel sheet with no other stops', async () => {
     setup({ narrow: true });
     await tick();
     await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
     await tick();
     const panel = document.querySelector<HTMLElement>('aside')!;
+    const close = screen.getByRole('button', { name: 'Close details' });
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     panel.dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(panel);
+    expect(document.activeElement).toBe(close);
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(close);
+  });
+
+  it('closes each narrow-screen overlay from its close button and returns focus', async () => {
+    setup({ narrow: true });
+    await tick();
+    expect(screen.queryByRole('button', { name: 'Close sidebar' })).toBeNull();
+    const toggle = sidebarToggle();
+    toggle.focus();
+    await fireEvent.click(toggle);
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close sidebar' }));
+    await tick();
+    await Promise.resolve();
+    expect(sidebarRoot().hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+
+    const panelToggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    panelToggle.focus();
+    await fireEvent.click(panelToggle);
+    await tick();
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    await fireEvent.click(close);
+    await tick();
+    await Promise.resolve();
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(document.activeElement).toBe(panelToggle);
+  });
+
+  it('returns focus to the opener when a wider viewport drops the sidebar overlay', async () => {
+    const { media } = setup({ narrow: true });
+    await tick();
+    const toggle = sidebarToggle();
+    toggle.focus();
+    await fireEvent.click(toggle);
+    await tick();
+    screen.getByRole('link', { name: 'Projects' }).focus();
+    media.set(false);
+    await tick();
+    await Promise.resolve();
+    expect(sidebarRoot().hidden).toBe(false);
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it('shows no close button on the desktop panel column', async () => {
+    setup({ layout: { rightPanel: { open: true } } });
+    await tick();
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull();
   });
 
   it('falls back to main when the opener can no longer take focus', async () => {
@@ -549,6 +603,7 @@ describe('AppShell', () => {
     await fireEvent.click(sidebarToggle());
     await tick();
     for (const link of document.querySelectorAll('[data-uifn-shell-part="sidebar"] a')) link.removeAttribute('href');
+    document.querySelector('[data-uifn-shell-part="overlay-header"]')?.remove();
     (document.activeElement as HTMLElement).blur();
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     shellRoot().dispatchEvent(tab);

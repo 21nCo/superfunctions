@@ -381,6 +381,12 @@
     --uifn-shell-main-padding: var(--uifn-space-4, 1rem);
   }
 
+  /* The close button of a narrow-screen overlay, at the end of its first row. */
+  :where([data-uifn-shell-part="overlay-header"]) {
+    display: flex;
+    justify-content: flex-end;
+  }
+
   /* Forced colors repaint backgrounds, so focus and the current item need outlines. */
   @media (forced-colors: active) {
     :where([data-uifn-shell-part="resize-handle"]):focus-visible {

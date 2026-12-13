@@ -12,12 +12,15 @@
     /** Shows the resize handle while the desktop sidebar is open. */
     resizable?: boolean;
     resizeLabel?: string;
+    /** Accessible name of the button that closes the sidebar overlay on narrow screens. */
+    closeLabel?: string;
     children: Snippet;
   }
 </script>
 
 <script lang="ts">
   import { getShellContext } from './context.js';
+  import OverlayClose from './OverlayClose.svelte';
 
   let {
     label = 'Primary',
@@ -25,6 +28,7 @@
     footer,
     resizable = true,
     resizeLabel = 'Resize sidebar',
+    closeLabel = 'Close sidebar',
     children,
     class: className,
     ...rest
@@ -99,6 +103,9 @@
   {hidden}
 >
   <nav aria-label={label} tabindex="-1" data-uifn-shell-part="sidebar-nav">
+    {#if current.narrow && current.sidebarOverlayOpen}
+      <OverlayClose label={closeLabel} onclose={() => shell.layout.onEscape()} />
+    {/if}
     {#if header}
       <div data-uifn-shell-part="sidebar-header">{@render header()}</div>
     {/if}
