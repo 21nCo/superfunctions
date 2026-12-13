@@ -2,7 +2,7 @@
 
 ## 0.0.31
 
-- `createLocaleMatcher().startsWith` and `.includes` compare whole characters with their accents, so an unaccented query matches an accented label (`reg` matches `Réglages`, `cafei` matches `Caféine`). A prefix typed before a combining mark still matches, as before.
+- `createLocaleMatcher().startsWith` and `.includes` compare whole characters with their accents, so an unaccented query matches an accented label (`reg` matches `Réglages`, `cafei` matches `Caféine`). Every match the code-point comparison found before still matches, including a prefix typed partway through a syllable.
 
 ## 0.0.30
 
