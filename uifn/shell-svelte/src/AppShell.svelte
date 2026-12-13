@@ -122,6 +122,16 @@
     return composedAncestors(node).some((ancestor) => ancestor instanceof HTMLElement && ancestor.hidden);
   }
 
+  function unreachable(node: Node | null | undefined): boolean {
+    return composedAncestors(node).some((ancestor) => ancestor instanceof HTMLElement && (ancestor.hidden || ancestor.inert));
+  }
+
+  /** What takes focus when an overlay opens: the sidebar's navigation, or the panel itself. */
+  function overlayFocusTarget(target: string): HTMLElement | null {
+    const container = byId(target);
+    return target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
+  }
+
   function lostFocus(active: HTMLElement | null): boolean {
     return !active || !active.isConnected || active === root?.ownerDocument.body;
   }
@@ -131,7 +141,7 @@
   }
 
   function focusOr(target: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
-    if (target && !target.closest('[hidden], [inert]') && focusUIFnElement(target) && activeElement() === target) return;
+    if (target && !unreachable(target) && focusUIFnElement(target) && activeElement() === target) return;
     fallback?.focus({ preventScroll: true });
   }
 
@@ -156,8 +166,7 @@
       if (!target) return;
       const container = byId(target);
       if (!returnFocus && active && !lostFocus(active) && !within(container, active)) returnFocus = active;
-      const focusTarget = target === sidebarId ? container?.querySelector<HTMLElement>('nav') ?? container : container;
-      focusTarget?.focus({ preventScroll: true });
+      overlayFocusTarget(target)?.focus({ preventScroll: true });
     });
   });
 
@@ -209,16 +218,40 @@
   function trapTab(event: KeyboardEvent): void {
     const container = overlayTarget ? byId(overlayTarget) : null;
     if (!container) return;
-    // Only the tab stops that are rendered count, so one hidden by CSS can't end the cycle early.
-    const items = getUIFnTabbable(container, { displayCheck: layoutless() ? 'none' : 'full' })
-      .filter((element) => !element.closest('[hidden], [inert]'));
+    // Only the tab stops that are rendered count, so one hidden by CSS can't end the cycle early. A frame is one
+    // stop: keys pressed inside its document don't reach the shell, as with any dialog in the parent page.
+    const items = getUIFnTabbable(container, { displayCheck: layoutless() ? 'none' : 'full', includeIframes: false })
+      .filter((element) => !unreachable(element));
     event.preventDefault();
     const index = items.indexOf(activeElement() as HTMLElement);
     const next = index === -1
       ? items[event.shiftKey ? items.length - 1 : 0]
       : items[(index + (event.shiftKey ? -1 : 1) + items.length) % items.length];
-    (next ?? container).focus({ preventScroll: true });
+    // Tab may scroll the overlay so the new stop is in view, as native Tab does.
+    if (next) next.focus();
+    else overlayFocusTarget(overlayTarget!)?.focus({ preventScroll: true });
   }
+
+  // Content inside an open overlay can replace or remove the focused control. Focus would fall to the page, out of
+  // reach of the shell's Escape and Tab handling, so it goes back to the overlay.
+  function recoverOverlayFocus(): void {
+    queueMicrotask(() => {
+      if (overlayTarget && lostFocus(activeElement())) overlayFocusTarget(overlayTarget)?.focus({ preventScroll: true });
+    });
+  }
+
+  function handleFocusOut(event: FocusEvent): void {
+    if (overlayShown && !event.relatedTarget) recoverOverlayFocus();
+  }
+
+  $effect(() => {
+    const target = overlayTarget;
+    const container = target ? untrack(() => byId(target)) : null;
+    if (!container || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(recoverOverlayFocus);
+    observer.observe(container, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
 
   function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
     userKeydown?.(event);
@@ -279,6 +312,7 @@
   data-topbar={current.topBar}
   style:--uifn-shell-sidebar-width={`${current.sidebarWidth}px`}
   onkeydown={handleKeydown}
+  onfocusout={handleFocusOut}
 >
   <a href={`#${mainId}`} data-uifn-shell-part="skip-link" inert={overlayShown} onclick={skipToMain}>{skipLinkLabel}</a>
   {#if sidebar}

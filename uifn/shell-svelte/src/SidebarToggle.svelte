@@ -7,6 +7,8 @@
     /** Replaces the default icon. */
     children?: Snippet;
     class?: string;
+    /** Runs before the toggle; call `preventDefault()` to keep the state. */
+    onclick?: (event: MouseEvent) => void;
     [key: string]: unknown;
   }
 </script>
@@ -15,7 +17,7 @@
   import { Button } from '@uifn/components-svelte/button';
   import { getShellContext } from './context.js';
 
-  let { label = 'Toggle sidebar', children, class: className, ...rest }: SidebarToggleProps = $props();
+  let { label = 'Toggle sidebar', children, class: className, onclick: userClick, ...rest }: SidebarToggleProps = $props();
 
   const shell = getShellContext();
   const expanded = $derived(shell.state.narrow ? shell.state.sidebarOverlayOpen : shell.state.sidebar === 'open');
@@ -31,7 +33,10 @@
     aria-expanded={expanded}
     aria-controls={shell.sidebarId}
     data-uifn-shell-part="sidebar-toggle"
-    onclick={(event: MouseEvent) => shell.toggleSidebar(event.currentTarget as HTMLElement)}
+    onclick={(event: MouseEvent) => {
+        userClick?.(event);
+        if (!event.defaultPrevented) shell.toggleSidebar(event.currentTarget as HTMLElement);
+      }}
   >
     {#if children}
       {@render children()}

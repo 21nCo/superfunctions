@@ -7,6 +7,7 @@
     withPanel = true,
     withSidebar = true,
     panelToggleDisabled = false,
+    onPanelToggleClick,
     topBarMode,
     onItemClick,
   }: {
@@ -14,6 +15,7 @@
     withPanel?: boolean;
     withSidebar?: boolean;
     panelToggleDisabled?: boolean;
+    onPanelToggleClick?: (event: MouseEvent) => void;
     topBarMode?: TopBarMode;
     onItemClick?: (event: MouseEvent) => void;
   } = $props();
@@ -34,7 +36,7 @@
 {#snippet topbar()}
   <TopBar title="Inbox" mode={topBarMode}>
     <span>Search</span>
-    {#snippet actions()}<PanelToggle disabled={panelToggleDisabled} />{/snippet}
+    {#snippet actions()}<PanelToggle disabled={panelToggleDisabled} onclick={onPanelToggleClick} />{/snippet}
   </TopBar>
 {/snippet}
 

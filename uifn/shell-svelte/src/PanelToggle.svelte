@@ -6,6 +6,8 @@
     /** Replaces the default icon. */
     children?: Snippet;
     class?: string;
+    /** Runs before the toggle; call `preventDefault()` to keep the state. */
+    onclick?: (event: MouseEvent) => void;
     [key: string]: unknown;
   }
 </script>
@@ -14,7 +16,7 @@
   import { Button } from '@uifn/components-svelte/button';
   import { getShellContext } from './context.js';
 
-  let { label = 'Toggle details panel', children, class: className, ...rest }: PanelToggleProps = $props();
+  let { label = 'Toggle details panel', children, class: className, onclick: userClick, ...rest }: PanelToggleProps = $props();
 
   const shell = getShellContext();
 </script>
@@ -29,7 +31,10 @@
     aria-expanded={shell.panelOpen}
     aria-controls={shell.panelId}
     data-uifn-shell-part="panel-toggle"
-    onclick={(event: MouseEvent) => shell.togglePanel(event.currentTarget as HTMLElement)}
+    onclick={(event: MouseEvent) => {
+      userClick?.(event);
+      if (!event.defaultPrevented) shell.togglePanel(event.currentTarget as HTMLElement);
+    }}
   >
     {#if children}
       {@render children()}

@@ -25,7 +25,7 @@ function viewport(narrow: boolean) {
   };
 }
 
-function setup(options: { target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
+function setup(options: { onPanelToggleClick?: (event: MouseEvent) => void; target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
   const media = viewport(options.narrow ?? false);
   const layout = createShellLayout({ ...(options.rightPanel === false ? {} : { rightPanel: {} }), ...options.layout, matchMedia: media.matchMedia });
   const result = render(ShellHarness, {
@@ -33,6 +33,7 @@ function setup(options: { target?: HTMLElement | ShadowRoot; narrow?: boolean; l
     props: { layout,
     withPanel: options.withPanel,
     withSidebar: options.withSidebar,
+    onPanelToggleClick: options.onPanelToggleClick,
     onItemClick: options.onItemClick,
     topBarMode: options.topBarMode },
   });
@@ -207,6 +208,21 @@ describe('AppShell', () => {
     await Promise.resolve();
     expect(panel.hidden).toBe(true);
     expect(document.activeElement).toBe(toggle);
+  });
+
+  it('runs a toggle click handler first and lets it keep the state', async () => {
+    const onPanelToggleClick = vi.fn((event: MouseEvent) => event.preventDefault());
+    const { layout } = setup();
+    await tick();
+    const toggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    await fireEvent.click(toggle);
+    expect(layout.state.rightPanelOpen).toBe(true);
+    cleanup();
+    const second = setup({ onPanelToggleClick });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    expect(onPanelToggleClick).toHaveBeenCalledTimes(1);
+    expect(second.layout.state.rightPanelOpen).toBe(false);
   });
 
   it('renders no panel toggle without a panel', async () => {
@@ -508,6 +524,35 @@ describe('AppShell', () => {
     await tick();
     expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
     expect(sidebarRoot().hidden).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+  });
+
+  it('brings focus back into the overlay when its focused control is removed', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    const button = document.createElement('button');
+    panel.append(button);
+    await Promise.resolve();
+    button.focus();
+    button.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(panel);
+  });
+
+  it('focuses the navigation when the sidebar overlay has nothing to tab to', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(sidebarToggle());
+    await tick();
+    for (const link of document.querySelectorAll('[data-uifn-shell-part="sidebar"] a')) link.removeAttribute('href');
+    (document.activeElement as HTMLElement).blur();
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    shellRoot().dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
   });
 
