@@ -95,6 +95,7 @@ function buildWhere(
   tbl: any,
   where: WhereClause[] | undefined,
   dialect: DrizzleDialect,
+  requireBoundValues = false,
 ) {
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
@@ -102,6 +103,15 @@ function buildWhere(
     const col = tbl[clause.field];
     const op = clause.operator;
     const val = clause.value as any;
+    const bind = (value: unknown) => requireBoundValues ? sql.param(value, {
+      mapToDriverValue(input) {
+        const mapped = col.mapToDriverValue(input);
+        if (drizzleOps.isSQLWrapper(mapped)) {
+          throw new Error('Drizzle DELETE RETURNING requires predicate codecs to produce bound values');
+        }
+        return mapped;
+      },
+    }) : value;
 
     switch (op) {
       case 'eq_exact':
@@ -110,24 +120,24 @@ function buildWhere(
         if (val === null) {
           return isNull(col);
         }
-        return eq(col, val);
+        return eq(col, bind(val));
       case 'ne':
         if (val === null) {
           return isNotNull(col);
         }
-        return ne(col, val);
+        return ne(col, bind(val));
       case 'gt':
-        return gt(col, val);
+        return gt(col, bind(val));
       case 'gte':
-        return gte(col, val);
+        return gte(col, bind(val));
       case 'lt':
-        return lt(col, val);
+        return lt(col, bind(val));
       case 'lte':
-        return lte(col, val);
+        return lte(col, bind(val));
       case 'in':
-        return inArray(col, Array.isArray(val) ? val : [val]);
+        return inArray(col, (Array.isArray(val) ? val : [val]).map(bind));
       case 'not_in':
-        return not(inArray(col, Array.isArray(val) ? val : [val]));
+        return not(inArray(col, (Array.isArray(val) ? val : [val]).map(bind)));
       case 'contains':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val)) + '%'} ESCAPE '!'`;
       case 'starts_with':
@@ -459,7 +469,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
                     throw new Error('Drizzle DELETE RETURNING cannot verify the predicate uses plain columns and bound values');
                   }
                 }
-                const condition = buildWhere(drizzleOps, table, params.where, dialect);
+                const condition = buildWhere(drizzleOps, table, params.where, dialect, true);
                 return trx.delete(table).where(condition).returning(columns).execute();
               }),
             }),

@@ -118,7 +118,7 @@ export async function executeDeleteReturning(
       columns = scopes.map(({ columnName }) => columnName);
       for (const plugin of plugins) {
         const naming = plugin as KyselyPlugin & { snakeCase?: (name: string) => string };
-        const camel = nodes.CamelCasePlugin.prototype as typeof naming;
+        const camel = nodes.CamelCasePlugin.prototype as unknown as typeof naming;
         const stockNaming = sameMethod(plugin.transformQuery, camel.transformQuery)
           && sameMethod(naming.snakeCase, camel.snakeCase);
         const stockSchema = sameMethod(plugin.transformQuery, nodes.WithSchemaPlugin.prototype.transformQuery);

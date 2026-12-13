@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
 import { createRequire } from 'node:module';
 import { sql } from 'drizzle-orm';
-import { alias, integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { alias, customType, integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import {
   AliasNode, AndNode, CamelCasePlugin, ColumnNode, Kysely, OperatorNode, ParensNode, ParseJSONResultsPlugin,
@@ -468,14 +468,16 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
   });
 });
 
-it('refuses a Drizzle table alias, long projection name and SQL predicate expression before DELETE', async () => {
+it('refuses unsupported Drizzle tables, projections and predicates before DELETE', async () => {
   const pg = new PGlite();
   const statements: string[] = [];
   try {
     await pg.exec("CREATE TABLE stored_item (item_id text); INSERT INTO stored_item VALUES ('a')");
     const longColumn = pgTable('stored_item', { itemId: text('a'.repeat(64)) });
+    const customColumn = customType<{ data: string }>({ dataType: () => 'text', toDriver: () => sql`NULL` });
+    const custom = pgTable('stored_item', { itemId: customColumn('item_id') });
     const db = drizzle(pg, {
-      schema: { item, aliased: alias(item, 'aliased_item'), longColumn },
+      schema: { item, aliased: alias(item, 'aliased_item'), longColumn, custom },
       logger: { logQuery: (statement) => statements.push(statement) },
     });
     const adapter = drizzleAdapter({ db, dialect: 'postgres' });
@@ -486,6 +488,9 @@ it('refuses a Drizzle table alias, long projection name and SQL predicate expres
       await expect(deleteRows(trx, {
         model: 'item', where: [{ field: 'itemId', operator: 'eq', value: sql`NULL` }],
       })).rejects.toThrow(/plain columns and bound values/);
+      await expect(deleteRows(trx, {
+        model: 'custom', where: [{ field: 'itemId', operator: 'eq', value: 'a' }],
+      })).rejects.toThrow(/predicate codecs to produce bound values/);
       expect(statements.slice(before)).toEqual([]);
     }, isolation);
     expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
