@@ -26,7 +26,7 @@ export type FinalEntry =
 /** What to do with an entry that already exists: update a regular file, or leave the entry alone. */
 export type ExistingEntryAction = "replace" | "skip";
 
-interface WriteDirectory {
+export interface WriteDirectory {
   open(file: string, flags: number, mode?: number): number;
   verify(): void;
 }
@@ -47,8 +47,17 @@ const MAX_ATTEMPTS = 3;
 const CHANGED = Symbol("entry changed");
 type Changed = typeof CHANGED;
 
-export function inspectFinalEntry(filePath: string): FinalEntry {
-  const stats = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+export function lstatCurrentEntry(filePath: string, verify?: () => void): BigIntStats | undefined {
+  try {
+    return lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+  } finally {
+    // A directory replacement can make lstat itself fail. Report the replacement before the lookup error.
+    verify?.();
+  }
+}
+
+export function inspectFinalEntry(filePath: string, verify?: () => void): FinalEntry {
+  const stats = lstatCurrentEntry(filePath, verify);
   if (stats === undefined) return { kind: "missing" };
   if (stats.isSymbolicLink()) return { kind: "symlink" };
   if (stats.isFile()) return { kind: "file", dev: stats.dev, ino: stats.ino };
@@ -116,13 +125,12 @@ function withVerifiedFile<T>(
     if (code !== undefined && ENTRY_CHANGED.has(code)) return CHANGED;
     // Without O_NOFOLLOW the open may have followed a link swapped in for the file to an entry it cannot open (EACCES,
     // EPERM). Only an error from the file that was checked, still at the path, is reported as it is.
-    if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
+    if (!isSameFile(lstatCurrentEntry(filePath, directory?.verify), expected)) return CHANGED;
     throw error;
   }
   return withDescriptor(fd, () => {
     if (!isSameFile(fstatSync(fd, { bigint: true }), expected)) return CHANGED;
-    if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
-    directory?.verify();
+    if (!isSameFile(lstatCurrentEntry(filePath, directory?.verify), expected)) return CHANGED;
     return body(fd);
   });
 }
@@ -174,8 +182,7 @@ function createExclusive(filePath: string, data: Buffer, directory?: WriteDirect
   return withDescriptor(fd, () => {
     if (directory) {
       const opened = fstatSync(fd, { bigint: true });
-      const entry = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
-      directory.verify();
+      const entry = lstatCurrentEntry(filePath, directory.verify);
       if (!isSameFile(entry, opened)) return CHANGED;
     }
     writeFileSync(fd, data);
@@ -184,9 +191,13 @@ function createExclusive(filePath: string, data: Buffer, directory?: WriteDirect
 }
 
 /** Inspects the final entry and runs `attempt`, inspecting again (at most `MAX_ATTEMPTS` times) while it changes. */
-function retryWhileChanging<T>(filePath: string, attempt: (entry: FinalEntry) => T | Changed): T {
+function retryWhileChanging<T>(
+  filePath: string,
+  attempt: (entry: FinalEntry) => T | Changed,
+  directory?: WriteDirectory,
+): T {
   for (let count = 1; count <= MAX_ATTEMPTS; count += 1) {
-    const result = windows ? withWindowsEntry(filePath, attempt) : attempt(inspectFinalEntry(filePath));
+    const result = windows ? withWindowsEntry(filePath, attempt) : attempt(inspectFinalEntry(filePath, directory?.verify));
     if (result !== CHANGED) return result;
   }
   throw Object.assign(new Error(`The entry at ${filePath} kept changing while it was being accessed.`), { code: "EEXIST" });
@@ -232,7 +243,6 @@ export function writeFileNoFollow(
   let data: Buffer | undefined;
   const encoded = () => (data ??= encodeContent(content));
   return retryWhileChanging(filePath, (entry) => {
-    directory?.verify();
     if (entry.kind === "missing") return createExclusive(filePath, encoded(), directory);
     if (decide(entry) === "skip") return "skipped";
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
@@ -247,7 +257,7 @@ export function writeFileNoFollow(
       writeFileSync(fd, bytes);
       return "written" as const;
     }, directory);
-  });
+  }, directory);
 }
 
 /**

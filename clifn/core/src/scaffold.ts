@@ -127,7 +127,7 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
   return withScaffoldRoot(cwd, isWithinRoot, invalidPath, (root) => {
     for (const operation of operations) {
       const file = path.resolve(cwd, operation.path);
-      if (!isWithinRoot(cwd, file)) throw invalidPath();
+      if (!isWithinRoot(cwd, file) && !isWithinRoot(root.physical, file)) throw invalidPath();
       if (operation.kind === "mkdir") {
         root.withDirectory(file, () => undefined);
         continue;
@@ -136,9 +136,10 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
       const relative = path.relative(cwd, file) || path.basename(file);
       const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) =>
         decideExisting(entry, operation.ifExists ?? "error", relative);
-      const outcome = root.withDirectory(file === cwd ? cwd : path.dirname(file), (directory) => {
+      const isRoot = file === cwd || file === root.physical;
+      const outcome = root.withDirectory(isRoot ? file : path.dirname(file), (directory) => {
         directory.verify();
-        if (file === cwd) {
+        if (isRoot) {
           decide({ kind: "directory" });
           return "skipped";
         }

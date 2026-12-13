@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -154,4 +154,32 @@ describe("createScaffold", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+    "accepts canonical absolute paths when the configured root is an alias",
+    async () => {
+      const scratch = await mkdtemp(path.join(os.tmpdir(), "clifn-scaffold-root-"));
+      try {
+        const parent = await realpath(scratch);
+        const root = path.join(parent, "root");
+        const alias = path.join(parent, "alias");
+        await mkdir(root);
+        await symlink(root, alias, "dir");
+        const directory = path.join(root, "nested");
+        const file = path.join(directory, "result.txt");
+        const operations = [
+          { kind: "mkdir", path: directory },
+          { kind: "write-file", path: file, content: "canonical" },
+        ] as const;
+        const scaffold = createScaffold();
+        const preview = await scaffold.apply(operations, { cwd: alias, dryRun: true });
+        expect(preview).toEqual({ written: [path.relative(alias, file)], skipped: [] });
+        await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(scaffold.apply(operations, { cwd: alias })).resolves.toEqual(preview);
+        await expect(readFile(file, "utf8")).resolves.toBe("canonical");
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    },
+  );
 });

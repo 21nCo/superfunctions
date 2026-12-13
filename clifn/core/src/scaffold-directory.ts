@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 
-import { withDescriptor } from "./no-follow-write.js";
+import { lstatCurrentEntry, withDescriptor, type WriteDirectory } from "./no-follow-write.js";
 import { mkdirAt, openAt } from "./scaffold-at.js";
 
 // Open directories for traversal even when the caller can search them but cannot list their contents.
@@ -20,14 +20,9 @@ interface DirectoryEntry {
   directory: BigIntStats;
 }
 
-interface ScaffoldDirectory {
-  verify(): void;
-  open(file: string, flags: number, mode?: number): number;
-}
-
 interface ScaffoldRoot {
   physical: string;
-  withDirectory<T>(directory: string, use: (directory: ScaffoldDirectory) => T): T;
+  withDirectory<T>(directory: string, use: (directory: WriteDirectory) => T): T;
 }
 
 /** A mkdir or file open takes a single basename relative to a verified directory descriptor. */
@@ -40,7 +35,7 @@ export function withScaffoldRoot<T>(
   const entry = lstatSync(root, { bigint: true });
   const rootEntry = resolveDirectory(root, root, entry);
   return withDescriptor(openDirectory(rootEntry), function useRoot(rootFd) {
-    function withDirectory<U>(directory: string, body: (directory: ScaffoldDirectory) => U): U {
+    function withDirectory<U>(directory: string, body: (directory: WriteDirectory) => U): U {
       const ancestors = [rootEntry];
       let current = rootEntry;
       let fd = rootFd;
@@ -48,21 +43,21 @@ export function withScaffoldRoot<T>(
         for (const ancestor of ancestors) checkDirectory(ancestor);
       };
       try {
-        const relative = path.relative(root, directory);
+        // Absolute inputs may already be spelled under the verified physical root.
+        let logical = contains(root, directory) ? root : rootEntry.physical;
+        const relative = path.relative(logical, directory);
         for (const name of relative === "" ? [] : relative.split(path.sep)) {
-          const logical = path.join(current.logical, name);
+          logical = path.join(logical, name);
           const physical = path.join(current.physical, name);
-          let entry = lstatSync(logical, OPTIONAL_STAT);
+          let entry = lstatCurrentEntry(logical, verify);
           if (!entry) {
-            verify();
             try {
               mkdirAt(fd, logical, physical);
             } catch (error) {
               // Another scaffold can create the same directory. A link at this name cannot be that directory.
               if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
             }
-            verify();
-            entry = lstatSync(logical, OPTIONAL_STAT);
+            entry = lstatCurrentEntry(logical, verify);
             if (!entry?.isDirectory()) throw invalid();
           }
           const child = resolveDirectory(logical, physical, entry, rootEntry.physical);
