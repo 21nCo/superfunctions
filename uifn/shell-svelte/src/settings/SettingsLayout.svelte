@@ -51,6 +51,13 @@
   const uid = $props.id();
   let root: HTMLElement | undefined = $state();
   let heading: HTMLElement | undefined = $state();
+  // The layout's own parts, bound directly so a layout nested in a section never mistakes the inner one's for its own.
+  let nav: HTMLElement | undefined = $state();
+  let page: HTMLElement | undefined = $state();
+  let backButton: HTMLElement | undefined = $state();
+  let content: HTMLElement | undefined = $state();
+  // The section content last rendered, so replacing it under the same id counts as a new section.
+  let renderedContent: Snippet | undefined;
   // Wide until measured, so the server and the first render show the list and the first section.
   let wide = $state(true);
 
@@ -69,10 +76,6 @@
   const showList = $derived(wide || shown === undefined);
   const headingId = $derived(`uifn-settings-${uid}-heading`);
 
-  function part(name: string): HTMLElement | null | undefined {
-    return root?.querySelector<HTMLElement>(`[data-uifn-settings-part="${name}"]`);
-  }
-
   function focusedElement(): Element | null {
     return (root?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null;
   }
@@ -82,14 +85,14 @@
   }
 
   function navItem(id: string | undefined): HTMLElement | undefined {
-    return [...(root?.querySelectorAll<HTMLElement>('[data-uifn-settings-part="nav-item"]') ?? [])]
+    return [...(nav?.querySelectorAll<HTMLElement>('[data-uifn-settings-part="nav-item"]') ?? [])]
       .find((item) => item.dataset.sectionId === id);
   }
 
   // A section focused on a wide screen stays open when the screen narrows, instead of giving way to the list.
   function setWide(next: boolean): void {
     if (next === wide) return;
-    if (!next && chosen === undefined && shown && within(part('page'), focusedElement())) current = shown.id;
+    if (!next && chosen === undefined && shown && within(page, focusedElement())) current = shown.id;
     wide = next;
   }
 
@@ -101,16 +104,18 @@
     const pageVisible = Boolean(shown && (wide || chosen));
     const backVisible = pageVisible && !wide;
     const pageId = shown?.id;
+    const pageContent = pageVisible ? shown?.content : undefined;
     const ids = sections.map((section) => section.id);
     untrack(() => {
       const active = focusedElement();
-      const page = part('page');
-      const lost = (!navVisible && within(part('nav'), active)) ||
+      const replaced = page?.dataset.sectionId !== pageId || renderedContent !== pageContent;
+      renderedContent = pageContent;
+      const lost = (!navVisible && within(nav, active)) ||
         (!pageVisible && within(page, active)) ||
-        (!backVisible && within(part('back'), active)) ||
-        (pageVisible && page?.dataset.sectionId !== pageId && within(part('content'), active));
+        (!backVisible && within(backButton, active)) ||
+        (pageVisible && replaced && within(content, active));
       const entry = navVisible && active instanceof HTMLElement && active.dataset.uifnSettingsPart === 'nav-item' &&
-        within(part('nav'), active) ? active : undefined;
+        active.closest('[data-uifn-settings-part="nav"]') === nav ? active : undefined;
       if (entry && entry.dataset.sectionId !== undefined && !ids.includes(entry.dataset.sectionId)) {
         // The focused list entry is going away while the list stays: the first remaining entry takes focus.
         void focusAfterUpdate(() => navItem(ids[0]));
@@ -151,7 +156,7 @@
   data-layout={wide ? 'split' : 'stacked'}
 >
   {#if showList}
-    <nav data-uifn-settings-part="nav" aria-label={label}>
+    <nav bind:this={nav} data-uifn-settings-part="nav" aria-label={label}>
       <ul data-uifn-settings-part="nav-list" role="list">
         {#each sections as section (section.id)}
           {@const isCurrent = wide && section.id === shown?.id}
@@ -180,9 +185,9 @@
     </nav>
   {/if}
   {#if shown && (wide || chosen)}
-    <section data-uifn-settings-part="page" data-section-id={shown.id} aria-labelledby={headingId}>
+    <section bind:this={page} data-uifn-settings-part="page" data-section-id={shown.id} aria-labelledby={headingId}>
       {#if !wide}
-        <button type="button" data-uifn-settings-part="back" onclick={back}>
+        <button type="button" bind:this={backButton} data-uifn-settings-part="back" onclick={back}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5" /></svg>
           <span>{backLabel}</span>
         </button>
@@ -193,7 +198,7 @@
           <p data-uifn-settings-part="description">{shown.description}</p>
         {/if}
       </header>
-      <div data-uifn-settings-part="content">
+      <div bind:this={content} data-uifn-settings-part="content">
         {@render shown.content()}
       </div>
     </section>

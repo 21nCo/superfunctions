@@ -12,6 +12,7 @@
     labels,
     inForm = false,
     onchange,
+    onerror,
   }: {
     appearance?: SavedAppearance;
     policy: AppearancePolicy;
@@ -22,11 +23,12 @@
     labels?: AppearanceSettingsLabelOverrides;
     inForm?: boolean;
     onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
+    onerror?: (error: unknown, appearance: SavedAppearance) => void;
   } = $props();
 </script>
 
 {#snippet settings()}
-  <AppearanceSettings bind:appearance {policy} {registry} {store} {families} {labels} {onchange} />
+  <AppearanceSettings bind:appearance {policy} {registry} {store} {families} {labels} {onchange} {onerror} />
 {/snippet}
 
 <div {dir}>
