@@ -24,4 +24,4 @@ export { default as SettingsLayout } from './settings/SettingsLayout.svelte';
 export { default as AppearanceSettings } from './settings/AppearanceSettings.svelte';
 export type { SettingsLayoutProps, SettingsSection } from './settings/SettingsLayout.svelte';
 export type { AppearanceSettingsProps, AppearanceSettingsStore } from './settings/AppearanceSettings.svelte';
-export { DEFAULT_APPEARANCE_SETTINGS_LABELS, type AppearanceSchemeFamily, type AppearanceSettingsLabels } from './settings/appearance.js';
+export { DEFAULT_APPEARANCE_SETTINGS_LABELS, type AppearanceSchemeFamily, type AppearanceSettingsLabels, type AppearanceSettingsLabelOverrides } from './settings/appearance.js';

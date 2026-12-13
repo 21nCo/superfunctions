@@ -44,6 +44,13 @@ export interface AppearanceSettingsLabels {
   empty: string;
 }
 
+/** Label overrides: any string, and any part of a label map, which extends the defaults. */
+export type AppearanceSettingsLabelOverrides = {
+  [K in keyof AppearanceSettingsLabels]?: AppearanceSettingsLabels[K] extends Record<string, string>
+    ? Partial<AppearanceSettingsLabels[K]>
+    : AppearanceSettingsLabels[K];
+};
+
 export const DEFAULT_APPEARANCE_SETTINGS_LABELS: Readonly<AppearanceSettingsLabels> = Object.freeze({
   mode: 'Mode',
   modes: { light: 'Light', dark: 'Dark', system: 'System' },
@@ -78,7 +85,7 @@ export function registryDefaults(registry: AppearanceProfileRegistry = {}): Appe
 }
 
 /** Labels with overrides applied: maps such as `families` extend the defaults, and undefined overrides are ignored. */
-export function mergeLabels(overrides: Partial<AppearanceSettingsLabels> | undefined): AppearanceSettingsLabels {
+export function mergeLabels(overrides: AppearanceSettingsLabelOverrides | undefined): AppearanceSettingsLabels {
   const merged: Record<string, unknown> = { ...DEFAULT_APPEARANCE_SETTINGS_LABELS };
   for (const [key, value] of Object.entries(overrides ?? {})) {
     if (value === undefined) continue;

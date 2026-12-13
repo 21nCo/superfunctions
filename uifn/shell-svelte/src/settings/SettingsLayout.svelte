@@ -109,7 +109,8 @@
         (!pageVisible && within(page, active)) ||
         (!backVisible && within(part('back'), active)) ||
         (pageVisible && page?.dataset.sectionId !== pageId && within(part('content'), active));
-      const entry = navVisible && active instanceof HTMLElement && active.dataset.uifnSettingsPart === 'nav-item' ? active : undefined;
+      const entry = navVisible && active instanceof HTMLElement && active.dataset.uifnSettingsPart === 'nav-item' &&
+        within(part('nav'), active) ? active : undefined;
       if (entry && entry.dataset.sectionId !== undefined && !ids.includes(entry.dataset.sectionId)) {
         // The focused list entry is going away while the list stays: the first remaining entry takes focus.
         void focusAfterUpdate(() => navItem(ids[0]));

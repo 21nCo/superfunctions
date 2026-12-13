@@ -526,6 +526,9 @@
     --uifn-settings-current-fg: var(--uifn-color-accent-text, var(--uifn-settings-fg));
     --uifn-settings-checked: var(--uifn-color-accent-solid, Highlight);
     --uifn-settings-focus-ring: var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, Highlight));
+  }
+
+  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"]) {
     color: var(--uifn-settings-fg);
     font-family: var(--uifn-typography-family-sans, ui-sans-serif, system-ui, sans-serif);
     font-size: var(--uifn-typography-size-md, .875rem);

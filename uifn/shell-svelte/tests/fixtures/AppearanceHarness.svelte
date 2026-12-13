@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AppearancePolicy, AppearanceProfileRegistry, AppearanceValue, SavedAppearance } from '@uifn/theme';
-  import { AppearanceSettings, type AppearanceSchemeFamily, type AppearanceSettingsLabels, type AppearanceSettingsStore } from '../../src/index.js';
+  import { AppearanceSettings, type AppearanceSchemeFamily, type AppearanceSettingsLabelOverrides, type AppearanceSettingsStore } from '../../src/index.js';
 
   let {
     appearance = $bindable(),
@@ -19,7 +19,7 @@
     store?: AppearanceSettingsStore;
     families?: readonly AppearanceSchemeFamily[];
     dir?: 'ltr' | 'rtl';
-    labels?: Partial<AppearanceSettingsLabels>;
+    labels?: AppearanceSettingsLabelOverrides;
     inForm?: boolean;
     onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
   } = $props();

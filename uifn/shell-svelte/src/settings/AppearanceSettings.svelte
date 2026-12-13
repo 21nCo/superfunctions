@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import type { AppearancePolicy, AppearanceProfileRegistry, AppearanceValue, SavedAppearance } from '@uifn/theme';
-  import type { AppearanceSchemeFamily, AppearanceSettingsLabels } from './appearance.js';
+  import type { AppearanceSchemeFamily, AppearanceSettingsLabelOverrides } from './appearance.js';
 
   /** Where AppearanceSettings saves each change. */
   export interface AppearanceSettingsStore {
@@ -23,7 +23,8 @@
     onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
     /** Pairs light and dark themes; by default themes are grouped by their id without `-light` or `-dark`. */
     families?: readonly AppearanceSchemeFamily[];
-    labels?: Partial<AppearanceSettingsLabels>;
+    /** Visible strings; label maps such as `modes` or `families` extend the defaults. */
+    labels?: AppearanceSettingsLabelOverrides;
     class?: string;
   }
 </script>

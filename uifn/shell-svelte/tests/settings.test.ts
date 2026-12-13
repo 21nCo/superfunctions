@@ -13,6 +13,7 @@ import AppearanceHarness from './fixtures/AppearanceHarness.svelte';
 import SettingsHarness from './fixtures/SettingsHarness.svelte';
 import ReactiveAppearanceHarness from './fixtures/ReactiveAppearanceHarness.svelte';
 import { deriveSchemeFamilies } from '../src/settings/appearance.js';
+import type { AppearanceSettingsLabelOverrides } from '../src/index.js';
 
 afterEach(() => cleanup());
 
@@ -274,6 +275,13 @@ describe('AppearanceSettings', () => {
     expect(groupNames()).not.toContain('Dark color scheme');
   });
 
+  it('takes part of a label map in its typed overrides', () => {
+    const labels: AppearanceSettingsLabelOverrides = { modes: { dark: 'Nuit' } };
+    setup({}, { labels });
+    expect(radio('Mode', 'Nuit')).toBeTruthy();
+    expect(radio('Mode', 'Light')).toBeTruthy();
+  });
+
   it('keeps its radios out of a surrounding form', async () => {
     setup({}, { inForm: true });
     const form = screen.getByRole('form', { name: 'Preferences' }) as HTMLFormElement;
@@ -530,6 +538,18 @@ describe('SettingsLayout', () => {
     await tick();
     await tick();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Profile/ }));
+  });
+
+  it('leaves focus alone when another layout loses the entry with the same id', async () => {
+    setupLayout(false);
+    const other = render(SettingsHarness, { props: {} });
+    await tick();
+    const focused = screen.getAllByRole('button', { name: /Appearance/ })[0];
+    focused.focus();
+    await other.rerender({ without: 'appearance' });
+    await tick();
+    await tick();
+    expect(document.activeElement).toBe(focused);
   });
 
   it('stops listening to the viewport when it unmounts', async () => {
