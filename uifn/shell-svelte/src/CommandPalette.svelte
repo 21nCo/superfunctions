@@ -130,11 +130,17 @@
     });
   });
 
-  // A new container takes effect while the palette is closed, so an open palette never loses its state.
+  // A new container takes effect while the palette is closed or as it opens, so an open palette never loses its
+  // state.
   let portalTarget = $state.raw(untrack(() => container));
+  let portalOpen = false;
   $effect.pre(() => {
     const next = container;
-    if (!open) portalTarget = next;
+    const isOpen = open;
+    untrack(() => {
+      if (!isOpen || !portalOpen) portalTarget = next;
+      portalOpen = isOpen;
+    });
   });
 
   // The palette searches in a session of its own, so another consumer of the registry can neither replace its

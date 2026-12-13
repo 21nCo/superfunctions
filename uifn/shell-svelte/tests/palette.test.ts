@@ -363,6 +363,30 @@ describe('CommandPalette', () => {
     }
   });
 
+  it('opens in a container passed in the same update as open', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const { rerender } = setup();
+      await settle();
+      await rerender({ container: host, open: true });
+      await settle();
+      expect(host.contains(screen.getByRole('dialog'))).toBe(true);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('clears its results when the registry is destroyed while open', async () => {
+    const { commands } = setup();
+    await openWithShortcut();
+    expect(options()).toHaveLength(3);
+    commands.destroy();
+    await settle();
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    expect(status()).toBe('No results');
+  });
+
   it('portals into a given container, so a shortcut scoped to it closes the palette from the field', async () => {
     const host = document.createElement('div');
     document.body.append(host);

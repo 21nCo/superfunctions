@@ -462,8 +462,10 @@ describe('createCommands', () => {
     second.subscribe(listener);
     listener.mockClear();
     second.destroy();
+    expect(listener).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ query: '', loading: false, results: [] }));
     expect(resultIds(await second.search('doc', undefined))).toEqual([]);
-    expect(listener).not.toHaveBeenCalled();
+    expect(listener).toHaveBeenCalledOnce();
     expect(resultIds(await first.search('doc', undefined))).toEqual(['docs']);
   });
 
@@ -472,7 +474,11 @@ describe('createCommands', () => {
     registry.register(command('docs', 'Open docs'));
     const session = registry.createSearch();
     await session.search('doc', undefined);
+    const listener = vi.fn();
+    session.subscribe(listener);
+    listener.mockClear();
     registry.destroy();
+    expect(listener).toHaveBeenCalledOnce();
     expect(resultIds(session.getSnapshot())).toEqual([]);
     expect(resultIds(await session.search('doc', undefined))).toEqual([]);
     expect(resultIds(await registry.createSearch().search('doc', undefined))).toEqual([]);

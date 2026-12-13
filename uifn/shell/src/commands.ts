@@ -279,13 +279,14 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       },
       close() {
         if (closed) return;
-        // Closed before aborting, so an abort handler that searches again is refused.
+        // Closed before aborting or notifying, so an abort handler or subscriber that searches again is refused.
+        // Subscribers hear the empty snapshot once, so a consumer showing results clears them.
         closed = true;
         sessions.delete(session);
         const request = active;
         active = null;
-        listeners.clear();
         publish('', false, false, []);
+        listeners.clear();
         request?.abort();
       },
       destroy() {
