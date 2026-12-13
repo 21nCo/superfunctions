@@ -341,6 +341,28 @@ describe('CommandPalette', () => {
     expect(document.querySelector('[data-uifn-part="loading"]')).toBeNull();
   });
 
+  it('keeps an open palette where it is when the container changes, and moves it on the next opening', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const { rerender, runs } = setup();
+      await openWithShortcut();
+      await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+      await settle();
+      await rerender({ container: host });
+      await settle();
+      expect(host.contains(screen.getByRole('dialog'))).toBe(false);
+      expect(highlighted()).toBe(options()[1]);
+      await fireEvent.keyDown(field(), { key: 'Enter' });
+      await settle();
+      expect(runs).toEqual(['open-settings:test-user']);
+      await openWithShortcut();
+      expect(host.contains(screen.getByRole('dialog'))).toBe(true);
+    } finally {
+      host.remove();
+    }
+  });
+
   it('portals into a given container, so a shortcut scoped to it closes the palette from the field', async () => {
     const host = document.createElement('div');
     document.body.append(host);

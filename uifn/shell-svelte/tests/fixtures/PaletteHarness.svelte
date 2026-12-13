@@ -12,6 +12,7 @@
     onOpenChange,
     onShortcuts,
     context = { user: 'test-user' },
+    container = null,
   }: {
     commands: CommandRegistry<{ user: string }>;
     open?: boolean;
@@ -21,6 +22,7 @@
     onOpenChange?: (open: boolean) => void;
     onShortcuts?: (registry: ShortcutRegistry) => void;
     context?: { user: string; section?: string };
+    container?: HTMLElement | null;
   } = $props();
 
   const shortcuts = useShortcuts({ platform: 'other' });
@@ -35,6 +37,7 @@
 <CommandPalette
   {commands}
   {context}
+  {container}
   bind:open
   {keys}
   {onRun}

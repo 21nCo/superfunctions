@@ -82,7 +82,7 @@ Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and t
   - Enter or a click closes the palette, returns focus to where it was, then runs the result with `context`, so a command that moves focus keeps it. A command that throws or rejects goes to the registry's `onError`; `onRun(result, succeeded)` reports each run.
   - `icon(name, result)` renders a result's `icon` name; render `aria-hidden` artwork. A command's `shortcut` names a registered shortcut id, shown at the end of its row.
 
-The palette portals to the document body (or to `container`), so put the theme's variables where it inherits them (for example on `:root`). With `useShortcuts({ target })` scoped to an element, pass that element (or one inside it) as `container`, so the palette's own shortcut still reaches the registry from its search field. Its parts carry `data-uifn-shell-part="command-palette"` and related values; `--uifn-shell-palette-width` (40rem) sets its width.
+The palette portals to the document body (or to `container`), so put the theme's variables where it inherits them (for example on `:root`). With `useShortcuts({ target })` scoped to an element, pass that element (or one inside it) as `container`, so the palette's own shortcut still reaches the registry from its search field. A new `container` takes effect the next time the palette opens. Its parts carry `data-uifn-shell-part="command-palette"` and related values; `--uifn-shell-palette-width` (40rem) sets its width.
 
 ## Custom parts
 

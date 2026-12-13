@@ -477,4 +477,23 @@ describe('createCommands', () => {
     expect(resultIds(await session.search('doc', undefined))).toEqual([]);
     expect(resultIds(await registry.createSearch().search('doc', undefined))).toEqual([]);
   });
+
+  it('refuses a search started by an abort handler while a session closes', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let retried: Promise<CommandSnapshot<void>> | undefined;
+    const retry = vi.fn();
+    registry.registerSource({
+      id: 'slow',
+      search: (query, _context, signal) => {
+        if (query === 'first') signal.addEventListener('abort', () => { retry(); retried = session.search('retry', undefined); });
+        return new Promise(() => undefined);
+      },
+    });
+    void session.search('first', undefined);
+    session.destroy();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(resultIds(await retried!)).toEqual([]);
+    expect(session.getSnapshot()).toMatchObject({ query: '', loading: false });
+  });
 });

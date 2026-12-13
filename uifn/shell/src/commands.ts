@@ -279,12 +279,14 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       },
       close() {
         if (closed) return;
-        active?.abort();
+        // Closed before aborting, so an abort handler that searches again is refused.
+        closed = true;
+        sessions.delete(session);
+        const request = active;
         active = null;
         listeners.clear();
         publish('', false, false, []);
-        closed = true;
-        sessions.delete(session);
+        request?.abort();
       },
       destroy() {
         if (session === shared) return;

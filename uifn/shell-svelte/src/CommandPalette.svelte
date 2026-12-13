@@ -81,7 +81,8 @@
   }
 
   let query = $state('');
-  let snapshot = $state.raw<CommandSnapshot<Context>>(untrack(() => commands.getSnapshot()));
+  // Filled only from the palette's own search session.
+  let snapshot = $state.raw<CommandSnapshot<Context>>({ query: '', commandsOnly: false, loading: false, results: [] });
 
   function setOpen(next: boolean): void {
     if (open === next) return;
@@ -127,6 +128,13 @@
       }
       wasOpen = isOpen;
     });
+  });
+
+  // A new container takes effect while the palette is closed, so an open palette never loses its state.
+  let portalTarget = $state.raw(untrack(() => container));
+  $effect.pre(() => {
+    const next = container;
+    if (!open) portalTarget = next;
   });
 
   // The palette searches in a session of its own, so another consumer of the registry can neither replace its
@@ -309,8 +317,8 @@
 
 <Dialog.Root open={open} onOpenChange={setOpen}>
   <!-- The portal reads its container when it mounts, so a new container mounts a new portal. -->
-  {#key container}
-  <Dialog.Portal {container}>
+  {#key portalTarget}
+  <Dialog.Portal container={portalTarget}>
     <Dialog.Backdrop data-uifn-shell-part="command-palette-backdrop" />
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
       <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
