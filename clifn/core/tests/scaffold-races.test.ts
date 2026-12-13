@@ -14,7 +14,7 @@ vi.mock("../src/scaffold-at.js", async (importOriginal) => ({
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), writeFileSync: vi.fn(fs.writeFileSync) };
 });
 
 const native = await vi.importActual<typeof import("../src/scaffold-at.js")>("../src/scaffold-at.js");
@@ -42,6 +42,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
 
   afterEach(() => {
     vi.mocked(lstatSync).mockReset();
+    vi.mocked(writeFileSync).mockReset();
     vi.mocked(openAt).mockReset();
     vi.mocked(mkdirAt).mockReset();
     rmSync(scratch, { recursive: true, force: true });
@@ -81,6 +82,18 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
   async function expectCollision(file: string): Promise<void> {
     await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_EXISTS");
     expect(readFileSync(file, "utf8")).toBe("other writer");
+  }
+
+  function replaceParentAfterWrite(): void {
+    vi.mocked(writeFileSync).mockImplementationOnce((...args) => {
+      nativeFs.writeFileSync(...args);
+      replaceEntry(join(cwd, "nested"), { link: outside });
+    });
+  }
+
+  function expectCompletedWrite(): void {
+    expect(readFileSync(join(scratch, "displaced", "result.txt"), "utf8")).toBe(operations[0].content);
+    expectEmpty();
   }
 
   it.each([
@@ -228,11 +241,54 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expect(readFileSync(displaced, "utf8")).toBe("");
   });
 
+  it.each(["error", "overwrite"] as const)("reports a completed %s-mode write after its parent changes", async (ifExists) => {
+    if (ifExists === "overwrite") writeFileSync(join(cwd, operations[0].path), "original");
+    replaceParentAfterWrite();
+
+    await expect(createScaffold().apply([{ ...operations[0], ifExists }], { cwd })).resolves.toEqual({
+      written: [operations[0].path], skipped: [],
+    });
+    expectCompletedWrite();
+  });
+
+  it("checks the parent again before a later operation after a completed write", async () => {
+    const laterPath = vi.fn(() => "nested/later.txt");
+    const later = { ...operations[0], get path() { return laterPath(); } };
+    replaceParentAfterWrite();
+
+    await expectScaffoldRejection([...operations, later], "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(laterPath).toHaveBeenCalled();
+    expectCompletedWrite();
+    expect(readdirSync(join(scratch, "displaced"))).toEqual(["result.txt"]);
+  });
+
+  it("preserves a verified collision when the parent changes before cleanup", async () => {
+    const parent = join(cwd, "nested");
+    const file = join(cwd, operations[0].path);
+    writeFileSync(file, "other writer");
+    let leafChecked = false;
+    vi.mocked(lstatSync).mockImplementation((candidate, options) => {
+      const entry = nativeFs.lstatSync(candidate, options);
+      if (candidate === file) leafChecked = true;
+      if (leafChecked && candidate === parent) {
+        leafChecked = false;
+        replaceEntry(parent, { link: outside });
+      }
+      return entry;
+    });
+
+    await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_EXISTS");
+    expect(readFileSync(join(scratch, "displaced", "result.txt"), "utf8")).toBe("other writer");
+    expectEmpty();
+  });
+
   it.skipIf(!permissionsSupported).each([
     ["filesystem writes denied", true, false, "ERR_ACCESS_DENIED"],
     ["native addons denied", false, true, "ERR_DLOPEN_DISABLED"],
     ["both granted and reads limited to the project and dependencies", true, true, "ok"],
   ] as const)("honors Node permissions for file creation and mkdir with %s", (_, addons, writes, outcome) => {
+    const existing = join(cwd, "nested", "existing.txt");
+    writeFileSync(existing, "original");
     const workspace = fileURLToPath(new URL("../../../", import.meta.url));
     const reads = outcome === "ok"
       ? [`--allow-fs-read=${workspace}*`, `--allow-fs-read=${cwd}`, `--allow-fs-read=${join(cwd, "*")}`]
@@ -251,6 +307,10 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
         { kind: "write-file", path: "result.txt", content: "test-content" },
         { kind: "mkdir", path: "generated" },
         { kind: "write-file", path: ".", content: "test-content", ifExists: "skip" },
+        { kind: "mkdir", path: "nested" },
+        { kind: "write-file", path: "nested/existing.txt", content: "test-content", ifExists: "skip" },
+        { kind: "write-file", path: "nested/existing.txt", content: "test-content" },
+        { kind: "write-file", path: "nested/result.txt", content: "test-content" },
       ]) {
         try {
           const result = await scaffold.apply([op], { cwd });
@@ -268,8 +328,10 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     });
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
-    expect(child.stdout.trim().split("\n")).toEqual([outcome, outcome, "skipped"]);
+    expect(child.stdout.trim().split("\n")).toEqual([outcome, outcome, "skipped", "ok", "skipped", "CLIFN_SCAFFOLD_EXISTS", outcome]);
     const expected = outcome === "ok" ? ["generated", "nested", "result.txt"] : ["nested"];
     expect(readdirSync(cwd).sort()).toEqual(expected);
+    expect(readdirSync(join(cwd, "nested")).sort()).toEqual(outcome === "ok" ? ["existing.txt", "result.txt"] : ["existing.txt"]);
+    expect(readFileSync(existing, "utf8")).toBe("original");
   });
 });

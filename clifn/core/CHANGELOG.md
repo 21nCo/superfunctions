@@ -2,7 +2,7 @@
 
 ## 0.13.3
 
-- On Linux and macOS, scaffold creation and writes are bound to verified directory descriptors. A root or parent replaced during the operation is rejected with `CLIFN_SCAFFOLD_INVALID_PATH`, and existing-file policies still use exclusive creation and the no-follow writer (CLI-48). With Node's permission model enabled, grant the relevant filesystem access and allow native addons for POSIX scaffold mutations.
+- On Linux and macOS, scaffold creation and writes are bound to verified directory descriptors. A root or parent substitution detected before a mutation is rejected with `CLIFN_SCAFFOLD_INVALID_PATH`. Existing-file policies still use exclusive creation and the no-follow writer (CLI-48). With Node's permission model enabled, creating directories and creating or updating files require native addons and the relevant filesystem grants. Classifying existing entries requires only read access.
 - Update notices quote package names that need escaping in a POSIX shell. Plain and scoped names keep their usual spelling (CLI-48).
 
 ## 0.13.2

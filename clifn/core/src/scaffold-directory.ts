@@ -3,7 +3,7 @@ import { constants as osConstants } from "node:os";
 import path from "node:path";
 import { getSystemErrorMap } from "node:util";
 
-import { lstatCurrentEntry, withDescriptor, type WriteDirectory } from "./no-follow-write.js";
+import { lstatCurrentEntry, withClose, withDescriptor, type WriteDirectory } from "./no-follow-write.js";
 import { mkdirAt, openAt, openDirectoryAt } from "./scaffold-at.js";
 
 // Open directories for traversal even when the caller can search them but cannot list their contents.
@@ -155,7 +155,24 @@ export function withScaffoldRoot<T>(
 
       let physical = physicalRoot;
       let fd = rootFd;
-      try {
+      let boundDepth = 0;
+
+      // Existing entries can be classified with Node's filesystem APIs. Load the native addon only for a mutation.
+      function mutationParent(): number {
+        for (const ancestor of ancestors.slice(boundDepth)) {
+          const previous = fd;
+          fd = openDirectoryAt(previous, ancestor.physical, DIRECTORY, verify);
+          if (previous !== rootFd) closeSync(previous);
+          verifyDescriptor(fd, ancestor.identity);
+          verify();
+          boundDepth += 1;
+        }
+        return fd;
+      }
+
+      return withClose(() => {
+        if (fd !== rootFd) closeSync(fd);
+      }, () => {
         const relative = path.relative(physicalRoot, target);
         for (const name of relative === "" ? [] : relative.split(path.sep)) {
           physical = path.join(physical, name);
@@ -165,7 +182,7 @@ export function withScaffoldRoot<T>(
             if (contains(physical, existing)) throw invalid();
             const logical = path.resolve(requested, path.relative(target, physical));
             try {
-              mkdirAt(fd, logical, physical, verify);
+              mkdirAt(mutationParent(), logical, physical, verify);
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
             }
@@ -178,24 +195,15 @@ export function withScaffoldRoot<T>(
             throw directoryError(operation === "mkdir" && physical === target ? "EEXIST" : "ENOTDIR", requested);
           }
           ancestors.push({ physical, identity });
-          const previous = fd;
-          fd = openDirectoryAt(previous, physical, DIRECTORY, verify);
-          if (previous !== rootFd) closeSync(previous);
-          verifyDescriptor(fd, identity);
-          verify();
         }
 
+        verify();
+        // Cleanup leaves the operation's result intact. The next operation resolves and verifies its path again.
         return body({
           verify,
-          open: (file, flags, mode) => openAt(fd, file, path.join(target, path.basename(file)), flags, mode, verify),
+          open: (file, flags, mode) => openAt(mutationParent(), file, path.join(target, path.basename(file)), flags, mode, verify),
         });
-      } finally {
-        try {
-          verify();
-        } finally {
-          if (fd !== rootFd) closeSync(fd);
-        }
-      }
+      });
     }
   });
 }

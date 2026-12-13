@@ -88,7 +88,7 @@ export function withDescriptor<T>(fd: number, body: (fd: number) => T): T {
   return withClose(() => closeSync(fd), () => body(fd));
 }
 
-function withClose<T>(close: () => void, body: () => T): T {
+export function withClose<T>(close: () => void, body: () => T): T {
   let result: T;
   try {
     result = body();
