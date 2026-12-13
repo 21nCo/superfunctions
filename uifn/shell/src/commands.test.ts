@@ -618,4 +618,3 @@ describe('createCommands', () => {
     expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'test-stale-when' }), expect.anything());
   });
 });
-

@@ -199,6 +199,18 @@ describe('TagsInput chips', () => {
     tags.destroy();
   });
 
+  it('leave unfinished IME text to the IME', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['red'] } as never);
+    tags.actions.compositionStart();
+    tags.actions.compositionUpdate('wri');
+    const enter = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
+    tags.parts.input.getProps().on?.keydown?.(enter);
+    expect(enter.preventDefault).not.toHaveBeenCalled();
+    expect(tags.getState().selectedKeys).toEqual(['red']);
+    tags.destroy();
+  });
+
   it('keep a roving tab stop after an initial query that matched none of them', async () => {
     const { createTagsInputController } = await import('../primitives');
     const tags = createTagsInputController({ defaultValue: ['red', 'blue'], defaultInputValue: 'zzz' } as never);

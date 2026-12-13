@@ -988,10 +988,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         input: (event) => actions.setInputValue(eventValue(event)),
         keydown: (event) => {
           const key = event?.key ?? '';
+          // A key that is part of an IME composition belongs to the IME: no tag commit, removal or choice.
+          if (config.editable && ((event as { isComposing?: boolean } | undefined)?.isComposing || store.getState().composing)) return;
           // The text the field shows: a controlled draft its owner has yet to sync counts.
           const shownText = () => {
             const current = store.getState();
-            return current.composing || inputControlled ? current.draftValue : current.inputValue;
+            return inputControlled ? current.draftValue : current.inputValue;
           };
           if (
             config.inputCommitKeys?.includes(key)
@@ -1010,9 +1012,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
             if (lastValue) actions.removeValue(lastValue);
             return;
           }
-          // Space types a space in an editable field; it never chooses the highlighted item. A key that is part of an
-          // IME composition belongs to the IME.
-          if (config.editable && (key === ' ' || (event as { isComposing?: boolean } | undefined)?.isComposing)) return;
+          // Space types a space in an editable field; it never chooses the highlighted item.
+          if (config.editable && key === ' ') return;
           // Enter that chooses the highlighted item is handled here, so a form does not submit and a keyboard
           // shortcut bound to the same keys (which skips cancelled events) does not run as well.
           if (key === 'Enter' && choosesFromShownList(event)) event?.preventDefault?.();
