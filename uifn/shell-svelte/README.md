@@ -94,7 +94,8 @@ The palette portals to the document body (or to `container`), so put the theme's
   const registry = { typefaces: [{ id: 'system', label: 'System', family: 'system-ui, sans-serif' }] };
   const policy = definePolicy({ density: { mode: 'fixed', value: 'comfortable' } }, registry);
   const defaults = parseAppearance('{}', registry).appearance;
-  const store = { save: (saved) => { try { localStorage.setItem('appearance', JSON.stringify(saved)); } catch {} } };
+  // Returning false (or throwing) tells AppearanceProfiles an applied profile was not saved.
+  const store = { save: (saved) => { try { localStorage.setItem('appearance', JSON.stringify(saved)); } catch { return false; } } };
 
   // Start from no saved choices (also on the server) and read storage in the browser.
   let appearance = $state({});
@@ -136,7 +137,28 @@ The palette portals to the document body (or to `container`), so put the theme's
   - `appearance` holds the user's saved choices and is bindable. A choice applies at once: it writes a new object to `appearance`, calls `onchange(appearance, effective)`, then `store.save(appearance)`, so a store that throws cannot hold back the preview. Saved choices the policy overrides are kept, so a looser policy later restores them. **Reset to defaults** (`labels.reset`) clears the choices users can change here, returning them to the policy defaults, and saves that.
   - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_SETTINGS_LABELS`), including `sizeValue(size)`, which formats an interface size. Maps such as `families` or `modes` extend the defaults, so `{ families: { acme: 'Acme' } }` keeps Standard and High contrast.
 
-Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Set them on either component; an `AppearanceSettings` inside a `SettingsLayout` inherits the layout's values. Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.
+- **`<AppearanceProfiles store>`** saves the current appearance as a named profile and lists the saved ones, each with a summary of its colour scheme, shape, typeface and interface size. Pass a store from `createProfileStore` made with the same `registry`, and bind the same `appearance` you bind to `AppearanceSettings`:
+
+  ```svelte
+  <script>
+    import { AppearanceProfiles } from '@uifn/shell-svelte';
+    import { createLocalStorageProfileStorage, createProfileStore } from '@uifn/theme';
+
+    const profiles = createProfileStore(createLocalStorageProfileStorage(), registry);
+  </script>
+
+  <!-- The same appearance and store as AppearanceSettings above, so an applied profile is saved and survives a reload. -->
+  <AppearanceProfiles store={profiles} bind:appearance appearanceStore={store} {policy} {registry} />
+  ```
+
+  - **Save current appearance** saves the bound choices under the name typed; choices never made are filled in from the registry defaults, and the new profile becomes the active one. Names are trimmed, 1 to 60 characters and unique regardless of case; an empty, too long or taken name shows a message under the field (`labels.errors`), announced as an alert, and keeps the typed text; any other failure shows `labels.saveFailed`.
+  - **Apply** makes a profile active, writes its appearance to `appearance`, calls `onapply(profile, appearance)`, then saves the appearance through `appearanceStore` (the `store` you pass to `AppearanceSettings`), so it is the one restored after a reload. If that save fails (it throws or returns `false`), the profile stays applied and a note (`labels.appearanceNotSaved`) says it lasts only until the page is closed. The active profile is marked (`aria-current`); applying it again restores it after later changes.
+  - **Rename** turns the profile's name into a field: Enter or **Save name** keeps the new name, Escape anywhere in the field's form or **Cancel** leaves it (without also closing a dialog the screen sits in, and not while an input method is composing), and focus returns to the profile's **Rename** button.
+  - **Delete** asks for confirmation in an alert dialog, with **Cancel** focused first. Deleting the active profile keeps the current appearance as it is, unsaved, and says so. After a delete, focus moves to the next profile (the previous one when the last is deleted), or to the name field when none is left. Pass `container` to place the dialog inside a themed element rather than the document body.
+  - `onchange(profiles)` follows every save, rename, apply and delete. When the store could not keep a change, such as when storage is full, a note says the change lasts only until the page is closed.
+  - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_PROFILES_LABELS`); the summary names modes, families, shapes and sizes with `appearanceLabels`, the labels `AppearanceSettings` takes, and `families` and `policy` as there, so colour schemes are named by the families the picker shows; with `policy`, each profile is summarised as applying it would show it, with choices the policy no longer allows replaced by its defaults. A row changed elsewhere through the same store (removed, replaced or renamed) is refreshed instead of acted on.
+
+Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Set them on any of these components; an `AppearanceSettings` or `AppearanceProfiles` inside a `SettingsLayout` inherits the layout's values. Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.
 
 ## Custom parts
 
