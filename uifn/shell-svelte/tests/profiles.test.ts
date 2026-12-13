@@ -474,6 +474,47 @@ describe('AppearanceProfiles', () => {
     expect(summary('Shared')['Color scheme']).toBe('System · Standard');
   });
 
+  it('summarises a profile as the policy applies it', async () => {
+    const policy = definePolicy({
+      'scheme.light': { mode: 'editable', options: ['uifn-light'], default: 'uifn-light' },
+      'scheme.dark': { mode: 'editable', options: ['uifn-dark'], default: 'uifn-dark' },
+      shape: { mode: 'fixed', value: 'square' },
+    }, registry);
+    setup({ policy, appearance: { scheme: { mode: 'system', light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' }, shape: 'round' } });
+    await saveProfile('Contrast');
+    expect(summary('Contrast')).toMatchObject({ 'Color scheme': 'System · Standard', Shape: 'Square' });
+  });
+
+  it('only refreshes a stale row on Apply, Rename or Cancel when the store changed elsewhere', async () => {
+    const { store, onapply } = setup({ createId: () => 'fixed-id', appearance: { shape: 'round' } });
+    await saveProfile('Home');
+    store.select(null);
+    store.remove('fixed-id');
+    store.save('Work', { ...store.list()[0]?.appearance, shape: 'square' } as never);
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Home' }));
+    await settle();
+    expect(onapply).not.toHaveBeenCalled();
+    expect(store.active).toBeUndefined();
+    expect(rowNames()).toEqual(['Work']);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename Work' }));
+    await settle();
+    store.rename('fixed-id', 'Desk');
+    await fireEvent.input(screen.getByRole('textbox', { name: 'New name for Work' }), { target: { value: 'Office' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await settle();
+    expect(store.list().map((profile) => profile.name)).toEqual(['Desk']);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename Desk' }));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Desk' }));
+    await settle();
+    store.remove('fixed-id');
+    await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    await settle();
+    expect(screen.queryByRole('list', { name: 'Saved profiles' })).toBeNull();
+    expect(document.activeElement).toBe(nameField());
+  });
+
   it('names families as the picker does under the policy it is given', async () => {
     const light = FIRST_PARTY_THEMES['uifn-light'];
     const dark = FIRST_PARTY_THEMES['uifn-dark'];

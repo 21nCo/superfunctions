@@ -7,7 +7,9 @@ import {
 } from '@uifn/theme';
 import {
   deriveSchemeFamilies,
+  effectiveAppearance,
   extendLabels,
+  registryDefaults,
   schemeChoices,
   selectedFamily,
   humanize,
@@ -138,6 +140,9 @@ export function profileSummary(
   appearanceLabels: AppearanceSettingsLabels,
   policy?: AppearancePolicy,
 ): ProfileSummaryItem[] {
+  // Under the settings policy a profile is summarised as applying it shows it: choices the policy no longer allows
+  // give way to its defaults.
+  if (policy) appearance = effectiveAppearance(policy, appearance, registryDefaults(registry));
   const { mode, light, dark } = appearance.scheme;
   // The picker's families under the policy; without one, derived from every registered theme as an open policy groups
   // them, so a theme with a family of its own keeps it.

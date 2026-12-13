@@ -195,7 +195,16 @@
     onchange?.(store.list());
   }
 
+  // Whether a shown row is still the store's profile: another part of the app may have removed or replaced it (a
+  // profile object is new after every change). A stale row only refreshes the list.
+  function isCurrent(profile: AppearanceProfile): boolean {
+    if (store.list().find((item) => item.id === profile.id) === profile) return true;
+    revision += 1;
+    return false;
+  }
+
   function apply(profile: AppearanceProfile): void {
+    if (!isCurrent(profile)) return;
     try {
       store.select(profile.id);
     } catch {
@@ -243,6 +252,11 @@
       renaming = undefined;
       return;
     }
+    if (!isCurrent(profile)) {
+      renaming = undefined;
+      void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
+      return;
+    }
     try {
       store.rename(profile.id, renameValue);
     } catch (error) {
@@ -270,15 +284,15 @@
     const profile = deleting;
     if (!profile || actionStore !== store) return;
     // Removed or replaced through the store meanwhile (a profile object is new after every change): nothing is deleted.
-    if (store.list().find((item) => item.id === profile.id) !== profile) {
+    if (!isCurrent(profile)) {
       deleting = undefined;
-      revision += 1;
       void focusAfterUpdate(() => rowPart(profile.id, 'profile-delete') ?? field('profile-new'));
       return;
     }
     const index = profiles.findIndex((item) => item.id === profile.id);
     // Deleting the active profile leaves the current appearance as it is, unsaved.
     store.remove(profile.id);
+    deleting = undefined;
     if (renaming === profile.id) renaming = undefined;
     changed();
     const next = profiles[index] ?? profiles[index - 1];
@@ -291,10 +305,15 @@
   function openChange(open: boolean): void {
     confirmOpen = open;
     if (open) return;
-    const kept = deleting && store.list().some((profile) => profile.id === deleting?.id) ? deleting.id : undefined;
+    const profile = deleting;
     deleting = undefined;
-    // The dialog has no trigger of its own to return to: a cancel returns focus to the profile's delete button.
-    if (kept !== undefined) void focusAfterUpdate(() => rowPart(kept, 'profile-delete'));
+    // A confirmed delete, a stale confirmation and a new store each clear `deleting` and move focus themselves.
+    if (profile === undefined || actionStore !== store) return;
+    // The dialog has no trigger of its own to return to: a cancel returns focus to the profile's delete button. When
+    // the profile was removed or replaced elsewhere meanwhile, the list refreshes first and, with no row left for it,
+    // the name field takes focus.
+    isCurrent(profile);
+    void focusAfterUpdate(() => rowPart(profile.id, 'profile-delete') ?? field('profile-new'));
   }
 </script>
 
