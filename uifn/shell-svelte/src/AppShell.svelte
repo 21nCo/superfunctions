@@ -295,20 +295,28 @@
   $effect(() => {
     const shell = root;
     if (!overlayTarget || !shell || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(recoverOverlayFocus);
+    const watched = new Set<ShadowRoot>();
+    // A watched shadow root whose host has left the shell is dropped, so a replaced component isn't kept alive.
+    const observer = new MutationObserver(() => {
+      for (const node of watched) {
+        if (within(shell, node.host)) continue;
+        node.removeEventListener('focusin', watchFocus);
+        watched.delete(node);
+      }
+      recoverOverlayFocus();
+    });
     const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] };
     observer.observe(shell, options);
     // Focus moving between shadow roots inside one host doesn't reach the shell (focus events stop where the target
     // and related target meet), so each watched shadow root listens for focus too.
-    const watched = new Set<ShadowRoot>();
-    const watchFocus = () => {
+    function watchFocus(): void {
       for (const node of composedAncestors(activeElement())) {
         if (!(node instanceof ShadowRoot) || watched.has(node) || !within(shell, node.host)) continue;
         watched.add(node);
         observer.observe(node, options);
         node.addEventListener('focusin', watchFocus);
       }
-    };
+    }
     watchFocus();
     shell.addEventListener('focusin', watchFocus);
     return () => {
@@ -370,7 +378,16 @@
     registerSidebar() {
       // Called from an effect: reading the count there would make that effect depend on what it writes.
       untrack(() => { sidebarsMounted += 1; });
-      return () => untrack(() => { sidebarsMounted -= 1; });
+      return () => untrack(() => {
+        // The last <Sidebar> going away removes the narrow-screen toggle in the same update, after this runs. Focus
+        // on a part removed that way falls to the page, so it moves to main.
+        const active = activeElement();
+        const held = active && within(root, active) ? active : null;
+        sidebarsMounted -= 1;
+        if (held) queueMicrotask(() => {
+          if (!held.isConnected && lostFocus(activeElement())) main?.focus({ preventScroll: true });
+        });
+      });
     },
   });
 </script>

@@ -782,8 +782,8 @@ describe('AppShell edge cases', () => {
   function parts(options: { narrow?: boolean; customSidebar?: boolean; onSidebarToggleClick?: (event: MouseEvent) => void } = {}) {
     const media = viewport(options.narrow ?? false);
     const layout = createShellLayout({ matchMedia: media.matchMedia });
-    render(PartsHarness, { props: { layout, customSidebar: options.customSidebar, onSidebarToggleClick: options.onSidebarToggleClick } });
-    return { layout, media };
+    const result = render(PartsHarness, { props: { layout, customSidebar: options.customSidebar, onSidebarToggleClick: options.onSidebarToggleClick } });
+    return { layout, media, rerender: result.rerender };
   }
 
   it('counts a frame inside a component shadow root as a tab stop in the overlay', async () => {
@@ -907,6 +907,36 @@ describe('AppShell edge cases', () => {
     media.set(false);
     await tick();
     expect(sidebarToggle().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('moves focus to main when switching to a custom sidebar removes the focused toggle', async () => {
+    const { rerender } = parts({ narrow: true });
+    await tick();
+    sidebarToggle().focus();
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('stops watching a shadow root once its component leaves the open overlay', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    inner.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    const removeListener = vi.spyOn(inner, 'removeEventListener');
+    host.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeListener).toHaveBeenCalledWith('focusin', expect.any(Function));
+    expect(document.activeElement).toBe(panel);
   });
 
   it('places a frame before a component whose shadow root uses a positive tabindex', async () => {
