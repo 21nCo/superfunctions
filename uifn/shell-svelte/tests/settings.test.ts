@@ -14,7 +14,7 @@ import SettingsHarness from './fixtures/SettingsHarness.svelte';
 import ReactiveAppearanceHarness from './fixtures/ReactiveAppearanceHarness.svelte';
 import NestedSettingsHarness from './fixtures/NestedSettingsHarness.svelte';
 import { deriveSchemeFamilies, mergeLabels } from '../src/settings/appearance.js';
-import { DEFAULT_APPEARANCE_SETTINGS_LABELS, type AppearanceSettingsLabelOverrides } from '../src/index.js';
+import { DEFAULT_APPEARANCE_PROFILES_LABELS, DEFAULT_APPEARANCE_SETTINGS_LABELS, type AppearanceSettingsLabelOverrides } from '../src/index.js';
 
 afterEach(() => cleanup());
 
@@ -266,6 +266,7 @@ describe('AppearanceSettings', () => {
     }
     expect(() => { (DEFAULT_APPEARANCE_SETTINGS_LABELS.families as Record<string, string>).uifn = 'Changed'; }).toThrow(TypeError);
     expect(mergeLabels(undefined).families.uifn).toBe('Standard');
+    expect(Object.isFrozen(DEFAULT_APPEARANCE_PROFILES_LABELS.errors)).toBe(true);
   });
 
   it('follows in-place edits of a $state appearance and takes a $state registry', async () => {
