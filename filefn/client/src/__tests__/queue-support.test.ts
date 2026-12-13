@@ -159,6 +159,10 @@ describe('durable queue state', () => {
     [{ ...journal, current: { ...journal.current, dispatched: 'false' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dispatched: false } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dataRemoved: 'false' } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, upload: null } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, phase: 'failed', upload: { fileId: 'other-file', versionId: '' } } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, publicationAttempt: '' } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, phase: 'rejected', publicationAttempt: 5 } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, replay: { idempotencyKey: 'test-replay-key', retiredKeys: ['test-replay-key'] } } }, 'invalid'],
     [{ ...publishedJournal, current: { ...publishedJournal.current, verification: { verified: true, byHook: 'false' } } }, 'invalid'],
     [{ ...publishedJournal, current: { ...publishedJournal.current, verification: { verified: true, reason: 0 } } }, 'invalid'],
@@ -384,6 +388,23 @@ describe('durable queue state', () => {
       .toEqual({ state: 'unrecoverable', reason: 'A pending action names a retired generation' });
     expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [anonymous] }, { 'test-entry-key': await readJournal(journalAt(7)) }))
       .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('does not let a tombstone with disagreeing generations and no operation retire a newer generation', async () => {
+    const tombstone = tombstoneAt(7);
+    const damaged = { ...tombstone, entry: { ...tombstone.entry, generation: 9, operationId: undefined } };
+    const live = await readJournal({ ...journalAt(9), entryId: tombstone.entryId });
+    expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [damaged] }, { 'test-entry-key': live }))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 9, tombstones: [] } });
+  });
+
+  it('refuses a cleanup beside a live journal of the same entry that the cleanup has not superseded', async () => {
+    const cleanup = { ...createAction, kind: 'cleanup', key: 'test-retired-path', operationId: 'test-retired-operation', generation: 8 };
+    expect(await readMeta({ partitionId, lastGeneration: 8, action: cleanup }, { 'test-entry-key': await readJournal(journal) }))
+      .toMatchObject({ state: 'unrecoverable' });
+    const newer = await readJournal({ ...journalAt(9), entryId: journal.entryId });
+    expect(await readMeta({ partitionId, lastGeneration: 9, action: cleanup }, { 'test-entry-key': newer }))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 9, action: cleanup } });
   });
 
   it('refuses a cleanup action keyed where a live journal is stored', async () => {

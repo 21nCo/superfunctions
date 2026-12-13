@@ -195,13 +195,13 @@ export async function decodeJournal(text: string | null, partitionId: string, id
   const cur = record.current;
   if (!isId(record.entryId) || !isCounter(record.revision) || !cur || !isCounter(cur.generation, 1) || !hasEntryFields(cur) ||
       cur.dataFile !== `g${cur.generation}.bin` || !QUEUE_PHASES.has(cur.phase) || cur.localSource?.opfsDataFile !== cur.dataFile ||
-      (cur.phase === 'publishing' && !isId(cur.publicationAttempt)) || ![undefined, true].includes(cur.dispatched) || ![undefined, true, false].includes(cur.dataRemoved) ||
+      ((cur.phase === 'publishing' || cur.publicationAttempt !== undefined) && !isId(cur.publicationAttempt)) || ![undefined, true].includes(cur.dispatched) || ![undefined, true, false].includes(cur.dataRemoved) ||
       typeof record.createdAt !== 'string' || typeof record.updatedAt !== 'string' || publicationResult(cur.publication) === NOT_JSON ||
       !Array.isArray(record.holds) || !record.holds.every((hold) => isStoredHold(hold) &&
         hold.generation === cur.generation && hold.operationId === cur.operationId && [undefined, true].includes(hold.admission)) ||
       !isValidIdempotencyKey(cur.replay?.idempotencyKey) || (cur.replay.scope !== undefined && !isReplayScope(cur.replay.scope)) ||
       !Array.isArray(cur.replay.retiredKeys) || !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key) && key !== cur.replay.idempotencyKey) ||
-      (['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase) && !hasStoredUpload(cur)) ||
+      ((cur.upload !== undefined || ['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase)) && !hasStoredUpload(cur)) ||
       (['verified', 'publishing', 'published'].includes(cur.phase) && cur.verification?.verified !== true) || (cur.verification !== undefined &&
         (typeof cur.verification?.verified !== 'boolean' || ![undefined, true, false].includes(cur.verification.byHook) || !['undefined', 'string'].includes(typeof cur.verification.reason))) ||
       (cur.requires !== undefined && (typeof cur.requires?.verify !== 'boolean' || typeof cur.requires.publish !== 'boolean'))) return { state: 'invalid' };
@@ -244,7 +244,7 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
     Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every((hold) => isStoredHold(hold) && hold.generation === tombstone.generation));
   // A row whose outer and entry fields agree retires its generation for every operation; the operation only tells disagreeing rows apart.
   const removed = new Set(storedTombstones.flatMap(({ entryId, generation, entry }) => (entryId === entry?.entryId && generation === entry?.generation
-    ? [[entryId, null, generation]] : [[entryId, entry?.operationId, generation], [entry?.entryId, entry?.operationId, entry?.generation]]).map((id) => JSON.stringify(id))));
+    ? [[entryId, null, generation]] : isId(entry?.operationId) ? [[entryId, entry.operationId, generation], [entry.entryId, entry.operationId, entry.generation]] : []).map((id) => JSON.stringify(id))));
   const isRetired = (entryId: unknown, operationId: unknown, generation: unknown) => [operationId, null].some((id) => removed.has(JSON.stringify([entryId, id, generation])));
   if (action && ['create', 'abort'].includes(action.kind) && isRetired(action.entryId, action.operationId, action.generation)) return unrecoverable('A pending action names a retired generation');
   const entries: Array<Pick<OfflineQueueEntry, 'entryId' | 'operationId' | 'generation' | 'fileId' | 'upload'>> = snapshots.map(({ entry }) => entry);
@@ -257,7 +257,7 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
     const retired = isRetired(record?.entryId, operationId, generation);
     if (!record || keyed.size === keyed.add(record.entryId).size || (pending ? (exact ? pending.kind !== 'remove' && retired : retired || pending.kind === 'remove' ||
         pending.entryId !== record.entryId || generation >= pending.generation) : exact || retired || action?.key === key ||
-        (action?.kind !== 'cleanup' && action?.entryId === record.entryId))) return unrecoverable('Cannot establish generation history from an unverified journal');
+        (action?.entryId === record.entryId && (action.kind !== 'cleanup' || generation <= action.generation)))) return unrecoverable('Cannot establish generation history from an unverified journal');
     entries.push({ ...record.current, entryId: record.entryId });
   }
   const generations = new Map<number, string>();
