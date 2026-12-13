@@ -966,6 +966,63 @@ describe('AppShell edge cases', () => {
     portal.remove();
   });
 
+  it('ignores a watched component that moved out of the shell through another shadow root', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    inner.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    const stopover = document.createElement('div');
+    const stopoverRoot = stopover.attachShadow({ mode: 'open' });
+    panel.append(stopover);
+    stopoverRoot.append(host);
+    await Promise.resolve();
+    const portal = document.createElement('div');
+    document.body.append(portal);
+    portal.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    outside.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(document.body);
+    inner.append(document.createElement('span'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).not.toBe(panel);
+    for (const element of [stopover, portal]) element.remove();
+  });
+
+  it('brings focus back when a component hides the wrapper around the slot holding the focused control', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const wrapper = document.createElement('div');
+    wrapper.append(document.createElement('slot'));
+    inner.append(wrapper);
+    const button = document.createElement('button');
+    host.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    wrapper.hidden = true;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(panel);
+    host.remove();
+  });
+
   it('places a frame before a component whose shadow root uses a positive tabindex', async () => {
     setup({ narrow: true });
     await tick();

@@ -119,10 +119,15 @@
     return active;
   }
 
-  /** Walks up from a node across shadow roots, so focus inside a component in the shell still counts as inside. */
+  /**
+   * Walks up from a node across shadow roots, so focus inside a component in the shell still counts as inside. A
+   * slotted node goes through its slot, so the component's shadow wrappers around the slot count too.
+   */
   function composedAncestors(node: Node | null | undefined): Node[] {
     const result: Node[] = [];
-    for (let current = node; current; current = current.parentNode ?? (current as ShadowRoot).host ?? null) result.push(current);
+    for (let current = node; current; current = (current as Element).assignedSlot ?? current.parentNode ?? (current as ShadowRoot).host ?? null) {
+      result.push(current);
+    }
     return result;
   }
 
@@ -194,6 +199,8 @@
     void current;
     void panelOpen;
     void hasSidebar;
+    // A <Sidebar> mounting can open the overlay over a layout that already has it open.
+    void sidebarsMounted;
     untrack(() => {
       const active = activeElement();
       focusBefore = active && within(root, active) ? active : null;
@@ -301,7 +308,7 @@
     const watched = new Set<ShadowRoot>();
     // A watched shadow root whose host has left the shell is dropped, so a replaced component isn't kept alive.
     const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] };
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
       let pruned = false;
       for (const node of watched) {
         if (within(shell, node.host)) continue;
@@ -316,7 +323,8 @@
         observer.observe(shell, options);
         for (const node of watched) observer.observe(node, options);
       }
-      recoverOverlayFocus();
+      // Changes made only outside the shell, such as in a component that moved into a portal, leave focus alone.
+      if (records.some((record) => within(shell, record.target))) recoverOverlayFocus();
     });
     observer.observe(shell, options);
     // Focus moving between shadow roots inside one host doesn't reach the shell (focus events stop where the target
@@ -393,8 +401,9 @@
       return () => untrack(() => {
         // The last <Sidebar> going away removes the narrow-screen toggle in the same update, after this runs. Focus
         // on a part removed that way falls to the page, so it moves to main.
+        // Focus in an open overlay is the overlay's to return or recover.
         const active = activeElement();
-        const held = active && within(root, active) ? active : null;
+        const held = active && !shownOverlay && within(root, active) ? active : null;
         sidebarsMounted -= 1;
         if (held) queueMicrotask(() => {
           if (!held.isConnected && lostFocus(activeElement())) main?.focus({ preventScroll: true });
