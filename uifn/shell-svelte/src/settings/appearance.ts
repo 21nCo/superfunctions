@@ -256,11 +256,13 @@ export function schemeChoices(
   const covers = (options: readonly string[] | undefined, side: 'light' | 'dark') =>
     !options || options.every((id) => offered.some((family) => family[side] === id));
   // Families the app names are the pairs it offers; derived families must reach every offered theme.
-  // The pair a reset lands on must be a family too, or reset would leave the paired picker with nothing checked.
+  // Families the app names are the only pairs users get, so they are always paired. Derived families must reach every
+  // offered theme and include the pair a reset lands on, or reset would leave the paired picker with nothing checked.
   const reset = resolveAppearance(policy, undefined, registryDefaults(registry)).value;
-  const resetShown = offered.some((family) =>
+  const resetShown = () => offered.some((family) =>
     (!light || family.light === reset.scheme.light) && (!dark || family.dark === reset.scheme.dark));
-  const paired = offered.length > 0 && resetShown && (families !== undefined || (covers(light, 'light') && covers(dark, 'dark')));
+  const paired = offered.length > 0 &&
+    (families !== undefined || (covers(light, 'light') && covers(dark, 'dark') && resetShown()));
   return { paired, families: offered, all, light, dark };
 }
 

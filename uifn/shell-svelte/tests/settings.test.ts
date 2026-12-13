@@ -254,6 +254,13 @@ describe('AppearanceSettings', () => {
     expect(checkedIn('Dark color scheme')).toBe('uifn-dark');
   });
 
+  it('keeps the families an app names paired even when the default pair is not one of them', () => {
+    setup({}, { families: [{ id: 'contrast', label: 'High contrast', light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' }] });
+    expect(groupNames()).toContain('Color scheme');
+    expect(groupNames()).not.toContain('Light color scheme');
+    expect(within(group('Color scheme')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['contrast']);
+  });
+
   it('keeps its radios out of a surrounding form', async () => {
     setup({}, { inForm: true });
     const form = screen.getByRole('form', { name: 'Preferences' }) as HTMLFormElement;
