@@ -80,6 +80,15 @@
   let query = $state('');
   let snapshot = $state.raw<CommandSnapshot<Context>>(untrack(() => commands.getSnapshot()));
 
+  // Reads every field of plain objects and arrays, so an effect that calls it depends on all of them.
+  function readDeep(value: unknown, seen = new Set<unknown>()): void {
+    if (value === null || typeof value !== 'object' || seen.has(value)) return;
+    const prototype = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return;
+    seen.add(value);
+    for (const field of Object.values(value)) readDeep(field, seen);
+  }
+
   function setOpen(next: boolean): void {
     if (open === next) return;
     open = next;
@@ -132,10 +141,11 @@
     const source = commands;
     const text = query;
     const value = context;
-    // Searching is tracked, so a `when` or source that reads reactive state (such as a field of a `$state` context)
-    // searches again when that state changes.
-    void source.search(text, value);
+    // A change to any field of a `$state` context searches again; what the registry and its sources read or write
+    // while searching is not tracked, so their own bookkeeping never reruns the search.
+    readDeep(value);
     untrack(() => {
+      void source.search(text, value);
       snapshot = source.getSnapshot();
     });
   });
@@ -200,6 +210,7 @@
   const showAll = () => true;
 
   let committing = false;
+  let discarding = false;
 
   async function choose(key: string): Promise<void> {
     // A second Enter or click before the palette has closed runs nothing.
@@ -219,6 +230,16 @@
   function handleValueChange(value: unknown): void {
     const key = Array.isArray(value) ? value[0] : value;
     selection = typeof key === 'string' ? key : null;
+    if (discarding) {
+      // Put the list back as it was: nothing selected and the field showing the query.
+      committing = true;
+      queueMicrotask(() => {
+        committing = false;
+        selection = null;
+        fieldText = query;
+      });
+      return;
+    }
     if (typeof key !== 'string') return;
     // The command list also writes the chosen label into the field; the query stays.
     committing = true;
@@ -256,8 +277,14 @@
     // Space types a space in the search field and never runs the highlighted result, with or without modifiers;
     // a Space that is part of an input method composition is left to it.
     if (event.key === ' ' && !event.isComposing) {
+      // Ctrl or Meta with Space stays uncancelled so a shortcut bound to it still sees it; the selection the
+      // command list makes from it is discarded.
+      if (event.ctrlKey || event.metaKey) {
+        discarding = true;
+        queueMicrotask(() => { discarding = false; });
+        return;
+      }
       event.preventDefault();
-      if (event.ctrlKey || event.metaKey) return;
       input.setRangeText(' ', input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
       input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ' ', inputType: 'insertText' }));
       return;

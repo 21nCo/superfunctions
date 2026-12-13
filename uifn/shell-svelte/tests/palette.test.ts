@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { createCommands, type CommandOptions, type CommandSource, type ShortcutRegistry } from '@uifn/shell';
 import PaletteHarness from './fixtures/PaletteHarness.svelte';
-import { createReactiveContext } from './fixtures/reactive-context.svelte.js';
+import { createReactiveContext, createReactiveCounter } from './fixtures/reactive-context.svelte.js';
 
 afterEach(() => cleanup());
 
@@ -272,6 +272,30 @@ describe('CommandPalette', () => {
     expect(runs).toEqual([]);
     expect((field() as HTMLInputElement).value).toBe('');
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('searches once per change, even when a source writes reactive state', async () => {
+    const counter = createReactiveCounter();
+    const search = vi.fn(() => { counter.count += 1; return []; });
+    setup({ source: { id: 'people', search } });
+    await openWithShortcut();
+    expect(search).toHaveBeenCalledTimes(1);
+    await type('a');
+    expect(search).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves Ctrl+Space to a shortcut bound to it', async () => {
+    const { runs } = setup({ keys: 'Ctrl+Space' });
+    await openWithShortcut();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    before().focus();
+    await fireEvent.keyDown(before(), { key: ' ', code: 'Space', ctrlKey: true });
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await fireEvent.keyDown(field(), { key: ' ', code: 'Space', ctrlKey: true });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(runs).toEqual([]);
   });
 
   it('searches again when a reactive context changes in place', async () => {
