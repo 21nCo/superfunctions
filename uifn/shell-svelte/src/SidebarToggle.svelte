@@ -20,6 +20,8 @@
   let { label = 'Toggle sidebar', children, class: className, onclick: userClick, ...rest }: SidebarToggleProps = $props();
 
   const shell = getShellContext();
+  // Stays the same when the button renders again, so the shell can return focus to this toggle's new button.
+  const opener = $props.id();
   const expanded = $derived(shell.state.narrow ? shell.sidebarOverlayOpen : shell.state.sidebar === 'open');
   // On narrow screens a sidebar snippet without <Sidebar> has no overlay, so there is nothing to toggle.
   const shown = $derived(shell.hasSidebar && (!shell.state.narrow || shell.sidebarMounted));
@@ -35,6 +37,7 @@
     aria-expanded={expanded}
     aria-controls={shell.sidebarId}
     data-uifn-shell-part="sidebar-toggle"
+    data-uifn-shell-opener={opener}
     onclick={(event: MouseEvent) => {
         userClick?.(event);
         if (!event.defaultPrevented) shell.toggleSidebar(event.currentTarget as HTMLElement);

@@ -1040,28 +1040,34 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it('finds a toggle rendered again only among its own shell parts', async () => {
+  it('returns focus only to the toggle instance that opened the overlay', async () => {
     let shell: ShellContext | undefined;
     parts({ narrow: true, customSidebar: true, oncontext: (context) => { shell = context; } });
     const unregister = shell!.registerSidebar();
     await tick();
-    expect(sidebarToggle()).toBeTruthy();
-    // A nested shell's part and a part name a selector can't hold are both ignored.
+    const toggle = sidebarToggle();
+    const token = toggle.dataset.uifnShellOpener!;
+    expect(token).toBeTruthy();
+    const main = screen.getByRole('main');
+    // Neither a toggle that was already there, nor one added later, nor a nested shell's part with the same token is
+    // the opener's new button.
+    const before = Object.assign(document.createElement('button'), { textContent: 'Before' });
+    before.dataset.uifnShellOpener = 'another-toggle';
     const nested = document.createElement('div');
     nested.dataset.uifnShell = 'root';
-    nested.innerHTML = '<button data-uifn-shell-part="sidebar-toggle">Nested</button>';
-    screen.getByRole('main').append(nested);
-    const odd = document.createElement('button');
-    odd.dataset.uifnShellPart = 'odd"part]';
-    screen.getByRole('main').append(odd);
-    odd.focus();
-    shell!.toggleSidebar(odd);
+    nested.innerHTML = `<button data-uifn-shell-opener="${token}">Nested</button>`;
+    main.append(before, nested);
+    toggle.focus();
+    await fireEvent.click(toggle);
     await tick();
-    odd.remove();
+    toggle.remove();
+    const after = Object.assign(document.createElement('button'), { textContent: 'After' });
+    after.dataset.uifnShellOpener = 'added-toggle';
+    main.append(after);
     await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
     await tick();
     await Promise.resolve();
-    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(document.activeElement).toBe(main);
     unregister();
     flushSync();
   });
@@ -1071,29 +1077,13 @@ describe('AppShell edge cases', () => {
     await tick();
     const nested = document.createElement('div');
     nested.dataset.uifnShell = 'root';
-    nested.innerHTML = '<button data-uifn-shell-part="sidebar-toggle">Nested</button>';
+    // The nested shell's toggle carries the same token as this shell's toggle, as separate apps' ids can.
+    nested.innerHTML = `<button data-uifn-shell-opener="${sidebarToggle().dataset.uifnShellOpener}">Nested</button>`;
     screen.getByRole('main').append(nested);
     nested.querySelector('button')!.focus();
     layout.setSidebarOverlayOpen(true);
     await tick();
     nested.remove();
-    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
-    await tick();
-    await Promise.resolve();
-    expect(document.activeElement).toBe(screen.getByRole('main'));
-  });
-
-  it('does not take a toggle that was already there for a removed one', async () => {
-    parts({ narrow: true });
-    await tick();
-    const second = document.createElement('button');
-    second.dataset.uifnShellPart = 'sidebar-toggle';
-    screen.getByRole('main').append(second);
-    const toggle = sidebarToggle();
-    toggle.focus();
-    await fireEvent.click(toggle);
-    await tick();
-    toggle.remove();
     await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
     await tick();
     await Promise.resolve();

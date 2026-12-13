@@ -75,24 +75,14 @@
   // The opener of a sidebar overlay whose <Sidebar> unmounted while the layout kept it open, as when one <Sidebar>
   // replaces another ({#key}, or {#if} between two). A replacement reopening the overlay takes it back.
   let suspendedReturn: HTMLElement | undefined;
-  // The shell part an opener of this shell was, recorded when it is kept because unmounting strips its spread
-  // attributes, with the elements of that part already there, so only one rendered later can stand in for it.
-  const openerParts = new WeakMap<HTMLElement, { part: string; existing: HTMLElement[] }>();
-
-  /** This shell's own elements of a part, not those of a shell nested in it. */
-  function ownParts(part: string): HTMLElement[] {
-    if (!root) return [];
-    return [...root.querySelectorAll<HTMLElement>('[data-uifn-shell-part]')].filter(
-      (element) => element.dataset.uifnShellPart === part && element.closest('[data-uifn-shell="root"]') === root,
-    );
-  }
+  // The instance token of an opener of this shell, such as a toggle, recorded when it is kept: the toggle renders its
+  // button again when the sidebar goes away and comes back, and unmounting strips the old button's attributes.
+  const openerTokens = new WeakMap<HTMLElement, string>();
 
   function keepOpener(opener: HTMLElement | undefined): HTMLElement | undefined {
-    const part = opener?.dataset.uifnShellPart;
-    // Only this shell's own parts; a nested shell's toggle has no stand-in here.
-    if (opener && part && opener.closest('[data-uifn-shell="root"]') === root) {
-      openerParts.set(opener, { part, existing: ownParts(part).filter((element) => element !== opener) });
-    }
+    const token = opener?.dataset.uifnShellOpener;
+    // Only this shell's own toggles; a nested shell's toggle has no stand-in here.
+    if (opener && token && opener.closest('[data-uifn-shell="root"]') === root) openerTokens.set(opener, token);
     return opener;
   }
 
@@ -181,13 +171,14 @@
     return (root?.ownerDocument.documentElement.getClientRects().length ?? 0) === 0;
   }
 
-  /** A shell part that was removed and rendered again, such as a toggle, is found again by its part name. */
+  /** A toggle that rendered its button again stands in for the old button: the same instance, found by its token. */
   function remounted(target: HTMLElement | undefined): HTMLElement | undefined {
-    if (!target || target.isConnected) return target;
-    const kept = openerParts.get(target);
-    if (!kept) return target;
-    // Another element of that part that was already there, such as a second toggle, is not a replacement.
-    const matches = ownParts(kept.part).filter((element) => !kept.existing.includes(element));
+    if (!target || target.isConnected || !root) return target;
+    const token = openerTokens.get(target);
+    if (!token) return target;
+    const matches = [...root.querySelectorAll<HTMLElement>('[data-uifn-shell-opener]')].filter(
+      (element) => element.dataset.uifnShellOpener === token && element.closest('[data-uifn-shell="root"]') === root,
+    );
     return matches.length === 1 ? matches[0] : target;
   }
 
