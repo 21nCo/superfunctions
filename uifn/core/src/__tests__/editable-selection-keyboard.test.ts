@@ -122,6 +122,14 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     controller.destroy();
   });
 
+  it('repairs focus in the same update as the query, so a subscriber may destroy the controller on it', () => {
+    const controller = create({ items, defaultOpen: true });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.actions.setInputValue('banana')).not.toThrow();
+  });
+
   it('cancels Enter on the option already chosen only when it closes a popup', () => {
     const controller = create({ items, open: true, defaultValue: 'apple', defaultInputValue: 'Apple' });
     const event = keydown('Enter');

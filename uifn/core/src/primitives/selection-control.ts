@@ -618,20 +618,26 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     if (sync) clearInputSync();
-    patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null });
-    repairEditableFocus();
+    // The focus repair goes out in the same update as the new query, so a subscriber that destroys the controller on
+    // that update sees no second write.
+    patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null, ...repairedFocus(next) });
     if (!sync) inputs.onInputValueChange?.(next);
   };
 
-  // When the query changes, an editable primitive's focus moves onto an option the list still shows (the first one if
+  // When the query changes, an editable combobox's focus moves onto an option the list still shows (the first one if
   // its focus had none or is now hidden), so Enter and the highlight follow what the user sees.
-  function repairEditableFocus(): void {
-    if (!config.editable || config.inputRole !== 'combobox') return;
+  function repairedFocus(query: string): Partial<Pick<UIFnSelectionState, 'focusedItem' | 'highlightedItem'>> {
+    if (!config.editable || config.inputRole !== 'combobox') return {};
     const state = store.getState();
-    const shown = collection();
-    if (state.focusedItem !== null && shown.enabledKeys.includes(state.focusedItem)) return;
+    const visible = query ? new Set(visibleKeys(items, query, currentFilter(), state.locale)) : null;
+    const shown = createListCollection({
+      items: visible ? items.filter((item) => visible.has(item.id)) : items,
+      getKey: (item) => item.id,
+      isDisabled: (item) => item.disabled,
+    });
+    if (state.focusedItem !== null && shown.enabledKeys.includes(state.focusedItem)) return {};
     const next = reconcileCollectionKey(shown, { previousKey: null });
-    if (next !== state.focusedItem || next !== state.highlightedItem) patch({ focusedItem: next, highlightedItem: next });
+    return next === state.focusedItem && next === state.highlightedItem ? {} : { focusedItem: next, highlightedItem: next };
   }
 
   const collection = () => createListCollection({
