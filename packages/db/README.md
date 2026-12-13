@@ -107,14 +107,12 @@ rows in scope. It returns the decoded images from one `DELETE … RETURNING`
 statement, in unspecified order, or `[]` when nothing matched. The deletion
 becomes durable only when the transaction commits.
 
-On namespace-wrapped Kysely deletes, result plugins can read the namespace by
-name. Enumeration and spread omit it. Namespace aliases in the SQL projection are
-removed before result transforms. Public keys and explicit replacements take precedence.
-Use `KyselyDeleteReturningNamespacePlugin` from `@superfunctions/db/adapters` to remap private
-results or declare a physical namespace column. Custom query transforms must declare renames
-and omitted optional scope before SQL. Kysely refuses an unverified namespace
-comparison, including a comparison with an explicit cast, or a projection whose
-namespace fields it cannot identify, before issuing the delete. Use `associate(projectedRow, inputRow)` for fresh projections.
+Returning deletes use one plain PostgreSQL table with ordinary identifiers.
+Kysely verifies the table, predicates and unchanged `RETURNING *` projection
+before running SQL. Stock CamelCase and schema mapping are supported. Custom
+query plugins, casts, aliases and extra relations are refused. On a
+namespace-wrapped delete, the returned rows omit namespace fields. Kysely
+removes these fields before result plugins read the rows.
 
 ```typescript
 const deleted = await adapter.transaction(async (trx) => {

@@ -24,6 +24,8 @@ import {
   transformRecordForRuntime,
   transformRecordForStorage,
   transformWhereForStorage,
+  validateExactText,
+  validateExactTextWhere,
 } from './schema-codecs.js';
 
 /**
@@ -47,13 +49,6 @@ export function createAdapterFactory(
   };
 }
 
-function validateExactText(value: unknown): void {
-  // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
-  if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) {
-    throw new TypeError('eq_exact requires a well-formed string');
-  }
-}
-
 /** Apply the factory's predicate and output transformations to a transaction-bound delete. */
 export function wrapDeleteManyReturning(
   context: AdapterContext,
@@ -61,9 +56,7 @@ export function wrapDeleteManyReturning(
 ): NonNullable<TransactionAdapter['deleteManyReturning']> {
   return async (params) => {
     context.log.debug('deleteManyReturning', params);
-    for (const clause of params.where ?? []) {
-      if (clause.operator === 'eq_exact') validateExactText(clause.value);
-    }
+    validateExactTextWhere(params.where);
     const rows = await execute(carryDeleteReturningScopes(params, {
       ...params,
       where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,

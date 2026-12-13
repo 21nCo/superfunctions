@@ -23,6 +23,19 @@ import type {
 import { mergeCapabilities } from "./capabilities.js";
 import { carryDeleteReturningScopes } from "./delete-returning-scope.js";
 
+export function validateExactText(value: unknown): void {
+  // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
+  if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError('eq_exact requires a well-formed string');
+  }
+}
+
+export function validateExactTextWhere(where: WhereClause[] | undefined): void {
+  for (const clause of where ?? []) {
+    if (clause.operator === 'eq_exact') validateExactText(clause.value);
+  }
+}
+
 // Tracks codec ownership so wrapping an already-configured adapter never encodes JSON twice.
 const codecSchemas = new WeakMap<object, TableSchemaMap>();
 const codecSchemaKey = Symbol.for("@superfunctions/db/schema-codecs");
@@ -255,6 +268,7 @@ function wrapAdapterBaseWithSchema(
       }),
     ...(executeDelete && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        validateExactTextWhere(params.where);
         const rows = await executeDelete<T>(carryDeleteReturningScopes(params, {
           ...params,
           where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,

@@ -35,7 +35,7 @@ import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
 import { createSqliteModelInspector } from '../sqlite-inspection.js';
 import { foldIdentifier as foldSqliteIdentifier } from '../sqlite-metadata.js';
-import { executeScopedDeleteReturning } from './delete-returning.js';
+import { executeDeleteReturning } from './delete-returning.js';
 export type { KyselyDeleteReturningNamespacePlugin } from './delete-returning.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
@@ -483,9 +483,8 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
             Object.assign(child, {
               deleteManyReturning: wrapDeleteManyReturning(ctx, async (params) => {
                 const scopes = getDeleteReturningScopes(params);
-                const returning = buildDeleteMany(scopes.length ? trx.withoutPlugins() : trx, params).returningAll();
-                if (!scopes.length) return returning.execute();
-                const rows = await executeScopedDeleteReturning(trx, returning, scopes);
+                const returning = buildDeleteMany(trx.withoutPlugins(), params).returningAll();
+                const rows = await executeDeleteReturning(trx, returning, scopes);
                 for (const scope of scopes) scope.outputHandled = true;
                 return rows;
               }),

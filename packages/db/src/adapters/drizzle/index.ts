@@ -8,6 +8,7 @@
 
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
+import { PgTable } from 'drizzle-orm/pg-core';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
@@ -28,6 +29,8 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
+import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
+import { isOrdinaryPostgresIdentifier } from '../postgres-identifiers.js';
 import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
@@ -432,8 +435,33 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           const txAdapter: any = {
             ...child,
             ...(dialect === 'postgres' && {
-              deleteManyReturning: wrapDeleteManyReturning(ctx, (params) =>
-                buildDeleteMany(trx, params).returning().execute()),
+              deleteManyReturning: wrapDeleteManyReturning(ctx, (params) => {
+                const table = resolveTable(params.model, trx);
+                if (!drizzleOps.is(table, PgTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
+                  throw new Error('Drizzle DELETE RETURNING requires one plain PostgreSQL table without aliases');
+                }
+                const columns = drizzleOps.getTableColumns(table);
+                const names = Object.entries(columns).map(([key, column]) =>
+                  [key, trx.dialect.casing.getColumnCasing(column)] as const);
+                const schema = Reflect.get(table, Symbol.for('drizzle:Schema'));
+                if (!isOrdinaryPostgresIdentifier(drizzleOps.getTableName(table))
+                  || (schema !== undefined && !isOrdinaryPostgresIdentifier(schema))
+                  || !names.length || names.some(([key, name]) => !isOrdinaryPostgresIdentifier(key)
+                    || !isOrdinaryPostgresIdentifier(name)) || new Set(names.map(([, name]) => name)).size !== names.length) {
+                  throw new Error('Drizzle DELETE RETURNING requires ordinary identifiers and distinct returned columns');
+                }
+                if (getDeleteReturningScopes(params).some(({ columnName }) => !Object.hasOwn(columns, columnName))) {
+                  throw new Error('Drizzle DELETE RETURNING cannot verify the namespace column');
+                }
+                for (const { field, value } of params.where ?? []) {
+                  const values = Array.isArray(value) ? value : [value];
+                  if (!Object.hasOwn(columns, field) || values.some(drizzleOps.isSQLWrapper)) {
+                    throw new Error('Drizzle DELETE RETURNING cannot verify the predicate uses plain columns and bound values');
+                  }
+                }
+                const condition = buildWhere(drizzleOps, table, params.where, dialect);
+                return trx.delete(table).where(condition).returning(columns).execute();
+              }),
             }),
             transaction: async () => {
               throw new OperationNotSupportedError('transaction', 'DrizzleAdapter (nested transaction)');

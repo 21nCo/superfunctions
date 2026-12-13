@@ -1,12 +1,13 @@
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
 import { createRequire } from 'node:module';
-import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { alias, integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import {
   AliasNode, AndNode, CamelCasePlugin, ColumnNode, Kysely, OperatorNode, ParensNode, ParseJSONResultsPlugin,
   BinaryOperationNode, CastNode, DataTypeNode, IdentifierNode, OrNode, PostgresDialect, ReferenceNode,
-  ReturningNode, SelectionNode, ValueNode, type KyselyPlugin,
+  ReturningNode, SelectionNode, TableNode, DeleteQueryNode, ValueNode, WithSchemaPlugin, type KyselyPlugin,
 } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NamespaceRequiredError, wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
@@ -41,7 +42,7 @@ const isolation = { isolationLevel: 'read_committed' } as const;
 const drivers = [
   {
     name: 'Kysely',
-    open(pg: PGlite, statements: string[], plugins: KyselyPlugin[] = [new CamelCasePlugin()], table = 'storedItem') {
+    open(pg: PGlite, statements: string[], plugins: KyselyPlugin[] = [new CamelCasePlugin()], table: string | string[] = 'storedItem') {
       const db = new Kysely({
         dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }),
         plugins,
@@ -49,7 +50,7 @@ const drivers = [
           if (event.level === 'query') statements.push(event.query.sql);
         },
       });
-      const config = { db, dialect: 'postgres', schema: { item: table } } as const;
+      const config = { db, dialect: 'postgres', schema: { item: table as string } } as const;
       return {
         adapter: kyselyAdapter({ ...config, adapterSchema: schema }),
         unconfigured: kyselyAdapter(config),
@@ -126,18 +127,26 @@ class DeclaredResultKey extends CamelCasePlugin {
   mapDeleteReturningNamespaceColumn(name: string) { return name === '_ns' ? 'secondScope' : 'privateScope'; }
 }
 const camel = new CamelCasePlugin();
-function rewriteScope(rewrite: (scope: BinaryOperationNode) => BinaryOperationNode): KyselyPlugin {
+const customQuery = /cannot verify a custom query plugin/;
+function rewriteDelete(rewrite: (node: DeleteQueryNode) => DeleteQueryNode): KyselyPlugin {
   return { ...project((row) => row), transformQuery({ node }) {
-    if (node.kind !== 'DeleteQueryNode' || !node.where || !BinaryOperationNode.is(node.where.where)) return node;
-    return { ...node, where: { ...node.where, where: rewrite(node.where.where) } };
+    return DeleteQueryNode.is(node) ? rewrite(node) : node;
   } };
+}
+function rewriteScope(rewrite: (scope: BinaryOperationNode) => BinaryOperationNode): KyselyPlugin {
+  return rewriteDelete((node) => {
+    if (!node.where || !BinaryOperationNode.is(node.where.where)) return node;
+    return { ...node, where: { ...node.where, where: rewrite(node.where.where) } };
+  });
 }
 const namespaceCases: {
   name: string;
   column?: string;
   physical?: string;
   unscoped?: boolean;
+  scopeWrapped?: boolean;
   noWhere?: boolean;
+  table?: string | string[];
   where?: DeleteManyParams['where'];
   otherPhysical?: string;
   alsoPrivate?: boolean;
@@ -158,7 +167,7 @@ const namespaceCases: {
       { field: 'itemId', operator: 'eq', value: 'missing' },
       { field: 'itemId', operator: 'eq', value: 'also-missing', connector: 'OR' },
     ],
-    reject: /cannot verify.*predicate/i,
+    reject: customQuery,
     plugins: [camel, { ...project((row) => row), transformQuery({ node }) {
       if (node.kind !== 'DeleteQueryNode' || !node.where) return node;
       const outer = node.where.where;
@@ -168,48 +177,77 @@ const namespaceCases: {
       return { ...node, where: { ...node.where, where: AndNode.create(left.node, right) } };
     } }],
   },
+  ...['private_alias', 'a'.repeat(64)].map((alias) => ({
+    name: `refuses a ${alias.length > 63 ? 'long' : 'plain'} projection alias rewrite`,
+    reject: customQuery,
+    plugins: [camel, rewriteDelete((node) => {
+      const selection = AliasNode.create(ColumnNode.create('__ns'), IdentifierNode.create(alias));
+      return { ...node, returning: ReturningNode.create([SelectionNode.create(selection)]) };
+    })],
+  })),
   {
-    name: 'hides aliased namespace fields before result plugins',
-    plugins: [camel, {
-      ...project((row) => ({ ...row, aliasVisible: Object.hasOwn(row, 'private_alias') })),
-      transformQuery({ node }) {
-        if (node.kind !== 'DeleteQueryNode' || !node.returning) return node;
-        const alias = AliasNode.create(ColumnNode.create('__ns'), IdentifierNode.create('private_alias'));
-        return { ...node, returning: ReturningNode.create([...node.returning.selections, SelectionNode.create(alias)]) };
-      },
-    }],
-    fields: () => ({ aliasVisible: false }),
+    name: 'refuses USING with an extra relation before any DELETE',
+    reject: customQuery,
+    plugins: [camel, rewriteDelete((node) => DeleteQueryNode.cloneWithUsing(node, [TableNode.create('extra_relation')]))],
+  },
+  {
+    name: 'refuses multiple DELETE targets before any DELETE',
+    reject: /plain table without aliases/,
+    table: ['stored_item', 'extra_relation'],
+    plugins: [],
+  },
+  {
+    name: 'refuses a table alias before any DELETE',
+    reject: /plain table without aliases/,
+    table: 'stored_item as s',
+    plugins: [],
+  },
+  {
+    name: 'refuses a long namespace column before any DELETE',
+    column: 'a'.repeat(64),
+    reject: /cannot verify the predicate/,
+    plugins: [],
+  },
+  ...[false, true].map((unscoped) => ({
+    name: `refuses removed RETURNING with ${unscoped ? 'no' : 'a'} namespace`,
+    scopeWrapped: !unscoped,
+    unscoped,
+    reject: customQuery,
+    plugins: [camel, rewriteDelete((node) => ({ ...node, returning: undefined }))],
+  })),
+  {
+    name: 'preserves schema qualification and hides the namespace before result plugins',
+    plugins: [camel, new WithSchemaPlugin('public'), project((row) => ({ ...row, privateVisible: row.__ns !== undefined }))],
+    fields: () => ({ privateVisible: false }),
   },
   { name: 'default CamelCase column', plugins: [new CommonJSCamelCase()] },
   { name: 'visible mapped key beside the namespace', otherPhysical: '_ns', plugins: [camel],
     fields: () => ({ _Ns: 'visible' }) },
-  { name: 'two private keys with the same stock name', otherPhysical: '_ns', alsoPrivate: true,
+  { name: 'two private fields are absent before result mapping', otherPhysical: '_ns', alsoPrivate: true,
     unscoped: true, plugins: [new DeclaredResultKey(), project((row) => ({ ...row, keys: [row.privateScope, row.secondScope] }))],
-    fields: (id) => ({ keys: [id === 'a' ? 'east' : 'west', 'visible'] }) },
-  { name: 'equal public assignment', plugins: [camel, project((row) => { row._Ns = row._Ns; return row; })],
-    fields: () => ({ _Ns: 'east' }) },
+    fields: () => ({ keys: [undefined, undefined] }) },
   {
-    name: 'rebuilt null-safe conjuncts sharing a value with a public sibling', physical: 'account_key', namespace: 'tenant-a',
+    name: 'refuses declared namespace predicate rewrites', physical: 'account_key', namespace: 'tenant-a',
     plugins: [mapped, camel, project((row) => ({ ...row, region: row.scope }))],
-    fields: () => ({ region: 'tenant-a' }),
+    reject: customQuery,
   },
   { name: 'undeclared rebuilt predicate with an equal-valued public sibling', physical: 'account_key',
     column: 'tenantId', namespace: 'tenant-a', plugins: [{ ...mapped, resolveDeleteReturningNamespaceColumn: undefined }, camel],
-    reject: /changed a required DELETE namespace predicate/ },
+    reject: customQuery },
   ...['scopeId', 'scope_id'].flatMap((physical) => [false, true].map((declared) => ({
     name: `${declared ? 'declared' : 'ambiguous'} optional scope (${physical})`,
     column: 'scopeId', physical, otherPhysical: physical === 'scopeId' ? 'scope_id' : 'scopeId',
     unscoped: true, noWhere: true, plugins: [new CustomNaming(physical === 'scope_id', declared ? physical : undefined)],
-    ...(declared ? { fields: () => ({ scopeId: 'visible' }) } : { reject: /explicit physical namespace column/ }),
+    reject: customQuery,
   }))),
-  { name: 'declared private key keeps nested stock naming', namespace: '{"region_code":"east"}',
+  { name: 'JSON and naming plugins receive only public fields', namespace: '{"region_code":"east"}',
     plugins: [new ParseJSONResultsPlugin({ objectStrategy: 'create' }), new DeclaredResultKey(), project((row) => ({
       ...row, region: row.privateScope?.regionCode, enumerated: Object.keys(row).includes('privateScope'),
       contentJson: JSON.stringify(row.contentJson),
-    }))], fields: () => ({ region: 'east', enumerated: false }) },
+    }))], fields: () => ({ region: undefined, enumerated: false }) },
   ...[false, true].map((reverse) => ({
     name: `refuses a text cast with ${reverse ? 'reversed' : 'direct'} operands`, noWhere: true, insensitiveColumn: true,
-    reject: /cannot verify a cast in a namespace comparison/,
+    reject: customQuery,
     plugins: [camel, rewriteScope(({ leftOperand, operator, rightOperand }) => {
       const cast = CastNode.create(rightOperand, DataTypeNode.create('text'));
       return reverse ? BinaryOperationNode.create(cast, operator, leftOperand) : BinaryOperationNode.create(leftOperand, operator, cast);
@@ -217,16 +255,16 @@ const namespaceCases: {
   })),
   { name: 'undeclared redirect to a public column', noWhere: true, column: 'scope', namespace: 'tenant-b',
     plugins: [camel, rewriteScope((scope) => ({ ...scope, leftOperand: ReferenceNode.create(ColumnNode.create('tenant_id')) }))],
-    reject: /changed a required DELETE namespace predicate/ },
+    reject: customQuery },
 ];
 
 it.each(namespaceCases)('returns Kysely namespace rows for $name', async ({
-  column = '__ns', physical = column, unscoped, noWhere, otherPhysical, alsoPrivate, reject, insensitiveColumn,
+  column = '__ns', physical = column, table = 'stored_item', unscoped, scopeWrapped = true, noWhere, otherPhysical, alsoPrivate, reject, insensitiveColumn,
   namespace = 'east', where = whereActive, plugins, fields = () => ({}),
 }) => {
   const pg = new PGlite(insensitiveColumn ? { extensions: { citext } } : {});
   const statements: string[] = [];
-  const { unconfigured, close } = drivers[0].open(pg, statements, plugins, 'stored_item');
+  const { unconfigured, close } = drivers[0].open(pg, statements, plugins, table);
   try {
     await pg.exec(`${insensitiveColumn ? 'CREATE EXTENSION citext;' : ''} CREATE TABLE stored_item (
       item_id text, tenant_id text, is_active integer, content_json text, updated_at text,
@@ -236,9 +274,9 @@ it.each(namespaceCases)('returns Kysely namespace rows for $name', async ({
       ('a', 'tenant-a', 1, '{"id":"a"}', '${timestamp}', '${namespace}'),
       ('b', 'tenant-b', 1, '{"id":"b"}', '${timestamp}', '${insensitiveColumn ? 'EAST' : 'west'}');`);
     const source = alsoPrivate ? wrapWithRowLevelNamespace(unconfigured, { enabled: true, columnName: '_ns', mandatory: false }) : unconfigured;
-    const adapter = wrapWithSchema(wrapWithRowLevelNamespace(source, {
+    const adapter = wrapWithSchema(scopeWrapped ? wrapWithRowLevelNamespace(source, {
       enabled: true, columnName: column, mandatory: !unscoped,
-    }), schema);
+    }) : source, schema);
     const rollback = new Error('test rollback');
     const ids = unscoped ? ['a', 'b'] : ['a'];
     async function remove(trx: TransactionAdapter) {
@@ -352,6 +390,32 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
     expect(await storedRows()).toEqual(initialRows);
   });
 
+  it('validates exact text before an outer schema serializes a sibling predicate', async () => {
+    const initialRows = await storedRows();
+    let serialized = false;
+    await unconfigured.transaction(async (trx) => {
+      const wrapped = wrapWithSchema(trx, schema);
+      const before = statements.length;
+      await expect(deleteRows(wrapped, { model: 'item', where: [
+        { field: 'contentJson', operator: 'eq', value: { toJSON() { serialized = true; throw new Error('serializing'); } } },
+        { field: 'itemId', operator: 'eq_exact', value: String.fromCharCode(0xd800) },
+      ] })).rejects.toThrow('eq_exact requires a well-formed string');
+      expect(serialized).toBe(false);
+      expect(statements.slice(before)).toEqual([]);
+    }, isolation);
+    expect(await storedRows()).toEqual(initialRows);
+  });
+
+  it('returns only the exact-text match inside the namespace', async () => {
+    const adapter = wrapWithRowLevelNamespace(root, { enabled: true, columnName: 'tenantId' });
+    const rows = await adapter.transaction((trx) => deleteRows(trx, {
+      model: 'item', namespace: 'alpha', where: [{ field: 'itemId', operator: 'eq_exact', value: 'a' }],
+    }), isolation);
+    const { tenantId: _tenantId, ...expected } = logicalRow('a', 'alpha');
+    expect(rows).toEqual([expected]);
+    expect((await storedRows()).map(({ item_id }) => item_id)).toEqual(['b', 'c', 'd']);
+  });
+
   it('uses a schema applied directly to the driver transaction', async () => {
     const deleted = await unconfigured.transaction(async (trx) => {
       const wrapped = wrapWithSchema(trx, schema);
@@ -403,3 +467,29 @@ describe.each(drivers)('$name PostgreSQL transaction delete results', ({ open })
     expect(await storedRows()).toEqual(nativeState);
   });
 });
+
+it('refuses a Drizzle table alias, long projection name and SQL predicate expression before DELETE', async () => {
+  const pg = new PGlite();
+  const statements: string[] = [];
+  try {
+    await pg.exec("CREATE TABLE stored_item (item_id text); INSERT INTO stored_item VALUES ('a')");
+    const longColumn = pgTable('stored_item', { itemId: text('a'.repeat(64)) });
+    const db = drizzle(pg, {
+      schema: { item, aliased: alias(item, 'aliased_item'), longColumn },
+      logger: { logQuery: (statement) => statements.push(statement) },
+    });
+    const adapter = drizzleAdapter({ db, dialect: 'postgres' });
+    await adapter.transaction(async (trx) => {
+      const before = statements.length;
+      await expect(deleteRows(trx, { model: 'aliased', where: [] })).rejects.toThrow(/plain PostgreSQL table/);
+      await expect(deleteRows(trx, { model: 'longColumn', where: [] })).rejects.toThrow(/ordinary identifiers/);
+      await expect(deleteRows(trx, {
+        model: 'item', where: [{ field: 'itemId', operator: 'eq', value: sql`NULL` }],
+      })).rejects.toThrow(/plain columns and bound values/);
+      expect(statements.slice(before)).toEqual([]);
+    }, isolation);
+    expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
+  } finally {
+    await pg.close();
+  }
+}, 30_000);
