@@ -240,13 +240,15 @@ function runExact(f, override) {
   const read = runStep(READ, f, {});
   assert.equal(read.status, 0, read.text);
   assert.equal(read.outputs.present, 'true');
+  const sent = JSON.parse(readFileSync(path.join(f.runnerTemp, 'agent-check-command.json'), 'utf8'));
   try {
-    return runStep(ISOLATED, f, {
+    const result = runStep(ISOLATED, f, {
       DIGEST: read.outputs.digest,
       AGENT_CHECK_USER: f.user,
       AGENT_CHECK_SETUP: '[["npm","ci","--ignore-scripts"]]',
       ...(override ?? f.credentials),
     });
+    return { ...result, sent };
   } finally {
     const base = `/var/lib/${f.user}`;
     spawnSync('sudo', ['-n', 'pkill', '-KILL', '-u', f.user], { stdio: 'ignore' });
@@ -262,13 +264,13 @@ const neverPrinted = (f, result) => {
 };
 const confirmation = /^REMOTE_CHECK_COMMAND /m;
 
-liveTest('the exact command runs as the isolated user, on the screened tree, with no credential in reach', () => {
+liveTest('the exact command runs as the isolated user, on the screened tree, with no credential in reach', (t) => {
   const f = fixture();
   const result = runExact(f);
+  t.diagnostic(result.text);
   assert.equal(result.status, 0, result.text);
   neverPrinted(f, result);
-  const sent = JSON.parse(readFileSync(path.join(f.runnerTemp, 'agent-check-command.json'), 'utf8'));
-  assert.ok(result.stdout.includes(`REMOTE_CHECK_COMMAND nonce=${sent.nonce} tree=${f.tree} isolation=checked argv=${JSON.stringify(f.argv)}\n`), result.text);
+  assert.ok(result.stdout.includes(`REMOTE_CHECK_COMMAND nonce=${result.sent.nonce} tree=${f.tree} isolation=checked argv=${JSON.stringify(f.argv)}\n`), result.text);
   assert.match(result.stdout, /agent-check isolation: user agent-check-[0-9a-f]{8} \(uid \d+\), no sudo, no container socket; CHECKOUT_TOKEN, DEPOT_TOKEN not found in \d+ readable files/);
   const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
   assert.notEqual(reached.uid, process.getuid());
