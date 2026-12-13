@@ -43,7 +43,7 @@
   import { tick, untrack } from 'svelte';
   import { Command } from '@uifn/components-svelte/command';
   import { Dialog } from '@uifn/components-svelte/dialog';
-  import type { CommandSnapshot } from '@uifn/shell';
+  import type { CommandSearch, CommandSnapshot } from '@uifn/shell';
   import { getShortcuts, shortcutLabels } from './shortcuts.svelte.js';
 
   let {
@@ -129,13 +129,22 @@
     });
   });
 
+  // The palette searches in a session of its own, so another consumer of the registry can neither replace its
+  // results nor cancel its sources.
+  let session = $state.raw<CommandSearch<Context> | null>(null);
+  $effect.pre(() => {
+    const created = commands.createSearch();
+    session = created;
+    return () => created.destroy();
+  });
+
   // Searching before the DOM updates means a reopened palette never shows the results of its last session.
   $effect.pre(() => {
-    if (!open) return;
-    const source = commands;
+    if (!open || !session) return;
+    const source = session;
     const text = query;
     const value = context;
-    // Only the query, the registry and the context object itself are tracked: pass a new context to search again.
+    // Only the query, the session and the context object itself are tracked: pass a new context to search again.
     // What commands and sources read or write while searching never reruns the search.
     untrack(() => {
       void source.search(text, value);
@@ -145,11 +154,8 @@
 
   // Search sources answer later; their results arrive through the subscription.
   $effect(() => {
-    if (!open) return;
-    // A search for another query on the same registry is not this palette's.
-    return commands.subscribe((next) => {
-      if (next.query === untrack(() => query)) snapshot = next;
-    });
+    if (!open || !session) return;
+    return session.subscribe((next) => { snapshot = next; });
   });
 
   function tokenFor(result: CommandResult<Context>): string {
@@ -302,6 +308,8 @@
 </script>
 
 <Dialog.Root open={open} onOpenChange={setOpen}>
+  <!-- The portal reads its container when it mounts, so a new container mounts a new portal. -->
+  {#key container}
   <Dialog.Portal {container}>
     <Dialog.Backdrop data-uifn-shell-part="command-palette-backdrop" />
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
@@ -349,6 +357,7 @@
       </Dialog.Content>
     </Dialog.Positioner>
   </Dialog.Portal>
+  {/key}
 </Dialog.Root>
 
 {#snippet row(entry: Entry)}

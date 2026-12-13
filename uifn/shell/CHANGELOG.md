@@ -2,6 +2,7 @@
 
 ## 0.1.0-experimental.8
 
+- Add `createSearch()` to the command registry: a search session of its own, whose searches, snapshot and subscribers are independent of other sessions and of the registry's shared one.
 - Add `hasRightPanel`, which says whether the layout was created with the `rightPanel` option.
 
 ## 0.1.0-experimental.7

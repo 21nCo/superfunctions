@@ -19,4 +19,4 @@ export { default as ShortcutHint } from './ShortcutHint.svelte';
 export type { CommandPaletteProps } from './CommandPalette.svelte';
 export type { ShortcutHintProps } from './ShortcutHint.svelte';
 export { useShortcuts, getShortcuts, type UseShortcutsOptions } from './shortcuts.svelte.js';
-export { createCommands, createShortcuts, type Command, type CommandRegistry, type CommandResult, type CommandSource, type ShortcutRegistry } from '@uifn/shell';
+export { createCommands, createShortcuts, type Command, type CommandRegistry, type CommandResult, type CommandSearch, type CommandSource, type ShortcutRegistry } from '@uifn/shell';

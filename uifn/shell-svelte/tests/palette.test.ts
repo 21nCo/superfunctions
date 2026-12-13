@@ -316,15 +316,29 @@ describe('CommandPalette', () => {
     expect(options().map((option) => option.textContent?.trim())).toEqual(['Complete task']);
   });
 
-  it('ignores a search for another query on the same registry', async () => {
-    const run = vi.fn();
-    const { commands } = setup({ source: { id: 'people', search: (query) => (query === 'zz' ? [{ id: 'p1', label: 'Zz Test Person', run }] : []) } });
+  it('keeps its results and pending sources when something else searches the same registry', async () => {
+    let release: (items: { id: string; label: string; run: () => void }[]) => void = () => undefined;
+    let paletteSignal: AbortSignal | undefined;
+    const search = vi.fn((query: string, context: Context, signal: AbortSignal) => {
+      if (context.user !== 'test-user') return [{ id: 'other', label: 'Doc for someone else', run: vi.fn() }];
+      if (query === 'doc') paletteSignal = signal;
+      if (query !== 'doc') return [];
+      return new Promise<{ id: string; label: string; run: () => void }[]>((done) => { release = done; });
+    });
+    const { commands, runs } = setup({ source: { id: 'people', search } });
+    commands.register({ id: 'doc-command', label: 'Doc settings', run: () => { runs.push('doc-command'); } });
     await openWithShortcut();
-    await type('> new');
-    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue']);
+    await type('doc ');
+    expect(status()).toBe('1 result');
+    await commands.search('doc', { user: 'other-user' });
     await commands.search('zz', { user: 'other-user' });
     await settle();
-    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue']);
+    expect(paletteSignal?.aborted).toBe(false);
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['Doc settings']);
+    release([{ id: 'p1', label: 'Doc Test Person', run: vi.fn() }]);
+    await settle();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['Doc settings', 'Doc Test Person']);
+    expect(document.querySelector('[data-uifn-part="loading"]')).toBeNull();
   });
 
   it('portals into a given container, so a shortcut scoped to it closes the palette from the field', async () => {
@@ -332,7 +346,10 @@ describe('CommandPalette', () => {
     document.body.append(host);
     try {
       const commands = createCommands<Context>();
-      render(ScopedHarness, { props: { commands, target: host }, target: host });
+      const { rerender } = render(ScopedHarness, { props: { commands, target: host }, target: host });
+      await settle();
+      // The container can arrive after mount.
+      await rerender({ container: host });
       await settle();
       const opener = screen.getByRole('button', { name: 'Scoped' });
       opener.focus();
