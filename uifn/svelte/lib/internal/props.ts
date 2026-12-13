@@ -33,6 +33,7 @@ function toCoreEvent(type: string, event: Event): NativePartEvent {
     data?: unknown;
     inputType?: unknown;
     isComposing?: unknown;
+    keyCode?: unknown;
     clipboardData?: { getData(type: string): string } | null;
   };
   let clipboardData: string | undefined;
@@ -58,6 +59,7 @@ function toCoreEvent(type: string, event: Event): NativePartEvent {
     relatedTarget: richEvent.relatedTarget,
     currentTarget,
     isComposing: typeof richEvent.isComposing === 'boolean' ? richEvent.isComposing : undefined,
+    keyCode: typeof richEvent.keyCode === 'number' ? richEvent.keyCode : undefined,
     data: clipboardData ?? (typeof richEvent.data === 'string' || richEvent.data === null ? richEvent.data : undefined),
     inputType: typeof richEvent.inputType === 'string' ? richEvent.inputType : undefined,
     value: typeof currentTarget?.value === 'string' ? currentTarget.value : undefined,

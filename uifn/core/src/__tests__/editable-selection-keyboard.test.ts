@@ -1,0 +1,322 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createComboboxController, createCommandController, createSelectController } from '../primitives';
+import type { UIFnPartEvent } from '../parts';
+
+const items = [{ value: 'apple', label: 'Apple' }, { value: 'banana', label: 'Banana' }];
+
+afterEach(() => { vi.useRealTimers(); });
+
+const factories = [
+  ['Command', createCommandController],
+  ['Combobox', createComboboxController],
+] as const;
+
+function keydown(key: string): UIFnPartEvent & { readonly preventDefault: ReturnType<typeof vi.fn> } {
+  return { key, preventDefault: vi.fn() } as unknown as UIFnPartEvent & { readonly preventDefault: ReturnType<typeof vi.fn> };
+}
+
+describe.each(factories)('editable %s keyboard', (name, create) => {
+  it('selects nothing at creation when nullable is unset', () => {
+    const controller = create({ items });
+    expect(controller.getState().value).toBeNull();
+    expect(controller.getState().highlightedItem).toBe('apple');
+    controller.destroy();
+  });
+
+  it('still selects the first item at creation when nullable is false', () => {
+    const controller = create({ items, nullable: false });
+    expect(controller.getState().value).toBe('apple');
+    controller.destroy();
+  });
+
+  it('types Space in the input instead of choosing the highlighted item', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, onValueChange });
+    const event = keydown(' ');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(controller.getState().value).toBeNull();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    controller.destroy();
+  });
+
+  it('chooses the highlighted item on Enter and cancels the key', () => {
+    const controller = create({ items, open: true });
+    const event = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(controller.getState().value).toBe('apple');
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    controller.destroy();
+  });
+
+  it('leaves Enter uncancelled when nothing is highlighted', () => {
+    const controller = create({ items: [] });
+    const event = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    controller.destroy();
+  });
+
+  it('keeps options out of the Tab order and marks the highlighted one', () => {
+    const controller = create({ items });
+    const apple = controller.parts.item.getProps('apple');
+    const banana = controller.parts.item.getProps('banana');
+    expect([apple.tabIndex, banana.tabIndex]).toEqual([-1, -1]);
+    expect([apple.data?.highlighted, banana.data?.highlighted]).toEqual([true, false]);
+    controller.actions.handleKeyDown('ArrowDown');
+    expect(controller.parts.item.getProps('banana').data?.highlighted).toBe(true);
+    expect(controller.parts.item.getProps('apple').data?.highlighted).toBe(false);
+    controller.destroy();
+  });
+
+  it('leaves Enter uncancelled when the focused option is filtered out, the control is read-only or IME is composing', () => {
+    const filtered = create({ items, open: true, defaultInputValue: 'zzz' });
+    const hidden = keydown('Enter');
+    filtered.parts.input.getProps().on?.keydown?.(hidden);
+    expect(hidden.preventDefault).not.toHaveBeenCalled();
+    filtered.destroy();
+    const readOnly = create({ items, open: true, readOnly: true });
+    const locked = keydown('Enter');
+    readOnly.parts.input.getProps().on?.keydown?.(locked);
+    expect(locked.preventDefault).not.toHaveBeenCalled();
+    readOnly.destroy();
+    const composing = create({ items, open: true });
+    const ime = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
+    composing.parts.input.getProps().on?.keydown?.(ime);
+    expect(ime.preventDefault).not.toHaveBeenCalled();
+    composing.destroy();
+  });
+
+  it('starts the highlight on an option its initial query shows', () => {
+    const controller = create({ items, open: true, defaultInputValue: 'ban' });
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('puts the owner value back when a controlled edit is not synced by the end of the task', () => {
+    vi.useFakeTimers();
+    const controller = create({ items, inputValue: 'ap', onInputValueChange: vi.fn() });
+    controller.actions.setInputValue('apx');
+    expect(controller.parts.input.getProps().attributes?.value).toBe('apx');
+    vi.runAllTimers();
+    expect(controller.parts.input.getProps().attributes?.value).toBe('ap');
+    controller.destroy();
+  });
+
+  it('schedules no rollback when a subscriber destroys the controller during a controlled edit', () => {
+    vi.useFakeTimers();
+    // Open already, so the edit makes no further state change after the subscriber has destroyed the controller.
+    const controller = create({ items, defaultOpen: true, inputValue: 'ap', onInputValueChange: vi.fn() });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    controller.actions.setInputValue('apx');
+    expect(() => vi.runAllTimers()).not.toThrow();
+  });
+
+  it('moves focus onto a shown option when the query changes', () => {
+    const controller = create({ items, open: true, defaultInputValue: 'zzz' });
+    expect(controller.getState().highlightedItem).toBeNull();
+    controller.actions.setInputValue('ban');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('repairs focus in the same update as the query, so a subscriber may destroy the controller on it', () => {
+    const controller = create({ items, defaultOpen: true });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.actions.setInputValue('banana')).not.toThrow();
+  });
+
+  it('cancels Enter on the option already chosen only when it closes a popup', () => {
+    const controller = create({ items, open: true, defaultValue: 'apple', defaultInputValue: 'Apple' });
+    const event = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    // A Command keeps its list open, so the key does nothing there; a Combobox closes its popup.
+    expect(event.preventDefault).toHaveBeenCalledTimes(name === 'Command' ? 0 : 1);
+    controller.destroy();
+  });
+
+  it('selects nothing on an Enter that belongs to an IME composition', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, open: true, onValueChange });
+    const ime = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
+    controller.parts.input.getProps().on?.keydown?.(ime);
+    expect(onValueChange).not.toHaveBeenCalled();
+    controller.destroy();
+  });
+
+  it('names an active option only while the list is shown', () => {
+    const controller = create({ items });
+    const named = controller.parts.input.getProps().aria?.activedescendant;
+    expect(Boolean(named)).toBe(controller.getState().open);
+    controller.destroy();
+  });
+
+  it('keeps the typed text in a controlled input until the owner syncs it', () => {
+    const onInputValueChange = vi.fn();
+    const controller = create({ items, inputValue: 'ap', onInputValueChange });
+    controller.actions.setInputValue('apx');
+    expect(onInputValueChange).toHaveBeenCalledWith('apx');
+    expect(controller.parts.input.getProps().attributes?.value).toBe('apx');
+    controller.actions.syncInputValue('apx');
+    expect(controller.parts.input.getProps().attributes?.value).toBe('apx');
+    controller.actions.syncInputValue('owner');
+    expect(controller.parts.input.getProps().attributes?.value).toBe('owner');
+    controller.destroy();
+  });
+
+  it('chooses nothing on Enter while a controlled edit waits for its owner', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, inputValue: 'apple', defaultOpen: true, onValueChange });
+    controller.actions.setInputValue('banana');
+    const event = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    controller.actions.syncInputValue('banana');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('keeps focus on a shown option when items arrive, the filter changes or the query resets', () => {
+    const controller = create({ items: [], defaultInputValue: 'ban', defaultOpen: true });
+    controller.actions.setItems(items);
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.update({ filter: (item) => item.id === 'apple' });
+    expect(controller.getState().highlightedItem).toBe('apple');
+    controller.update({ filter: undefined });
+    controller.actions.setInputValue('zzz');
+    expect(controller.getState().highlightedItem).toBeNull();
+    controller.actions.reset();
+    expect(controller.getState().inputValue).toBe('ban');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('keeps an input value synced from a subscriber together with a new filter', () => {
+    const controller = create({ items, inputValue: 'apple', defaultOpen: true });
+    let armed = false;
+    controller.subscribe(() => {
+      if (!armed) return;
+      armed = false;
+      controller.update({ inputValue: 'banana', filter: (item) => item.id === 'banana' });
+    });
+    armed = true;
+    controller.actions.setOpen(false);
+    expect(controller.getState().inputValue).toBe('banana');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('stops a value and filter update once a subscriber destroys the controller', () => {
+    const controller = create({ items, value: null, defaultOpen: true });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.update({ value: 'banana', filter: (item) => item.id === 'banana' })).not.toThrow();
+  });
+
+  it('moves focus to the next shown option when the focused one is removed', () => {
+    const fruit = ['pear', 'plum', 'apple-one', 'apple-two', 'apple-three'].map((value) => ({ value, label: value }));
+    const controller = create({ items: fruit, defaultInputValue: 'apple', defaultOpen: true });
+    expect(controller.getState().highlightedItem).toBe('apple-one');
+    controller.actions.setItems(fruit.filter((item) => item.value !== 'apple-one'));
+    expect(controller.getState().highlightedItem).toBe('apple-two');
+    controller.destroy();
+  });
+
+  it('moves focus onto the chosen option when its label becomes the query', () => {
+    const controller = create({ items, defaultOpen: true });
+    expect(controller.getState().highlightedItem).toBe('apple');
+    controller.actions.select('banana');
+    expect(controller.getState().inputValue).toBe('Banana');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('leaves the Enter that confirms a WebKit composition to the IME', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, defaultOpen: true, onValueChange });
+    const event = { key: 'Enter', keyCode: 229, preventDefault: vi.fn() } as unknown as UIFnPartEvent & { readonly preventDefault: ReturnType<typeof vi.fn> };
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    controller.destroy();
+  });
+});
+
+describe('closed Combobox destroyed by a subscriber during an edit', () => {
+  it('opens nothing and reports nothing afterwards', () => {
+    const onOpenChange = vi.fn();
+    const onInputValueChange = vi.fn();
+    const combobox = createComboboxController({ items, onOpenChange, onInputValueChange });
+    let armed = false;
+    combobox.subscribe(() => { if (armed) combobox.destroy(); });
+    armed = true;
+    expect(() => combobox.actions.setInputValue('apx')).not.toThrow();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('non-editable selection defaults', () => {
+  it('still starts a Select with items on its first enabled item', () => {
+    const select = createSelectController({ items });
+    expect(select.getState().value).toBe('apple');
+    select.destroy();
+  });
+});
+
+describe('closed Combobox', () => {
+  it('chooses nothing on Enter while its list is hidden and leaves the key to the form', () => {
+    const onValueChange = vi.fn();
+    const combobox = createComboboxController({ items, onValueChange });
+    const event = keydown('Enter');
+    combobox.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    combobox.destroy();
+  });
+});
+
+describe('TagsInput chips', () => {
+  it('read the shown draft of a controlled field for Backspace and commit keys', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['red'], inputValue: '', onInputValueChange: vi.fn() } as never);
+    tags.actions.setInputValue('written');
+    tags.parts.input.getProps().on?.keydown?.(keydown('Backspace'));
+    expect(tags.getState().selectedKeys).toEqual(['red']);
+    tags.destroy();
+  });
+
+  it('leave unfinished IME text to the IME', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['red'] } as never);
+    tags.actions.compositionStart();
+    tags.actions.compositionUpdate('wri');
+    const enter = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
+    tags.parts.input.getProps().on?.keydown?.(enter);
+    expect(enter.preventDefault).not.toHaveBeenCalled();
+    expect(tags.getState().selectedKeys).toEqual(['red']);
+    tags.destroy();
+  });
+
+  it('keep a roving tab stop after an initial query that matched none of them', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['red', 'blue'], defaultInputValue: 'zzz' } as never);
+    const keys = tags.getState().items.map((item) => item.id);
+    expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
+    tags.destroy();
+  });
+
+  it('keep their roving tab stop', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['one', 'two'] } as never);
+    const keys = tags.getState().items.map((item) => item.id);
+    expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
+    tags.destroy();
+  });
+});

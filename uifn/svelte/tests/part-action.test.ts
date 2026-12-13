@@ -51,4 +51,16 @@ describe('Svelte part action reconciliation', () => {
     expect(second).toHaveBeenCalledTimes(1);
     action.destroy();
   });
+
+  it('passes the key code on, so a key the IME handles (229) can be told apart', () => {
+    const keydown = vi.fn();
+    const node = document.createElement('input');
+    document.body.append(node);
+    const action = createSveltePartAction(() => undefined)(node, { on: { keydown } });
+    const event = new KeyboardEvent('keydown', { key: 'Enter' });
+    Object.defineProperty(event, 'keyCode', { value: 229 });
+    node.dispatchEvent(event);
+    expect(keydown).toHaveBeenCalledWith(expect.objectContaining({ key: 'Enter', keyCode: 229 }));
+    action.destroy();
+  });
 });

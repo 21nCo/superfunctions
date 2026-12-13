@@ -61,6 +61,8 @@ export interface CommandRegistry<Context> {
 
 interface SearchSession<Context> extends CommandSearch<Context> {
   removePublished(registration: CommandRegistration<Context> | SourceRegistration<Context>): void;
+  /** Adds a newly registered command to the published results when it matches the session's last search. */
+  addPublished(registration: CommandRegistration<Context>): void;
   /** Closes the session at once and returns what notifies its subscribers and aborts its pending search. */
   shut(): () => void;
 }
@@ -132,6 +134,10 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
     for (const session of [...sessions]) session.removePublished(registration);
   }
 
+  function addPublished(registration: CommandRegistration<Context>): void {
+    for (const session of [...sessions]) session.addPublished(registration);
+  }
+
   function canRun(command: Command<Context>, context: Context, isCurrent = () => true): boolean {
     try {
       return command.when?.(context) ?? true;
@@ -180,6 +186,9 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
     let active: AbortController | null = null;
     let closed = false;
     let snapshot = empty;
+    // The last search's query, context and matched commands. A source that answers later orders the same list, so a
+    // command registered meanwhile stays in the results.
+    let last: { readonly query: string; readonly context: Context; readonly matches: RankedCommand<Context>[] } | null = null;
 
     function publish(query: string, commandsOnly: boolean, loading: boolean, results: CommandResult<Context>[]): void {
       const next = Object.freeze({ query, commandsOnly, loading, results: Object.freeze(results) });
@@ -198,6 +207,8 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         const { signal } = request;
         active = request;
         const isCurrent = () => active === request && !signal.aborted;
+        // The last search no longer stands for this session's results; this one does once its commands are matched.
+        last = null;
         previous?.abort();
         if (!isCurrent()) return snapshot;
         const input = rawQuery.trim();
@@ -206,6 +217,12 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         const providers = commandsOnly ? [] : [...sources.values()];
         const matches = matchCommands(query, context, isCurrent);
         if (!isCurrent()) return snapshot;
+        // A command disposed while matching (from another command's `when`) is not kept.
+        for (let index = matches.length - 1; index >= 0; index -= 1) {
+          const { registration } = matches[index]!;
+          if (commands.get(registration.command.id) !== registration) matches.splice(index, 1);
+        }
+        last = { query, context, matches };
         if (!providers.length) active = null;
         publish(query, commandsOnly, providers.length > 0, orderCommands(matches));
         if (!providers.length || !isCurrent()) return snapshot;
@@ -272,11 +289,33 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         return () => { listeners.delete(subscription); };
       },
       removePublished(registration) {
+        // A disposed command leaves the cached matches too, so a long-lived session keeps no disposed callbacks.
+        if (last) {
+          const index = last.matches.findIndex((match) => match.registration === registration);
+          if (index !== -1) last.matches.splice(index, 1);
+        }
         const { query, commandsOnly, loading, results } = snapshot;
         const remaining = results.filter((result) => (
           result.kind === 'command' ? resultCommands.get(result) : resultSources.get(result)
         ) !== registration);
         if (remaining.length !== results.length) publish(query, commandsOnly, loading, remaining);
+      },
+      addPublished(registration) {
+        const search = last;
+        if (closed || !search) return;
+        const { command } = registration;
+        if (search.matches.some((match) => match.registration === registration)) return;
+        // A `when` that searches again and then throws reports nothing: its search is no longer current.
+        if (!canRun(command, search.context, () => last === search) || commands.get(command.id) !== registration) return;
+        const rank = commandRank(command, search.query, matcher, words);
+        // A callback may have searched again or matched this registration meanwhile.
+        if (rank === undefined || last !== search || search.matches.some((match) => match.registration === registration)) return;
+        search.matches.push({ registration, rank });
+        const { query, commandsOnly, loading, results } = snapshot;
+        publish(query, commandsOnly, loading, [
+          ...orderCommands(search.matches),
+          ...results.filter((result) => result.kind === 'source'),
+        ]);
       },
       shut() {
         if (closed) return () => undefined;
@@ -286,11 +325,15 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         sessions.delete(session);
         const request = active;
         active = null;
+        last = null;
         const subscribers = [...listeners];
-        listeners.clear();
         snapshot = empty;
         return () => {
-          for (const listener of subscribers) notify(listener, empty);
+          // A subscriber that unsubscribed meanwhile (from another shutdown callback) hears nothing.
+          for (const listener of subscribers) {
+            if (!listeners.delete(listener)) continue;
+            notify(listener, empty);
+          }
           request?.abort();
         };
       },
@@ -312,6 +355,7 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       }
       const registration = { command };
       commands.set(command.id, registration);
+      addPublished(registration);
       return () => {
         if (commands.get(command.id) !== registration) return;
         commands.delete(command.id);

@@ -530,4 +530,91 @@ describe('createCommands', () => {
     expect(resultIds(second.getSnapshot())).toEqual([]);
     expect(during && resultIds(during)).toEqual([]);
   });
+
+  it('publishes a command registered after a search when it matches that search', async () => {
+    const registry = createCommands<{ readonly admin: boolean }>();
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('open', { admin: false });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    listener.mockClear();
+    registry.register(command('other', 'Go home'));
+    registry.register(command('hidden', 'Open admin', { when: ({ admin }) => admin }));
+    expect(listener).not.toHaveBeenCalled();
+    registry.register(command('logs', 'Open logs'));
+    expect(listener).toHaveBeenCalledOnce();
+    expect(resultIds(session.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('keeps a command registered while sources load once they answer', async () => {
+    const registry = createCommands();
+    let answer: (items: readonly CommandSearchItem<void>[]) => void = () => {};
+    registry.registerSource({ id: 'files', search: () => new Promise((resolve) => { answer = resolve; }) });
+    const session = registry.createSearch();
+    const searching = session.search('open', undefined);
+    registry.register(command('docs', 'Open docs'));
+    expect(session.getSnapshot()).toMatchObject({ loading: true });
+    expect(resultIds(session.getSnapshot())).toEqual(['docs']);
+    answer([{ id: 'readme', label: 'Open README', run() {} }]);
+    expect(resultIds(await searching)).toEqual(['docs', 'readme']);
+  });
+
+  it('publishes nothing on registration before a session has searched', () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    const listener = vi.fn();
+    session.subscribe(listener);
+    listener.mockClear();
+    registry.register(command('docs', 'Open docs'));
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('does not deliver the shutdown to a subscriber another shutdown callback unsubscribed', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('doc', undefined);
+    const late = vi.fn();
+    let unsubscribeLate = () => {};
+    session.subscribe((snapshot) => { if (snapshot.query === '') unsubscribeLate(); });
+    unsubscribeLate = session.subscribe(late);
+    late.mockClear();
+    registry.destroy();
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it('adds a registration once even when a subscriber searches another session during registration', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const first = registry.createSearch();
+    const second = registry.createSearch();
+    await first.search('open', undefined);
+    await second.search('open', undefined);
+    first.subscribe((snapshot) => {
+      if (resultIds(snapshot).includes('logs')) void second.search('open', undefined);
+    });
+    registry.register(command('logs', 'Open logs'));
+    expect(resultIds(second.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('reports no error from a live registration whose when searched again before throwing', async () => {
+    const onError = vi.fn();
+    const registry = createCommands({ onError });
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('open', undefined);
+    let searched = false;
+    registry.register(command('logs', 'Open logs', {
+      when: () => {
+        if (!searched) {
+          searched = true;
+          void session.search('open', undefined);
+          throw new Error('test-stale-when');
+        }
+        return true;
+      },
+    }));
+    expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'test-stale-when' }), expect.anything());
+  });
 });

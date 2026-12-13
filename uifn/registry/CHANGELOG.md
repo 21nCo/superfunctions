@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.32
+
+- Release alongside @uifn/core 0.0.32 and @uifn/components 0.0.23 so the uifn front door and the catalog match them.
+
 ## 0.0.31
 
 - Release alongside @uifn/core 0.0.31 so the uifn front door matches both.

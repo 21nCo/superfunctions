@@ -421,6 +421,18 @@
     color: var(--uifn-component-fg-muted, currentColor);
   }
 
+  /* Hover and pressed match the shell's ghost icon buttons (the sidebar and panel toggles). */
+  [data-uifn-shell-part="command-palette-close"]:hover:not(:disabled) {
+    background: var(--uifn-component-bg-muted);
+    color: var(--uifn-component-fg, currentColor);
+  }
+
+  [data-uifn-shell-part="command-palette-close"]:active:not(:disabled) {
+    background: var(--uifn-component-bg-muted);
+    color: var(--uifn-component-fg, currentColor);
+    box-shadow: inset 0 0 0 var(--uifn-component-border-width, 1px) var(--uifn-component-fg, currentColor);
+  }
+
   [data-uifn-shell-part="command-palette-close"] > svg {
     inline-size: var(--uifn-space-4, 1rem);
     block-size: var(--uifn-space-4, 1rem);
