@@ -85,7 +85,9 @@
   const query = $derived(new URLSearchParams(search));
   const shape = $derived(["square", "soft", "round"].find((preset) => preset === query.get("shape")));
   const currentHook = $derived(path.startsWith("/hooks/") ? getCatalogHookBySlug(path.slice("/hooks/".length)) : undefined);
-  const pageTitle = $derived(catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
+  // The app shell pages render without the catalog chrome, so they name themselves rather than take the route fallback.
+  const shellPageTitle = $derived(path === "/shell" ? "App shell" : path.startsWith("/shell/settings") ? "App shell settings" : undefined);
+  const pageTitle = $derived(shellPageTitle ?? catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
   const pageDescription = $derived(catalogPageDescription(path, route, "svelte"));
   const pageKind = $derived(catalogPageKind(path, route));
 

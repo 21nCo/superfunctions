@@ -2,12 +2,14 @@
 
 Svelte 5 app shell for UIfn. `AppShell` lays out a sidebar, a top bar, the main content and an optional side panel, driven by the layout controller from `@uifn/shell`. The shell's gaps follow `--uifn-shape-shell-gap` and its panel corners `--uifn-shape-panel-radius`, so the same app renders boxed panels with the `square` shape and separated, rounded panels with `soft` or `round`.
 
-This package is experimental and publishes under the `experimental` dist-tag.
+This package is experimental and publishes under the `experimental` dist-tag. Install `@uifn/components` alongside it: the example imports its stylesheet, and a strict package manager such as pnpm does not let an app import a package it only gets through `@uifn/shell-svelte`.
 
 ```svelte
 <script>
   import { AppShell, Sidebar, SidebarSection, SidebarItem, TopBar, PanelToggle } from '@uifn/shell-svelte';
   import '@uifn/components/styles.css';
+  // Any icon component; the shell renders it inside an aria-hidden wrapper.
+  import InboxIcon from './InboxIcon.svelte';
   import '@uifn/shell-svelte/styles.css';
 </script>
 
@@ -35,7 +37,7 @@ This package is experimental and publishes under the `experimental` dist-tag.
 </AppShell>
 ```
 
-Import `@uifn/components/styles.css` once for the buttons and badges the shell uses, then `@uifn/shell-svelte/styles.css`. Both stylesheets declare the UIfn layer order and put their rules in the `uifn.components` cascade layer, so unlayered app styles win.
+Import `@uifn/components/styles.css` once for the buttons and badges the shell uses, then `@uifn/shell-svelte/styles.css`. Both stylesheets declare the UIfn layer order (`uifn.reset`, `uifn.components`, `uifn.preferences`). The shell stylesheet puts all its rules in `uifn.components`; `@uifn/components/styles.css` also has rules in `uifn.reset` and `uifn.preferences`. Unlayered app styles win over all of them.
 
 ## Layout
 
@@ -49,7 +51,15 @@ Pass `layout` to share a controller you created with `createShellLayout` (for ex
 
 ## Narrow screens
 
-Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and the panel open over the content with a scrim. Only one is open at a time. Opening one moves focus into it, keeps Tab inside it and makes the rest of the shell inert; Escape, a click on the scrim or the overlay's own close button closes it. The close buttons are named by `closeLabel` on `<Sidebar>` ("Close sidebar") and `panelCloseLabel` on `AppShell` ("Close details"), so touch screen reader and switch users have a control to dismiss the overlay. However it closes (Escape, the scrim, its close button, an item, a wider viewport or the layout), focus that was inside it returns to the control that opened it, or to `main`. Choosing a sidebar item closes the sidebar unless its `onclick` handler calls `preventDefault()`. The panel's narrow-screen sheet does not change the saved desktop preference.
+Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and the panel open over the content with a scrim. Only one is open at a time. Opening one moves focus into it, keeps Tab inside it and makes the rest of the shell inert; Escape, a click on the scrim or the overlay's own close button closes it. The close buttons are named by `closeLabel` on `<Sidebar>` ("Close sidebar") and `panelCloseLabel` on `AppShell` ("Close details"), so touch screen reader and switch users have a control to dismiss the overlay. However it closes (Escape, the scrim, its close button, an item, a wider viewport or the layout), focus that was inside it returns to the control that opened it, or to `main`. Choosing a sidebar item closes the sidebar unless its `onclick` handler calls `preventDefault()`. The panel's narrow-screen sheet does not change the saved desktop preference, and removing the `panel` snippet closes it, so passing a panel again doesn't reopen it.
+
+The sidebar overlay is drawn by `<Sidebar>`, so a `sidebar` snippet must render one to get it; put custom content inside `<Sidebar>` as its children. A snippet without a `<Sidebar>` (a plain `<nav>`, say) stays where it is on narrow screens: the shell opens no overlay for it, shows no scrim and makes nothing inert.
+
+### Known limits
+
+- **Frames**: a frame in an overlay is one tab stop, placed where the browser would place it (also inside open shadow roots, and after any positive `tabindex`). Keys pressed inside a frame's document don't reach the shell, as with a dialog in the parent page: Escape there doesn't close the overlay, and Tab from a frame that is the overlay's last stop can move focus out of the overlay.
+- **Focus inside components**: when the focused control inside an open overlay is removed, disabled, hidden or made inert, focus returns to the overlay. The shell watches its own elements and every open shadow root that focus has entered while the overlay is open; changes inside a closed shadow root aren't seen.
+- **Constrained containers**: the narrow breakpoint follows the viewport, not the shell's container, and the sidebar draws at the layout's width so its separator, keys, drags and saved width match what is drawn. A shell inside a narrower container, or one whose `sidebar.maxWidth` is wider than the room left at the breakpoint, can clip the top bar and main. Give such a shell a container at least as wide as the breakpoint, or keep `sidebar.maxWidth` within the room left.
 
 ## Command palette and shortcuts
 

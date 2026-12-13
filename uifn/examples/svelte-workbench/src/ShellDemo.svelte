@@ -153,7 +153,7 @@
           <button
             type="button"
             class="shell-demo-message"
-            aria-pressed={selected === message.id}
+            aria-current={selected === message.id ? "true" : undefined}
             onclick={() => (selected = message.id)}
           >
             <span class="shell-demo-from">{message.from}</span>
@@ -278,7 +278,7 @@
     cursor: pointer;
   }
 
-  .shell-demo-message[aria-pressed="true"] {
+  .shell-demo-message[aria-current="true"] {
     border-color: var(--uifn-color-border-default);
     background: var(--uifn-color-surface-sunken);
   }

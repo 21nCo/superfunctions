@@ -37,6 +37,7 @@
   type ThemeDirection = 'ltr' | 'rtl';
 
   const shell = getShellContext();
+  $effect(() => shell.registerSidebar());
   const current = $derived(shell.state);
   const hidden = $derived(current.narrow ? !current.sidebarOverlayOpen : current.sidebar === 'hidden');
   const showHandle = $derived(resizable && !current.narrow && current.sidebar === 'open');

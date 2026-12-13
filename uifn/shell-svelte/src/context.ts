@@ -20,6 +20,8 @@ export interface ShellContext {
   togglePanel(trigger?: HTMLElement): void;
   /** Closes the narrow-screen sidebar overlay after navigation. */
   navigated(): void;
+  /** Called by `<Sidebar>` while it is mounted: the narrow-screen overlay opens only over a rendered `<Sidebar>`. */
+  registerSidebar(): () => void;
 }
 
 const key = Symbol('uifn-shell');

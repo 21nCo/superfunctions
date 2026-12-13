@@ -68,13 +68,17 @@
   // Panel state for a supplied layout created without `rightPanel`, which ignores setRightPanelOpen.
   let localPanelOpen = $state(false);
   let root: HTMLDivElement | undefined = $state();
+  // How many `<Sidebar>` components are mounted in the shell. A custom sidebar snippet without one has no overlay.
+  let sidebarsMounted = $state(0);
   let main: HTMLElement | undefined = $state();
   let returnFocus: HTMLElement | undefined;
 
   const hasSidebar = $derived(Boolean(sidebar));
   const hasPanel = $derived(Boolean(panel));
-  // Without a sidebar there is nothing to open over the content, whatever the layout says.
-  const sidebarOverlayOpen = $derived(hasSidebar && current.sidebarOverlayOpen);
+  // Without a sidebar there is nothing to open over the content, whatever the layout says. Only `<Sidebar>` draws the
+  // narrow-screen overlay and holds its focus target, so a custom sidebar snippet without it gets no overlay: no scrim,
+  // nothing made inert and no focus move.
+  const sidebarOverlayOpen = $derived(hasSidebar && sidebarsMounted > 0 && current.sidebarOverlayOpen);
   const panelColumnOpen = $derived(layout.hasRightPanel ? current.rightPanelOpen : localPanelOpen);
   // The rendered sidebar overlay always wins over the sheet, in the same update that shows it.
   const panelOpen = $derived(hasPanel && (current.narrow ? sheetOpen && !sidebarOverlayOpen : panelColumnOpen));
@@ -84,7 +88,7 @@
   $effect(() => {
     const unsubscribe = layout.subscribe((next) => untrack(() => {
       // One overlay at a time: the sidebar overlay, however it was opened, replaces the panel sheet.
-      if (!next.narrow || (next.sidebarOverlayOpen && hasSidebar)) sheetOpen = false;
+      if (!next.narrow || (next.sidebarOverlayOpen && hasSidebar && sidebarsMounted > 0)) sheetOpen = false;
       current = next;
     }));
     media?.connect();
@@ -95,8 +99,9 @@
   });
 
   // The sidebar overlay can also appear without a layout change, when a sidebar is added while the layout has it open.
+  // A removed panel closes its sheet, so passing a panel again doesn't reopen it without a user action.
   $effect(() => {
-    if (sidebarOverlayOpen) untrack(() => { sheetOpen = false; });
+    if (sidebarOverlayOpen || !hasPanel) untrack(() => { sheetOpen = false; });
   });
 
   /** Finds one of the shell's own parts, in a document, a shadow root or a detached tree alike. */
@@ -188,6 +193,7 @@
   $effect.pre(() => {
     void current;
     void panelOpen;
+    void hasSidebar;
     untrack(() => {
       const active = activeElement();
       focusBefore = active && within(root, active) ? active : null;
@@ -196,6 +202,7 @@
   $effect(() => {
     void current;
     void panelOpen;
+    void hasSidebar;
     const before = untrack(() => focusBefore);
     queueMicrotask(() => {
       const active = activeElement();
@@ -225,12 +232,23 @@
     return false;
   }
 
-  /** The element, or the shadow host containing it, that sits in the same tree as `reference`. */
-  function hostIn(reference: Node, element: Node): Node {
-    const tree = reference.getRootNode();
-    let current: Node = element;
-    while (current.getRootNode() !== tree && (current.getRootNode() as ShadowRoot).host) current = (current.getRootNode() as ShadowRoot).host;
-    return current;
+  /**
+   * The container's elements in the order the browser tabs through them: an open shadow root's content in place of
+   * its host, and a slot's assigned elements in place of the slot, as the tabbable stops are collected.
+   */
+  function flatTreeOrder(container: Element): Element[] {
+    const result: Element[] = [];
+    const visit = (children: Iterable<Element>) => {
+      for (const element of children) {
+        result.push(element);
+        if (element.localName === 'slot') {
+          const assigned = (element as HTMLSlotElement).assignedElements({ flatten: false });
+          visit(assigned.length > 0 ? assigned : element.children);
+        } else visit(element.shadowRoot ? element.shadowRoot.children : element.children);
+      }
+    };
+    visit(container.shadowRoot ? container.shadowRoot.children : container.children);
+    return result;
   }
 
   /** Keeps Tab inside the open overlay, so focus can't leave it for the page around the shell. */
@@ -240,14 +258,17 @@
     // Only the tab stops that are rendered count, so one hidden by CSS can't end the cycle early. A frame is one
     // stop: keys pressed inside its document don't reach the shell, as with any dialog in the parent page.
     const display = layoutless() ? 'none' : 'full';
-    const frames = Array.from(container.querySelectorAll<HTMLIFrameElement>('iframe'))
-      .filter((frame) => frame.tabIndex >= 0 && isUIFnFocusable(frame, { displayCheck: display }));
     const items = getUIFnTabbable(container, { displayCheck: display, includeIframes: false });
-    // Frames without a tabindex are tab stops in the browser too; put each before the first stop that follows it.
+    // Frames without a tabindex attribute are tab stops in the browser too, including those inside open shadow roots.
+    // They follow every positive tabindex, so each goes before the first tabindex 0 stop that follows it.
+    const order = flatTreeOrder(container);
+    const position = new Map(order.map((element, index) => [element, index]));
+    const frames = order.filter((element): element is HTMLIFrameElement => element.localName === 'iframe'
+      && !element.hasAttribute('tabindex') && isUIFnFocusable(element, { displayCheck: display }));
     for (const frame of frames) {
-      if (items.includes(frame)) continue;
-      const at = items.findIndex((item) => Boolean(frame.compareDocumentPosition(hostIn(frame, item)) & Node.DOCUMENT_POSITION_FOLLOWING));
-      items.splice(at === -1 ? items.length : at, 0, frame);
+      const at = position.get(frame)!;
+      const index = items.findIndex((item) => item.tabIndex <= 0 && (position.get(item) ?? -1) > at);
+      items.splice(index === -1 ? items.length : index, 0, frame);
     }
     const stops = items.filter((element) => !unreachable(element));
     event.preventDefault();
@@ -278,11 +299,25 @@
   }
 
   // Watches the whole shell, so a replaced overlay element or a control disabled, hidden or made inert in place counts.
+  // Mutations inside a component's open shadow root aren't seen from the light DOM, so each shadow root that holds
+  // focus in the shell is watched too, from the time focus enters it until the overlay closes.
   $effect(() => {
-    if (!overlayTarget || !root || typeof MutationObserver === 'undefined') return;
+    const shell = root;
+    if (!overlayTarget || !shell || typeof MutationObserver === 'undefined') return;
     const observer = new MutationObserver(recoverOverlayFocus);
-    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] });
-    return () => observer.disconnect();
+    const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] };
+    observer.observe(shell, options);
+    const watchFocus = () => {
+      for (const node of composedAncestors(activeElement())) {
+        if (node instanceof ShadowRoot && within(shell, node.host)) observer.observe(node, options);
+      }
+    };
+    watchFocus();
+    shell.addEventListener('focusin', watchFocus);
+    return () => {
+      shell.removeEventListener('focusin', watchFocus);
+      observer.disconnect();
+    };
   });
 
   function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
@@ -329,6 +364,11 @@
     },
     navigated() {
       layout.onNavigate();
+    },
+    registerSidebar() {
+      // Called from an effect: reading the count there would make that effect depend on what it writes.
+      untrack(() => { sidebarsMounted += 1; });
+      return () => untrack(() => { sidebarsMounted -= 1; });
     },
   });
 </script>
