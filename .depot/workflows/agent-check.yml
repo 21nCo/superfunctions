@@ -533,9 +533,10 @@ jobs:
                 send("P", "access", Buffer.from(JSON.stringify({ uid: process.getuid(), euid: process.geteuid(), groups: process.getgroups(), sudo: sudo.status === 0, writable, stats })));
               });
             }
-            // Installed software, the toolchain mounts among it, is read only where it changed since an hour before the machine
-            // started: a credential issued for this job can only be in a file written since then.
-            const software = ["/usr", "/opt", "/snap", "/boot", "/var/lib/docker", "/var/lib/containerd", tools];
+            // Installed software is read only where it changed since an hour before the machine started: a credential issued for
+            // this job can only be in a file written since then. The toolchain mounts are read whole: they expose to the isolated
+            // user files it could not otherwise reach, which could hold a long-lived token however old they are.
+            const software = ["/usr", "/opt", "/snap", "/boot", "/var/lib/docker", "/var/lib/containerd"];
             const booted = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
             if (!booted) fail("cannot read when the machine started");
             const budgetMs = Number(process.env.AGENT_CHECK_PROBE_SECONDS || 900) * 1000;
@@ -559,10 +560,15 @@ jobs:
               fail(`the credential probe did not finish in ${budgetMs / 1000} s`);
             }, budgetMs);
             const found = new Map();
+            // -> whether any credential turned up.
             const look = (credential, where) => {
+              let hit = false;
               for (const needle of needles) {
-                if (credential.includes(needle.bytes)) found.set(needle.name, found.get(needle.name) ?? where);
+                if (!credential.includes(needle.bytes)) continue;
+                found.set(needle.name, found.get(needle.name) ?? where);
+                hit = true;
               }
+              return hit;
             };
             let listed = 0, listing, listerCode, records = Buffer.alloc(0);
             // Records from the lister: every name is searched, and regular files go on to the probe (paused while it catches up).
@@ -579,7 +585,8 @@ jobs:
                   continue;
                 }
                 listed += 1;
-                look(file, `the name ${file.toString("utf8")}`);
+                // A path that holds a credential never reaches the isolated user, which may not be able to list its directory.
+                if (look(file, `the name ${file.toString("utf8")}`)) continue;
                 if (type === "f") forward.push(file, Buffer.from([0]));
               }
               records = all.subarray(start);
