@@ -140,4 +140,18 @@ describe("createScaffold", () => {
       await rm(outside, { recursive: true, force: true });
     }
   });
+
+  it("can write through a stable directory alias inside the working directory", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "clifn-scaffold-"));
+    const scaffold = createScaffold();
+    try {
+      await scaffold.apply([{ kind: "mkdir", path: "real" }], { cwd });
+      await symlink(path.join(cwd, "real"), path.join(cwd, "alias"), "junction");
+      await expect(scaffold.apply([{ kind: "write-file", path: "alias/nested/out.txt", content: "ok" }], { cwd }))
+        .resolves.toEqual({ written: [path.join("alias", "nested", "out.txt")], skipped: [] });
+      await expect(readFile(path.join(cwd, "real/nested/out.txt"), "utf8")).resolves.toBe("ok");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
 });

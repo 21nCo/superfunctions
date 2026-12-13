@@ -1,7 +1,9 @@
+import { realpathSync } from "node:fs";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { type ExistingEntryAction, type FinalEntry, inspectFinalEntry, writeFileNoFollow } from "./no-follow-write.js";
+import { withScaffoldRoot } from "./scaffold-directory.js";
 
 export type FileExistsBehavior = "error" | "skip" | "overwrite";
 export type ScaffoldErrorCode = "CLIFN_SCAFFOLD_EXISTS" | "CLIFN_SCAFFOLD_INVALID_PATH";
@@ -40,6 +42,10 @@ export class ScaffoldError extends Error {
 function isWithinRoot(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function invalidPath(): ScaffoldError {
+  return new ScaffoldError("CLIFN_SCAFFOLD_INVALID_PATH", "Scaffold path escapes the configured working directory.");
 }
 
 /**
@@ -88,12 +94,12 @@ async function assertWithinRoot(root: string, target: string): Promise<void> {
   const realNearest = await realpath(nearestExisting);
 
   if (!isWithinRoot(realRoot, realNearest)) {
-    throw new ScaffoldError("CLIFN_SCAFFOLD_INVALID_PATH", "Scaffold path escapes the configured working directory.");
+    throw invalidPath();
   }
 
   const canonicalTarget = path.resolve(realNearest, path.relative(nearestExisting, target));
   if (!isWithinRoot(realRoot, canonicalTarget)) {
-    throw new ScaffoldError("CLIFN_SCAFFOLD_INVALID_PATH", "Scaffold path escapes the configured working directory.");
+    throw invalidPath();
   }
 }
 
@@ -103,11 +109,57 @@ async function resolveOperationPath(root: string, inputPath: string): Promise<st
   return resolved;
 }
 
+function assertLeafWithinRoot(root: string, file: string): void {
+  let resolved: string;
+  try {
+    resolved = realpathSync(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // A missing leaf or a dangling/looping link has no resolved destination. The writer classifies the entry.
+    if (code === "ENOENT" || code === "ELOOP") return;
+    throw error;
+  }
+  if (!isWithinRoot(root, resolved)) throw invalidPath();
+}
+
+function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, result: ScaffoldResult): ScaffoldResult {
+  if (operations.length === 0) return result;
+  return withScaffoldRoot(cwd, isWithinRoot, invalidPath, (root) => {
+    for (const operation of operations) {
+      const file = path.resolve(cwd, operation.path);
+      if (!isWithinRoot(cwd, file)) throw invalidPath();
+      if (operation.kind === "mkdir") {
+        root.withDirectory(file, () => undefined);
+        continue;
+      }
+
+      const relative = path.relative(cwd, file) || path.basename(file);
+      const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) =>
+        decideExisting(entry, operation.ifExists ?? "error", relative);
+      const outcome = root.withDirectory(file === cwd ? cwd : path.dirname(file), (directory) => {
+        directory.verify();
+        if (file === cwd) {
+          decide({ kind: "directory" });
+          return "skipped";
+        }
+        assertLeafWithinRoot(root.physical, file);
+        return writeFileNoFollow(file, operation.content, decide, directory);
+      });
+      result[outcome].push(relative);
+    }
+    return result;
+  });
+}
+
 export function createScaffold(): ScaffoldService {
   return {
     async apply(operations, options = {}) {
       const cwd = path.resolve(options.cwd ?? process.cwd());
       const dryRun = options.dryRun ?? false;
+      if (!dryRun && (process.platform === "linux" || process.platform === "darwin")) {
+        return applyPosix(operations, cwd, { written: [], skipped: [] });
+      }
+
       const written: string[] = [];
       const skipped: string[] = [];
 

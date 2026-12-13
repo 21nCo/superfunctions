@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.3
+
+- On Linux and macOS, scaffold creation and writes are bound to verified directory descriptors. A root or parent replaced during the operation is rejected with `CLIFN_SCAFFOLD_INVALID_PATH`, and existing-file policies still use exclusive creation and the no-follow writer (CLI-48). With Node's permission model enabled, grant the relevant filesystem access and allow native addons for POSIX scaffold mutations.
+- Update notices quote package names that need escaping in a POSIX shell. Plain and scoped names keep their usual spelling (CLI-48).
+
 ## 0.13.2
 
 - `createScaffold().apply()` and `createProjectConfig()` no longer write through a symlink at the target itself (CLI-24). A dangling link was previously treated as missing, and the write created its target outside the project. A config `write` or `set` truncated the target of an existing link. A new file is now created only when no entry of any kind is at the path. An existing regular file is still updated in place, so its owner, mode, hard links, ACLs and extended attributes are kept and its directory need not be writable. The writer uses a no-follow open on POSIX and a native no-follow handle on Windows. It truncates only after it confirms that both the open file and the entry at the path are still the file it checked. A link swapped in during the write is never used as the write destination. When the writer detects the substitution before its descriptor check or exclusive create completes, it inspects the entry again without repeating the containment check, so scaffold `error` reports it with `CLIFN_SCAFFOLD_EXISTS`, `skip` skips it and `overwrite` rejects it, wherever it points, and config `write` and `set` throw `InvalidConfigError`. A replacement after that point does not receive the write but need not change the reported outcome.

@@ -26,6 +26,11 @@ export type FinalEntry =
 /** What to do with an entry that already exists: update a regular file, or leave the entry alone. */
 export type ExistingEntryAction = "replace" | "skip";
 
+interface WriteDirectory {
+  open(file: string, flags: number, mode?: number): number;
+  verify(): void;
+}
+
 // Windows opens through CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT. POSIX uses O_NOFOLLOW and O_EXCL.
 const windows = process.platform === "win32";
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -70,8 +75,8 @@ function encodeContent(content: string): Buffer {
 }
 
 /** Runs `body` with `fd` and always closes it. A close failure is reported only when `body` succeeded. */
-function withDescriptor<T>(fd: number, body: () => T): T {
-  return withClose(() => closeSync(fd), body);
+export function withDescriptor<T>(fd: number, body: (fd: number) => T): T {
+  return withClose(() => closeSync(fd), () => body(fd));
 }
 
 function withClose<T>(close: () => void, body: () => T): T {
@@ -100,11 +105,13 @@ function withVerifiedFile<T>(
   flags: number,
   expected: { dev: bigint; ino: bigint },
   body: (fd: number) => T,
+  directory?: WriteDirectory,
 ): T | Changed {
   let fd: number;
   try {
-    fd = openSync(filePath, flags);
+    fd = (directory?.open ?? openSync)(filePath, flags);
   } catch (error) {
+    directory?.verify();
     const code = errorCode(error);
     if (code !== undefined && ENTRY_CHANGED.has(code)) return CHANGED;
     // Without O_NOFOLLOW the open may have followed a link swapped in for the file to an entry it cannot open (EACCES,
@@ -115,6 +122,7 @@ function withVerifiedFile<T>(
   return withDescriptor(fd, () => {
     if (!isSameFile(fstatSync(fd, { bigint: true }), expected)) return CHANGED;
     if (!isSameFile(lstatSync(filePath, { bigint: true, throwIfNoEntry: false }), expected)) return CHANGED;
+    directory?.verify();
     return body(fd);
   });
 }
@@ -143,7 +151,7 @@ function withVerifiedWindowsFile<T>(
  * or close failure after the create keeps its error and leaves the entry, like `writeFile`: POSIX has no unlink by
  * descriptor, so removing it by path could remove an entry another writer put there.
  */
-function createExclusive(filePath: string, data: Buffer): "written" | Changed {
+function createExclusive(filePath: string, data: Buffer, directory?: WriteDirectory): "written" | Changed {
   if (windows) {
     let file: WindowsFile;
     try {
@@ -157,13 +165,22 @@ function createExclusive(filePath: string, data: Buffer): "written" | Changed {
   }
   let fd: number;
   try {
-    fd = openSync(filePath, CREATE_EXCLUSIVE, 0o666);
+    fd = (directory?.open ?? openSync)(filePath, CREATE_EXCLUSIVE, 0o666);
   } catch (error) {
+    directory?.verify();
     if (errorCode(error) === "EEXIST") return CHANGED;
     throw error;
   }
-  withDescriptor(fd, () => writeFileSync(fd, data));
-  return "written";
+  return withDescriptor(fd, () => {
+    if (directory) {
+      const opened = fstatSync(fd, { bigint: true });
+      const entry = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+      directory.verify();
+      if (!isSameFile(entry, opened)) return CHANGED;
+    }
+    writeFileSync(fd, data);
+    return "written";
+  });
 }
 
 /** Inspects the final entry and runs `attempt`, inspecting again (at most `MAX_ATTEMPTS` times) while it changes. */
@@ -203,18 +220,20 @@ function notRegularFile(filePath: string, kind: FinalEntry["kind"]): TypeError {
  * kept and the parent directory need not be writable; it is truncated only after it is confirmed to be the file that
  * was checked. The content is validated after `decide` and before any create or open, so invalid content never
  * truncates a file. When the entry changes between the check and the write, it is inspected and decided again. The parent
- * directory must already exist. Ancestor directories are not re-checked here (CLI-3).
+ * directory must already exist. Scaffold supplies a bound directory for POSIX mutations.
  */
 export function writeFileNoFollow(
   filePath: string,
   content: string,
   decide: (entry: Exclude<FinalEntry, { kind: "missing" }>) => ExistingEntryAction,
+  directory?: WriteDirectory,
 ): "written" | "skipped" {
   // Encoded once, only when something is to be written: a skipped or rejected entry reports that first, as before.
   let data: Buffer | undefined;
   const encoded = () => (data ??= encodeContent(content));
   return retryWhileChanging(filePath, (entry) => {
-    if (entry.kind === "missing") return createExclusive(filePath, encoded());
+    directory?.verify();
+    if (entry.kind === "missing") return createExclusive(filePath, encoded(), directory);
     if (decide(entry) === "skip") return "skipped";
     if (entry.kind !== "file") throw notRegularFile(filePath, entry.kind);
     const bytes = encoded();
@@ -227,7 +246,7 @@ export function writeFileNoFollow(
       ftruncateSync(fd, 0);
       writeFileSync(fd, bytes);
       return "written" as const;
-    });
+    }, directory);
   });
 }
 

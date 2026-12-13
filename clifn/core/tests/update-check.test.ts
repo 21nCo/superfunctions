@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -397,6 +398,25 @@ describe("startUpdateCheck: request and notice", () => {
 });
 
 describe("startUpdateCheck: registry and name encoding", () => {
+  it("renders scoped names without extra quoting", async () => {
+    const notice = check({ name: "@scope/name", fetch: registry({ latest: "1.3.0" }) }).notice();
+    await expect(notice).resolves.toBe("Update available: 1.2.0 → 1.3.0 (npm i -g @scope/name)");
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    "two words",
+    "my-cli; printf separate",
+    "my-$(printf changed)",
+    "my-`printf changed`",
+    "my-cli'\"quoted",
+  ])("renders %j as a single literal POSIX shell argument", async (name) => {
+    const notice = await check({ name, fetch: registry({ latest: "1.3.0" }) }).notice();
+    const prefix = "Update available: 1.2.0 → 1.3.0 (npm i -g ";
+    expect(notice).toEqual(expect.stringMatching(/^Update available: 1\.2\.0 → 1\.3\.0 \(npm i -g .+\)$/));
+    const rendered = notice!.slice(prefix.length, -1);
+    expect(execFileSync("sh", ["-c", `printf '%s\\n' ${rendered}`], { encoding: "utf8", timeout: 1000 })).toBe(`${name}\n`);
+  });
+
   it.each<[string, Partial<UpdateCheckOptions>, string]>([
     ["a scoped name", { name: "@scope/my-cli" }, "https://registry.npmjs.org/-/package/@scope%2Fmy-cli/dist-tags"],
     [
