@@ -61,6 +61,8 @@ export interface CommandRegistry<Context> {
 
 interface SearchSession<Context> extends CommandSearch<Context> {
   removePublished(registration: CommandRegistration<Context> | SourceRegistration<Context>): void;
+  /** Adds a newly registered command to the published results when it matches the session's last search. */
+  addPublished(registration: CommandRegistration<Context>): void;
   /** Closes the session at once and returns what notifies its subscribers and aborts its pending search. */
   shut(): () => void;
 }
@@ -132,6 +134,10 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
     for (const session of [...sessions]) session.removePublished(registration);
   }
 
+  function addPublished(registration: CommandRegistration<Context>): void {
+    for (const session of [...sessions]) session.addPublished(registration);
+  }
+
   function canRun(command: Command<Context>, context: Context, isCurrent = () => true): boolean {
     try {
       return command.when?.(context) ?? true;
@@ -180,6 +186,9 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
     let active: AbortController | null = null;
     let closed = false;
     let snapshot = empty;
+    // The last search's query, context and matched commands. A source that answers later orders the same list, so a
+    // command registered meanwhile stays in the results.
+    let last: { readonly query: string; readonly context: Context; readonly matches: RankedCommand<Context>[] } | null = null;
 
     function publish(query: string, commandsOnly: boolean, loading: boolean, results: CommandResult<Context>[]): void {
       const next = Object.freeze({ query, commandsOnly, loading, results: Object.freeze(results) });
@@ -206,6 +215,7 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         const providers = commandsOnly ? [] : [...sources.values()];
         const matches = matchCommands(query, context, isCurrent);
         if (!isCurrent()) return snapshot;
+        last = { query, context, matches };
         if (!providers.length) active = null;
         publish(query, commandsOnly, providers.length > 0, orderCommands(matches));
         if (!providers.length || !isCurrent()) return snapshot;
@@ -278,6 +288,20 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         ) !== registration);
         if (remaining.length !== results.length) publish(query, commandsOnly, loading, remaining);
       },
+      addPublished(registration) {
+        const search = last;
+        if (closed || !search) return;
+        const { command } = registration;
+        if (!canRun(command, search.context) || commands.get(command.id) !== registration) return;
+        const rank = commandRank(command, search.query, matcher, words);
+        if (rank === undefined || last !== search) return;
+        search.matches.push({ registration, rank });
+        const { query, commandsOnly, loading, results } = snapshot;
+        publish(query, commandsOnly, loading, [
+          ...orderCommands(search.matches),
+          ...results.filter((result) => result.kind === 'source'),
+        ]);
+      },
       shut() {
         if (closed) return () => undefined;
         // Closed and emptied before any callback runs, so a subscriber or abort handler that searches again is
@@ -286,11 +310,15 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         sessions.delete(session);
         const request = active;
         active = null;
+        last = null;
         const subscribers = [...listeners];
-        listeners.clear();
         snapshot = empty;
         return () => {
-          for (const listener of subscribers) notify(listener, empty);
+          // A subscriber that unsubscribed meanwhile (from another shutdown callback) hears nothing.
+          for (const listener of subscribers) {
+            if (!listeners.delete(listener)) continue;
+            notify(listener, empty);
+          }
           request?.abort();
         };
       },
@@ -312,6 +340,7 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       }
       const registration = { command };
       commands.set(command.id, registration);
+      addPublished(registration);
       return () => {
         if (commands.get(command.id) !== registration) return;
         commands.delete(command.id);

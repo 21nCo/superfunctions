@@ -385,7 +385,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let initialKeys = normalizeSelectionValue(aliasValue, mode);
   const enabledKeys = () => items.filter((item) => !item.disabled).map((item) => item.id);
   if (!controlled) initialKeys = Object.freeze(initialKeys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
-  if (!inputs.nullable && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
+  // The same default as the state's `nullable` below: an unset `nullable` allows an empty selection, so a controller
+  // created with items selects none of them until one is chosen.
+  const initialNullable = inputs.nullable ?? true;
+  if (!initialNullable && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
   const materialize = (
     base: Omit<UIFnSelectionState, 'value' | 'checked' | 'pressed' | 'items' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>
       & Partial<Pick<UIFnSelectionState, 'value' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>>,
@@ -422,6 +425,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   };
 
   const initialInputValue = inputControlled ? inputs.inputValue! : inputs.defaultInputValue ?? '';
+  const initialFocus = reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), { previousKey: initialKeys[0] ?? null });
   const store = createStateChannel<UIFnSelectionState, UIFnSelectionValue>(materialize({
     primitive: config.primitive,
     mode,
@@ -434,8 +438,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     pendingSequence: 0,
     settledSequence: inputs.syncSequence ?? 0,
     staleSyncCount: 0,
-    focusedItem: reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), { previousKey: initialKeys[0] ?? null }),
-    highlightedItem: initialKeys[0] ?? null,
+    focusedItem: initialFocus,
+    // Highlight follows focus, as it does when items arrive later through setItems.
+    highlightedItem: initialFocus,
     open: openControlled ? inputs.open! : inputs.defaultOpen ?? false,
     inputValue: initialInputValue,
     placeholder: inputs.placeholder,
@@ -444,7 +449,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     disabled: intrinsicDisabled,
     readOnly: inputs.readOnly ?? false,
     required: inputs.required ?? false,
-    nullable: inputs.nullable ?? true,
+    nullable: initialNullable,
     name: inputs.name,
     form: inputs.form,
     orientation: inputs.orientation ?? 'vertical',
@@ -890,7 +895,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         required: state.required,
       },
       attributes: {
-        value: state.composing ? state.draftValue : state.inputValue,
+        // While composing, or while a controlled owner has yet to sync what was typed, the field keeps the typed
+        // text: writing the last synced value back would move the caret to the end.
+        value: state.composing || inputControlled ? state.draftValue : state.inputValue,
         placeholder: state.placeholder,
         autocomplete: 'off',
         readonly: state.readOnly,
@@ -916,6 +923,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
             if (lastValue) actions.removeValue(lastValue);
             return;
           }
+          // Space types a space in an editable field; it never chooses the highlighted item.
+          if (config.editable && key === ' ') return;
+          // Enter that chooses the highlighted item is handled here, so a form does not submit and a keyboard
+          // shortcut bound to the same keys (which skips cancelled events) does not run as well.
+          if (key === 'Enter' && store.getState().focusedItem && !store.getState().composing) event?.preventDefault?.();
           actions.handleKeyDown(key);
         },
         compositionstart: () => actions.compositionStart(),
@@ -1000,8 +1012,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         || (['CheckboxGroup', 'RadioGroup'].includes(config.primitive) && part === 'itemControl')
         || (['SegmentGroup', 'ToggleGroup'].includes(config.primitive) && part === 'item')
       ) ? { type: 'button' } : common.attributes,
+      // An editable primitive keeps focus in its input and names the active option through aria-activedescendant,
+      // so its options stay out of the Tab order and the highlighted one is marked with data-highlighted.
+      data: config.editable ? { ...common.data, highlighted: key !== null && state.highlightedItem === key } : common.data,
       role: part === 'itemControl' ? (config.itemRole === 'checkbox' ? 'checkbox' : 'radio') : config.itemRole,
-      tabIndex: state.focusedItem === key ? 0 : -1,
+      tabIndex: !config.editable && state.focusedItem === key ? 0 : -1,
       disabled: state.disabled || (item?.disabled ?? false),
       aria: {
         selected: config.selectionAria === 'selected' ? selected : undefined,
