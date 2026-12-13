@@ -752,6 +752,14 @@ describe('AppearanceProfiles', () => {
     expect(store.list()[0]!.appearance.shape).toBe('round');
   });
 
+  it('keeps getter-backed choices when saving under a policy', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'square' } }, registry);
+    const scheme = { get mode() { return 'dark'; } };
+    const { store } = setup({ policy, appearance: { get shape() { return 'round'; }, get scheme() { return scheme; } } as unknown as SavedAppearance });
+    await saveProfile('Getter');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
   it('names a theme the policy fixes by its family among every registered theme', async () => {
     const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
     // A light theme in the dark slot is allowed but not offered by the dark picker, so no family is shown selected.

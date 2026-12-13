@@ -16,7 +16,6 @@ import {
   schemeChoices,
   selectedFamily,
   humanize,
-  withChoices,
   type AppearanceSchemeFamily,
   type AppearanceSettingsLabels,
 } from './appearance.js';
@@ -136,21 +135,30 @@ export function profileAppearance(
 ): AppearanceValue {
   // Without a policy the choices go to the store as they are, which reads them as it reads any saved appearance.
   if (!policy) return (saved ?? {}) as AppearanceValue;
-  const choices = withChoices(saved, {});
   const defaults = registryDefaults(registry);
-  const shown = effectiveAppearance(policy, choices, defaults);
-  // Only defaults the policy sets are filled in, so a choice left to the registry defaults stays for the store to fill.
-  const fill: Record<string, unknown> = {};
+  const shown = effectiveAppearance(policy, saved, defaults);
+  // The choices made are read as the store reads them, by plain property access. Only a choice that is undefined is
+  // filled in, and only with a default the policy sets, so one left to the registry defaults stays for the store.
+  const result: Record<string, unknown> = {};
+  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
+    const value = read(saved, key);
+    if (value !== undefined) result[key] = value;
+    else if (shown[key] !== undefined && shown[key] !== defaults[key]) result[key] = shown[key];
+  }
+  const savedScheme = read(saved, 'scheme');
   const scheme: Record<string, unknown> = {};
   for (const key of ['mode', 'light', 'dark'] as const) {
-    if (choices.scheme?.[key] === undefined && shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
+    const value = read(savedScheme, key);
+    if (value !== undefined) scheme[key] = value;
+    else if (shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
   }
-  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
-    if (choices[key] === undefined && shown[key] !== undefined && shown[key] !== defaults[key]) fill[key] = shown[key];
-  }
-  const filled: Record<string, unknown> = { ...fill, ...choices };
-  if (Object.keys(scheme).length > 0) filled.scheme = { ...scheme, ...choices.scheme };
-  return filled as unknown as AppearanceValue;
+  if (savedScheme !== undefined || Object.keys(scheme).length > 0) result.scheme = savedScheme !== null && typeof savedScheme === 'object' ? scheme : savedScheme;
+  return result as unknown as AppearanceValue;
+}
+
+// A getter that throws fails the save, as it would in the store.
+function read(source: unknown, key: string): unknown {
+  return source !== null && typeof source === 'object' ? (source as Record<string, unknown>)[key] : undefined;
 }
 
 export interface ProfileSummaryItem {
