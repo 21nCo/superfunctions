@@ -867,6 +867,14 @@ describe('AppearanceProfiles', () => {
     expect(summary('Night')['Color scheme']).toBe('Dark · Standard');
   });
 
+  it('does not name the theme a light mode shows by a selected family that lists it only on its dark side', async () => {
+    const families = [{ id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }];
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', dark: 'uifn-high-contrast-dark' } } });
+    await saveProfile('Fixed');
+    expect(summary('Fixed')['Color scheme']).toBe('Light · High contrast');
+  });
+
   it('keeps the default error message for an undefined entry in the errors label map', async () => {
     setup({ labels: { errors: { 'empty-name': undefined } } });
     await fireEvent.submit(nameField().closest('form')!);
