@@ -28,6 +28,17 @@ describe('createCommands', () => {
     expect(resultIds(await registry.search('cafe', undefined))).toEqual(['accent']);
   });
 
+  it('matches accented labels from an unaccented prefix in the registry locale', async () => {
+    const registry = createCommands({ locale: 'fr' });
+    registry.register(command('settings', 'Réglages'));
+    registry.register(command('open-settings', 'Ouvrir les réglages'));
+    registry.register(command('caffeine', 'Caféine', { keywords: ['décaféiné'] }));
+    registry.register(command('other', 'Rechercher'));
+    expect(resultIds(await registry.search('reg', undefined))).toEqual(['settings', 'open-settings']);
+    expect(resultIds(await registry.search('cafei', undefined))).toEqual(['caffeine']);
+    expect(resultIds(await registry.search('feine', undefined))).toEqual(['caffeine']);
+  });
+
   it('filters and runs commands using the current context', async () => {
     const registry = createCommands<{ admin: boolean }>();
     const run = vi.fn();
