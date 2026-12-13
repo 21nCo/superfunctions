@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.31
+
+- `createLocaleMatcher().startsWith` and `.includes` compare whole characters with their accents, so an unaccented query matches an accented label (`reg` matches `Réglages`, `cafei` matches `Caféine`). A prefix typed before a combining mark still matches, as before.
+
 ## 0.0.30
 
 - Release alongside @uifn/registry 0.0.30 so the uifn front door matches both; no behaviour change.
