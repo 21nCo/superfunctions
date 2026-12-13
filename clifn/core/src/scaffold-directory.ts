@@ -11,8 +11,8 @@ const SEARCH = process.platform === "darwin" ? 0x40000000 : 0x200000; // Darwin 
 const DIRECTORY = SEARCH | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const OPTIONAL_STAT = { bigint: true, throwIfNoEntry: false } as const;
 
-function sameEntry(actual: BigIntStats | undefined, expected: BigIntStats): boolean {
-  return actual?.dev === expected.dev && actual.ino === expected.ino;
+function sameEntry(actual: BigIntStats | undefined, expected: BigIntStats | undefined): boolean {
+  return actual !== undefined && expected !== undefined && actual.dev === expected.dev && actual.ino === expected.ino;
 }
 
 interface DirectoryEntry {
@@ -31,22 +31,38 @@ interface DirectoryPath {
   requested: string;
   physical: string;
   existing: string;
+  existingEntry: BigIntStats | undefined;
 }
 
 function canonicalDirectory(requested: string): DirectoryPath {
   let ancestor = requested;
   while (true) {
+    let existing: string;
     try {
-      const existing = realpathSync.native(ancestor);
-      return { requested, existing, physical: path.resolve(existing, path.relative(ancestor, requested)) };
+      existing = realpathSync.native(ancestor);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
-      // Some realpath implementations report a missing prefix before checking the full pathname length.
-      if (ancestor === requested && code === "ENOENT") lstatSync(requested, OPTIONAL_STAT);
+      if ((error as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") throw error;
+      // As the dry run does, check an unresolvable path (missing, inaccessible or overlong) at its nearest resolvable
+      // ancestor, so an escape is rejected whatever the permissions of its destination. checkNames runs before creation.
       const parent = path.dirname(ancestor);
       if (parent === ancestor) throw error;
       ancestor = parent;
+      continue;
+    }
+    const physical = path.resolve(existing, path.relative(ancestor, requested));
+    return { requested, existing, physical, existingEntry: lstatSync(existing, OPTIONAL_STAT) };
+  }
+}
+
+/** Reports an overlong path or name before any missing parent is created, as a recursive mkdir does. */
+function checkNames({ requested, existing, physical }: DirectoryPath): void {
+  const missing = path.relative(existing, physical).split(path.sep).filter(Boolean);
+  // Some lookups report a missing prefix before a later overlong name, so probe each missing name in its existing parent.
+  for (const probe of [requested, ...missing.map((name) => path.join(existing, name))]) {
+    try {
+      lstatSync(probe, OPTIONAL_STAT);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") throw error;
     }
   }
 }
@@ -119,12 +135,14 @@ export function withScaffoldRoot<T>(
     }
 
     function withDirectory<U>(
-      { requested, physical: target, existing }: DirectoryPath,
+      resolved: DirectoryPath,
       operation: "mkdir" | "write-file",
       body: (directory: WriteDirectory) => U,
     ): U {
+      const { requested, physical: target, existing, existingEntry } = resolved;
       verifyRoot();
       if (!contains(physicalRoot, target) || !contains(physicalRoot, existing)) throw invalid();
+      checkNames(resolved);
 
       const ancestors: DirectoryEntry[] = [];
       const verify = () => {
@@ -155,6 +173,8 @@ export function withScaffoldRoot<T>(
           }
           if (!identity || identity.isSymbolicLink()) throw invalid();
           if (!identity.isDirectory()) {
+            // Every component up to the resolved entry was a directory at the check, except that entry itself.
+            if (contains(physical, existing) && (physical !== existing || !sameEntry(identity, existingEntry))) throw invalid();
             throw directoryError(operation === "mkdir" && physical === target ? "EEXIST" : "ENOTDIR", requested);
           }
           ancestors.push({ physical, identity });

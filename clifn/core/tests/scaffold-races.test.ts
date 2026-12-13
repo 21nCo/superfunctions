@@ -164,6 +164,38 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expectEmpty();
   });
 
+  it.each([
+    { kind: "mkdir", path: "nested" },
+    operations[0],
+  ] as const)("rejects a checked directory replaced by a regular file before the $kind walk", async (operation) => {
+    const nested = join(cwd, "nested");
+    // Replace the directory once its resolution has been checked against the root, before the walk looks it up.
+    let phase: "before" | "resolved" | "checked" | "replaced" = "before";
+    const resolveNative = realpathSync.native;
+    const resolve = vi.spyOn(realpathSync, "native").mockImplementation((file, options) => {
+      if (file === nested && phase === "before") phase = "resolved";
+      return resolveNative(file, options);
+    });
+    vi.mocked(lstatSync).mockImplementation((file, options) => {
+      if (file === cwd && phase === "resolved") phase = "checked";
+      if (file === nested && phase === "checked") {
+        phase = "replaced";
+        replaceEntry(nested, { file: "other writer" });
+      }
+      return nativeFs.lstatSync(file, options);
+    });
+
+    try {
+      await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
+    } finally {
+      resolve.mockRestore();
+    }
+    expect(phase).toBe("replaced");
+    expect(readFileSync(nested, "utf8")).toBe("other writer");
+    expect(mkdirAt).not.toHaveBeenCalled();
+    expect(openAt).not.toHaveBeenCalled();
+  });
+
   it.each(["existing", "dangling"] as const)("leaves the target of a late %s leaf link untouched", async (kind) => {
     const target = join(outside, "target.txt");
     if (kind === "existing") writeFileSync(target, "keep");

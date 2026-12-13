@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -171,6 +171,7 @@ describe("createScaffold", () => {
     it.each([
       ["null byte", "bad\0name", "CLIFN_SCAFFOLD_INVALID_PATH"],
       ["overlong path", "x".repeat(8192), "ENAMETOOLONG"],
+      ["overlong name", "x".repeat(300), "ENAMETOOLONG"],
     ] as const)("rejects a %s before creating parent directories", async (_, name, code) => {
       for (const kind of ["mkdir", "write-file"] as const) {
         const operation = operationAt(kind, path.join("missing", name, "child"));
@@ -188,6 +189,50 @@ describe("createScaffold", () => {
       await writeFile(file, "original");
       await expect(scaffold.apply([operationAt(kind, target)], { cwd: root })).rejects.toMatchObject({ code });
       await expect(readFile(file, "utf8")).resolves.toBe("original");
+    });
+
+    describe.skipIf(process.getuid?.() === 0)("inaccessible directories", () => {
+      let locked: string;
+
+      beforeEach(async () => {
+        locked = path.join(parent, "locked");
+        await mkdir(locked);
+      });
+
+      async function whileLocked(check: () => Promise<void>): Promise<void> {
+        await chmod(locked, 0o000);
+        try {
+          await check();
+        } finally {
+          await chmod(locked, 0o700);
+        }
+      }
+
+      it.each([
+        ["mkdir", "a/x", undefined],
+        ...(["error", "skip", "overwrite"] as const).flatMap((ifExists) => [
+          ["write-file", "a/x.txt", ifExists],
+          ["write-file", "a/b/x.txt", ifExists],
+        ] as const),
+      ] as const)("rejects %s %s through a parent link to an inaccessible outside directory (%s)", async (kind, target, ifExists) => {
+        await symlink(locked, path.join(root, "a"), "dir");
+        const operation = { ...operationAt(kind, target), ...(ifExists ? { ifExists } : {}) } as ScaffoldOperation;
+        await whileLocked(async () => {
+          for (const dryRun of [true, false]) {
+            await expect(scaffold.apply([operation], { cwd: root, dryRun }))
+              .rejects.toMatchObject({ code: "CLIFN_SCAFFOLD_INVALID_PATH" });
+          }
+        });
+        await expect(readdir(locked)).resolves.toEqual([]);
+      });
+
+      it.each(["mkdir", "write-file"] as const)("keeps the filesystem error for %s under an inaccessible directory in the root", async (kind) => {
+        locked = path.join(root, "locked");
+        await mkdir(locked);
+        await whileLocked(() => expect(scaffold.apply([operationAt(kind, "locked/x/y")], { cwd: root }))
+          .rejects.toMatchObject({ code: "EACCES" }));
+        await expect(readdir(locked)).resolves.toEqual([]);
+      });
     });
 
     it.each(["mkdir", "write-file"] as const)("rejects an alias outside the root for %s", async (kind) => {
@@ -246,6 +291,11 @@ describe("createScaffold", () => {
       return leaf;
     }
 
+    async function expectLeafPreserved(leaf: string, target: string, backing: string): Promise<void> {
+      await expect(readlink(leaf)).resolves.toBe(target);
+      await expect(readFile(backing, "utf8")).resolves.toBe("original");
+    }
+
     it.each([
       ["error", "CLIFN_SCAFFOLD_EXISTS"],
       ["skip", undefined],
@@ -260,8 +310,7 @@ describe("createScaffold", () => {
       const result = scaffold.apply([{ kind: "write-file", path: "link", content: "replacement", ifExists }], { cwd: root });
       if (code) await expect(result).rejects.toMatchObject({ code });
       else await expect(result).resolves.toEqual({ written: [], skipped: ["link"] });
-      await expect(readlink(leaf)).resolves.toBe(target);
-      await expect(readFile(file, "utf8")).resolves.toBe("original");
+      await expectLeafPreserved(leaf, target, file);
     });
 
     it.skipIf(process.getuid?.() === 0)("classifies a leaf link whose target yields EACCES", async () => {
@@ -277,8 +326,7 @@ describe("createScaffold", () => {
       } finally {
         await chmod(directory, 0o700);
       }
-      await expect(readlink(leaf)).resolves.toBe(target);
-      await expect(readFile(target, "utf8")).resolves.toBe("original");
+      await expectLeafPreserved(leaf, target, target);
     });
   });
 });
