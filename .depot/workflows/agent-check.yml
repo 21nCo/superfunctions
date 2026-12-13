@@ -67,8 +67,11 @@ jobs:
           node-version: "22"
 
       # setup-node's own npm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
-      - name: Cache npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # An exact command gets a copy of what is restored here, but its install, as the isolated user, is never saved:
+      # code from the checkout writes that cache, and runs that hold the job's credentials would then read it.
+      - name: Restore npm downloads
+        id: npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
           key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
@@ -235,6 +238,14 @@ jobs:
           npm rebuild better-sqlite3
           node scripts/ci-install-rollup-native.mjs
 
+      - name: Save npm downloads
+        continue-on-error: true
+        if: steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
       # From outside the checkout, so an uploaded rust-toolchain.toml can't pick the toolchain this step installs into.
       - name: Install Rust WASM target
         run: |
@@ -298,11 +309,21 @@ jobs:
             // The credentials to keep out: every value of eight or more characters in the environment of this step whose name looks
             // like that of a credential (DEPOT_TOKEN, the checkout token, the runtime and OIDC request tokens). Only their names are
             // ever printed.
-            const credentialName = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|(^|_)KEY$/i;
+            const credentialName = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY$/i;
             const credentials = Object.entries(process.env).filter(([name, value]) => credentialName.test(name) && value && value.length >= 8);
             if (!credentials.some(([name]) => name === "DEPOT_TOKEN")) fail("DEPOT_TOKEN is not in the environment of this step, so the probe cannot show that the isolated user cannot reach it");
+            // Base64 of a value inside a longer string (an HTTP basic or Docker registry login, user:value, say) depends on where
+            // the value starts within a group of three bytes. For each of the three offsets, the characters that encode the value
+            // alone (whole groups, none shared with the bytes around it) are searched, in the standard and the URL-safe alphabet.
+            const embedded = (value) => [0, 1, 2].flatMap((shift) => {
+              const bytes = Buffer.concat([Buffer.alloc(shift), Buffer.from(value)]);
+              const text = bytes.toString("base64").slice(shift ? 4 : 0, Math.floor(bytes.length / 3) * 4);
+              return [text, text.replace(/\+/g, "-").replace(/\//g, "_")];
+            });
             needles = credentials.flatMap(([name, value]) =>
-              [value, Buffer.from(value).toString("base64"), Buffer.from(`x-access-token:${value}`).toString("base64")].map((text) => ({ name, text, bytes: Buffer.from(text) })));
+              // The whole forms come first, so a message has them replaced in full.
+              [...new Set([Buffer.from(`x-access-token:${value}`).toString("base64"), Buffer.from(value).toString("base64"), value, ...embedded(value)])]
+                .map((text) => ({ name, text, bytes: Buffer.from(text) })));
             // The probe reads large files in chunks that overlap by this much, so no value can straddle two chunks unseen.
             const OVERLAP = 4096;
             if (needles.some((needle) => needle.bytes.length > OVERLAP)) fail(`a credential value is over ${OVERLAP} bytes, more than the probe can find across chunks`);
@@ -422,7 +443,8 @@ jobs:
                 pending = [];
                 size = 0;
               };
-              // A record: f (a regular file to read) or n (any other entry, for its name), the path, then a NUL byte.
+              // A record: f (a regular file to read), n (any other entry, for its name) or t (the target of the symbolic link just
+              // named, which the isolated user can read without following it), the path or target, then a NUL byte.
               const emit = (type, file) => {
                 pending.push(Buffer.from(type), file, Buffer.from([0]));
                 size += file.length + 2;
@@ -449,6 +471,11 @@ jobs:
                   if (info.isDirectory()) {
                     emit("n", file);
                     stack.push(file);
+                  } else if (info.isSymbolicLink()) {
+                    emit("n", file);
+                    try {
+                      emit("t", fs.readlinkSync(file, { encoding: "buffer" }));
+                    } catch {}
                   } else if (info.isFile() && !(under(file, software) && info.ctimeMs / 1000 < since)) {
                     emit("f", file);
                   } else {
@@ -544,6 +571,8 @@ jobs:
               JSON.stringify([["/", "/dev/shm"], ["/proc", "/sys", "/dev"], ["/dev/shm"], software, booted - 3600])], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "inherit"] });
             const [probeCommand, ...probeArgs] = asUser(["node", "-e", `(${probe})(...JSON.parse(process.argv[1]))`, JSON.stringify([4 * 1024 * 1024, OVERLAP])]);
             const child = spawn(probeCommand, probeArgs, { cwd: "/", env: SYSTEM, stdio: ["pipe", "pipe", "inherit"] });
+            // A probe that stops early fails the step when it closes, not with a broken pipe here.
+            child.stdin.on("error", () => {});
             // Ends every process of the isolated user: kill -1 from that user reaches all of them at once (its real user id is
             // enough), so a process that keeps forking cannot outrun it. -> whether none is left, by real or effective user id.
             const stopUser = () => {
@@ -555,7 +584,8 @@ jobs:
               return !left();
             };
             const timer = setTimeout(() => {
-              lister.kill("SIGKILL");
+              // sudo passes SIGTERM on to the lister it started as root.
+              lister.kill("SIGTERM");
               stopUser();
               fail(`the credential probe did not finish in ${budgetMs / 1000} s`);
             }, budgetMs);
@@ -570,7 +600,7 @@ jobs:
               }
               return hit;
             };
-            let listed = 0, listing, listerCode, records = Buffer.alloc(0);
+            let listed = 0, named, listing, listerCode, records = Buffer.alloc(0);
             // Records from the lister: every name is searched, and regular files go on to the probe (paused while it catches up).
             lister.stdout.on("data", (data) => {
               const all = records.length ? Buffer.concat([records, data]) : data;
@@ -584,9 +614,14 @@ jobs:
                   listing = JSON.parse(file.toString("utf8"));
                   continue;
                 }
+                if (type === "t") {
+                  look(file, `the target of the link ${named}`);
+                  continue;
+                }
                 listed += 1;
+                named = file.toString("utf8");
                 // A path that holds a credential never reaches the isolated user, which may not be able to list its directory.
-                if (look(file, `the name ${file.toString("utf8")}`)) continue;
+                if (look(file, `the name ${named}`)) continue;
                 if (type === "f") forward.push(file, Buffer.from([0]));
               }
               records = all.subarray(start);
@@ -625,8 +660,8 @@ jobs:
             });
             child.on("close", (code, signal) => {
               clearTimeout(timer);
-              if (listerCode !== 0) fail(`the file listing for the credential probe did not finish (${listerCode})`);
               if (code !== 0 || buffered || !access) fail(`the credential probe did not finish (${signal ?? `exit ${code}`})`);
+              if (listerCode !== 0) fail(`the file listing for the credential probe did not finish (${listerCode ?? "still running"})`);
               if (found.size) fail(`the isolated user can read ${[...found].map(([name, where]) => `${name} (in ${where})`).join(", ")}`);
               if (access.uid === 0 || access.euid === 0 || access.sudo) fail("the isolated user has root or sudo rights");
               if (access.groups.some((group) => group !== gid)) fail(`the isolated user is in other groups (${access.groups.join(", ")})`);

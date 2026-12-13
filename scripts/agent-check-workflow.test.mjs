@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -86,7 +86,7 @@ const ISOLATED = 'Run the exact command as an isolated user';
 const EXACT_STEPS = new Map([
   ['Checkout', 'a pinned action'],
   ['Setup Node.js', 'a pinned action'],
-  ['Cache npm downloads', 'a pinned action'],
+  ['Restore npm downloads', 'a pinned action'],
   [READ, 'reads the command file as data'],
   ['Install Rust WASM target', 'runs from outside the checkout'],
   [ISOLATED, 'runs the checkout only as the isolated user'],
@@ -98,6 +98,7 @@ const EXACT_STEPS = new Map([
 const SKIPPED_FOR_EXACT = new Set([
   "steps.exact.outputs.present == 'false'",
   "steps.exact.outputs.present == 'false' && steps.filters.outputs.from_file != 'true'",
+  "steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'",
   "steps.filters.outputs.from_file == 'true'",
   "steps.select.outputs.build == 'true'",
   "steps.select.outputs.typecheck == 'true'",
@@ -109,8 +110,12 @@ const skippedForExact = (condition) => SKIPPED_FOR_EXACT.has(condition ?? '');
 
 test('the workflow has one job, with uniquely named steps, the exact check first among the gated ones', () => {
   assert.equal(lines.filter((line) => /^\s+steps:\s*$/.test(line)).length, 1);
-  assert.equal(lines.filter((line) => /^ {2}[A-Za-z0-9_-]+:\s*$/.test(line) && lines.indexOf('jobs:') < lines.indexOf(line)).length, 1);
+  // Every entry under jobs: (any line indented two spaces that is not a comment) is the check job.
+  const jobs = lines.slice(lines.indexOf('jobs:') + 1).filter((line) => /^ {2}\S/.test(line) && !line.trimStart().startsWith('#'));
+  assert.deepEqual(jobs, ['  check:']);
   assert.equal(new Set(steps.map((step) => step.name)).size, steps.length);
+  const ids = steps.filter((step) => step.id).map((step) => step.id);
+  assert.equal(new Set(ids).size, ids.length);
   const read = steps.findIndex((step) => step.name === READ);
   assert.equal(steps[read].id, 'exact');
   // Before it, only pinned actions run.
@@ -143,8 +148,10 @@ test('no other step runs for an exact command', () => {
     assert.ok(skippedForExact(step.if), `${step.name} (line ${step.line}) runs for an exact command: if: ${step.if ?? '(none)'}`);
   }
   // The steps whose outputs the other conditions read are skipped themselves.
-  for (const name of ['Read the filters file', 'Plan the affected packages', 'Select packages']) {
-    assert.match(stepNamed(name).if, /^steps\.exact\.outputs\.present == 'false'( && |$)/, name);
+  for (const id of ['filters', 'plan', 'select']) {
+    const step = steps.find((each) => each.id === id);
+    assert.ok(step && !EXACT_STEPS.has(step.name), id);
+    assert.match(step.if, /^steps\.exact\.outputs\.present == 'false'( && |$)/, id);
   }
 });
 
@@ -152,7 +159,7 @@ test('the steps that run for an exact command hold no code from the checkout', (
   for (const [name, why] of EXACT_STEPS) {
     const step = stepNamed(name);
     if (why === 'a pinned action') {
-      assert.match(step.uses, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40} # /, name);
+      assert.match(step.uses, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)?@[0-9a-f]{40} # /, name);
       assert.equal(step.run, undefined, name);
     }
   }
@@ -385,6 +392,23 @@ liveTest('a credential in shared memory or behind a directory the user cannot li
       rmSync(hidden, { recursive: true, force: true });
     };
   }, () => ({ DEPOT_TOKEN: shm, CHECKOUT_TOKEN: path.join(hidden, 'kept') }));
+});
+
+liveTest('a credential in a registry login or a link target stops the step', () => {
+  const login = path.join(tmpdir(), `agent-check-login-${randomUUID()}`);
+  const link = path.join(tmpdir(), `agent-check-link-${randomUUID()}`);
+  expectLeak((f) => {
+    // A Docker login for Depot's registry stores base64 of x-token:<token>; the link points nowhere, but its target
+    // can still be read.
+    const auth = Buffer.from(`x-token:${f.credentials.DEPOT_TOKEN}`).toString('base64');
+    writeFileSync(login, JSON.stringify({ auths: { 'registry.depot.dev': { auth } } }));
+    chmodSync(login, 0o644);
+    symlinkSync(`/nowhere/${f.credentials.CHECKOUT_TOKEN}`, link);
+    return () => {
+      rmSync(login, { force: true });
+      rmSync(link, { force: true });
+    };
+  }, () => ({ DEPOT_TOKEN: login, CHECKOUT_TOKEN: `the target of the link ${link}` }));
 });
 
 liveTest('an empty file named with a credential stops the step', () => {
