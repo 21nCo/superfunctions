@@ -195,6 +195,49 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(controller.getState().highlightedItem).toBe('banana');
     controller.destroy();
   });
+
+  it('keeps an input value synced from a subscriber together with a new filter', () => {
+    const controller = create({ items, inputValue: 'apple', defaultOpen: true });
+    let armed = false;
+    controller.subscribe(() => {
+      if (!armed) return;
+      armed = false;
+      controller.update({ inputValue: 'banana', filter: (item) => item.id === 'banana' });
+    });
+    armed = true;
+    controller.actions.setOpen(false);
+    expect(controller.getState().inputValue).toBe('banana');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('moves focus to the next shown option when the focused one is removed', () => {
+    const fruit = ['pear', 'plum', 'apple-one', 'apple-two', 'apple-three'].map((value) => ({ value, label: value }));
+    const controller = create({ items: fruit, defaultInputValue: 'apple', defaultOpen: true });
+    expect(controller.getState().highlightedItem).toBe('apple-one');
+    controller.actions.setItems(fruit.filter((item) => item.value !== 'apple-one'));
+    expect(controller.getState().highlightedItem).toBe('apple-two');
+    controller.destroy();
+  });
+
+  it('moves focus onto the chosen option when its label becomes the query', () => {
+    const controller = create({ items, defaultOpen: true });
+    expect(controller.getState().highlightedItem).toBe('apple');
+    controller.actions.select('banana');
+    expect(controller.getState().inputValue).toBe('Banana');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('leaves the Enter that confirms a WebKit composition to the IME', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, defaultOpen: true, onValueChange });
+    const event = { key: 'Enter', keyCode: 229, preventDefault: vi.fn() } as unknown as UIFnPartEvent & { readonly preventDefault: ReturnType<typeof vi.fn> };
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    controller.destroy();
+  });
 });
 
 describe('closed Combobox destroyed by a subscriber during an edit', () => {

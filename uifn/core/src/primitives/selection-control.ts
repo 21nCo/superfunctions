@@ -335,6 +335,13 @@ function visibleKeys(
   return items.filter((item) => matcher.includes(item.textValue, query)).map((item) => item.id);
 }
 
+// A key that belongs to an IME composition. WebKit sends the Enter that confirms a composition after compositionend,
+// with isComposing false and keyCode 229.
+function imeKey(event?: UIFnPartEvent): boolean {
+  const key = event as { isComposing?: boolean; keyCode?: number } | undefined;
+  return Boolean(key?.isComposing || key?.keyCode === 229);
+}
+
 function eventValue(event?: UIFnPartEvent): string {
   if (typeof event?.value === 'string') return event.value;
   const target = event?.currentTarget as { value?: unknown } | null | undefined;
@@ -470,8 +477,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     lastError: null,
   }));
 
+  // Merged onto the queued state, so a write made while subscribers are being notified keeps the updates queued before it.
   const patch = (partial: Partial<UIFnSelectionState>) => {
-    const current = store.getState();
+    const current = store.getQueuedState();
     store.setState(materialize({ ...current, ...partial }));
   };
 
@@ -526,6 +534,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       } else {
         partial.inputValue = committedInput;
         partial.draftValue = committedInput;
+        // The chosen label becomes the query, so focus moves onto an option it shows in the same update.
+        Object.assign(partial, repairedFocus(committedInput, { ...store.getQueuedState(), ...partial }));
       }
     }
     if (committedInput !== undefined && inputControlled) awaitInputSync();
@@ -628,9 +638,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
 
   // When the query changes, an editable combobox's focus moves onto an option the list still shows (the first one if
   // its focus had none or is now hidden), so Enter and the highlight follow what the user sees.
-  function repairedFocus(query: string): Partial<Pick<UIFnSelectionState, 'focusedItem' | 'highlightedItem'>> {
+  function repairedFocus(
+    query: string,
+    state: Pick<UIFnSelectionState, 'locale' | 'focusedItem' | 'highlightedItem'> = store.getQueuedState(),
+  ): Partial<Pick<UIFnSelectionState, 'focusedItem' | 'highlightedItem'>> {
     if (!config.editable || config.inputRole !== 'combobox') return {};
-    const state = store.getState();
     const visible = query ? new Set(visibleKeys(items, query, currentFilter(), state.locale)) : null;
     const shown = createListCollection({
       items: visible ? items.filter((item) => visible.has(item.id)) : items,
@@ -728,13 +740,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return next;
     },
     setItems(nextItems) {
-      const state = store.getState();
-      const previous = items;
-      const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previous.findIndex((item) => item.id === state.focusedItem));
+      const state = store.getQueuedState();
+      // An editable combobox keeps its focus among the options its query shows, measured by its place in the list shown
+      // before, so removing the focused option moves focus to the next shown one.
+      const filtered = Boolean(config.editable && config.inputRole === 'combobox' && state.inputValue);
+      const previousOrder = filtered ? state.visibleItems : items.map((item) => item.id);
+      const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previousOrder.indexOf(state.focusedItem));
       items = normalizeUIFnSelectionItems(nextItems, adapter);
-      // An editable combobox keeps its focus among the options its query shows.
-      const shown = config.editable && config.inputRole === 'combobox' && state.inputValue
-        ? new Set(visibleKeys(items, state.inputValue, currentFilter(), state.locale)) : null;
+      const shown = filtered ? new Set(visibleKeys(items, state.inputValue, currentFilter(), state.locale)) : null;
       const repairedFocus = reconcileCollectionKey(createListCollection({ items: shown ? items.filter((item) => shown.has(item.id)) : items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
         previousKey: state.focusedItem,
         previousIndex,
@@ -900,7 +913,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const enterReachesOption = (event: UIFnPartEvent | undefined): boolean => {
     const state = store.getState();
     const focused = state.focusedItem;
-    if (!focused || state.composing || (event as { isComposing?: boolean } | undefined)?.isComposing) return false;
+    if (!focused || state.composing || imeKey(event)) return false;
     if (state.disabled || state.readOnly || config.inputRole !== 'combobox') return false;
     if (!state.open && config.primitive !== 'Command') return false;
     // While a controlled edit waits for its owner, the list still filters on the previous query: Enter chooses nothing.
@@ -999,7 +1012,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         keydown: (event) => {
           const key = event?.key ?? '';
           // A key that is part of an IME composition belongs to the IME: no tag commit, removal or choice.
-          if (config.editable && ((event as { isComposing?: boolean } | undefined)?.isComposing || store.getState().composing)) return;
+          if (config.editable && (imeKey(event) || store.getState().composing)) return;
           // The text the field shows: a controlled draft its owner has yet to sync counts.
           const shownText = () => {
             const current = store.getState();
@@ -1273,18 +1286,17 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
-      if (Object.keys(patchable).length > 0) patch(patchable);
+      // A new filter or locale can hide the focused option; focus moves to one the list still shows, in the same update.
+      const moved = filterChanged || next.locale !== undefined
+        ? repairedFocus(store.getQueuedState().inputValue, { ...store.getQueuedState(), ...patchable })
+        : {};
+      if (Object.keys(patchable).length > 0 || moved.focusedItem !== undefined) patch({ ...patchable, ...moved });
       else if (filterChanged) {
         // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
         // Compare against the queued tail: a subscriber can swap filters while an earlier update is still queued.
         const current = store.getQueuedState();
         const recomputed = materialize(current);
         if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
-      }
-      // A new filter or locale can hide the focused option; focus moves to one the list still shows.
-      if ((filterChanged || next.locale !== undefined) && !torndown) {
-        const moved = repairedFocus(store.getState().inputValue);
-        if (moved.focusedItem !== undefined) patch(moved);
       }
     },
     destroy() {

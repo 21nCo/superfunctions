@@ -7,7 +7,8 @@
 - Editable primitives keep their options out of the Tab order (`tabIndex` -1) and mark the highlighted option with `data-highlighted`, so focus stays in the input and Tab never lands on an option.
 - Enter that chooses a visible, enabled option from a shown list in a writable editable input cancels the key, so a form does not submit and a keyboard shortcut bound to the same keys does not run as well. Enter in a closed, read-only or composing input is left alone.
 - A controlled input (`inputValue`) keeps the typed text until its owner syncs it, so typing in the middle of the text no longer moves the caret to the end. An owner that keeps its value (rejecting the edit) gets it back in the field at the end of the task.
-- An editable Command, Combobox or Autocomplete keeps its focus and highlight on an option its query shows when the query changes, items arrive, the filter or locale changes, or `reset()` restores the default query. Enter chooses nothing while a controlled edit waits for its owner.
+- An editable Command, Combobox or Autocomplete keeps its focus and highlight on an option its query shows when the query changes, items arrive, the filter or locale changes, `reset()` restores the default query, or choosing an option makes its label the query; removing the focused option moves focus to the next shown one. Enter chooses nothing while a controlled edit waits for its owner, or when it confirms an IME composition (keyCode 229 in WebKit).
+- A selection primitive's own state updates made while its subscribers are being notified merge onto the queued state, so a value synced from a subscriber is no longer undone by an update queued before it.
 
 ## 0.0.31
 
