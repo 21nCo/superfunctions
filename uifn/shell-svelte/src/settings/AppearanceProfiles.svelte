@@ -92,8 +92,10 @@
   // The applied appearance whose save failed, as compared choices. The note holds while it is still the bound one; an
   // app's $state binding hands back a proxy, so the choices are compared, not the object.
   let unsavedApplied: string | undefined = $state();
-  // Counts applies, so an asynchronous save that fails after a later apply does not mark that one unsaved.
+  // Counts applies, so an asynchronous save that fails after a later apply, or after the bound choices moved away from
+  // the applied ones even if they came back, does not mark them unsaved.
   let applies = 0;
+  let appliedKey: string | undefined;
   // The store a rename or delete was begun on: a store that replaced it never receives it.
   let actionStore: AppearanceProfileStore | undefined;
 
@@ -108,6 +110,10 @@
     const current = choicesKey(appearance);
     untrack(() => {
       if (unsavedApplied !== undefined && unsavedApplied !== current) unsavedApplied = undefined;
+      if (appliedKey !== undefined && appliedKey !== current) {
+        appliedKey = undefined;
+        applies += 1;
+      }
     });
   });
 
@@ -222,21 +228,20 @@
     onapply?.(profile, value);
     const run = ++applies;
     const key = choicesKey(next);
+    appliedKey = key;
     // The profile stays applied for now; the status says it will not survive a reload.
     const fail = () => {
       if (run === applies && choicesKey(appearance) === key) unsavedApplied = key;
     };
     unsavedApplied = undefined;
-    let result: unknown;
     try {
-      result = appearanceStore?.save(next);
+      const result = appearanceStore?.save(next);
+      // A store that saves asynchronously fails when its promise rejects or resolves to false.
+      if (isThenable(result)) Promise.resolve(result).then((saved) => { if (saved === false) fail(); }, fail);
+      else if (result === false) fail();
     } catch {
       fail();
-      return;
     }
-    // A store that saves asynchronously fails when its promise rejects or resolves to false.
-    if (isThenable(result)) Promise.resolve(result).then((saved) => { if (saved === false) fail(); }, fail);
-    else if (result === false) fail();
   }
 
   function startRename(profile: AppearanceProfile): void {
