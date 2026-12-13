@@ -189,8 +189,7 @@ const hasStoredUpload = ({ fileId, upload }: Pick<OfflineQueueEntry, 'upload' | 
 
 export async function decodeJournal(text: string | null, partitionId: string, identity: string): Promise<JournalRead> {
   const record = await readRecord(text) as Partial<JournalRecord> | null | undefined;
-  if (record === undefined) return { state: 'missing' };
-  if (!record || typeof record.journalVersion !== 'number') return { state: 'corrupt' };
+  if (!record || typeof record.journalVersion !== 'number') return { state: record === undefined ? 'missing' : 'corrupt' };
   if (record.journalVersion !== JOURNAL_VERSION || record.binding?.partitionId !== partitionId) return { state: 'foreign' };
   try { if (partitionIdentity(normalizeOfflineQueuePartition(record.binding)) !== identity) return { state: 'foreign' }; } catch { return { state: 'foreign' }; }
   const cur = record.current;
@@ -201,9 +200,10 @@ export async function decodeJournal(text: string | null, partitionId: string, id
       !Array.isArray(record.holds) || !record.holds.every((hold) => isStoredHold(hold) &&
         hold.generation === cur.generation && hold.operationId === cur.operationId && [undefined, true].includes(hold.admission)) ||
       !isValidIdempotencyKey(cur.replay?.idempotencyKey) || (cur.replay.scope !== undefined && !isReplayScope(cur.replay.scope)) ||
-      !Array.isArray(cur.replay.retiredKeys) || !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key)) ||
+      !Array.isArray(cur.replay.retiredKeys) || !cur.replay.retiredKeys.every((key) => isValidIdempotencyKey(key) && key !== cur.replay.idempotencyKey) ||
       (['uploaded', 'verifying', 'verified', 'publishing', 'published'].includes(cur.phase) && !hasStoredUpload(cur)) ||
-      (['verified', 'publishing', 'published'].includes(cur.phase) && cur.verification?.verified !== true) ||
+      (['verified', 'publishing', 'published'].includes(cur.phase) && cur.verification?.verified !== true) || (cur.verification !== undefined &&
+        (typeof cur.verification?.verified !== 'boolean' || ![undefined, true, false].includes(cur.verification.byHook) || !['undefined', 'string'].includes(typeof cur.verification.reason))) ||
       (cur.requires !== undefined && (typeof cur.requires?.verify !== 'boolean' || typeof cur.requires.publish !== 'boolean'))) return { state: 'invalid' };
   cur.requires ??= { verify: true, publish: true };
   return { state: 'ok', record: record as JournalRecord };
@@ -217,8 +217,7 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
   journals: Readonly<Record<string, JournalRead>>, established = false): Promise<PartitionMetaRead> {
   const unrecoverable = (reason: string): PartitionMetaRead => ({ state: 'unrecoverable', reason });
   const meta = await readRecord(text) as Partial<PartitionMeta> | null | undefined;
-  if (meta === undefined) return !established && Object.keys(journals).length === 0 ? { state: 'missing' }
-    : unrecoverable('Partition metadata is missing with existing queue evidence');
+  if (meta === undefined) return established || Object.keys(journals).length ? unrecoverable('Partition metadata is missing with existing queue evidence') : { state: 'missing' };
   if (!meta || typeof meta.partitionId !== 'string') return { state: 'corrupt' };
   if (meta.partitionId !== partitionId || ![undefined, JOURNAL_VERSION].includes(meta.journalVersion)) return { state: 'foreign' };
   let { lastGeneration } = meta;
@@ -229,7 +228,7 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
         isId(action.operationId) && isCounter(action.generation, 1)))) return { state: 'invalid' };
   if (meta.tombstones !== undefined && !Array.isArray(meta.tombstones)) return unrecoverable('Partition tombstones are unreadable');
   const storedTombstones = meta.tombstones ?? [];
-  const evidence = action ? [action.generation] : [];
+  const evidence = action ? [action.generation] : [], keyed = new Set<string>();
   for (const row of storedTombstones) {
     const own = [row?.generation, row?.entry?.generation].filter((generation) => isCounter(generation, 1));
     if (!own.length) return unrecoverable('Cannot establish generation history from a tombstone');
@@ -243,9 +242,9 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
     verificationOutcome(tombstone.entry.verification)?.verified === true && hasStoredUpload(tombstone.entry) &&
     publicationResult(tombstone.entry.publication) !== NOT_JSON && tombstone.entry.phase === 'published' && tombstone.entry.state === 'published' &&
     Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every((hold) => isStoredHold(hold) && hold.generation === tombstone.generation));
-  const removed = new Set(storedTombstones.flatMap((row) => [JSON.stringify([row.entryId, row.generation]), JSON.stringify([row.entry?.entryId, row.entry?.generation])]));
-  if (action && ['create', 'abort'].includes(action.kind) && removed.has(JSON.stringify([action.entryId, action.generation]))) return unrecoverable('A pending action names a retired generation');
-  const keyed = new Set<string>();
+  const removed = new Set(storedTombstones.flatMap(({ entryId, generation, entry }) =>
+    [[entryId, entry?.operationId, generation], [entry?.entryId, entry?.operationId, entry?.generation]].map((id) => JSON.stringify(id))));
+  if (action && ['create', 'abort'].includes(action.kind) && removed.has(JSON.stringify([action.entryId, action.operationId, action.generation]))) return unrecoverable('A pending action names a retired generation');
   const entries: Array<Pick<OfflineQueueEntry, 'entryId' | 'operationId' | 'generation' | 'fileId' | 'upload'>> = snapshots.map(({ entry }) => entry);
   for (const [key, journal] of Object.entries(journals)) {
     const pending = action?.key === key && action.kind !== 'cleanup' ? action : undefined;
@@ -253,7 +252,7 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
     const record = journal.state === 'ok' && journal.record.binding.partitionId === partitionId ? journal.record : undefined;
     const { generation = 0, operationId } = record?.current ?? {};
     const exact = action?.entryId === record?.entryId && action?.operationId === operationId && action?.generation === generation;
-    const retired = removed.has(JSON.stringify([record?.entryId, generation]));
+    const retired = removed.has(JSON.stringify([record?.entryId, operationId, generation]));
     if (!record || keyed.size === keyed.add(record.entryId).size || (pending ? (exact ? pending.kind !== 'remove' && retired : retired || pending.kind === 'remove' ||
         pending.entryId !== record.entryId || generation >= pending.generation) : exact || retired)) return unrecoverable('Cannot establish generation history from an unverified journal');
     entries.push({ ...record.current, entryId: record.entryId });
@@ -794,7 +793,7 @@ export function isExactJson(value: unknown, seen: Set<object>): boolean {
   // -0 would come back as 0.
   if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
   if (typeof value !== 'object') return false;
-  if (seen.has(value)) return false;
+  if (seen.has(value) || seen.size >= 256) return false; // a cycle, or nesting too deep to check without exhausting the stack
   seen.add(value);
   try {
     if (Array.isArray(value)) {

@@ -159,6 +159,10 @@ describe('durable queue state', () => {
     [{ ...journal, current: { ...journal.current, dispatched: 'false' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dispatched: false } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dataRemoved: 'false' } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, replay: { idempotencyKey: 'test-replay-key', retiredKeys: ['test-replay-key'] } } }, 'invalid'],
+    [{ ...publishedJournal, current: { ...publishedJournal.current, verification: { verified: true, byHook: 'false' } } }, 'invalid'],
+    [{ ...publishedJournal, current: { ...publishedJournal.current, verification: { verified: true, reason: 0 } } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, verification: { verified: 'false' } } }, 'invalid'],
     [{ ...publishedJournal, current: { ...publishedJournal.current, publication: { published: false } } }, 'invalid'],
     [{ ...publishedJournal, current: { ...publishedJournal.current, publication: false } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dataFile: 'g8.bin' } }, 'invalid'],
@@ -340,6 +344,36 @@ describe('durable queue state', () => {
     const sameEntry = await readJournal({ ...journalAt(8), entryId: journal.entryId });
     expect(await readMeta({ partitionId, lastGeneration: 8 }, { 'test-entry-key': live, 'other-entry-key': sameEntry }))
       .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('accepts retired keys distinct from the active one and an explicit hook flag', async () => {
+    const replay = { idempotencyKey: 'test-replay-key', retiredKeys: ['test-retired-key'] };
+    const verification = { verified: true, byHook: false, reason: 'test-reason' };
+    expect((await readJournal({ ...publishedJournal, current: { ...publishedJournal.current, replay, verification } })).state).toBe('ok');
+  });
+
+  it('tells a retired operation from a live generation of the same entry', async () => {
+    const tombstone = tombstoneAt(7);
+    const damaged = { ...tombstone, entry: { ...tombstone.entry, generation: 9 } };
+    const live = await readJournal({ ...journalAt(9), entryId: tombstone.entryId });
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [damaged] }, { 'test-entry-key': live }))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 9, tombstones: [] } });
+    const reappeared = await readJournal(journalAt(7));
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [damaged] }, { 'test-entry-key': reappeared }))
+      .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('refuses a deeply nested publication result without exhausting the stack', async () => {
+    let result: unknown = 'test-result';
+    for (let depth = 0; depth < 4000; depth += 1) result = [result];
+    const tombstone = tombstoneAt(7);
+    const deep = { ...tombstone, entry: { ...tombstone.entry, publication: { result } } };
+    const sibling = tombstoneAt(8);
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [deep, sibling] }))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 8, tombstones: [sibling] } });
+    expect(await readJournal({ ...publishedJournal, current: { ...publishedJournal.current, publication: { result } } }))
+      .toEqual({ state: 'invalid' });
+    expect(publicationResult({ result })).toBe(NOT_JSON);
   });
 
   it('reads a large hold list without exhausting the call stack', async () => {
