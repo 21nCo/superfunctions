@@ -1066,6 +1066,23 @@ describe('AppShell edge cases', () => {
     flushSync();
   });
 
+  it('does not stand in for a removed opener that belonged to a nested shell', async () => {
+    const { layout } = parts({ narrow: true });
+    await tick();
+    const nested = document.createElement('div');
+    nested.dataset.uifnShell = 'root';
+    nested.innerHTML = '<button data-uifn-shell-part="sidebar-toggle">Nested</button>';
+    screen.getByRole('main').append(nested);
+    nested.querySelector('button')!.focus();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    nested.remove();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
   it('stops watching a shadow root once its component leaves the open overlay', async () => {
     const { panel, host, inner } = await focusInShadowComponent();
     const removeListener = vi.spyOn(inner, 'removeEventListener');

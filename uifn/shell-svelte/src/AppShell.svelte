@@ -75,12 +75,13 @@
   // The opener of a sidebar overlay whose <Sidebar> unmounted while the layout kept it open, as when one <Sidebar>
   // replaces another ({#key}, or {#if} between two). A replacement reopening the overlay takes it back.
   let suspendedReturn: HTMLElement | undefined;
-  // The shell part an opener was, recorded when it is kept: unmounting a component strips its spread attributes.
+  // The shell part an opener of this shell was, recorded when it is kept: unmounting strips its spread attributes.
   const openerParts = new WeakMap<HTMLElement, string>();
 
   function keepOpener(opener: HTMLElement | undefined): HTMLElement | undefined {
     const part = opener?.dataset.uifnShellPart;
-    if (opener && part) openerParts.set(opener, part);
+    // Only this shell's own parts; a nested shell's toggle has no stand-in here.
+    if (opener && part && opener.closest('[data-uifn-shell="root"]') === root) openerParts.set(opener, part);
     return opener;
   }
 
