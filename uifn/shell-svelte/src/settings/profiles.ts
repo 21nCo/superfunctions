@@ -27,6 +27,8 @@ export interface AppearanceProfilesLabels {
   unsaved: string;
   /** Shown when the store could not keep the last change. */
   notPersisted: string;
+  /** Shown when appearanceStore could not save an applied profile's appearance. */
+  appearanceNotSaved: string;
   apply: string;
   applyProfile: (name: string) => string;
   rename: string;
@@ -71,6 +73,7 @@ export const DEFAULT_APPEARANCE_PROFILES_LABELS: Readonly<AppearanceProfilesLabe
   active: 'Active',
   unsaved: 'The current appearance is not saved as a profile.',
   notPersisted: 'Profiles could not be stored on this device, so this change lasts only until the page is closed.',
+  appearanceNotSaved: 'The applied appearance could not be saved on this device, so it lasts only until the page is closed.',
   apply: 'Apply',
   applyProfile: (name: string) => `Apply ${name}`,
   rename: 'Rename',
@@ -134,11 +137,11 @@ export function profileSummary(
   const named = families ?? deriveSchemeFamilies(registry, [light, dark], appearanceLabels.families);
   const lightName = themeName(named, light);
   const darkName = themeName(named, dark);
-  // In system mode a family that pairs exactly these themes names them, as the paired picker does.
+  // A family that pairs exactly these themes names them in every mode, as the paired picker does.
   const pair = named.find((family) => family.light === light && family.dark === dark);
-  const themes = mode === 'light' ? lightName
+  const themes = pair?.label ?? (mode === 'light' ? lightName
     : mode === 'dark' ? darkName
-    : pair?.label ?? (lightName === darkName ? lightName : `${lightName} / ${darkName}`);
+    : lightName === darkName ? lightName : `${lightName} / ${darkName}`);
   const modeName = appearanceLabels.modes[mode] ?? humanize(mode);
   const face = appearance.typeface === undefined ? undefined
     : (registry.typefaces ?? []).find((item) => item.id === appearance.typeface)?.label ?? humanize(appearance.typeface);

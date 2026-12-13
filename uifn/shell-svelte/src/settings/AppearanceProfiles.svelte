@@ -36,7 +36,7 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { AlertDialog } from '@uifn/components-svelte/alert-dialog';
   import { Button } from '@uifn/components-svelte/button';
   import { Input } from '@uifn/components-svelte/input';
@@ -85,6 +85,36 @@
   let renameError: string | undefined = $state();
   let deleting: AppearanceProfile | undefined = $state();
   let confirmOpen = $state(false);
+  let appearanceNotSaved = $state(false);
+
+  // A new store has its own profiles: a rename or delete begun on the old one is dropped, not applied to the new one.
+  $effect.pre(() => {
+    void store;
+    untrack(() => {
+      renaming = undefined;
+      renameError = undefined;
+      deleting = undefined;
+      confirmOpen = false;
+    });
+  });
+
+  // Escape while renaming cancels the rename only. It is caught before overlays see it, because a containing dialog
+  // listens on the document in the capture phase; overlays leave a prevented Escape alone.
+  $effect(() => {
+    const id = renaming;
+    const view = root?.ownerDocument.defaultView;
+    if (id === undefined || !view) return;
+    const onKeydown = (event: KeyboardEvent) => {
+      // During IME composition Escape dismisses the candidate list and keeps the draft.
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
+      if (!form || !event.composedPath().includes(form)) return;
+      event.preventDefault();
+      endRename(id);
+    };
+    view.addEventListener('keydown', onKeydown, true);
+    return () => view.removeEventListener('keydown', onKeydown, true);
+  });
 
   const ids = $derived({
     name: `uifn-profiles-${uid}-name`,
@@ -147,7 +177,13 @@
     changed();
     // As in AppearanceSettings: the change applies before it is saved, so a store that throws cannot hold it back.
     onapply?.(profile, value);
-    appearanceStore?.save(next);
+    try {
+      const saved: unknown = appearanceStore?.save(next);
+      appearanceNotSaved = saved === false;
+    } catch {
+      // The profile stays applied for now; the status says it will not survive a reload.
+      appearanceNotSaved = true;
+    }
   }
 
   function startRename(profile: AppearanceProfile): void {
@@ -186,13 +222,6 @@
     endRename(profile.id);
   }
 
-  function renameKeydown(event: KeyboardEvent, id: string): void {
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    event.stopPropagation();
-    endRename(id);
-  }
-
   function askDelete(profile: AppearanceProfile): void {
     deleting = profile;
     confirmOpen = true;
@@ -200,7 +229,7 @@
 
   function confirmDelete(): void {
     const profile = deleting;
-    if (!profile) return;
+    if (!profile || !store.list().some((item) => item.id === profile.id && item.name === profile.name)) return;
     const index = profiles.findIndex((item) => item.id === profile.id);
     // Deleting the active profile leaves the current appearance as it is, unsaved.
     store.remove(profile.id);
@@ -245,7 +274,7 @@
   </form>
 
   <p id={ids.status} data-uifn-settings-part="profile-status" role="status">
-    {#if !persisted}{labels.notPersisted}{:else if activeId === undefined}{labels.unsaved}{/if}
+    {#if appearanceNotSaved}{labels.appearanceNotSaved}{:else if !persisted}{labels.notPersisted}{:else if activeId === undefined}{labels.unsaved}{/if}
   </p>
 
   {#if profiles.length === 0}
@@ -256,9 +285,7 @@
         {@const isActive = profile.id === activeId}
         <li data-uifn-settings-part="profile" data-profile-id={profile.id} data-active={isActive ? '' : undefined} aria-current={isActive ? 'true' : undefined}>
           {#if renaming === profile.id}
-            <!-- Escape from any of the form's controls (the field or its buttons) cancels the rename. -->
-            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <form data-uifn-settings-part="profile-rename-form" novalidate onsubmit={(event) => rename(event, profile)} onkeydown={(event) => renameKeydown(event, profile.id)}>
+            <form data-uifn-settings-part="profile-rename-form" novalidate onsubmit={(event) => rename(event, profile)}>
               <label data-uifn-settings-part="profile-field-label" for={ids.rename}>{labels.renameField(profile.name)}</label>
               <div data-uifn-settings-part="profile-field-row">
                 <Input

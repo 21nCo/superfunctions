@@ -21,7 +21,7 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean } = {}) {
+function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown } = {}) {
   let next = 0;
   const store = createProfileStore(options.storage ?? createMemoryProfileStorage(), {
     ...registry,
@@ -29,7 +29,7 @@ function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProf
   });
   const onapply = vi.fn();
   const onchange = vi.fn();
-  const saveAppearance = vi.fn();
+  const saveAppearance = vi.fn(options.saveAppearance);
   const result = render(ProfilesHarness, {
     props: { store, registry, appearance: options.appearance, labels: options.labels, families: options.families, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
   });
@@ -314,6 +314,64 @@ describe('AppearanceProfiles', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Delete Work' }));
     await settle();
     expect(screen.getByTestId('themed').contains(screen.getByRole('alertdialog'))).toBe(true);
+  });
+
+  it('names an exact family pair in light mode too', async () => {
+    const families = [
+      { id: 'standard', label: 'Standard', light: 'uifn-light', dark: 'uifn-dark' },
+      { id: 'custom', label: 'Custom', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+    ];
+    setup({ appearance: { scheme: { mode: 'light', dark: 'uifn-high-contrast-dark' } }, families });
+    await saveProfile('Light custom');
+    expect(summary('Light custom')['Color scheme']).toBe('Light · Custom');
+  });
+
+  it.each([
+    ['throws', () => { throw new Error('quota'); }],
+    ['returns false', () => false],
+  ])('keeps an applied profile and says so when the appearance store %s', async (_case, save) => {
+    const { store } = setup({ appearance: { shape: 'round' }, saveAppearance: save });
+    await saveProfile('Round');
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    expect(store.active?.name).toBe('Round');
+    expect(shown()).toMatchObject({ shape: 'round' });
+    expect(status()).toBe('The applied appearance could not be saved on this device, so it lasts only until the page is closed.');
+  });
+
+  it('cancels a rename on Escape before a containing overlay sees it, but not during composition', async () => {
+    setup();
+    await saveProfile('Work');
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename Work' }));
+    await settle();
+    const seen: boolean[] = [];
+    const overlay = (event: Event) => { seen.push(event.defaultPrevented); };
+    document.addEventListener('keydown', overlay, true);
+    try {
+      const field = screen.getByRole('textbox', { name: 'New name for Work' });
+      await fireEvent.keyDown(field, { key: 'Escape', isComposing: true });
+      await settle();
+      expect(screen.getByRole('textbox', { name: 'New name for Work' })).toBe(field);
+      await fireEvent.keyDown(field, { key: 'Escape' });
+      await settle();
+      expect(seen).toEqual([false, true]);
+      expect(screen.queryByRole('textbox', { name: 'New name for Work' })).toBeNull();
+    } finally {
+      document.removeEventListener('keydown', overlay, true);
+    }
+  });
+
+  it('drops a pending delete and rename when the store is replaced', async () => {
+    const { store, rerender } = setup();
+    await saveProfile('Home');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Home' }));
+    await settle();
+    const other = createProfileStore(createMemoryProfileStorage(), { ...registry, createId: () => 'profile-1' });
+    other.save('Work', store.list()[0]!.appearance);
+    await rerender({ store: other });
+    await settle();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(rowNames()).toEqual(['Work']);
+    expect(other.list().map((profile) => profile.name)).toEqual(['Work']);
   });
 
   it('takes label overrides, extending the error messages', async () => {
