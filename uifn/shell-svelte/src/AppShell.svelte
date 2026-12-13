@@ -221,11 +221,13 @@
         return;
       }
       if (!target) return;
-      if (!returnFocus && target === sidebarId) returnFocus = suspended;
       const container = byId(target);
       // Making the rest of the shell inert can blur the opener before this runs (a layout call from a shortcut rather
       // than a toggle), so the element focused before the update stands in for it.
       const opener = !lostFocus(active) ? active : focusBefore?.isConnected ? focusBefore : null;
+      // A replacement <Sidebar> takes back the opener kept while it was gone, unless focus has since moved from main,
+      // where the gap left it, to a control that brought the sidebar back.
+      if (!returnFocus && target === sidebarId && suspended && (!opener || opener === main)) returnFocus = suspended;
       if (!returnFocus && opener && !within(container, opener)) returnFocus = keepOpener(opener);
       overlayFocusTarget(target)?.focus({ preventScroll: true });
     });

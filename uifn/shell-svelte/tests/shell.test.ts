@@ -1040,6 +1040,24 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('returns focus to a control that brought a removed <Sidebar> back, not to the old opener', async () => {
+    const { rerender } = await openOverlayFromToggle();
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    const restore = document.createElement('button');
+    screen.getByRole('main').append(restore);
+    restore.focus();
+    await rerender({ customSidebar: false });
+    await tick();
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(restore);
+  });
+
   it('returns focus only to the toggle instance that opened the overlay', async () => {
     let shell: ShellContext | undefined;
     parts({ narrow: true, customSidebar: true, oncontext: (context) => { shell = context; } });
