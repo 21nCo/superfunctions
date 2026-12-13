@@ -1,0 +1,33 @@
+name: Depot agent check isolation
+
+# Runs the exact-command steps of .depot/workflows/agent-check.yml on a Linux runner with made-up credentials: the
+# command must run as the isolated user, on the screened tree, with no credential in reach, and a reachable credential,
+# persisted checkout credentials or a replaced source must stop it (scripts/agent-check-workflow.test.mjs).
+on:
+  pull_request:
+    paths: [".depot/workflows/agent-check.yml", "scripts/agent-check-workflow.test.mjs", ".github/workflows/depot-agent-check.yml"]
+  push:
+    branches: [dev]
+    paths: [".depot/workflows/agent-check.yml", "scripts/agent-check-workflow.test.mjs", ".github/workflows/depot-agent-check.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    name: Agent check isolation
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Run the isolated step against a fixture checkout
+        env:
+          AGENT_CHECK_ISOLATION_TEST: "1"
+        run: node --test scripts/agent-check-workflow.test.mjs
