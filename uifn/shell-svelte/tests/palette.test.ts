@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { createCommands, type CommandOptions, type CommandSource, type ShortcutRegistry } from '@uifn/shell';
+import PaletteHarness from './fixtures/PaletteHarness.svelte';
+
+afterEach(() => cleanup());
+
+type Context = { user: string };
+
+/** Lets the dialog's deferred focus work and the registry's async runs settle. */
+async function settle(): Promise<void> {
+  for (let index = 0; index < 3; index += 1) {
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function setup(options: {
+  open?: boolean;
+  keys?: string | false;
+  hintId?: string;
+  registry?: CommandOptions;
+  source?: CommandSource<Context>;
+  onRun?: (result: unknown, succeeded: boolean) => void;
+  onShortcuts?: (registry: ShortcutRegistry) => void;
+} = {}) {
+  const commands = createCommands<Context>({ groupOrder: ['Navigation', 'Create'], ...options.registry });
+  const runs: string[] = [];
+  const record = (id: string) => (context: Context) => { runs.push(`${id}:${context.user}`); };
+  commands.register({ id: 'go-inbox', label: 'Go to inbox', group: 'Navigation', icon: 'inbox', keywords: ['mail'], run: record('go-inbox') });
+  commands.register({ id: 'open-settings', label: 'Open settings', group: 'Navigation', icon: 'gear', shortcut: 'open-settings', run: record('open-settings') });
+  commands.register({ id: 'new-issue', label: 'New issue', group: 'Create', run: record('new-issue') });
+  if (options.source) commands.registerSource(options.source);
+  const result = render(PaletteHarness, {
+    props: {
+      commands,
+      open: options.open,
+      keys: options.keys,
+      hintId: options.hintId,
+      onRun: options.onRun,
+      onShortcuts: options.onShortcuts,
+    },
+  });
+  return { ...result, commands, runs };
+}
+
+const before = () => screen.getByRole('button', { name: 'Before' });
+const field = () => screen.getByRole('combobox', { name: 'Command palette' });
+const options = () => screen.getAllByRole('option');
+const highlighted = () => document.getElementById(field().getAttribute('aria-activedescendant') ?? '');
+const status = () => document.querySelector('[data-uifn-shell-part="command-palette-status"]')?.textContent;
+
+async function openWithShortcut(target: HTMLElement = before()): Promise<void> {
+  target.focus();
+  await fireEvent.keyDown(target, { key: 'k', ctrlKey: true });
+  await settle();
+}
+
+async function type(text: string): Promise<void> {
+  await fireEvent.input(field(), { target: { value: text } });
+  await settle();
+}
+
+describe('CommandPalette', () => {
+  it('opens on Mod+K with grouped, labelled results and focus in the search field', async () => {
+    setup();
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await openWithShortcut();
+
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).toBe(field());
+    expect(field().getAttribute('aria-expanded')).toBe('true');
+    const listbox = screen.getByRole('listbox', { name: 'Command palette' });
+    expect(field().getAttribute('aria-controls')).toBe(listbox.id);
+    expect(screen.getByRole('group', { name: 'Navigation' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Create' })).toBeTruthy();
+    expect(options().map((option) => option.textContent?.replace(/\s+/g, ' ').trim()))
+      .toEqual(['Go to inbox', 'Open settings Ctrl+,', 'New issue']);
+    expect(options()[0].querySelector('svg')?.dataset.icon).toBe('inbox');
+    expect(options()[0].querySelector('[data-uifn-shell-part="command-palette-icon"]')?.getAttribute('aria-hidden')).toBe('true');
+    expect(highlighted()).toBe(options()[0]);
+    expect(status()).toBe('3 results');
+  });
+
+  it('closes on Mod+K from the search field and on Escape, returning focus where it was', async () => {
+    setup();
+    await openWithShortcut();
+    await fireEvent.keyDown(field(), { key: 'k', ctrlKey: true });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(before());
+
+    const after = screen.getByRole('button', { name: 'After' });
+    await openWithShortcut(after);
+    await fireEvent.keyDown(field(), { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(after);
+  });
+
+  it('moves the highlight with the arrow keys and keeps the matching result when the query narrows', async () => {
+    setup();
+    await openWithShortcut();
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    expect(highlighted()?.textContent).toContain('Open settings');
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    expect(highlighted()?.textContent).toContain('New issue');
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    expect(highlighted()?.textContent).toContain('Go to inbox');
+    await fireEvent.keyDown(field(), { key: 'ArrowUp' });
+    expect(highlighted()?.textContent).toContain('New issue');
+    await fireEvent.keyDown(field(), { key: 'Home' });
+    expect(highlighted()?.textContent).toContain('Go to inbox');
+
+    await type('mail');
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['Go to inbox']);
+    expect(status()).toBe('1 result');
+    await type('nothing like this');
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    expect(field().hasAttribute('aria-activedescendant')).toBe(false);
+    expect(document.querySelector('[data-uifn-part="empty"]')?.textContent?.trim()).toBe('No results');
+    expect(status()).toBe('No results');
+  });
+
+  it('runs the highlighted command on Enter with the context, then closes and returns focus', async () => {
+    const onRun = vi.fn();
+    const { runs } = setup({ onRun });
+    await openWithShortcut();
+    await type('settings');
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await settle();
+    expect(runs).toEqual(['open-settings:test-user']);
+    expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ kind: 'command' }), true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(before());
+  });
+
+  it('runs a clicked result and keeps focus where the command moves it', async () => {
+    const { commands } = setup();
+    commands.register({
+      id: 'focus-after',
+      label: 'Focus after',
+      run: () => { document.getElementById('after')?.focus(); },
+    });
+    await openWithShortcut();
+    await type('focus');
+    await fireEvent.click(options()[0]);
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'After' }));
+  });
+
+  it('reports a command that throws and still closes and returns focus', async () => {
+    const onError = vi.fn();
+    const onRun = vi.fn();
+    const { commands } = setup({ registry: { onError }, onRun });
+    commands.register({ id: 'broken', label: 'Broken command', run: () => { throw new Error('test-failure'); } });
+    await openWithShortcut();
+    await type('broken');
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await settle();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'test-failure' }), { id: 'broken', kind: 'command' });
+    expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ kind: 'command' }), false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(before());
+  });
+
+  it('shows async source results under their own group after a loading state', async () => {
+    let resolve: (items: { id: string; label: string; run: () => void }[]) => void = () => undefined;
+    const personRun = vi.fn();
+    const search = vi.fn((query: string, context: Context) => {
+      expect(context.user).toBe('test-user');
+      return new Promise<{ id: string; label: string; run: () => void }[]>((done) => { resolve = done; })
+        .then((items) => items.filter((item) => item.label.toLowerCase().includes(query.toLowerCase())));
+    });
+    setup({ source: { id: 'people', search } });
+    await openWithShortcut();
+    await type('zz');
+    expect(document.querySelector('[data-uifn-part="loading"]')?.textContent?.trim()).toBe('Searching…');
+    expect(status()).toBe('Searching…');
+    resolve([{ id: 'p1', label: 'Zz Test Person', run: personRun }]);
+    await settle();
+    expect(screen.getByRole('group', { name: 'People' })).toBeTruthy();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['Zz Test Person']);
+    expect(status()).toBe('1 result');
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await settle();
+    expect(personRun).toHaveBeenCalledWith({ user: 'test-user' });
+  });
+
+  it('searches commands alone in > mode', async () => {
+    const search = vi.fn(() => [{ id: 'p1', label: 'New person', run: () => undefined }]);
+    setup({ source: { id: 'people', search } });
+    await openWithShortcut();
+    await type('new');
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue', 'New person']);
+    search.mockClear();
+    await type('> new');
+    expect(search).not.toHaveBeenCalled();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue']);
+    expect(document.querySelector('[data-uifn-shell-part="command-palette-command"]')?.getAttribute('data-mode')).toBe('commands');
+  });
+
+  it('starts each opening from an empty query', async () => {
+    setup();
+    await openWithShortcut();
+    await type('inbox');
+    expect(options()).toHaveLength(1);
+    await fireEvent.keyDown(field(), { key: 'Escape' });
+    await settle();
+    await openWithShortcut();
+    expect((field() as HTMLInputElement).value).toBe('');
+    expect(options()).toHaveLength(3);
+  });
+
+  it('opens through the bindable open prop and leaves the keys out with keys={false}', async () => {
+    const { rerender } = setup({ keys: false });
+    await openWithShortcut();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await rerender({ open: true });
+    await settle();
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeTruthy();
+  });
+
+  it('labels shortcuts with ShortcutHint and follows later registrations', async () => {
+    let registry: ShortcutRegistry | undefined;
+    setup({ hintId: 'later', onShortcuts: (value) => { registry = value; } });
+    await settle();
+    const hint = screen.getByTestId('hint');
+    expect(hint.querySelector('kbd')).toBeNull();
+    const unregister = registry!.register({ id: 'later', keys: 'Shift+G then I', run: () => undefined });
+    await settle();
+    expect(hint.querySelector('kbd')?.textContent).toBe('Shift+G then I');
+    expect(registry!.describeShortcut('command-palette')).toBe('Ctrl+K');
+    unregister();
+    await settle();
+    expect(hint.querySelector('kbd')).toBeNull();
+  });
+
+  it('labels the palette\'s own shortcut, registered in the same update as the hint', async () => {
+    setup({ hintId: 'command-palette' });
+    await settle();
+    expect(screen.getByTestId('hint').querySelector('kbd')?.textContent).toBe('Ctrl+K');
+  });
+
+  it('destroys the shared registry when the root unmounts', async () => {
+    let registry: ShortcutRegistry | undefined;
+    const { unmount } = setup({ onShortcuts: (value) => { registry = value; } });
+    await settle();
+    unmount();
+    expect(() => registry!.register({ id: 'late', keys: 'Mod+L', run: () => undefined })).toThrow();
+  });
+});

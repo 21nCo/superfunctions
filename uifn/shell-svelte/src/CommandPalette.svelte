@@ -1,0 +1,256 @@
+<script lang="ts" module>
+  import type { Snippet } from 'svelte';
+  import type { CommandRegistry, CommandResult, ShortcutRegistry } from '@uifn/shell';
+
+  export interface CommandPaletteProps<Context = void> {
+    /** The registry from `createCommands`: its commands and search sources fill the palette. */
+    commands: CommandRegistry<Context>;
+    /** Registers the open shortcut and labels command shortcuts; defaults to the one `useShortcuts` shares. */
+    shortcuts?: ShortcutRegistry;
+    /** Passed to each command's `when` and `run`, and to the search sources. */
+    context?: Context;
+    /** Whether the palette is open. Bindable. */
+    open?: boolean;
+    /** Keys that open and close the palette (default `Mod+K`); `false` registers none. */
+    keys?: string | false;
+    /** Id of the open shortcut in the registry (default `command-palette`). */
+    shortcutId?: string;
+    /** Accessible name of the dialog and its search field. */
+    label?: string;
+    placeholder?: string;
+    /** Shown when nothing matches. */
+    emptyText?: string;
+    /** Shown while search sources load and nothing has matched yet. */
+    loadingText?: string;
+    /** The announced result count. */
+    resultsText?: (count: number) => string;
+    /** The heading shown for a group; a result's group, or its source's id when it has none. */
+    groupLabel?: (group: string) => string;
+    /** Renders a result's icon from its `icon` name. Render `aria-hidden` artwork. */
+    icon?: Snippet<[name: string, result: CommandResult<Context>]>;
+    class?: string;
+    onOpenChange?: (open: boolean) => void;
+    /** Called after a chosen result ran, with whether it succeeded. */
+    onRun?: (result: CommandResult<Context>, succeeded: boolean) => void;
+  }
+</script>
+
+<script lang="ts" generics="Context = void">
+  import { tick, untrack } from 'svelte';
+  import { Command } from '@uifn/components-svelte/command';
+  import { Dialog } from '@uifn/components-svelte/dialog';
+  import type { CommandSnapshot } from '@uifn/shell';
+  import { getShortcuts, shortcutLabels } from './shortcuts.svelte.js';
+
+  let {
+    commands,
+    shortcuts,
+    context = undefined as Context,
+    open = $bindable(false),
+    keys = 'Mod+K',
+    shortcutId = 'command-palette',
+    label = 'Command palette',
+    placeholder = 'Search or type > for commands',
+    emptyText = 'No results',
+    loadingText = 'Searching…',
+    resultsText = (count: number) => (count === 1 ? '1 result' : `${count} results`),
+    groupLabel = (group: string) => group,
+    icon,
+    class: className,
+    onOpenChange,
+    onRun,
+  }: CommandPaletteProps<Context> = $props();
+
+  const shared = getShortcuts();
+  const shortcutRegistry = $derived(shortcuts ?? shared);
+  const labels = shortcutLabels(() => shortcutRegistry);
+
+  interface Entry {
+    readonly key: string;
+    readonly label: string;
+    readonly group: string | undefined;
+    readonly icon: string | undefined;
+    readonly shortcut: string | undefined;
+    readonly result: CommandResult<Context>;
+  }
+
+  let query = $state('');
+  let snapshot = $state.raw<CommandSnapshot<Context>>(untrack(() => commands.getSnapshot()));
+
+  function setOpen(next: boolean): void {
+    if (open === next) return;
+    open = next;
+    onOpenChange?.(next);
+  }
+
+  // The open shortcut also closes the palette, from its search field too.
+  $effect(() => {
+    const target = shortcutRegistry;
+    const shortcutKeys = keys;
+    const id = shortcutId;
+    if (!target || shortcutKeys === false) return;
+    return target.register({ id, keys: shortcutKeys, allowInInput: true, run: () => setOpen(!untrack(() => open)) });
+  });
+
+  // Each opening starts from an empty query.
+  let wasOpen = false;
+  $effect.pre(() => {
+    const isOpen = open;
+    untrack(() => {
+      if (isOpen && !wasOpen) query = '';
+      wasOpen = isOpen;
+    });
+  });
+
+  // Searching before the DOM updates means a reopened palette never shows the results of its last session.
+  $effect.pre(() => {
+    if (!open) return;
+    const source = commands;
+    const text = query;
+    const value = context;
+    untrack(() => {
+      void source.search(text, value);
+      snapshot = source.getSnapshot();
+    });
+  });
+
+  // Search sources answer later; their results arrive through the subscription.
+  $effect(() => {
+    if (!open) return;
+    return commands.subscribe((next) => { snapshot = next; });
+  });
+
+  const entries = $derived.by(() => {
+    const seen = new Set<string>();
+    const list: Entry[] = [];
+    for (const result of snapshot.results) {
+      const key = result.kind === 'command' ? `command:${result.item.id}` : `source:${result.source}:${result.item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        key,
+        label: result.item.label,
+        group: result.item.group || (result.kind === 'source' ? result.source : undefined),
+        icon: result.item.icon,
+        shortcut: result.kind === 'command' ? result.item.shortcut : undefined,
+        result,
+      });
+    }
+    return list;
+  });
+
+  // Groups keep the order in which each first appears, so keyboard order matches the rendered order.
+  const sections = $derived.by(() => {
+    const map = new Map<string | undefined, Entry[]>();
+    for (const entry of entries) {
+      const section = map.get(entry.group);
+      if (section) section.push(entry);
+      else map.set(entry.group, [entry]);
+    }
+    return [...map].map(([group, items]) => ({ group, items }));
+  });
+
+  const items = $derived(sections.flatMap((section) => section.items.map((entry) => ({
+    value: entry.key,
+    label: entry.label,
+    ...(section.group === undefined ? {} : { group: section.group }),
+  }))));
+
+  const commandsOnly = $derived(query.trimStart().startsWith('>'));
+  const loading = $derived(snapshot.loading && entries.length === 0);
+  const status = $derived(loading ? loadingText : entries.length ? resultsText(entries.length) : emptyText);
+
+  // The palette ranks and filters; the command list shows every result it is given.
+  const showAll = () => true;
+
+  let committing = false;
+
+  async function choose(key: string): Promise<void> {
+    const entry = entries.find((candidate) => candidate.key === key);
+    if (!entry) return;
+    const value = context;
+    // Close first, so focus is back where it was before the command moves it. The registry reports a failing
+    // command to its onError and resolves false.
+    setOpen(false);
+    await tick();
+    const succeeded = await commands.run(entry.result, value);
+    onRun?.(entry.result, succeeded);
+  }
+
+  function handleValueChange(value: unknown): void {
+    const key = Array.isArray(value) ? value[0] : value;
+    if (typeof key !== 'string') return;
+    // The command list also writes the chosen label into the field; the query stays.
+    committing = true;
+    queueMicrotask(() => { committing = false; });
+    void choose(key);
+  }
+
+  function handleInputValueChange(value: string): void {
+    if (committing) {
+      committing = false;
+      return;
+    }
+    query = value;
+  }
+</script>
+
+<Dialog.Root open={open} onOpenChange={setOpen}>
+  <Dialog.Portal>
+    <Dialog.Backdrop data-uifn-shell-part="command-palette-backdrop" />
+    <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
+      <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
+        <Command.Root
+          items={items}
+          filter={showAll}
+          value={null}
+          inputValue={query}
+          onValueChange={handleValueChange}
+          onInputValueChange={handleInputValueChange}
+          data-uifn-shell-part="command-palette-command"
+          data-mode={commandsOnly ? 'commands' : 'search'}
+        >
+          <Command.Label>{label}</Command.Label>
+          <Command.Input {placeholder} />
+          <Command.List>
+            {#each sections as section (section.group ?? null)}
+              {#if section.group === undefined}
+                {#each section.items as entry (entry.key)}
+                  {@render row(entry)}
+                {/each}
+              {:else}
+                <Command.Group value={section.group} aria-label={groupLabel(section.group)}>
+                  <Command.GroupHeading value={section.group}>{groupLabel(section.group)}</Command.GroupHeading>
+                  {#each section.items as entry (entry.key)}
+                    {@render row(entry)}
+                  {/each}
+                </Command.Group>
+              {/if}
+            {/each}
+            {#if loading}
+              <Command.Loading aria-live="off">{loadingText}</Command.Loading>
+            {:else if entries.length === 0}
+              <Command.Empty aria-live="off">{emptyText}</Command.Empty>
+            {/if}
+          </Command.List>
+        </Command.Root>
+        <div role="status" data-uifn-shell-part="command-palette-status">{open ? status : ''}</div>
+      </Dialog.Content>
+    </Dialog.Positioner>
+  </Dialog.Portal>
+</Dialog.Root>
+
+{#snippet row(entry: Entry)}
+  <Command.Item value={entry.key}>
+    {#if entry.icon && icon}
+      <span data-uifn-shell-part="command-palette-icon" aria-hidden="true">{@render icon(entry.icon, entry.result)}</span>
+    {/if}
+    <span data-uifn-shell-part="command-palette-label">{entry.label}</span>
+    {#if entry.shortcut}
+      {@const hint = labels.describe(entry.shortcut)}
+      {#if hint}
+        <Command.Shortcut value={entry.key}>{hint}</Command.Shortcut>
+      {/if}
+    {/if}
+  </Command.Item>
+{/snippet}

@@ -255,4 +255,6 @@ test("the app shell page keeps a reference per theme, size and square or soft sh
   assert.equal(shapeReferencePath({ ...key, viewport: { width: 768, height: 1024 } }), undefined);
   assert.equal(shapeReferencePath({ ...key, framework: "react" }), undefined);
   assert.equal(shapeReferencePath({ ...key, captureSelector: ".fixture-grid" }), undefined);
+  assert.equal(path.basename(shapeReferencePath({ ...key, variant: "palette-open" })), "app-shell-palette-open-dark-390x844-square.png");
+  assert.equal(shapeReferencePath({ ...key, variant: "popup-open" }), undefined);
 });
