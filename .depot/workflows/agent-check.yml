@@ -238,14 +238,6 @@ jobs:
           npm rebuild better-sqlite3
           node scripts/ci-install-rollup-native.mjs
 
-      - name: Save npm downloads
-        continue-on-error: true
-        if: steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
-
       # From outside the checkout, so an uploaded rust-toolchain.toml can't pick the toolchain this step installs into.
       - name: Install Rust WASM target
         run: |
@@ -443,8 +435,8 @@ jobs:
                 pending = [];
                 size = 0;
               };
-              // A record: f (a regular file to read), n (any other entry, for its name) or t (the target of the symbolic link just
-              // named, which the isolated user can read without following it), the path or target, then a NUL byte.
+              // A record: f (a regular file to read), l (a symbolic link, whose target the isolated user reads where it can reach
+              // the link) or n (any other entry, for its name), the path, then a NUL byte.
               const emit = (type, file) => {
                 pending.push(Buffer.from(type), file, Buffer.from([0]));
                 size += file.length + 2;
@@ -472,10 +464,7 @@ jobs:
                     emit("n", file);
                     stack.push(file);
                   } else if (info.isSymbolicLink()) {
-                    emit("n", file);
-                    try {
-                      emit("t", fs.readlinkSync(file, { encoding: "buffer" }));
-                    } catch {}
+                    emit("l", file);
                   } else if (info.isFile() && !(under(file, software) && info.ctimeMs / 1000 < since)) {
                     emit("f", file);
                   } else {
@@ -505,14 +494,15 @@ jobs:
                   }
                 }
               };
-              const stats = { files: 0, unreadable: 0, processes: 0 };
+              const stats = { files: 0, links: 0, unreadable: 0, processes: 0 };
+              // One buffer for every file: each read starts again at its beginning, and send writes a chunk out before the next.
+              const buffer = Buffer.alloc(overlap + chunk);
               // Every byte of a file, in chunks that overlap, so a value never falls between two of them.
               const scan = (file) => {
                 let fd;
                 try {
                   fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
                   if (!fs.fstatSync(fd).isFile()) return;
-                  const buffer = Buffer.alloc(overlap + chunk);
                   let kept = 0, read;
                   while ((read = fs.readSync(fd, buffer, kept, chunk, null)) > 0) {
                     const end = kept + read;
@@ -533,12 +523,25 @@ jobs:
                 const all = rest.length ? Buffer.concat([rest, data]) : data;
                 let start = 0, at;
                 while ((at = all.indexOf(0, start)) >= 0) {
-                  scan(all.subarray(start, at));
+                  const kind = String.fromCharCode(all[start]), file = all.subarray(start + 1, at);
                   start = at + 1;
+                  if (kind === "f") scan(file);
+                  else {
+                    // The target of a link, as this user reads it without following it.
+                    try {
+                      send("F", `the target of the link ${file}`, fs.readlinkSync(file, { encoding: "buffer" }));
+                      stats.links += 1;
+                    } catch {
+                      stats.unreadable += 1;
+                    }
+                  }
                 }
                 rest = all.subarray(start);
               });
               process.stdin.on("end", () => {
+                try {
+                  send("F", "/proc/cmdline", fs.readFileSync("/proc/cmdline"));
+                } catch {}
                 for (const pid of fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name))) {
                   stats.processes += 1;
                   for (const part of ["environ", "cmdline"]) {
@@ -584,8 +587,8 @@ jobs:
               return !left();
             };
             const timer = setTimeout(() => {
-              // sudo passes SIGTERM on to the lister it started as root.
-              lister.kill("SIGTERM");
+              // The lister runs as root under sudo, so only root can signal it; sudo passes SIGTERM on to it.
+              if (lister.pid) spawnSync("sudo", ["-n", "kill", "-TERM", String(lister.pid)], { cwd: "/", env: SYSTEM, stdio: "ignore" });
               stopUser();
               fail(`the credential probe did not finish in ${budgetMs / 1000} s`);
             }, budgetMs);
@@ -600,8 +603,9 @@ jobs:
               }
               return hit;
             };
-            let listed = 0, named, listing, listerCode, records = Buffer.alloc(0);
-            // Records from the lister: every name is searched, and regular files go on to the probe (paused while it catches up).
+            let listed = 0, listing, listerCode, records = Buffer.alloc(0);
+            // Records from the lister: every name is searched, and regular files and links go on to the probe (paused while it
+            // catches up).
             lister.stdout.on("data", (data) => {
               const all = records.length ? Buffer.concat([records, data]) : data;
               const forward = [];
@@ -614,15 +618,10 @@ jobs:
                   listing = JSON.parse(file.toString("utf8"));
                   continue;
                 }
-                if (type === "t") {
-                  look(file, `the target of the link ${named}`);
-                  continue;
-                }
                 listed += 1;
-                named = file.toString("utf8");
                 // A path that holds a credential never reaches the isolated user, which may not be able to list its directory.
-                if (look(file, `the name ${named}`)) continue;
-                if (type === "f") forward.push(file, Buffer.from([0]));
+                if (look(file, `the name ${file.toString("utf8")}`)) continue;
+                if (type === "f" || type === "l") forward.push(Buffer.from(type), file, Buffer.from([0]));
               }
               records = all.subarray(start);
               if (forward.length && !child.stdin.write(Buffer.concat(forward))) {
@@ -666,8 +665,8 @@ jobs:
               if (access.uid === 0 || access.euid === 0 || access.sudo) fail("the isolated user has root or sudo rights");
               if (access.groups.some((group) => group !== gid)) fail(`the isolated user is in other groups (${access.groups.join(", ")})`);
               if (access.writable.length) fail(`the isolated user can write ${access.writable.join(", ")}`);
-              const { files, unreadable, processes } = access.stats;
-              console.log(`agent-check isolation: user ${user} (uid ${access.uid}), no sudo, no container socket; ${names.join(", ")} not found in ${listed} path names, the ${files} files it can read, the environments and command lines of ${processes} processes or its own environment (skipped: ${unreadable} files it cannot read, ${listing.unchanged} files of installed software unchanged since the machine started)`);
+              const { files, links, unreadable, processes } = access.stats;
+              console.log(`agent-check isolation: user ${user} (uid ${access.uid}), no sudo, no container socket; ${names.join(", ")} not found in ${listed} path names, the ${files} files it can read, the targets of the ${links} links it can reach, the kernel command line, the environments and command lines of ${processes} processes or its own environment (skipped: ${unreadable} files and links it cannot reach, ${listing.unchanged} files of installed software unchanged since the machine started)`);
               run();
             });
 
@@ -795,3 +794,13 @@ jobs:
         uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
         with:
           path: test-results/vitest-junit/
+
+      # Last, and only when the whole job passed, as the cache action's own post step did: a run that failed may have
+      # left the download cache half written.
+      - name: Save npm downloads
+        continue-on-error: true
+        if: success() && steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}

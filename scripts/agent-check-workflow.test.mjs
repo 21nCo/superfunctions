@@ -98,7 +98,7 @@ const EXACT_STEPS = new Map([
 const SKIPPED_FOR_EXACT = new Set([
   "steps.exact.outputs.present == 'false'",
   "steps.exact.outputs.present == 'false' && steps.filters.outputs.from_file != 'true'",
-  "steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'",
+  "success() && steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'",
   "steps.filters.outputs.from_file == 'true'",
   "steps.select.outputs.build == 'true'",
   "steps.select.outputs.typecheck == 'true'",
@@ -136,6 +136,14 @@ test('a condition that only looks skipped is not accepted', () => {
 
 test('the opt-in line declares the isolated user', () => {
   assert.match(source, /^# remote-check: command-file job=check isolation=user$/m);
+});
+
+test('the npm cache is saved last, only from a passing run that selected the packages', () => {
+  const save = steps.at(-1);
+  assert.equal(save.name, 'Save npm downloads');
+  assert.match(save.uses, /^actions\/cache\/save@[0-9a-f]{40} # /);
+  assert.match(save.if, /^success\(\) && steps\.exact\.outputs\.present == 'false' && /);
+  assert.equal(steps.filter((step) => /^actions\/cache(\/save)?@/.test(step.uses ?? '')).length, 1);
 });
 
 test('the checkout persists no credentials', () => {
@@ -409,6 +417,41 @@ liveTest('a credential in a registry login or a link target stops the step', () 
       rmSync(link, { force: true });
     };
   }, () => ({ DEPOT_TOKEN: login, CHECKOUT_TOKEN: `the target of the link ${link}` }));
+});
+
+liveTest('a credential the isolated user cannot reach does not stop the step', () => {
+  const f = fixture();
+  // A directory only the runner can enter, with a credential in a file and in a link target.
+  const closed = path.join(tmpdir(), `agent-check-closed-${randomUUID()}`);
+  mkdirSync(closed);
+  writeFileSync(path.join(closed, 'kept'), `${f.credentials.DEPOT_TOKEN}\n`);
+  symlinkSync(`/nowhere/${f.credentials.CHECKOUT_TOKEN}`, path.join(closed, 'link'));
+  chmodSync(closed, 0o700);
+  try {
+    const result = runExact(f);
+    assert.equal(result.status, 0, result.text);
+    neverPrinted(f, result);
+    assert.match(result.stdout, confirmation);
+  } finally {
+    rmSync(closed, { recursive: true, force: true });
+  }
+});
+
+liveTest('a probe that runs out of time stops the step and leaves nothing running', () => {
+  const f = fixture();
+  const result = runExact(f, { ...f.credentials, AGENT_CHECK_PROBE_SECONDS: '1' });
+  assert.equal(result.status, 1, result.text);
+  neverPrinted(f, result);
+  assert.match(result.stdout, /::error::the credential probe did not finish in 1 s/);
+  assert.doesNotMatch(result.stdout, confirmation);
+  assert.equal(result.left, false, 'no process of the isolated user is left');
+  // The root lister is gone too (sudo passes the signal on; give it a moment).
+  let lister = true;
+  for (let attempt = 0; attempt < 20 && lister; attempt += 1) {
+    lister = spawnSync('pgrep', ['-u', 'root', '-f', 'function list\\(roots'], { stdio: 'ignore' }).status === 0;
+    if (lister) spawnSync('sleep', ['0.2']);
+  }
+  assert.equal(lister, false, 'the root lister is still running');
 });
 
 liveTest('an empty file named with a credential stops the step', () => {
