@@ -10,6 +10,7 @@
     families,
     dir,
     labels,
+    inForm = false,
     onchange,
   }: {
     appearance?: SavedAppearance;
@@ -19,10 +20,19 @@
     families?: readonly AppearanceSchemeFamily[];
     dir?: 'ltr' | 'rtl';
     labels?: Partial<AppearanceSettingsLabels>;
+    inForm?: boolean;
     onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
   } = $props();
 </script>
 
-<div {dir}>
+{#snippet settings()}
   <AppearanceSettings bind:appearance {policy} {registry} {store} {families} {labels} {onchange} />
+{/snippet}
+
+<div {dir}>
+  {#if inForm}
+    <form aria-label="Preferences">{@render settings()}<button type="reset">Reset form</button></form>
+  {:else}
+    {@render settings()}
+  {/if}
 </div>

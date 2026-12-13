@@ -91,18 +91,34 @@ export function axisValue(value: AppearanceValue, axis: AppearanceAxis): unknown
 
 type MutableSaved = { -readonly [Key in keyof SavedAppearance]?: SavedAppearance[Key] } & { scheme?: Record<string, unknown> };
 
+// Reads only own data properties, as resolveAppearance does: getters are skipped and errors from proxy traps are
+// caught. A Svelte $state proxy reports its fields through this trap too, so reading them here tracks them.
+function ownData(source: unknown, key: string): unknown {
+  if (source === null || typeof source !== 'object') return undefined;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key);
+    // Read a data property through normal access too, so a reactive proxy (Svelte $state) tracks it.
+    return descriptor && 'value' in descriptor ? (source as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Copies the known choices of a saved appearance (possibly read back from storage) without keeping references to it.
 function copySaved(saved: SavedAppearance | undefined): MutableSaved {
   const copy: MutableSaved = {};
-  if (saved === null || typeof saved !== 'object') return copy;
-  const scheme = saved.scheme;
+  const scheme = ownData(saved, 'scheme');
   if (scheme !== null && typeof scheme === 'object') {
     const next: Record<string, unknown> = {};
-    for (const key of ['mode', 'light', 'dark'] as const) if (scheme[key] !== undefined) next[key] = scheme[key];
+    for (const key of ['mode', 'light', 'dark']) {
+      const value = ownData(scheme, key);
+      if (value !== undefined) next[key] = value;
+    }
     copy.scheme = next;
   }
-  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
-    if (saved[key] !== undefined) (copy as Record<string, unknown>)[key] = saved[key];
+  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast']) {
+    const value = ownData(saved, key);
+    if (value !== undefined) (copy as Record<string, unknown>)[key] = value;
   }
   return copy;
 }
@@ -148,7 +164,8 @@ export function themeSide(registry: AppearanceProfileRegistry, id: string): 'lig
 
 /**
  * Groups theme ids into families by their id without a `-light` or `-dark` suffix. A theme whose id is the stem
- * itself claims that family first, whatever the order; another theme for a side already taken gets its own family.
+ * itself claims that family first, whatever the order; another theme for a side already taken gets a family of
+ * its own.
  */
 export function deriveSchemeFamilies(
   registry: AppearanceProfileRegistry,
@@ -162,8 +179,8 @@ export function deriveSchemeFamilies(
   for (const id of claimants) {
     const side = themeSide(registry, id);
     const stem = stemOf(id);
-    const taken = families.get(stem)?.[side] !== undefined;
-    const key = taken ? id : stem;
+    let key = stem;
+    for (let count = 1; families.get(key)?.[side] !== undefined; count += 1) key = count === 1 ? id : `${id}-${count}`;
     const family = families.get(key) ?? { id: key, order: Infinity };
     family[side] = id;
     family.order = Math.min(family.order, unique.indexOf(id));
@@ -188,14 +205,13 @@ export interface SchemeChoices {
 }
 
 // The themes a scheme axis offers. A rule left open allows every registered theme, dark ones for light mode
-// included; there only themes of the axis's own side are offered, plus the rule's default and the current choice.
-// Options a product lists itself are all offered.
+// included; there only themes of the axis's own side are offered, plus the rule's default. Options a product lists
+// are all offered, unless the list is every registered theme, which a policy cannot tell from an open rule.
 function offeredThemes(
   policy: AppearancePolicy,
   open: AppearancePolicy,
   registry: AppearanceProfileRegistry,
   axis: 'scheme.light' | 'scheme.dark',
-  current: string,
 ): readonly string[] | undefined {
   const rule = policy.axes[axis];
   if (rule.mode !== 'editable') return undefined;
@@ -204,7 +220,7 @@ function offeredThemes(
     registered.options.every((id) => rule.options.includes(id));
   if (!isOpen) return rule.options;
   const side = axis === 'scheme.light' ? 'light' : 'dark';
-  const own = rule.options.filter((id) => themeSide(registry, id) === side || id === rule.default || id === current);
+  const own = rule.options.filter((id) => themeSide(registry, id) === side || id === rule.default);
   return own.length > 0 ? own : rule.options;
 }
 
@@ -213,12 +229,11 @@ export function schemeChoices(
   policy: AppearancePolicy,
   registry: AppearanceProfileRegistry,
   families: readonly AppearanceSchemeFamily[] | undefined,
-  current: AppearanceValue,
   labels: Readonly<Record<string, string>> = DEFAULT_APPEARANCE_SETTINGS_LABELS.families,
 ): SchemeChoices {
   const open = definePolicy({}, registry);
-  const light = offeredThemes(policy, open, registry, 'scheme.light', current.scheme.light);
-  const dark = offeredThemes(policy, open, registry, 'scheme.dark', current.scheme.dark);
+  const light = offeredThemes(policy, open, registry, 'scheme.light');
+  const dark = offeredThemes(policy, open, registry, 'scheme.dark');
   if (!light && !dark) return { paired: false, families: [], all: [] };
   // The app's families are checked against everything the policy allows; derived ones against the offered themes.
   const allowedLight = families ? editableOptions<string>(policy, 'scheme.light') : light;

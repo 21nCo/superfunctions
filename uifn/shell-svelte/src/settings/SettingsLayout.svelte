@@ -73,17 +73,46 @@
     return root?.querySelector<HTMLElement>(`[data-uifn-settings-part="${name}"]`);
   }
 
-  // Crossing the breakpoint removes the list, the section or the back button; focus inside a removed part moves to
-  // the part that takes its place, and a focused section on a wide screen stays open on the narrow one.
+  function focusedElement(): Element | null {
+    return (root?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null;
+  }
+
+  function within(element: HTMLElement | null | undefined, active: Element | null): boolean {
+    return Boolean(active && element?.contains(active));
+  }
+
+  function navItem(id: string | undefined): HTMLElement | undefined {
+    return [...(root?.querySelectorAll<HTMLElement>('[data-uifn-settings-part="nav-item"]') ?? [])]
+      .find((item) => item.dataset.sectionId === id);
+  }
+
+  // A section focused on a wide screen stays open when the screen narrows, instead of giving way to the list.
   function setWide(next: boolean): void {
     if (next === wide) return;
-    const active = (root?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null;
-    const within = (element: HTMLElement | null | undefined) => Boolean(active && element?.contains(active));
-    if (!next && within(part('page')) && chosen === undefined && shown) current = shown.id;
-    else if (!next && within(part('nav')) && chosen) void focusAfterUpdate(() => heading);
-    else if (next && within(part('back'))) void focusAfterUpdate(() => heading);
+    if (!next && chosen === undefined && shown && within(part('page'), focusedElement())) current = shown.id;
     wide = next;
   }
+
+  // Before an update removes the focused part (the list, the section, its back button, or the content of a section
+  // that is replaced), focus moves to the part that takes its place: the section's heading, or the list entry of the
+  // section that was shown. This covers clicks, the breakpoint and changes to `current` from the app alike.
+  $effect.pre(() => {
+    const navVisible = showList;
+    const pageVisible = Boolean(shown && (wide || chosen));
+    const backVisible = pageVisible && !wide;
+    const pageId = shown?.id;
+    untrack(() => {
+      const active = focusedElement();
+      const page = part('page');
+      const lost = (!navVisible && within(part('nav'), active)) ||
+        (!pageVisible && within(page, active)) ||
+        (!backVisible && within(part('back'), active)) ||
+        (pageVisible && page?.dataset.sectionId !== pageId && within(part('content'), active));
+      if (!lost) return;
+      const leaving = page?.dataset.sectionId;
+      void focusAfterUpdate(() => pageVisible ? heading : navItem(leaving));
+    });
+  });
 
   async function focusAfterUpdate(find: () => HTMLElement | null | undefined): Promise<void> {
     await tick();
@@ -101,9 +130,7 @@
   function back(): void {
     const previous = shown?.id;
     current = undefined;
-    if (previous === undefined) return;
-    void focusAfterUpdate(() => [...(root?.querySelectorAll<HTMLElement>('[data-uifn-settings-part="nav-item"]') ?? [])]
-      .find((item) => item.dataset.sectionId === previous));
+    if (previous !== undefined) void focusAfterUpdate(() => navItem(previous));
   }
 </script>
 
@@ -144,7 +171,7 @@
     </nav>
   {/if}
   {#if shown && (wide || chosen)}
-    <section data-uifn-settings-part="page" aria-labelledby={headingId}>
+    <section data-uifn-settings-part="page" data-section-id={shown.id} aria-labelledby={headingId}>
       {#if !wide}
         <button type="button" data-uifn-settings-part="back" onclick={back}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5" /></svg>

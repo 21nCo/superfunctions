@@ -68,7 +68,7 @@
   const effective = $derived(effectiveAppearance(policy, saved, defaults));
 
   const modes = $derived(editableOptions<ThemePreference>(policy, 'scheme.mode'));
-  const scheme = $derived(schemeChoices(policy, registry, families, effective, labels.families));
+  const scheme = $derived(schemeChoices(policy, registry, families, labels.families));
   const shapes = $derived(editableOptions<string>(policy, 'shape'));
   const typefaces = $derived(editableOptions<string>(policy, 'typeface'));
   const sizes = $derived(editableOptions<AppearanceSize>(policy, 'size'));

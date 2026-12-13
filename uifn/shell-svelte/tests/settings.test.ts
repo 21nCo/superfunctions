@@ -23,13 +23,13 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[]; labels?: Record<string, unknown>; save?: (appearance: SavedAppearance) => void } = {}) {
+function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[]; labels?: Record<string, unknown>; save?: (appearance: SavedAppearance) => void; inForm?: boolean } = {}) {
   const reg = options.registry ?? registry;
   const policy = definePolicy(input, reg);
   const save = vi.fn(options.save);
   const onchange = vi.fn();
   const result = render(AppearanceHarness, {
-    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families, labels: options.labels },
+    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families, labels: options.labels, inForm: options.inForm },
   });
   const last = () => save.mock.calls.at(-1)?.[0] as SavedAppearance | undefined;
   const effective = () => onchange.mock.calls.at(-1)?.[1];
@@ -218,6 +218,33 @@ describe('AppearanceSettings', () => {
     expect(checkedIn('Mode')).toBe('dark');
   });
 
+  it('keeps the scheme pickers and focus in place while a theme is chosen', async () => {
+    setup({}, { appearance: { scheme: { light: 'uifn-dark' } } });
+    expect(groupNames()).toContain('Color scheme');
+    expect(checkedIn('Color scheme')).toBeUndefined();
+    const first = within(group('Color scheme')).getAllByRole('radio')[0];
+    first.focus();
+    await fireEvent.keyDown(first, { key: 'End' });
+    expect(checkedIn('Color scheme')).toBe('uifn-high-contrast');
+    expect(document.activeElement?.getAttribute('value')).toBe('uifn-high-contrast');
+  });
+
+  it('keeps its radios out of a surrounding form', async () => {
+    setup({}, { inForm: true });
+    const form = screen.getByRole('form', { name: 'Preferences' }) as HTMLFormElement;
+    expect([...new FormData(form).keys()]).toEqual([]);
+    form.reset();
+    expect(checkedIn('Shape')).toBe('soft');
+  });
+
+  it('skips getters on a saved appearance, as the policy resolver does', () => {
+    const saved = { density: 'compact' } as Record<string, unknown>;
+    Object.defineProperty(saved, 'shape', { enumerable: true, get() { throw new Error('test-getter'); } });
+    setup({}, { appearance: saved as SavedAppearance });
+    expect(checkedIn('Shape')).toBe('soft');
+    expect(checkedIn('Density')).toBe('compact');
+  });
+
   it('groups a stem theme with its family whatever the registration order', () => {
     const themes = {
       'ocean-light': { theme: { ...FIRST_PARTY_THEMES['uifn-light'], name: 'ocean-light' } },
@@ -228,6 +255,14 @@ describe('AppearanceSettings', () => {
       { id: 'ocean-light', label: 'Ocean light', light: 'ocean-light' },
       { id: 'ocean', label: 'Ocean', light: 'ocean', dark: 'ocean-dark' },
     ]);
+  });
+
+  it('gives each theme a family when suffixed ids collide', () => {
+    const dark = (name: string) => ({ theme: { ...FIRST_PARTY_THEMES['uifn-dark'], name } });
+    const themes = { paper: dark('paper'), 'paper-dark-dark': dark('paper-dark-dark'), 'paper-dark': dark('paper-dark') };
+    const families = deriveSchemeFamilies({ themes }, ['paper', 'paper-dark-dark', 'paper-dark']);
+    expect(families.map((family) => family.dark).sort()).toEqual(['paper', 'paper-dark', 'paper-dark-dark']);
+    expect(new Set(families.map((family) => family.id)).size).toBe(3);
   });
 
   it('operates every picker from the keyboard', async () => {
@@ -418,6 +453,17 @@ describe('SettingsLayout', () => {
     await tick();
     expect(nav()).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Appearance' }));
+  });
+
+  it('moves focus to the section the app opens on a narrow screen', async () => {
+    const { rerender } = setupLayout(false);
+    await tick();
+    screen.getByRole('button', { name: 'Profile' }).focus();
+    await rerender({ current: 'notifications' });
+    await tick();
+    await tick();
+    expect(nav()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Notifications' }));
   });
 
   it('stops listening to the viewport when it unmounts', async () => {

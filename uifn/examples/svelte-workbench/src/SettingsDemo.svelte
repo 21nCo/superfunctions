@@ -42,8 +42,12 @@
   const defaults = parseAppearance("{}", registry).appearance;
 
   // Starts from the page's theme and shape, then follows every choice live.
+  const highContrast = theme.startsWith("high-contrast");
   let appearance = $state<SavedAppearance>({
-    scheme: { mode: theme === "dark" ? "dark" : "light" },
+    scheme: {
+      mode: theme.endsWith("dark") ? "dark" : "light",
+      ...(highContrast ? { light: "uifn-high-contrast-light", dark: "uifn-high-contrast-dark" } : {}),
+    },
     ...(shape ? { shape } : {}),
   });
   const effective = $derived(resolveAppearance(policy, appearance, defaults).value);

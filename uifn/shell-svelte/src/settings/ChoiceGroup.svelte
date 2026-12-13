@@ -71,9 +71,11 @@
     {#each options as item, index (item.value)}
       {@const checked = item.value === value}
       <label data-uifn-settings-part="choice" data-checked={checked ? '' : undefined}>
+        <!-- `form` names no form, so a surrounding form neither resets these radios nor submits them. -->
         <input
           type="radio"
           {name}
+          form={`${name}-unowned`}
           value={String(item.value)}
           {checked}
           data-uifn-settings-part="choice-input"
