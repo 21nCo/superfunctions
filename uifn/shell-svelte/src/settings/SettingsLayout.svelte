@@ -110,7 +110,8 @@
         (pageVisible && page?.dataset.sectionId !== pageId && within(part('content'), active));
       if (!lost) return;
       const leaving = page?.dataset.sectionId;
-      void focusAfterUpdate(() => pageVisible ? heading : navItem(leaving));
+      // A section the app removed has no entry left; the first remaining one takes its place.
+      void focusAfterUpdate(() => pageVisible ? heading : navItem(leaving) ?? navItem(sections[0]?.id));
     });
   });
 

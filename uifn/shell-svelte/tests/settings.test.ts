@@ -245,6 +245,15 @@ describe('AppearanceSettings', () => {
     expect(checked).not.toBeNull();
   });
 
+  it('uses separate scheme pickers when the default pair is not a family', async () => {
+    const mixed = { ...registry, defaults: { scheme: { light: 'uifn-high-contrast-light', dark: 'uifn-dark' } } } as AppearanceProfileRegistry;
+    setup({}, { registry: mixed, appearance: { scheme: { light: 'uifn-light' } } });
+    expect(groupNames()).not.toContain('Color scheme');
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
+    expect(checkedIn('Light color scheme')).toBe('uifn-high-contrast-light');
+    expect(checkedIn('Dark color scheme')).toBe('uifn-dark');
+  });
+
   it('keeps its radios out of a surrounding form', async () => {
     setup({}, { inForm: true });
     const form = screen.getByRole('form', { name: 'Preferences' }) as HTMLFormElement;
@@ -359,7 +368,7 @@ describe('SettingsLayout', () => {
   beforeEach(() => { original = window.matchMedia; });
   afterEach(() => { window.matchMedia = original; });
 
-  function setupLayout(wide: boolean, props: { current?: string; withLinks?: boolean } = {}) {
+  function setupLayout(wide: boolean, props: { current?: string; withLinks?: boolean; without?: string } = {}) {
     const media = viewport(wide);
     window.matchMedia = media.matchMedia as unknown as typeof window.matchMedia;
     const oncurrent = vi.fn();
@@ -480,6 +489,17 @@ describe('SettingsLayout', () => {
     await tick();
     expect(nav()).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Notifications' }));
+  });
+
+  it('returns focus to a remaining entry when the app removes the open section', async () => {
+    const { rerender } = setupLayout(false, { current: 'appearance' });
+    await tick();
+    screen.getByRole('heading', { name: 'Appearance' }).focus();
+    await rerender({ without: 'appearance' });
+    await tick();
+    await tick();
+    expect(nav()).not.toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Profile/ }));
   });
 
   it('stops listening to the viewport when it unmounts', async () => {

@@ -4,8 +4,9 @@
   let {
     current = $bindable(),
     withLinks = false,
+    without,
     oncurrent,
-  }: { current?: string; withLinks?: boolean; oncurrent?: (id: string | undefined) => void } = $props();
+  }: { current?: string; withLinks?: boolean; without?: string; oncurrent?: (id: string | undefined) => void } = $props();
 
   $effect(() => oncurrent?.(current));
 </script>
@@ -21,5 +22,5 @@
     { id: 'profile', label: 'Profile', description: 'Your name and photo.', content: profile, ...(withLinks ? { href: '#profile' } : {}) },
     { id: 'appearance', label: 'Appearance', content: appearance, ...(withLinks ? { href: '#appearance' } : {}) },
     { id: 'notifications', label: 'Notifications', icon: bell, content: notifications, ...(withLinks ? { href: '#notifications' } : {}) },
-  ] satisfies SettingsSection[]}
+  ].filter((section) => section.id !== without) satisfies SettingsSection[]}
 />
