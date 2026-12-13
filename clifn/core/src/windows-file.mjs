@@ -47,9 +47,12 @@ function regularFileIdentity(fs, handle, path) {
   const info = Buffer.alloc(52); // BY_HANDLE_FILE_INFORMATION
   if (!fs.info(handle, info)) fail(path, "inspect handle", fs.error());
   const attributes = info.readUInt32LE(0);
-  if (attributes & 0x400) fail(path, "open reparse point", 0, "ELOOP");
-  if (attributes & 0x10) fail(path, "open directory", 0, "EISDIR");
   const extended = Buffer.alloc(24); // FILE_ID_INFO, including the full 128-bit file identifier used on ReFS.
+  if (attributes & 0x400) {
+    if (!fs.infoEx(handle, 9, extended, 8)) fail(path, "inspect reparse tag", fs.error()); // FileAttributeTagInfo
+    if (extended.readUInt32LE(4) & 0x20000000) fail(path, "open reparse point", 0, "ELOOP"); // IsReparseTagNameSurrogate
+  }
+  if (attributes & 0x10) fail(path, "open directory", 0, "EISDIR");
   if (fs.infoEx(handle, 18, extended, extended.length)) {
     return extended.subarray(8).some(Boolean) ? extended.toString("hex") : "";
   }
