@@ -98,6 +98,8 @@
   // the applied ones even if they came back, does not mark them unsaved.
   let applies = 0;
   let appliedKey: string | undefined;
+  // Focus moves requested and not yet made: a rename field that a refresh closes gives way to them.
+  let focusRequests = 0;
   // The store a rename or delete was begun on: a store that replaced it never receives it.
   let actionStore: AppearanceProfileStore | undefined;
 
@@ -144,7 +146,7 @@
       const profile = renaming;
       if (profile === undefined || list.includes(profile)) return;
       const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
-      if (form?.contains(activeElement())) void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
+      if (focusRequests === 0 && form?.contains(activeElement())) void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
       renaming = undefined;
       renameError = undefined;
     });
@@ -201,7 +203,12 @@
   }
 
   async function focusAfterUpdate(target: () => HTMLElement | null | undefined): Promise<void> {
-    await tick();
+    focusRequests += 1;
+    try {
+      await tick();
+    } finally {
+      focusRequests -= 1;
+    }
     target()?.focus();
   }
 

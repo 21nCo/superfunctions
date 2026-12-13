@@ -134,8 +134,9 @@ export function profileAppearance(
   registry: AppearanceProfileRegistry,
   policy?: AppearancePolicy,
 ): AppearanceValue {
+  // Without a policy the choices go to the store as they are, which reads them as it reads any saved appearance.
+  if (!policy) return (saved ?? {}) as AppearanceValue;
   const choices = withChoices(saved, {});
-  if (!policy) return choices as AppearanceValue;
   const defaults = registryDefaults(registry);
   const shown = effectiveAppearance(policy, choices, defaults);
   // Only defaults the policy sets are filled in, so a choice left to the registry defaults stays for the store to fill.

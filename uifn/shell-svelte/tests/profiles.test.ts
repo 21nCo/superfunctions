@@ -635,6 +635,20 @@ describe('AppearanceProfiles', () => {
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename Den' }));
     });
 
+    it('gives focus a row action asks for priority over a rename field that the same refresh closes', async () => {
+      const { store } = setup({ createId: ids('home', 'work') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      store.rename('home', 'Den');
+      store.rename('work', 'Office');
+      await fireEvent.click(screen.getByRole('button', { name: 'Apply Work' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Apply Office' }));
+    });
+
     it('refreshes a stale row instead of opening its rename field', async () => {
       const { store } = setup({ createId: ids('home', 'work') });
       await saveProfile('Home');
@@ -730,6 +744,12 @@ describe('AppearanceProfiles', () => {
     const second = setup({ policy, appearance: { shape: 'square' } });
     await saveProfile('Chosen');
     expect(second.store.list()[0]!.appearance).toMatchObject({ shape: 'square', size: 1.125 });
+  });
+
+  it('saves the choices as given when there is no policy, getters included', async () => {
+    const { store } = setup({ appearance: { get shape() { return 'round'; } } as SavedAppearance });
+    await saveProfile('Getter');
+    expect(store.list()[0]!.appearance.shape).toBe('round');
   });
 
   it('names a theme the policy fixes by its family among every registered theme', async () => {
