@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,12 +7,23 @@ import { fileURLToPath } from "node:url";
 import { mkdirAt, openAt } from "../src/scaffold-at.js";
 import { createScaffold, type ScaffoldErrorCode, type ScaffoldOperation } from "../src/scaffold.js";
 
-vi.mock("../src/scaffold-at.js", () => ({ mkdirAt: vi.fn(), openAt: vi.fn() }));
+vi.mock("../src/scaffold-at.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/scaffold-at.js")>(),
+  mkdirAt: vi.fn(),
+  openAt: vi.fn(),
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync) };
+});
 
 const native = await vi.importActual<typeof import("../src/scaffold-at.js")>("../src/scaffold-at.js");
+const nativeFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const posix = process.platform === "linux" || process.platform === "darwin";
 const operations = [{ kind: "write-file", path: "nested/result.txt", content: "scaffold output" }] as const;
+const permissionFlag = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
+const permissionsSupported = [permissionFlag, "--allow-addons"].every((flag) => process.allowedNodeEnvironmentFlags.has(flag));
 
 describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () => {
   let scratch: string;
@@ -30,6 +41,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
   });
 
   afterEach(() => {
+    vi.mocked(lstatSync).mockReset();
     vi.mocked(openAt).mockReset();
     vi.mocked(mkdirAt).mockReset();
     rmSync(scratch, { recursive: true, force: true });
@@ -52,6 +64,20 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     return expect(createScaffold().apply(ops, { cwd })).rejects.toMatchObject({ code });
   }
 
+  function componentFixture(component: "root" | "parent" | "external alias") {
+    if (component === "external alias") {
+      const alias = join(scratch, "alias");
+      symlinkSync(cwd, alias);
+      return { original: alias, operation: { ...operations[0], path: join(alias, operations[0].path) } };
+    }
+    const original = component === "root" ? cwd : join(cwd, "nested");
+    return { original, operation: operations[0] };
+  }
+
+  function expectEmpty(directory = outside): void {
+    expect(readdirSync(directory)).toEqual([]);
+  }
+
   it.each([
     ["root", "directory link"],
     ["parent", "directory link"],
@@ -59,20 +85,15 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     ["parent", "regular file"],
     ["external alias", "directory link"],
   ] as const)("rejects a %s replaced by a %s at the file open", async (component, replacement) => {
-    const alias = join(scratch, "alias");
-    const original = component === "root" ? cwd : component === "parent" ? join(cwd, "nested") : alias;
+    const { original, operation } = componentFixture(component);
     const redirect = component === "root" ? join(outside, "nested") : outside;
-    const operation = component === "external alias"
-      ? { ...operations[0], path: join(alias, operations[0].path) }
-      : operations[0];
-    if (component === "external alias") symlinkSync(cwd, alias);
     mkdirSync(redirect, { recursive: true });
     const link = replacement === "dangling link" ? join(outside, "missing") : outside;
     beforeFileOpen(() => replaceEntry(original, replacement === "regular file" ? { file: "other writer" } : { link }));
 
     await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
     expect(openAt).toHaveBeenCalledTimes(1);
-    expect(readdirSync(redirect)).toEqual([]);
+    expectEmpty(redirect);
   });
 
   it.skipIf(process.getuid?.() === 0).each([
@@ -82,26 +103,51 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
   ] as const)(
     "reports an invalid path when a replacement %s is inaccessible during %s",
     async (component, ifExists) => {
-      const original = component === "parent" ? join(cwd, "nested") : join(scratch, "alias");
-      const operation = {
-        ...operations[0],
-        path: component === "parent" ? operations[0].path : join(original, operations[0].path),
-        ifExists,
-      };
-      if (component === "external alias") symlinkSync(cwd, original);
+      const { original, operation } = componentFixture(component);
       if (ifExists === "overwrite") writeFileSync(join(cwd, operations[0].path), "original");
       beforeFileOpen(() => replaceEntry(original, { link: outside }));
 
       chmodSync(outside, 0o000);
       try {
-        await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
+        await expectScaffoldRejection([{ ...operation, ifExists }], "CLIFN_SCAFFOLD_INVALID_PATH");
       } finally {
         chmodSync(outside, 0o700);
       }
       expect(openAt).toHaveBeenCalledTimes(1);
-      expect(readdirSync(outside)).toEqual([]);
+      expectEmpty();
     },
   );
+
+  it.each(["create", "overwrite", "mkdir"] as const)("rejects a changed physical ancestor before %s through an alias", async (action) => {
+    const ancestor = join(cwd, "nested");
+    const directory = join(ancestor, "subdir");
+    mkdirSync(directory);
+    symlinkSync(directory, join(cwd, "alias"));
+    const output = join(directory, "output");
+    if (action === "overwrite") writeFileSync(output, "original");
+
+    // Inject a stale directory identity while keeping the alias endpoint and the filesystem fixture stable.
+    const changeIdentity = () => {
+      vi.mocked(lstatSync).mockImplementation((file, options) => nativeFs.lstatSync(file === ancestor ? outside : file, options));
+    };
+    const operation: ScaffoldOperation = action === "mkdir"
+      ? { kind: "mkdir", path: "alias/output" }
+      : { kind: "write-file", path: "alias/output", content: "scaffold output", ifExists: action === "overwrite" ? "overwrite" : "error" };
+    if (action === "mkdir") {
+      vi.mocked(mkdirAt).mockImplementationOnce((...args) => {
+        changeIdentity();
+        native.mkdirAt(...args);
+      });
+    } else {
+      beforeFileOpen(changeIdentity);
+    }
+
+    await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(action === "mkdir" ? mkdirAt : openAt).toHaveBeenCalledTimes(1);
+    if (action === "overwrite") expect(readFileSync(output, "utf8")).toBe("original");
+    else expectEmpty(directory);
+    expectEmpty();
+  });
 
   it("keeps recursive directory creation bound to the checked parent", async () => {
     vi.mocked(mkdirAt).mockImplementationOnce((...args) => {
@@ -110,7 +156,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     });
 
     await expectScaffoldRejection([{ kind: "mkdir", path: "nested/generated/deeper" }], "CLIFN_SCAFFOLD_INVALID_PATH");
-    expect(readdirSync(outside)).toEqual([]);
+    expectEmpty();
   });
 
   it.each(["existing", "dangling"] as const)("leaves the target of a late %s leaf link untouched", async (kind) => {
@@ -121,7 +167,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     const overwrite = [{ ...operations[0], ifExists: "overwrite" }] as const;
     await expectScaffoldRejection(overwrite, "CLIFN_SCAFFOLD_INVALID_PATH");
     if (kind === "existing") expect(readFileSync(target, "utf8")).toBe("keep");
-    else expect(readdirSync(outside)).toEqual([]);
+    else expectEmpty();
   });
 
   it("reports an exclusive-create collision without changing the other writer's data", async () => {
@@ -147,12 +193,12 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expect(readFileSync(file, "utf8")).toBe("other writer");
   });
 
-  it.each([
+  it.skipIf(!permissionsSupported).each([
     ["filesystem writes denied", true, false, "ERR_ACCESS_DENIED"],
     ["native addons denied", false, true, "ERR_DLOPEN_DISABLED"],
     ["both granted", true, true, "ok"],
   ] as const)("honors Node permissions for file creation and mkdir with %s", (_, addons, writes, outcome) => {
-    const permissions = ["--permission", "--allow-fs-read=*"];
+    const permissions = [permissionFlag, "--allow-fs-read=*"];
     if (addons) permissions.push("--allow-addons");
     if (writes) permissions.push(`--allow-fs-write=${join(cwd, "*")}`);
     const source = fileURLToPath(new URL("../src/scaffold.ts", import.meta.url));

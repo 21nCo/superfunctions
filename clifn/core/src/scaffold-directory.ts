@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, sta
 import path from "node:path";
 
 import { lstatCurrentEntry, withDescriptor, type WriteDirectory } from "./no-follow-write.js";
-import { mkdirAt, openAt } from "./scaffold-at.js";
+import { mkdirAt, openAt, openDirectoryAt } from "./scaffold-at.js";
 
 // Open directories for traversal even when the caller can search them but cannot list their contents.
 const SEARCH = process.platform === "darwin" ? 0x40000000 : 0x200000; // Darwin O_EXEC, Linux O_PATH
@@ -14,16 +14,29 @@ function sameEntry(actual: BigIntStats | undefined, expected: BigIntStats): bool
 }
 
 interface DirectoryEntry {
-  logical: string;
   physical: string;
-  entry: BigIntStats;
-  directory: BigIntStats;
+  identity: BigIntStats;
 }
 
 interface ScaffoldRoot {
   physical: string;
   verify(): void;
   withDirectory<T>(directory: string, use: (directory: WriteDirectory) => T): T;
+}
+
+function canonicalDirectory(requested: string): { physical: string; existing: string } {
+  let ancestor = requested;
+  while (true) {
+    try {
+      const existing = realpathSync.native(ancestor);
+      return { existing, physical: path.resolve(existing, path.relative(ancestor, requested)) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") throw error;
+    }
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return { physical: requested, existing: ancestor };
+    ancestor = parent;
+  }
 }
 
 /** A mkdir or file open takes a single basename relative to a verified directory descriptor. */
@@ -33,60 +46,94 @@ export function withScaffoldRoot<T>(
   invalid: () => Error,
   use: (root: ScaffoldRoot) => T,
 ): T {
-  const entry = lstatSync(root, { bigint: true });
-  const rootEntry = resolveDirectory(root, root, entry);
-  return withDescriptor(openDirectory(rootEntry), function useRoot(rootFd) {
-    const verifyRoot = () => checkDirectory(rootEntry);
-    function withDirectory<U>(directory: string, body: (directory: WriteDirectory) => U): U {
-      const ancestors = [rootEntry];
-      let current = rootEntry;
-      let fd = rootFd;
+  const rootEntry = lstatSync(root, { bigint: true });
+  let physicalRoot: string;
+  let rootIdentity: BigIntStats;
+  try {
+    physicalRoot = realpathSync.native(root);
+    rootIdentity = lstatSync(physicalRoot, { bigint: true });
+  } catch (error) {
+    verifyPath(() => sameEntry(lstatSync(root, OPTIONAL_STAT), rootEntry));
+    throw error;
+  }
+
+  function verifyPath(matches: () => boolean): void {
+    try {
+      if (matches()) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") throw error;
+    }
+    throw invalid();
+  }
+
+  function verifyRoot(): void {
+    verifyPath(() => sameEntry(lstatSync(root, OPTIONAL_STAT), rootEntry) &&
+      sameEntry(lstatSync(physicalRoot, OPTIONAL_STAT), rootIdentity) &&
+      (root === physicalRoot || sameEntry(statSync(root, OPTIONAL_STAT), rootIdentity)));
+  }
+
+  function verifyDescriptor(fd: number, expected: BigIntStats): void {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isDirectory() || !sameEntry(opened, expected)) throw invalid();
+  }
+
+  verifyRoot();
+  let rootFd: number;
+  try {
+    rootFd = openSync(physicalRoot, DIRECTORY);
+  } catch (error) {
+    verifyRoot();
+    throw error;
+  }
+  return withDescriptor(rootFd, () => {
+    verifyDescriptor(rootFd, rootIdentity);
+    verifyRoot();
+    return use({ physical: physicalRoot, verify: verifyRoot, withDirectory });
+
+    function withDirectory<U>(requested: string, body: (directory: WriteDirectory) => U): U {
+      verifyRoot();
+      const { physical: target, existing } = canonicalDirectory(requested);
+      if (!contains(physicalRoot, target) || !contains(physicalRoot, existing)) throw invalid();
+
+      const ancestors: DirectoryEntry[] = [];
       const verify = () => {
-        for (const ancestor of ancestors) checkDirectory(ancestor);
+        verifyRoot();
+        verifyPath(() => ancestors.every(({ physical, identity }) => {
+          const current = lstatSync(physical, OPTIONAL_STAT);
+          return current?.isDirectory() === true && sameEntry(current, identity);
+        }) && (requested === target || canonicalDirectory(requested).physical === target));
       };
-      function walk(logical: string, target: string): void {
-        const relative = path.relative(logical, target);
+
+      let physical = physicalRoot;
+      let fd = rootFd;
+      try {
+        const relative = path.relative(physicalRoot, target);
         for (const name of relative === "" ? [] : relative.split(path.sep)) {
-          logical = path.join(logical, name);
-          const physical = path.join(current.physical, name);
-          let entry = lstatCurrentEntry(logical, verify);
-          if (!entry) {
+          physical = path.join(physical, name);
+          let identity = lstatCurrentEntry(physical, verify);
+          if (!identity) {
+            // The resolved prefix was present at the containment check. Only create the missing suffix.
+            if (contains(physical, existing)) throw invalid();
+            const logical = path.resolve(requested, path.relative(target, physical));
             try {
-              mkdirAt(fd, logical, physical);
+              mkdirAt(fd, logical, physical, verify);
             } catch (error) {
-              // Another scaffold can create the same directory. A link at this name cannot be that directory.
               if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
             }
-            entry = lstatCurrentEntry(logical, verify);
-            if (!entry?.isDirectory()) throw invalid();
+            identity = lstatCurrentEntry(physical, verify);
           }
-          const child = resolveDirectory(logical, physical, entry, rootEntry.physical);
+          if (!identity?.isDirectory()) throw invalid();
+          ancestors.push({ physical, identity });
           const previous = fd;
-          fd = openDirectory(child);
+          fd = openDirectoryAt(previous, physical, DIRECTORY, verify);
           if (previous !== rootFd) closeSync(previous);
-          current = child;
-          ancestors.push(child);
+          verifyDescriptor(fd, identity);
+          verify();
         }
-      }
-      try {
-        if (contains(root, directory)) {
-          walk(root, directory);
-        } else if (contains(rootEntry.physical, directory)) {
-          walk(rootEntry.physical, directory);
-        } else {
-          // An alias outside the lexical root can lead into it. Bind the existing prefix, then
-          // walk the missing suffix using the caller's spelling for permission and identity checks.
-          const alias = findAliasAncestor(directory, rootEntry.physical, verify);
-          ancestors.push(alias);
-          walk(rootEntry.physical, alias.physical);
-          walk(alias.logical, directory);
-        }
+
         return body({
           verify,
-          open(file, flags, mode) {
-            verify();
-            return openAt(fd, file, path.join(current.physical, path.basename(file)), flags, mode);
-          },
+          open: (file, flags, mode) => openAt(fd, file, path.join(target, path.basename(file)), flags, mode, verify),
         });
       } finally {
         try {
@@ -96,74 +143,5 @@ export function withScaffoldRoot<T>(
         }
       }
     }
-
-    return use({ physical: rootEntry.physical, verify: verifyRoot, withDirectory });
   });
-
-  function findAliasAncestor(logical: string, boundary: string, verify: () => void): DirectoryEntry {
-    while (true) {
-      let physical: string;
-      try {
-        physical = realpathSync.native(logical);
-      } catch {
-        verify();
-        const parent = path.dirname(logical);
-        if (parent === logical) throw invalid();
-        logical = parent;
-        continue;
-      }
-      if (!contains(boundary, physical)) throw invalid();
-      const entry = lstatCurrentEntry(logical, verify);
-      if (!entry) throw invalid();
-      const alias = resolveDirectory(logical, physical, entry, boundary);
-      checkDirectory(alias);
-      return alias;
-    }
-  }
-
-  function resolveDirectory(logical: string, physical: string, entry: BigIntStats, boundary?: string): DirectoryEntry {
-    const alias = entry.isSymbolicLink();
-    let directory: BigIntStats;
-    try {
-      directory = alias ? statSync(logical, { bigint: true }) : entry;
-      // Canonicalize the root even when its last component is not a link (e.g. macOS's /var).
-      if (logical === root || alias) physical = realpathSync(logical);
-    } catch (error) {
-      if (!sameEntry(lstatSync(logical, OPTIONAL_STAT), entry)) throw invalid();
-      throw error;
-    }
-    if (boundary !== undefined && !contains(boundary, physical)) throw invalid();
-    return { logical, physical, entry, directory };
-  }
-
-  function checkDirectory({ logical, physical, entry, directory }: DirectoryEntry): void {
-    try {
-      if (sameEntry(lstatSync(logical, OPTIONAL_STAT), entry) &&
-          sameEntry(lstatSync(physical, OPTIONAL_STAT), directory) &&
-          (!entry.isSymbolicLink() || sameEntry(statSync(logical, OPTIONAL_STAT), directory))) return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") throw error;
-      // A replaced prefix can make the tracked directory itself inaccessible.
-    }
-    throw invalid();
-  }
-
-  function openDirectory(directory: DirectoryEntry): number {
-    let fd: number;
-    try {
-      fd = openSync(directory.physical, DIRECTORY);
-    } catch (error) {
-      checkDirectory(directory);
-      throw error;
-    }
-    try {
-      const opened = fstatSync(fd, { bigint: true });
-      if (!opened.isDirectory() || !sameEntry(opened, directory.directory)) throw invalid();
-      checkDirectory(directory);
-      return fd;
-    } catch (error) {
-      closeSync(fd);
-      throw error;
-    }
-  }
 }

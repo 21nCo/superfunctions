@@ -122,6 +122,7 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
   if (operations.length === 0) return result;
   return withScaffoldRoot(cwd, isWithinRoot, invalidPath, (root) => {
     for (const operation of operations) {
+      if (operation.path.includes("\0")) throw invalidPath();
       const file = path.resolve(cwd, operation.path);
       if (operation.kind === "mkdir") {
         root.withDirectory(file, () => undefined);

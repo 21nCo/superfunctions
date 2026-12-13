@@ -142,9 +142,12 @@ describe("createScaffold", () => {
       ["absolute root alias", "root", "alias", ""],
       ["relative root alias", "root", "../alias", ""],
       ["absolute alias to a subdirectory", "root", "alias", "sub"],
+      ["alias chain that reenters the root", "root", "root/bridge/return", "sub"],
     ])("previews and applies mkdir and write-file through a %s", async (_, workingDir, spelling, subdir) => {
       await symlink(path.join(root, subdir), alias, "dir");
       await symlink(parent, path.join(parent, "prefix"), "dir");
+      await symlink(parent, path.join(root, "bridge"), "dir");
+      await symlink(path.join(root, "sub"), path.join(parent, "return"), "dir");
       const working = path.join(parent, workingDir);
       const base = spelling.startsWith("../") ? spelling : path.join(parent, spelling);
       const file = path.join(base, "output.txt");
@@ -159,6 +162,13 @@ describe("createScaffold", () => {
       await expect(scaffold.apply(operations, { cwd: working })).resolves.toEqual(preview);
       expect((await stat(path.join(root, subdir, "nested", "directory"))).isDirectory()).toBe(true);
       await expect(readFile(path.join(root, subdir, "output.txt"), "utf8")).resolves.toBe("alias output");
+    });
+
+    it.each(["mkdir", "write-file"] as const)("rejects a null byte before creating parents for %s", async (kind) => {
+      const target = path.join("missing", "bad\0name", "child");
+      const operation: ScaffoldOperation = kind === "mkdir" ? { kind, path: target } : { kind, path: target, content: "no" };
+      await expect(scaffold.apply([operation], { cwd: root })).rejects.toMatchObject({ code: "CLIFN_SCAFFOLD_INVALID_PATH" });
+      await expect(stat(path.join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
     });
 
     it.each(["mkdir", "write-file"] as const)("rejects an alias outside the root for %s", async (kind) => {
