@@ -509,8 +509,9 @@
     }
   }
 
-  /* Settings: SettingsLayout and AppearanceSettings. Override the --uifn-settings-* variables on either root. */
-  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"]) {
+  /* Settings: SettingsLayout and AppearanceSettings. Override the --uifn-settings-* variables on either root; inside
+     SettingsLayout, AppearanceSettings inherits them from the layout. */
+  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"]:not([data-uifn-settings="root"] *)) {
     --uifn-settings-gap: var(--uifn-space-6, 1.5rem);
     --uifn-settings-nav-width: 14rem;
     --uifn-settings-content-width: 44rem;

@@ -33,12 +33,12 @@
   import type { AppearanceAxis, AppearanceSize, AppearanceTypeface, ThemeDensity, ThemePreference } from '@uifn/theme';
   import ChoiceGroup, { type ChoiceOption } from './ChoiceGroup.svelte';
   import {
-    DEFAULT_APPEARANCE_SETTINGS_LABELS,
     editableOptions,
     effectiveAppearance,
     humanize,
     registryDefaults,
     schemeChoices,
+    mergeLabels,
     selectedFamily,
     themeLabel,
     themeSide,
@@ -59,7 +59,7 @@
     class: className,
   }: AppearanceSettingsProps = $props();
 
-  const labels = $derived({ ...DEFAULT_APPEARANCE_SETTINGS_LABELS, ...labelOverrides });
+  const labels = $derived(mergeLabels(labelOverrides));
   // Plain copies: a $state registry would reach structuredClone as a proxy, and reading the saved choices through
   // ordinary property access tracks in-place edits of nested fields such as appearance.scheme.mode.
   const registry = $derived($state.snapshot(registryInput) as AppearanceProfileRegistry);

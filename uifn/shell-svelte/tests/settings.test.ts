@@ -261,6 +261,19 @@ describe('AppearanceSettings', () => {
     expect(within(group('Color scheme')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['contrast']);
   });
 
+  it('extends the default label maps instead of replacing them', () => {
+    setup({}, { labels: { families: { acme: 'Acme' }, modes: undefined } });
+    expect(within(group('Color scheme')).getByRole('radio', { name: /Standard/ })).toBeTruthy();
+    expect(radio('Mode', 'Dark')).toBeTruthy();
+  });
+
+  it('offers no scheme choice when the policy allows none of the families an app names', () => {
+    setup({ 'scheme.light': { mode: 'editable', options: ['uifn-high-contrast-light'], default: 'uifn-high-contrast-light' } }, { families: [{ id: 'standard', label: 'Standard', light: 'uifn-light', dark: 'uifn-dark' }] });
+    expect(groupNames()).not.toContain('Color scheme');
+    expect(groupNames()).not.toContain('Light color scheme');
+    expect(groupNames()).not.toContain('Dark color scheme');
+  });
+
   it('keeps its radios out of a surrounding form', async () => {
     setup({}, { inForm: true });
     const form = screen.getByRole('form', { name: 'Preferences' }) as HTMLFormElement;
@@ -506,6 +519,16 @@ describe('SettingsLayout', () => {
     await tick();
     await tick();
     expect(nav()).not.toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Profile/ }));
+  });
+
+  it('moves focus to a remaining entry when the app removes the focused one', async () => {
+    const { rerender } = setupLayout(false);
+    await tick();
+    screen.getByRole('button', { name: /Appearance/ }).focus();
+    await rerender({ without: 'appearance' });
+    await tick();
+    await tick();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Profile/ }));
   });
 

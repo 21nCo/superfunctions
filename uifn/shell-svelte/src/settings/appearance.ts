@@ -77,6 +77,17 @@ export function registryDefaults(registry: AppearanceProfileRegistry = {}): Appe
   return parseAppearance('{}', registry).appearance;
 }
 
+/** Labels with overrides applied: maps such as `families` extend the defaults, and undefined overrides are ignored. */
+export function mergeLabels(overrides: Partial<AppearanceSettingsLabels> | undefined): AppearanceSettingsLabels {
+  const merged: Record<string, unknown> = { ...DEFAULT_APPEARANCE_SETTINGS_LABELS };
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    if (value === undefined) continue;
+    const base = merged[key];
+    merged[key] = base !== null && typeof base === 'object' && value !== null && typeof value === 'object' ? { ...base, ...value } : value;
+  }
+  return merged as unknown as AppearanceSettingsLabels;
+}
+
 /** The effective appearance: the saved choices under the policy, filled in from the registry defaults. */
 export function effectiveAppearance(policy: AppearancePolicy, saved: SavedAppearance | undefined, defaults: AppearanceValue): AppearanceValue {
   return resolveAppearance(policy, saved, defaults).value;
@@ -261,6 +272,8 @@ export function schemeChoices(
   const reset = resolveAppearance(policy, undefined, registryDefaults(registry)).value;
   const resetShown = () => offered.some((family) =>
     (!light || family.light === reset.scheme.light) && (!dark || family.dark === reset.scheme.dark));
+  // An app that names its families offers only those pairs: when the policy leaves none of them, there is no choice.
+  if (families !== undefined && offered.length === 0) return { paired: false, families: [], all };
   const paired = offered.length > 0 &&
     (families !== undefined || (covers(light, 'light') && covers(dark, 'dark') && resetShown()));
   return { paired, families: offered, all, light, dark };

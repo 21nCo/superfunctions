@@ -126,6 +126,7 @@
   <AppShell {layout} {sidebar} {topbar} mainLabel="Settings">
     <SettingsLayout
       bind:current
+      headingLevel={1}
       sections={[
         { id: "profile", label: "Profile", content: profile },
         {

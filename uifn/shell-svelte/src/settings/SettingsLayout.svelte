@@ -101,6 +101,7 @@
     const pageVisible = Boolean(shown && (wide || chosen));
     const backVisible = pageVisible && !wide;
     const pageId = shown?.id;
+    const ids = sections.map((section) => section.id);
     untrack(() => {
       const active = focusedElement();
       const page = part('page');
@@ -108,6 +109,12 @@
         (!pageVisible && within(page, active)) ||
         (!backVisible && within(part('back'), active)) ||
         (pageVisible && page?.dataset.sectionId !== pageId && within(part('content'), active));
+      const entry = navVisible && active instanceof HTMLElement && active.dataset.uifnSettingsPart === 'nav-item' ? active : undefined;
+      if (entry && entry.dataset.sectionId !== undefined && !ids.includes(entry.dataset.sectionId)) {
+        // The focused list entry is going away while the list stays: the first remaining entry takes focus.
+        void focusAfterUpdate(() => navItem(ids[0]));
+        return;
+      }
       if (!lost) return;
       const leaving = page?.dataset.sectionId;
       // A section the app removed has no entry left; the first remaining one takes its place.

@@ -134,9 +134,9 @@ The palette portals to the document body (or to `container`), so put the theme's
   - **Shape**, **Typeface** (each option drawn in its face), **Interface size** and **Density**. Direction and contrast are not offered here. Interface size sets `--uifn-size-scale` through `createAppearance`; the UIfn styles do not read it yet.
   - Each picker is a radio group: Tab reaches it, the arrow keys move and choose (left and right mirrored in right-to-left text), and Home and End choose the first and last option.
   - `appearance` holds the user's saved choices and is bindable. A choice applies at once: it writes a new object to `appearance`, calls `onchange(appearance, effective)`, then `store.save(appearance)`, so a store that throws cannot hold back the preview. Saved choices the policy overrides are kept, so a looser policy later restores them. **Reset to defaults** (`labels.reset`) clears the choices users can change here, returning them to the policy defaults, and saves that.
-  - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_SETTINGS_LABELS`), including `sizeValue(size)`, which formats an interface size.
+  - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_SETTINGS_LABELS`), including `sizeValue(size)`, which formats an interface size. Maps such as `families` or `modes` extend the defaults, so `{ families: { acme: 'Acme' } }` keeps Standard and High contrast.
 
-Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.
+Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Set them on either component; an `AppearanceSettings` inside a `SettingsLayout` inherits the layout's values. Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.
 
 ## Custom parts
 
