@@ -4,7 +4,10 @@
 
   /** Where AppearanceSettings saves each change. */
   export interface AppearanceSettingsStore {
-    /** May save asynchronously: a returned promise that rejects is reported through `onerror`. */
+    /**
+     * Returns `false` when the appearance could not be saved, or a promise that rejects or resolves to `false`; any other
+     * result counts as saved. Failures are reported through `onerror`.
+     */
     save(appearance: SavedAppearance): unknown;
   }
 
@@ -23,8 +26,8 @@
     /** Called after each change and the reset with the saved choices and the effective appearance. */
     onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
     /**
-     * Called when the store fails to save a change, whether `save` throws or the promise it returns rejects. The
-     * change stays applied. Without it the error is logged to the console.
+     * Called when the store fails to save a change: `save` throws, returns `false`, or returns a promise that rejects or
+     * resolves to `false` (reported as an Error). The change stays applied. Without it the error is logged to the console.
      */
     onerror?: (error: unknown, appearance: SavedAppearance) => void;
     /** Pairs light and dark themes; by default themes are grouped by their id without `-light` or `-dark`. */
@@ -99,11 +102,16 @@
     if (!store) return;
     try {
       const result = store.save(next);
-      // Promise.resolve reads a thenable's `then` once; a plain result settles at once.
-      void Promise.resolve(result).catch((error: unknown) => failed(error, next));
+      // Promise.resolve reads a thenable's `then` once.
+      if (result === false) failed(notSaved(), next);
+      else void Promise.resolve(result).then((saved) => { if (saved === false) failed(notSaved(), next); }, (error: unknown) => failed(error, next));
     } catch (error) {
       failed(error, next);
     }
+  }
+
+  function notSaved(): Error {
+    return new Error('The store could not save the appearance.');
   }
 
   function failed(error: unknown, next: SavedAppearance): void {

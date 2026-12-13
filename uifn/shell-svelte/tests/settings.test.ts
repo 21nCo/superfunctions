@@ -237,6 +237,19 @@ describe('AppearanceSettings', () => {
     }
   });
 
+  it.each([
+    ['returns false', () => false],
+    ['resolves to false', () => Promise.resolve(false)],
+  ])('reports a store that %s, keeping the change', async (_case, save) => {
+    const onerror = vi.fn();
+    setup({}, { save, onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(checkedIn('Shape')).toBe('round');
+    expect(onerror).toHaveBeenCalledTimes(1);
+    expect(onerror).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ shape: 'round' }));
+  });
+
   it('reports nothing when a store saves through a thenable that fulfils', async () => {
     const onerror = vi.fn();
     setup({}, { save: () => ({ then: (resolve: (value: unknown) => void) => resolve(undefined) }), onerror });
