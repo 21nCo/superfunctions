@@ -100,14 +100,17 @@
     // The change applies before it is saved, so a store that fails cannot hold back the preview.
     onchange?.(next, effectiveAppearance(policy, next, defaults));
     if (!store) return;
+    let result: unknown;
     try {
-      const result = store.save(next);
-      // Promise.resolve reads a thenable's `then` once.
-      if (result === false) failed(notSaved(), next);
-      else void Promise.resolve(result).then((saved) => { if (saved === false) failed(notSaved(), next); }, (error: unknown) => failed(error, next));
+      result = store.save(next);
     } catch (error) {
       failed(error, next);
+      return;
     }
+    // Outside the try, so an onerror that throws is not reported again. Promise.resolve reads a thenable's `then` once
+    // and turns a getter that throws into a rejection.
+    if (result === false) failed(notSaved(), next);
+    else void Promise.resolve(result).then((saved) => { if (saved === false) failed(notSaved(), next); }, (error: unknown) => failed(error, next));
   }
 
   function notSaved(): Error {

@@ -250,6 +250,20 @@ describe('AppearanceSettings', () => {
     expect(onerror).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ shape: 'round' }));
   });
 
+  it('calls an onerror that throws only once for a false result', async () => {
+    const onerror = vi.fn((error: unknown) => { throw error; });
+    setup({}, { save: () => false, onerror });
+    const handler = (event: ErrorEvent) => event.preventDefault();
+    window.addEventListener('error', handler);
+    try {
+      await fireEvent.click(radio('Shape', 'Round')).catch(() => {});
+    } finally {
+      window.removeEventListener('error', handler);
+    }
+    expect(onerror).toHaveBeenCalledTimes(1);
+    expect(checkedIn('Shape')).toBe('round');
+  });
+
   it('reports nothing when a store saves through a thenable that fulfils', async () => {
     const onerror = vi.fn();
     setup({}, { save: () => ({ then: (resolve: (value: unknown) => void) => resolve(undefined) }), onerror });
