@@ -588,6 +588,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     requestedOpen = null;
   };
   const setOpen = (next: boolean, sync = false) => {
+    // A subscriber can destroy the controller while an input edit publishes; the edit then opens nothing.
+    if (torndown) return;
     if (sync) clearOpenRequest();
     const state = store.getState();
     if (state.open === next) return;
@@ -614,14 +616,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       // Armed before the draft is published, so a subscriber that destroys the controller also clears it.
       awaitInputSync();
       patch({ draftValue: next, pendingSequence: state.pendingSequence + 1 });
-      inputs.onInputValueChange?.(next);
+      if (!torndown) inputs.onInputValueChange?.(next);
       return;
     }
     if (sync) clearInputSync();
     // The focus repair goes out in the same update as the new query, so a subscriber that destroys the controller on
     // that update sees no second write.
     patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null, ...repairedFocus(next) });
-    if (!sync) inputs.onInputValueChange?.(next);
+    if (!sync && !torndown) inputs.onInputValueChange?.(next);
   };
 
   // When the query changes, an editable combobox's focus moves onto an option the list still shows (the first one if
@@ -730,7 +732,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const previous = items;
       const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previous.findIndex((item) => item.id === state.focusedItem));
       items = normalizeUIFnSelectionItems(nextItems, adapter);
-      const repairedFocus = reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
+      // An editable combobox keeps its focus among the options its query shows.
+      const shown = config.editable && config.inputRole === 'combobox' && state.inputValue
+        ? new Set(visibleKeys(items, state.inputValue, currentFilter(), state.locale)) : null;
+      const repairedFocus = reconcileCollectionKey(createListCollection({ items: shown ? items.filter((item) => shown.has(item.id)) : items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
         previousKey: state.focusedItem,
         previousIndex,
       });
@@ -868,7 +873,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       } else {
         patch({ selectedKeys: resetKeys, requestedValue: undefined });
       }
-      if (!inputControlled) patch({ inputValue: inputs.defaultInputValue ?? '', draftValue: inputs.defaultInputValue ?? '', composing: false });
+      if (!inputControlled) {
+        const query = inputs.defaultInputValue ?? '';
+        patch({ inputValue: query, draftValue: query, composing: false, ...repairedFocus(query) });
+      }
       setOpen(false, !openControlled);
     },
     setFieldsetDisabled(disabled) {
@@ -895,6 +903,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (!focused || state.composing || (event as { isComposing?: boolean } | undefined)?.isComposing) return false;
     if (state.disabled || state.readOnly || config.inputRole !== 'combobox') return false;
     if (!state.open && config.primitive !== 'Command') return false;
+    // While a controlled edit waits for its owner, the list still filters on the previous query: Enter chooses nothing.
+    if (inputControlled && state.draftValue !== state.inputValue) return false;
     const item = state.items.find((entry) => entry.id === focused);
     return Boolean(item && !item.disabled && state.visibleItems.includes(focused));
   };
@@ -1270,6 +1280,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         const current = store.getQueuedState();
         const recomputed = materialize(current);
         if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
+      }
+      // A new filter or locale can hide the focused option; focus moves to one the list still shows.
+      if ((filterChanged || next.locale !== undefined) && !torndown) {
+        const moved = repairedFocus(store.getState().inputValue);
+        if (moved.focusedItem !== undefined) patch(moved);
       }
     },
     destroy() {

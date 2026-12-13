@@ -548,6 +548,13 @@ describe('CommandPalette', () => {
     await fireEvent.keyDown(document.body, { key: 'Escape' });
     await settle();
     expect(screen.queryByRole('dialog')).toBeNull();
+    // An Escape sent to the window alone never reaches the dialog, so the shortcut closes the palette.
+    await fireEvent.keyDown(before(), { key: 'Escape' });
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('runs the highlighted result once on Mod+Enter when that is its own key, and stays closed', async () => {

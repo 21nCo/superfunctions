@@ -167,6 +167,48 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(controller.parts.input.getProps().attributes?.value).toBe('owner');
     controller.destroy();
   });
+
+  it('chooses nothing on Enter while a controlled edit waits for its owner', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, inputValue: 'apple', defaultOpen: true, onValueChange });
+    controller.actions.setInputValue('banana');
+    const event = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    controller.actions.syncInputValue('banana');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('keeps focus on a shown option when items arrive, the filter changes or the query resets', () => {
+    const controller = create({ items: [], defaultInputValue: 'ban', defaultOpen: true });
+    controller.actions.setItems(items);
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.update({ filter: (item) => item.id === 'apple' });
+    expect(controller.getState().highlightedItem).toBe('apple');
+    controller.update({ filter: undefined });
+    controller.actions.setInputValue('zzz');
+    expect(controller.getState().highlightedItem).toBeNull();
+    controller.actions.reset();
+    expect(controller.getState().inputValue).toBe('ban');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+});
+
+describe('closed Combobox destroyed by a subscriber during an edit', () => {
+  it('opens nothing and reports nothing afterwards', () => {
+    const onOpenChange = vi.fn();
+    const onInputValueChange = vi.fn();
+    const combobox = createComboboxController({ items, onOpenChange, onInputValueChange });
+    let armed = false;
+    combobox.subscribe(() => { if (armed) combobox.destroy(); });
+    armed = true;
+    expect(() => combobox.actions.setInputValue('apx')).not.toThrow();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
 });
 
 describe('non-editable selection defaults', () => {

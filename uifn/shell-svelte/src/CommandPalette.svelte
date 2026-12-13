@@ -92,16 +92,17 @@
 
   // An Escape pressed while the palette is open, which the modal dialog dismisses it on wherever focus is. A shortcut
   // bound to Escape then leaves it alone, so the key closes the palette once instead of closing and reopening it. The
-  // window's capture phase sees the key before the dialog or the shortcut registry does.
+  // dialog listens on the document, so only an Escape that passes through the document is marked; one sent to the
+  // window alone never reaches the dialog and still runs the shortcut.
   let dismissedBy: Event | null = null;
   $effect(() => {
-    if (!open || typeof window === 'undefined') return;
-    const view = window;
+    if (!open || typeof document === 'undefined') return;
+    const root = document;
     const mark = (event: KeyboardEvent) => {
       if (event.key === 'Escape') dismissedBy = event;
     };
-    view.addEventListener('keydown', mark, true);
-    return () => view.removeEventListener('keydown', mark, true);
+    root.addEventListener('keydown', mark, true);
+    return () => root.removeEventListener('keydown', mark, true);
   });
 
   // The open shortcut also closes the palette, from its search field too. Keys the palette handles itself run only
