@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 const source = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 export const sourceAliases = [
   { find: /^@probefn\/contracts\/(.+)$/, replacement: source('./packages/contracts/src/$1.ts') },
-  { find: '@probefn/cli', replacement: source('./apps/cli/src/index.ts') },
+  { find: '@probefn/cli-app', replacement: source('./apps/cli/src/index.ts') },
   ...['analyzers', 'browser-runner', 'contracts', 'core', 'dev-server', 'mcp-server', 'session-reporter', 'storage', 'visual-baselines'].map(name => ({ find: `@probefn/${name}`, replacement: source(`./packages/${name}/src/index.ts`) })),
 ];
 
