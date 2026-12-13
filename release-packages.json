@@ -218,5 +218,5 @@
   { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" },
   { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },
   { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
-  { "slug": "probefn", "path": "probefn/bare", "name": "probefn" }
+  { "slug": "probefn-cli", "path": "probefn/bare", "name": "@probefn/cli" }
 ]
