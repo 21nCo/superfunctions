@@ -37,8 +37,10 @@
   type ThemeDirection = 'ltr' | 'rtl';
 
   const shell = getShellContext();
+  $effect(() => shell.registerSidebar());
   const current = $derived(shell.state);
-  const hidden = $derived(current.narrow ? !current.sidebarOverlayOpen : current.sidebar === 'hidden');
+  // On narrow screens the shell's overlay state decides, so the sidebar, the scrim and the inert content appear together.
+  const hidden = $derived(current.narrow ? !shell.sidebarOverlayOpen : current.sidebar === 'hidden');
   const showHandle = $derived(resizable && !current.narrow && current.sidebar === 'open');
   let drag: { pointerId: number; startX: number; startWidth: number; direction: ThemeDirection } | undefined = $state();
 
@@ -98,12 +100,12 @@
   id={shell.sidebarId}
   class={className}
   data-uifn-shell-part="sidebar"
-  data-state={current.narrow ? (current.sidebarOverlayOpen ? 'overlay' : 'closed') : current.sidebar}
+  data-state={current.narrow ? (shell.sidebarOverlayOpen ? 'overlay' : 'closed') : current.sidebar}
   data-resizing={drag ? '' : undefined}
   {hidden}
 >
   <nav aria-label={label} tabindex="-1" data-uifn-shell-part="sidebar-nav">
-    {#if current.narrow && current.sidebarOverlayOpen}
+    {#if current.narrow && shell.sidebarOverlayOpen}
       <OverlayClose label={closeLabel} onclose={() => shell.layout.onEscape()} />
     {/if}
     {#if header}

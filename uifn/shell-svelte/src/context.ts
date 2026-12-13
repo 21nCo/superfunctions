@@ -11,6 +11,10 @@ export interface ShellContext {
   readonly hasPanel: boolean;
   /** The shell was given a `sidebar`. */
   readonly hasSidebar: boolean;
+  /** A `<Sidebar>` is mounted in the shell; without one there is no narrow-screen overlay. */
+  readonly sidebarMounted: boolean;
+  /** The narrow-screen sidebar overlay is shown: the layout has it open and a `<Sidebar>` is mounted. */
+  readonly sidebarOverlayOpen: boolean;
   readonly sidebarId: string;
   readonly panelId: string;
   readonly mainId: string;
@@ -20,6 +24,8 @@ export interface ShellContext {
   togglePanel(trigger?: HTMLElement): void;
   /** Closes the narrow-screen sidebar overlay after navigation. */
   navigated(): void;
+  /** Called by `<Sidebar>` while it is mounted: the narrow-screen overlay opens only over a rendered `<Sidebar>`. */
+  registerSidebar(): () => void;
 }
 
 const key = Symbol('uifn-shell');

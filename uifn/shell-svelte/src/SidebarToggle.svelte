@@ -20,10 +20,12 @@
   let { label = 'Toggle sidebar', children, class: className, onclick: userClick, ...rest }: SidebarToggleProps = $props();
 
   const shell = getShellContext();
-  const expanded = $derived(shell.state.narrow ? shell.state.sidebarOverlayOpen : shell.state.sidebar === 'open');
+  const expanded = $derived(shell.state.narrow ? shell.sidebarOverlayOpen : shell.state.sidebar === 'open');
+  // On narrow screens a sidebar snippet without <Sidebar> has no overlay, so there is nothing to toggle.
+  const shown = $derived(shell.hasSidebar && (!shell.state.narrow || shell.sidebarMounted));
 </script>
 
-{#if shell.hasSidebar}
+{#if shown}
   <Button
     {...rest}
     type="button"
