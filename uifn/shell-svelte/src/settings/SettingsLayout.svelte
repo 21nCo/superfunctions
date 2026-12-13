@@ -1,0 +1,149 @@
+<script lang="ts" module>
+  import type { Snippet } from 'svelte';
+
+  export interface SettingsSection {
+    /** Unique among the sections. */
+    id: string;
+    label: string;
+    /** Shown under the section's heading. */
+    description?: string;
+    /** A decorative icon before the label in the section list. */
+    icon?: Snippet;
+    /** Renders a link in the section list; without it the entry is a button. */
+    href?: string;
+    content: Snippet;
+  }
+
+  export interface SettingsLayoutProps {
+    sections: readonly SettingsSection[];
+    /**
+     * The id of the shown section. Bindable. On wide screens an unknown or missing id shows the first section;
+     * on narrow screens it shows the section list.
+     */
+    current?: string;
+    /** Names the section list's navigation landmark. */
+    label?: string;
+    /** The narrow screen's control that returns from a section to the list. */
+    backLabel?: string;
+    /** Below this width in pixels the list and the section show one at a time. */
+    narrow?: number;
+    /** The level of each section's heading. */
+    headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
+    class?: string;
+    [key: string]: unknown;
+  }
+</script>
+
+<script lang="ts">
+  import { tick } from 'svelte';
+
+  let {
+    sections,
+    current = $bindable(),
+    label = 'Settings',
+    backLabel = 'All settings',
+    narrow = 768,
+    headingLevel = 2,
+    class: className,
+    ...rest
+  }: SettingsLayoutProps = $props();
+
+  const uid = $props.id();
+  let root: HTMLElement | undefined = $state();
+  let heading: HTMLElement | undefined = $state();
+  // Wide until measured, so the server and the first render show the list and the first section.
+  let wide = $state(true);
+
+  $effect(() => {
+    const view = root?.ownerDocument.defaultView;
+    if (!view?.matchMedia) return;
+    const query = view.matchMedia(`(min-width: ${narrow}px)`);
+    wide = query.matches;
+    const update = () => { wide = query.matches; };
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  });
+
+  const chosen = $derived(sections.find((section) => section.id === current));
+  const shown = $derived(chosen ?? (wide ? sections[0] : undefined));
+  const showList = $derived(wide || shown === undefined);
+  const headingId = $derived(`uifn-settings-${uid}-heading`);
+
+  async function focusAfterUpdate(find: () => HTMLElement | null | undefined): Promise<void> {
+    await tick();
+    find()?.focus();
+  }
+
+  function select(event: MouseEvent, id: string): void {
+    // A modified click on a link opens it elsewhere and leaves this page as it is.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    current = id;
+    // On narrow screens the list gives way to the section, so focus moves to its heading.
+    if (!wide) void focusAfterUpdate(() => heading);
+  }
+
+  function back(): void {
+    const previous = shown?.id;
+    current = undefined;
+    if (previous === undefined) return;
+    void focusAfterUpdate(() => [...(root?.querySelectorAll<HTMLElement>('[data-uifn-settings-part="nav-item"]') ?? [])]
+      .find((item) => item.dataset.sectionId === previous));
+  }
+</script>
+
+<div
+  {...rest}
+  bind:this={root}
+  class={className}
+  data-uifn-settings="root"
+  data-layout={wide ? 'split' : 'stacked'}
+>
+  {#if showList}
+    <nav data-uifn-settings-part="nav" aria-label={label}>
+      <ul data-uifn-settings-part="nav-list" role="list">
+        {#each sections as section (section.id)}
+          {@const isCurrent = wide && section.id === shown?.id}
+          <li>
+            {#snippet entry()}
+              {#if section.icon}
+                <span data-uifn-settings-part="nav-icon" aria-hidden="true">{@render section.icon()}</span>
+              {/if}
+              <span data-uifn-settings-part="nav-label">{section.label}</span>
+              {#if !wide}
+                <svg data-uifn-settings-part="nav-chevron" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+              {/if}
+            {/snippet}
+            {#if section.href === undefined}
+              <button type="button" data-uifn-settings-part="nav-item" data-section-id={section.id} aria-current={isCurrent ? 'page' : undefined} onclick={(event) => select(event, section.id)}>
+                {@render entry()}
+              </button>
+            {:else}
+              <a href={section.href} data-uifn-settings-part="nav-item" data-section-id={section.id} aria-current={isCurrent ? 'page' : undefined} onclick={(event) => select(event, section.id)}>
+                {@render entry()}
+              </a>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </nav>
+  {/if}
+  {#if shown && (wide || chosen)}
+    <section data-uifn-settings-part="page" aria-labelledby={headingId}>
+      {#if !wide}
+        <button type="button" data-uifn-settings-part="back" onclick={back}>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5" /></svg>
+          <span>{backLabel}</span>
+        </button>
+      {/if}
+      <header data-uifn-settings-part="header">
+        <svelte:element this={`h${headingLevel}`} bind:this={heading} id={headingId} tabindex="-1" data-uifn-settings-part="heading">{shown.label}</svelte:element>
+        {#if shown.description}
+          <p data-uifn-settings-part="description">{shown.description}</p>
+        {/if}
+      </header>
+      <div data-uifn-settings-part="content">
+        {@render shown.content()}
+      </div>
+    </section>
+  {/if}
+</div>

@@ -20,3 +20,8 @@ export type { CommandPaletteProps } from './CommandPalette.svelte';
 export type { ShortcutHintProps } from './ShortcutHint.svelte';
 export { useShortcuts, getShortcuts, type UseShortcutsOptions } from './shortcuts.svelte.js';
 export { createCommands, createShortcuts, type Command, type CommandRegistry, type CommandResult, type CommandSearch, type CommandSource, type ShortcutRegistry } from '@uifn/shell';
+export { default as SettingsLayout } from './settings/SettingsLayout.svelte';
+export { default as AppearanceSettings } from './settings/AppearanceSettings.svelte';
+export type { SettingsLayoutProps, SettingsSection } from './settings/SettingsLayout.svelte';
+export type { AppearanceSettingsProps, AppearanceSettingsStore } from './settings/AppearanceSettings.svelte';
+export { DEFAULT_APPEARANCE_SETTINGS_LABELS, type AppearanceSchemeFamily, type AppearanceSettingsLabels } from './settings/appearance.js';

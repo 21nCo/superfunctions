@@ -1,0 +1,182 @@
+<script lang="ts" module>
+  import type { AppearancePolicy, AppearanceProfileRegistry, AppearanceValue, SavedAppearance } from '@uifn/theme';
+  import type { AppearanceSchemeFamily, AppearanceSettingsLabels } from './appearance.js';
+
+  /** Where AppearanceSettings saves each change. */
+  export interface AppearanceSettingsStore {
+    save(appearance: SavedAppearance): unknown;
+  }
+
+  export interface AppearanceSettingsProps {
+    /**
+     * The user's saved choices. Bindable: every change and the reset write a new object here at once, so an app
+     * that applies the effective appearance from it previews each choice live.
+     */
+    appearance?: SavedAppearance;
+    /** From definePolicy: fixed axes are hidden; editable axes offer only their options. */
+    policy: AppearancePolicy;
+    /** The themes, shapes, typefaces and defaults passed to definePolicy and createAppearance. */
+    registry?: AppearanceProfileRegistry;
+    /** Saves each change and the reset. */
+    store?: AppearanceSettingsStore;
+    /** Called after each change and the reset with the saved choices and the effective appearance. */
+    onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
+    /** Pairs light and dark themes; by default themes are grouped by their id without `-light` or `-dark`. */
+    families?: readonly AppearanceSchemeFamily[];
+    labels?: Partial<AppearanceSettingsLabels>;
+    class?: string;
+  }
+</script>
+
+<script lang="ts">
+  import { Button } from '@uifn/components-svelte/button';
+  import type { AppearanceAxis, AppearanceSize, AppearanceTypeface, ThemeDensity, ThemePreference } from '@uifn/theme';
+  import ChoiceGroup, { type ChoiceOption } from './ChoiceGroup.svelte';
+  import {
+    DEFAULT_APPEARANCE_SETTINGS_LABELS,
+    editableOptions,
+    effectiveAppearance,
+    humanize,
+    registryDefaults,
+    schemeChoices,
+    selectedFamily,
+    themeLabel,
+    shapePreviews,
+    themePreviews,
+    withChoices,
+    withoutEditableChoices,
+  } from './appearance.js';
+
+  let {
+    appearance = $bindable(),
+    policy,
+    registry = {},
+    store,
+    onchange,
+    families,
+    labels: labelOverrides,
+    class: className,
+  }: AppearanceSettingsProps = $props();
+
+  const labels = $derived({ ...DEFAULT_APPEARANCE_SETTINGS_LABELS, ...labelOverrides });
+  const defaults = $derived(registryDefaults(registry));
+  const effective = $derived(effectiveAppearance(policy, appearance, defaults));
+
+  const modes = $derived(editableOptions<ThemePreference>(policy, 'scheme.mode'));
+  const scheme = $derived(schemeChoices(policy, registry, families));
+  const shapes = $derived(editableOptions<string>(policy, 'shape'));
+  const typefaces = $derived(editableOptions<string>(policy, 'typeface'));
+  const sizes = $derived(editableOptions<AppearanceSize>(policy, 'size'));
+  const densities = $derived(editableOptions<ThemeDensity>(policy, 'density'));
+  const hasChoices = $derived(Boolean(modes || scheme.light || scheme.dark || shapes || typefaces || sizes || densities));
+
+  const themeIds = $derived([
+    ...scheme.families.flatMap((family) => [family.light, family.dark].filter((id): id is string => id !== undefined)),
+    ...(scheme.paired ? [] : [...(scheme.light ?? []), ...(scheme.dark ?? [])]),
+  ]);
+  const previews = $derived(themePreviews(registry, themeIds));
+  const shapeStyles = $derived(shapePreviews(registry, shapes ?? []));
+  const faces = $derived(new Map((registry.typefaces ?? []).map((face: AppearanceTypeface) => [face.id, face])));
+  const family = $derived(selectedFamily(scheme, effective));
+
+  function commit(next: SavedAppearance): void {
+    appearance = next;
+    store?.save(next);
+    onchange?.(next, effectiveAppearance(policy, next, defaults));
+  }
+
+  function choose(choices: Partial<Record<AppearanceAxis, unknown>>): void {
+    commit(withChoices(appearance, choices));
+  }
+
+  function reset(): void {
+    commit(withoutEditableChoices(appearance, policy));
+  }
+
+  function pickFamily(id: string): void {
+    const picked = scheme.families.find((item) => item.id === id);
+    if (!picked) return;
+    choose({
+      ...(scheme.light ? { 'scheme.light': picked.light } : {}),
+      ...(scheme.dark ? { 'scheme.dark': picked.dark } : {}),
+    });
+  }
+
+  const options = <T extends string | number>(values: readonly T[] | undefined, label: (value: T) => string): ChoiceOption<T>[] =>
+    (values ?? []).map((value) => ({ value, label: label(value) }));
+</script>
+
+{#snippet swatch(id: string | undefined)}
+  {#if id !== undefined}
+    <span data-uifn-settings-part="swatch" data-theme-id={id} aria-hidden="true">
+      {#each previews.get(id)?.swatches ?? [] as color, index (index)}
+        <span style:background-color={color}></span>
+      {/each}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet themeOption(item: ChoiceOption<string>)}
+  {@render swatch(item.value)}
+  <span data-uifn-settings-part="choice-label">{item.label}</span>
+{/snippet}
+
+<div data-uifn-settings-part="appearance" class={className}>
+  {#if !hasChoices}
+    <p data-uifn-settings-part="empty">{labels.empty}</p>
+  {:else}
+    {#if modes}
+      <ChoiceGroup part="mode" legend={labels.mode} options={options(modes, (mode) => labels.modes[mode] ?? humanize(mode))} value={effective.scheme.mode} onchange={(mode) => choose({ 'scheme.mode': mode })} />
+    {/if}
+
+    {#if scheme.paired}
+      <ChoiceGroup part="scheme" variant="cards" legend={labels.scheme} options={scheme.families.map((item) => ({ value: item.id, label: item.label }))} value={family?.id} onchange={pickFamily}>
+        {#snippet option(item)}
+          {@const owner = scheme.families.find((entry) => entry.id === item.value)}
+          <span data-uifn-settings-part="swatches">
+            {#if scheme.light}{@render swatch(owner?.light)}{/if}
+            {#if scheme.dark}{@render swatch(owner?.dark)}{/if}
+          </span>
+          <span data-uifn-settings-part="choice-label">{item.label}</span>
+        {/snippet}
+      </ChoiceGroup>
+    {:else}
+      {#if scheme.light}
+        <ChoiceGroup part="scheme-light" variant="cards" legend={labels.lightScheme} options={options(scheme.light, (id) => themeLabel(scheme, id))} value={effective.scheme.light} onchange={(id) => choose({ 'scheme.light': id })} option={themeOption} />
+      {/if}
+      {#if scheme.dark}
+        <ChoiceGroup part="scheme-dark" variant="cards" legend={labels.darkScheme} options={options(scheme.dark, (id) => themeLabel(scheme, id))} value={effective.scheme.dark} onchange={(id) => choose({ 'scheme.dark': id })} option={themeOption} />
+      {/if}
+    {/if}
+
+    {#if shapes}
+      <ChoiceGroup part="shape" variant="cards" legend={labels.shape} options={options(shapes, (shape) => labels.shapes[shape] ?? humanize(shape))} value={effective.shape} onchange={(shape) => choose({ shape })}>
+        {#snippet option(item)}
+          <span data-uifn-settings-part="shape-preview" style={shapeStyles.get(item.value)} aria-hidden="true"><span></span></span>
+          <span data-uifn-settings-part="choice-label">{item.label}</span>
+        {/snippet}
+      </ChoiceGroup>
+    {/if}
+
+    {#if typefaces}
+      <ChoiceGroup part="typeface" variant="cards" legend={labels.typeface} options={options(typefaces, (id) => faces.get(id)?.label ?? humanize(id))} value={effective.typeface} onchange={(typeface) => choose({ typeface })}>
+        {#snippet option(item)}
+          <span data-uifn-settings-part="typeface-preview" style:font-family={faces.get(item.value)?.family} aria-hidden="true">Aa</span>
+          <span data-uifn-settings-part="choice-label">{item.label}</span>
+        {/snippet}
+      </ChoiceGroup>
+    {/if}
+
+    {#if sizes}
+      <ChoiceGroup part="size" legend={labels.size} options={options(sizes, labels.sizeValue)} value={effective.size} onchange={(size) => choose({ size })} />
+    {/if}
+
+    {#if densities}
+      <ChoiceGroup part="density" legend={labels.density} options={options(densities, (density) => labels.densities[density] ?? humanize(density))} value={effective.density} onchange={(density) => choose({ density })} />
+    {/if}
+
+    <div data-uifn-settings-part="actions">
+      <Button type="button" variant="outline" data-uifn-settings-part="reset" onclick={reset}>{labels.reset}</Button>
+    </div>
+  {/if}
+</div>

@@ -1,0 +1,326 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import {
+  FIRST_PARTY_THEMES,
+  definePolicy,
+  type AppearancePolicyInput,
+  type AppearanceProfileRegistry,
+  type SavedAppearance,
+} from '@uifn/theme';
+import AppearanceHarness from './fixtures/AppearanceHarness.svelte';
+import SettingsHarness from './fixtures/SettingsHarness.svelte';
+
+afterEach(() => cleanup());
+
+const registry: AppearanceProfileRegistry = {
+  typefaces: [
+    { id: 'humanist', label: 'Humanist', family: 'system-ui, sans-serif' },
+    { id: 'serif', label: 'Serif', family: 'Georgia, serif' },
+  ],
+};
+
+function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[] } = {}) {
+  const reg = options.registry ?? registry;
+  const policy = definePolicy(input, reg);
+  const save = vi.fn();
+  const onchange = vi.fn();
+  const result = render(AppearanceHarness, {
+    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families },
+  });
+  const last = () => save.mock.calls.at(-1)?.[0] as SavedAppearance | undefined;
+  const effective = () => onchange.mock.calls.at(-1)?.[1];
+  return { ...result, policy, save, onchange, last, effective };
+}
+
+const group = (name: string) => screen.getByRole('group', { name });
+const radio = (groupName: string, name: string) => within(group(groupName)).getByRole('radio', { name }) as HTMLInputElement;
+const checkedIn = (groupName: string) => within(group(groupName)).getAllByRole('radio').find((input) => (input as HTMLInputElement).checked)?.getAttribute('value');
+const groupNames = () => screen.queryAllByRole('group').map((element) => element.querySelector('legend')?.textContent);
+
+describe('AppearanceSettings', () => {
+  it('shows every axis the policy makes editable, with the effective choices checked', () => {
+    setup();
+    expect(groupNames()).toEqual(['Mode', 'Color scheme', 'Shape', 'Typeface', 'Interface size', 'Density']);
+    expect(checkedIn('Mode')).toBe('system');
+    expect(checkedIn('Color scheme')).toBe('uifn');
+    expect(checkedIn('Shape')).toBe('soft');
+    expect(checkedIn('Interface size')).toBe('1');
+    expect(checkedIn('Density')).toBe('comfortable');
+    expect(within(group('Typeface')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['humanist', 'serif']);
+    expect(within(group('Interface size')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['88%', '94%', '100%', '106%', '113%', '125%']);
+    expect(screen.getByRole('button', { name: 'Reset to defaults' })).toBeTruthy();
+  });
+
+  it('hides fixed axes and offers only the allowed options', () => {
+    setup({
+      'scheme.mode': { mode: 'fixed', value: 'dark' },
+      shape: { mode: 'editable', options: ['soft', 'round'] },
+      typeface: { mode: 'fixed', value: 'serif' },
+      size: { mode: 'fixed', value: 1 },
+      density: { mode: 'editable', options: ['compact', 'comfortable'] },
+    });
+    expect(groupNames()).toEqual(['Color scheme', 'Shape', 'Density']);
+    expect(within(group('Shape')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['soft', 'round']);
+    expect(within(group('Density')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['compact', 'comfortable']);
+  });
+
+  it('shows only the colour scheme when it is the only editable setting', () => {
+    setup({
+      shape: { mode: 'fixed', value: 'square' },
+      typeface: { mode: 'fixed', value: undefined },
+      size: { mode: 'fixed', value: 1 },
+      density: { mode: 'fixed', value: 'comfortable' },
+    });
+    expect(groupNames()).toEqual(['Mode', 'Color scheme']);
+  });
+
+  it('shows a note and no reset when the policy fixes every setting', () => {
+    setup({
+      'scheme.mode': { mode: 'fixed', value: 'light' },
+      'scheme.light': { mode: 'fixed', value: 'uifn-light' },
+      'scheme.dark': { mode: 'fixed', value: 'uifn-dark' },
+      shape: { mode: 'fixed', value: 'square' },
+      typeface: { mode: 'fixed', value: undefined },
+      size: { mode: 'fixed', value: 1 },
+      density: { mode: 'fixed', value: 'comfortable' },
+    });
+    expect(screen.queryAllByRole('group')).toHaveLength(0);
+    expect(screen.getByText('These appearance settings are managed for you.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Reset to defaults' })).toBeNull();
+  });
+
+  it('updates and saves the appearance as soon as an editable axis changes', async () => {
+    const { save, last, effective } = setup();
+    await fireEvent.click(radio('Shape', 'Round'));
+    expect(last()).toEqual({ shape: 'round' });
+    expect(effective().shape).toBe('round');
+    expect(checkedIn('Shape')).toBe('round');
+    await fireEvent.click(radio('Mode', 'Dark'));
+    await fireEvent.click(radio('Typeface', 'Serif'));
+    await fireEvent.click(radio('Interface size', '113%'));
+    await fireEvent.click(radio('Density', 'Compact'));
+    expect(last()).toEqual({ shape: 'round', scheme: { mode: 'dark' }, typeface: 'serif', size: 1.125, density: 'compact' });
+    expect(effective()).toMatchObject({ scheme: { mode: 'dark', light: 'uifn-light', dark: 'uifn-dark' }, typeface: 'serif', size: 1.125, density: 'compact' });
+    expect(save).toHaveBeenCalledTimes(5);
+  });
+
+  it('picks a paired light and dark theme from a family', async () => {
+    const { last, effective } = setup();
+    const families = within(group('Color scheme')).getAllByRole('radio');
+    expect(families.map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Standard', 'High contrast']);
+    await fireEvent.click(radio('Color scheme', 'High contrast'));
+    expect(last()).toEqual({ scheme: { light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' } });
+    expect(effective().scheme).toEqual({ mode: 'system', light: 'uifn-high-contrast-light', dark: 'uifn-high-contrast-dark' });
+    expect(checkedIn('Color scheme')).toBe('uifn-high-contrast');
+    const swatches = group('Color scheme').querySelectorAll('[data-theme-id]');
+    expect([...swatches].map((swatch) => swatch.getAttribute('data-theme-id'))).toEqual(['uifn-light', 'uifn-dark', 'uifn-high-contrast-light', 'uifn-high-contrast-dark']);
+    expect((swatches[0].firstElementChild as HTMLElement).style.backgroundColor).not.toBe('');
+  });
+
+  it('changes only the editable side of a pair', async () => {
+    const { last } = setup({ 'scheme.dark': { mode: 'fixed', value: 'uifn-dark' } });
+    expect(group('Color scheme').querySelectorAll('[data-theme-id]')).toHaveLength(2);
+    await fireEvent.click(radio('Color scheme', 'High contrast'));
+    expect(last()).toEqual({ scheme: { light: 'uifn-high-contrast-light' } });
+  });
+
+  it('uses the families the app passes', async () => {
+    const { last } = setup({}, { families: [{ id: 'mixed', label: 'Mixed', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }, { id: 'plain', label: 'Plain', light: 'uifn-light', dark: 'uifn-dark' }] });
+    expect(checkedIn('Color scheme')).toBe('plain');
+    await fireEvent.click(radio('Color scheme', 'Mixed'));
+    expect(last()).toEqual({ scheme: { light: 'uifn-light', dark: 'uifn-high-contrast-dark' } });
+  });
+
+  it('offers separate light and dark pickers when families cannot reach every allowed theme', async () => {
+    const paper = { theme: { ...FIRST_PARTY_THEMES['uifn-light'], name: 'paper' } };
+    const { last } = setup({}, { registry: { ...registry, themes: { paper } } });
+    expect(groupNames().slice(0, 3)).toEqual(['Mode', 'Light color scheme', 'Dark color scheme']);
+    expect(within(group('Light color scheme')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Standard', 'High contrast', 'Paper']);
+    expect(within(group('Dark color scheme')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['uifn-dark', 'uifn-high-contrast-dark']);
+    await fireEvent.click(radio('Light color scheme', 'Paper'));
+    expect(last()).toEqual({ scheme: { light: 'paper' } });
+  });
+
+  it('resets editable axes to the policy defaults and keeps saved choices for fixed axes', async () => {
+    const { last, effective } = setup(
+      { shape: { mode: 'editable', options: ['square', 'soft'], default: 'square' }, size: { mode: 'fixed', value: 1 } },
+      { appearance: { shape: 'soft', size: 1.25, density: 'spacious', scheme: { mode: 'dark' } } },
+    );
+    expect(checkedIn('Shape')).toBe('soft');
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
+    expect(last()).toEqual({ size: 1.25 });
+    expect(effective()).toMatchObject({ shape: 'square', size: 1, density: 'comfortable', scheme: { mode: 'system' } });
+    expect(checkedIn('Shape')).toBe('square');
+    expect(checkedIn('Density')).toBe('comfortable');
+  });
+
+  it('keeps a saved choice the policy overrides when another axis changes', async () => {
+    const { last } = setup({ shape: { mode: 'fixed', value: 'soft' } }, { appearance: { shape: 'round' } });
+    await fireEvent.click(radio('Density', 'Spacious'));
+    expect(last()).toEqual({ shape: 'round', density: 'spacious' });
+  });
+
+  it('operates every picker from the keyboard', async () => {
+    const { last } = setup();
+    const expectations: [string, string, string, string][] = [
+      // group, next after the checked option, after Home, after End
+      ['Mode', 'system', 'light', 'system'],
+      ['Color scheme', 'uifn-high-contrast', 'uifn', 'uifn-high-contrast'],
+      ['Shape', 'round', 'square', 'round'],
+      ['Typeface', 'serif', 'humanist', 'serif'],
+      ['Interface size', '1.0625', '0.875', '1.25'],
+      ['Density', 'spacious', 'compact', 'spacious'],
+    ];
+    for (const [name, next, first, end] of expectations) {
+      const inputs = within(group(name)).getAllByRole('radio') as HTMLInputElement[];
+      const start = inputs.find((input) => input.checked) ?? inputs[0];
+      start.focus();
+      await fireEvent.keyDown(start, { key: name === 'Mode' ? 'ArrowLeft' : 'ArrowRight' });
+      if (name === 'Mode') {
+        // Mode starts on its last option (System): left moves back to Dark, then right returns to System.
+        expect(checkedIn(name)).toBe('dark');
+        await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+      }
+      expect(checkedIn(name)).toBe(next);
+      expect((document.activeElement as HTMLInputElement).value).toBe(next);
+      await fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+      expect(checkedIn(name)).toBe(first);
+      await fireEvent.keyDown(document.activeElement!, { key: 'End' });
+      expect(checkedIn(name)).toBe(end);
+      await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+      expect(checkedIn(name)).toBe(first);
+    }
+    expect(last()).toMatchObject({ shape: 'square', typeface: 'humanist', size: 0.875, density: 'compact' });
+    const reset = screen.getByRole('button', { name: 'Reset to defaults' });
+    reset.focus();
+    await fireEvent.click(reset);
+    expect(last()).toEqual({});
+  });
+
+  it('mirrors the left and right arrows in right-to-left text', async () => {
+    setup({}, { dir: 'rtl' });
+    const soft = radio('Shape', 'Soft');
+    soft.focus();
+    await fireEvent.keyDown(soft, { key: 'ArrowLeft' });
+    expect(checkedIn('Shape')).toBe('round');
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(checkedIn('Shape')).toBe('soft');
+  });
+
+  it('leaves modified arrow keys to the browser', async () => {
+    const { save } = setup();
+    const soft = radio('Shape', 'Soft');
+    soft.focus();
+    await fireEvent.keyDown(soft, { key: 'ArrowRight', altKey: true });
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
+function viewport(wide: boolean) {
+  const listeners = new Set<() => void>();
+  const media = {
+    matches: wide,
+    addEventListener: (_type: 'change', listener: () => void) => listeners.add(listener),
+    removeEventListener: (_type: 'change', listener: () => void) => listeners.delete(listener),
+  };
+  return {
+    matchMedia: vi.fn(() => media),
+    set(next: boolean) {
+      media.matches = next;
+      for (const listener of listeners) listener();
+    },
+    count: () => listeners.size,
+  };
+}
+
+describe('SettingsLayout', () => {
+  let original: typeof window.matchMedia;
+  beforeEach(() => { original = window.matchMedia; });
+  afterEach(() => { window.matchMedia = original; });
+
+  function setupLayout(wide: boolean, props: { current?: string; withLinks?: boolean } = {}) {
+    const media = viewport(wide);
+    window.matchMedia = media.matchMedia as unknown as typeof window.matchMedia;
+    const oncurrent = vi.fn();
+    const result = render(SettingsHarness, { props: { ...props, oncurrent } });
+    return { ...result, media, oncurrent };
+  }
+
+  const nav = () => screen.queryByRole('navigation', { name: 'Settings' });
+
+  it('shows the section list beside the first section on wide screens', async () => {
+    const { media, oncurrent } = setupLayout(true);
+    await tick();
+    expect(media.matchMedia).toHaveBeenCalledWith('(min-width: 768px)');
+    expect(within(nav()!).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Profile', 'Appearance', 'Notifications']);
+    expect(screen.getByRole('button', { name: 'Profile' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('region', { name: 'Profile' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 2, name: 'Profile' })).toBeTruthy();
+    expect(screen.getByText('Your name and photo.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'All settings' })).toBeNull();
+
+    const appearance = screen.getByRole('button', { name: 'Appearance' });
+    appearance.focus();
+    await fireEvent.click(appearance);
+    expect(oncurrent).toHaveBeenLastCalledWith('appearance');
+    expect(screen.getByText('Appearance fields')).toBeTruthy();
+    expect(appearance.getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: 'Profile' }).hasAttribute('aria-current')).toBe(false);
+    expect(document.activeElement).toBe(appearance);
+  });
+
+  it('shows the list, then one section with a way back, on narrow screens', async () => {
+    const { oncurrent } = setupLayout(false);
+    await tick();
+    expect(nav()).toBeTruthy();
+    expect(screen.queryByRole('region')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Profile' }).hasAttribute('aria-current')).toBe(false);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+    await tick();
+    expect(oncurrent).toHaveBeenLastCalledWith('notifications');
+    expect(nav()).toBeNull();
+    const heading = screen.getByRole('heading', { name: 'Notifications' });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByText('Notification fields')).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'All settings' }));
+    await tick();
+    expect(oncurrent).toHaveBeenLastCalledWith(undefined);
+    expect(screen.queryByRole('region')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Notifications' }));
+  });
+
+  it('opens a narrow screen on the chosen section and follows the viewport', async () => {
+    const { media } = setupLayout(false, { current: 'appearance' });
+    await tick();
+    expect(nav()).toBeNull();
+    expect(screen.getByRole('region', { name: 'Appearance' })).toBeTruthy();
+    media.set(true);
+    await tick();
+    expect(nav()).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Appearance' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.queryByRole('button', { name: 'All settings' })).toBeNull();
+  });
+
+  it('renders link entries and leaves modified clicks to the browser', async () => {
+    const { oncurrent } = setupLayout(true, { withLinks: true });
+    await tick();
+    const link = screen.getByRole('link', { name: 'Notifications' });
+    expect(link.getAttribute('href')).toBe('#notifications');
+    await fireEvent.click(link, { ctrlKey: true });
+    expect(oncurrent).not.toHaveBeenCalledWith('notifications');
+    await fireEvent.click(link);
+    expect(oncurrent).toHaveBeenLastCalledWith('notifications');
+  });
+
+  it('stops listening to the viewport when it unmounts', async () => {
+    const { media, unmount } = setupLayout(true);
+    await tick();
+    expect(media.count()).toBe(1);
+    unmount();
+    expect(media.count()).toBe(0);
+  });
+});

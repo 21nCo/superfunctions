@@ -34,8 +34,15 @@ const styledDataDisplay = new Set([
   "card", "meter", "pagination", "progress", "scroll-area", "separator", "table",
 ]);
 
-// The Svelte app shell page: the whole viewport in the square and soft shapes.
-const shellRoute = { path: "/shell", family: "shell", slug: "app-shell", title: "App shell" };
+// The Svelte app shell pages: the whole viewport in the square and soft shapes. The shell page is also captured
+// with its command palette open; the settings pages show a policy with every appearance setting editable and one
+// with only the colour scheme editable.
+const shellRoute = { path: "/shell", family: "shell", slug: "app-shell", title: "App shell", palette: true };
+const shellRoutes = [
+  shellRoute,
+  { path: "/shell/settings", family: "shell", slug: "settings", title: "Settings, every appearance setting editable" },
+  { path: "/shell/settings/scheme", family: "shell", slug: "settings-scheme", title: "Settings, only the colour scheme editable" },
+];
 const shellShapes = ["square", "soft"];
 
 // Selection controls whose options live in a popup: the selection matrix also captures them open.
@@ -287,7 +294,7 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
   // scope the app shell also runs each cell with the command palette open.
   const routeVariants = routes.reduce((count, route) => count + 1
     + (popupSlugs?.has(route.slug) ? 1 : 0)
-    + (filters.scope === "visual" && route.family === "shell" ? 1 : 0), 0);
+    + (filters.scope === "visual" && route.palette ? 1 : 0), 0);
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -1435,7 +1442,7 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
     { captureSelector, openOverlay },
     ...(popupSlugs?.has(route.slug) ? [{ captureSelector: undefined, openOverlay: false, variant: "popup-open" }] : []),
     // The app shell page is also captured with its command palette open.
-    ...(route.family === "shell" ? [{ captureSelector: undefined, openOverlay: false, variant: "palette-open" }] : []),
+    ...(route.palette ? [{ captureSelector: undefined, openOverlay: false, variant: "palette-open" }] : []),
   ];
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
@@ -1513,12 +1520,18 @@ export async function runBrowserQa({ command, argv }) {
     if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error(`${flag} requires a desktop or mobile viewport`);
   }
   if (filters.shellOnly) {
-    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", route: shellRoute.path })) {
+    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte" })) {
       if (filters[name] && filters[name] !== value) throw new Error(`--shell-only requires --${name} ${value}`);
       filters[name] = value;
     }
+    const paths = shellRoutes.map((route) => route.path);
+    const slugs = shellRoutes.map((route) => route.slug);
+    if (filters.route && !paths.includes(filters.route)) throw new Error(`--shell-only requires --route ${paths.join(", ")}`);
     if (filters.family && filters.family !== shellRoute.family) throw new Error(`--shell-only requires --family ${shellRoute.family}`);
-    if (filters.slug && filters.slug !== shellRoute.slug) throw new Error(`--shell-only requires --slug ${shellRoute.slug}`);
+    if (filters.slug && !slugs.includes(filters.slug)) throw new Error(`--shell-only requires --slug ${slugs.join(", ")}`);
+    if (filters.route && filters.slug && shellRoutes.find((route) => route.path === filters.route)?.slug !== filters.slug) {
+      throw new Error("--shell-only --route and --slug name different pages");
+    }
     if (filters.profile) throw new Error("--shell-only does not take --profile");
     if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--shell-only requires a light or dark theme");
     if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--shell-only requires a desktop or mobile viewport");
@@ -1535,7 +1548,7 @@ export async function runBrowserQa({ command, argv }) {
   const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
-  let routes = filters.shellOnly ? [shellRoute] : shared.workbenchRoutes.filter((route) =>
+  let routes = filters.shellOnly ? shellRoutes.filter((route) => (!filters.route || route.path === filters.route) && (!filters.slug || route.slug === filters.slug)) : shared.workbenchRoutes.filter((route) =>
     routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
       && (!filters.overlaysOnly || styledOverlays.has(route.slug))
       && (!filters.selectionOnly || styledSelection.has(route.slug))
