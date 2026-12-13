@@ -2939,14 +2939,22 @@
     "svelte|component|table|/components/table/qa/themes|themes|light|390x844|soft": "65797b743c133f7f30a01db5cf6a83b61b68a2980d610b55170313af11a6a342",
     "svelte|component|table|/components/table/qa/themes|themes|dark|1280x900|soft": "ab7b95be0342ae26ad2c3c911c594f04621106da0469aec98243887273985eea",
     "svelte|component|table|/components/table/qa/themes|themes|dark|390x844|soft": "3a5aa94e18b57c023b87fe840fe6d01765bf9c2b0a707033435a014992befbe4",
-    "svelte|shell|app-shell|/shell|default|light|1280x900|square": "9921e03ee3655e09c665bbfd5000ff41d4fca3471f781392a2818f4bcef486fd",
-    "svelte|shell|app-shell|/shell|default|light|1280x900|soft": "b2a160804532f5c4b490b8cf907b3836f5aafe7e07f9b2c69dd9ece47cdfe412",
-    "svelte|shell|app-shell|/shell|default|light|390x844|square": "3f8e1f42e26818aad4a496e104b61fbd469184ce023b550efdf0b4c9eb55fe09",
-    "svelte|shell|app-shell|/shell|default|light|390x844|soft": "9d08d81191cac327a707dc1d4da6eeae856bad303cd029d23e2f803c5325a2d9",
-    "svelte|shell|app-shell|/shell|default|dark|1280x900|square": "da022844bae9a1d88d52ea2324a13738a22d59c429383794584498000cb19e4a",
-    "svelte|shell|app-shell|/shell|default|dark|1280x900|soft": "1cf50d58a3df1a4230cf0e632dc68fbf9975c4d9167964a77f5870aacc50992a",
-    "svelte|shell|app-shell|/shell|default|dark|390x844|square": "5fa0e5a4f8823f0be47b752c75e3ccd35552d28f394dfff07f5a2b5df9c3e0dd",
-    "svelte|shell|app-shell|/shell|default|dark|390x844|soft": "b1fc0f5ec0efbfea6ac1add44f1883fceb378421fb2848498b9e538293dc3463"
+    "svelte|shell|app-shell|/shell|default|light|1280x900|square": "eeb6378c7e36ae4633b87d38a8fb5fff19236065cf6084d1468d8ddd5e16ea20",
+    "svelte|shell|app-shell|/shell|default|light|1280x900|soft": "2def64f01f87566e2883f90f7fa25eef8d8c102cc69b60397e0eaf77dc96d85a",
+    "svelte|shell|app-shell|/shell|default|light|390x844|square": "f345c7adc16eab1bf014b4e6a4a8e260f662c0a95c0d2c9673126da7c7d703a8",
+    "svelte|shell|app-shell|/shell|default|light|390x844|soft": "0ce74cd2fa4f2ffb7064c0af3cab97fe2ee620e6f09e0e2336bf6174d723e35d",
+    "svelte|shell|app-shell|/shell|default|dark|1280x900|square": "f55889b67c33e867607983fa1c046d8596605af2053b718e06bbcff12002a6a9",
+    "svelte|shell|app-shell|/shell|default|dark|1280x900|soft": "055010ac87bfaba599a5e6cec636aa5e9e7ff405956d856e37bbff259eb1ff03",
+    "svelte|shell|app-shell|/shell|default|dark|390x844|square": "ae7f8b3725c488b86bb590eee9ffc9542922ccb7d494acf123827db3448ccf4c",
+    "svelte|shell|app-shell|/shell|default|dark|390x844|soft": "bb4963ff8279827c3a7554e1a3f45cd3b2aef47e4b5e6cd146fa2a9e0fe908c0",
+    "svelte|shell|app-shell|/shell|default|light|1280x900|square|palette-open": "d8b762b28a818b36366a2e081f7d0fe39af3f9b51be2ef62f18587cce05f3e13",
+    "svelte|shell|app-shell|/shell|default|light|1280x900|soft|palette-open": "8ff9536413b0126dec130af2d98115194ff4b994a1b89c1d3b3a7fd0f58ca412",
+    "svelte|shell|app-shell|/shell|default|light|390x844|square|palette-open": "ca8b29db3f7d45f5a21f6e8c893548d7c62f066551ce6614c5a0853cbaaf2de5",
+    "svelte|shell|app-shell|/shell|default|light|390x844|soft|palette-open": "851817966a13bcb6ca8616d681e8a41fd7c70c9b10793a1a0e5a9de93d193e72",
+    "svelte|shell|app-shell|/shell|default|dark|1280x900|square|palette-open": "633e0cb39c7a9bdd5159f6594c5d4532566db132f0b49c670b50e056894587df",
+    "svelte|shell|app-shell|/shell|default|dark|1280x900|soft|palette-open": "fe4b9c8b9d80ec7679c554198d402cdc6ed0a5bbb4d9edc7dba1598fcebc6d94",
+    "svelte|shell|app-shell|/shell|default|dark|390x844|square|palette-open": "d2789a9f504eb2e370cfae42357c7aab29ba4b752925226f1567fbf003ad150c",
+    "svelte|shell|app-shell|/shell|default|dark|390x844|soft|palette-open": "eb15c8967bea5faf1964cd084b3ab96328edfc30cd7747a7bfc39e5be008d298"
   },
   "robustHashes": {
     "react|component|accordion|/components/accordion/qa/themes|themes|dark|1280x900": [
@@ -20578,52 +20586,100 @@
       "a4a140ccc9e011bb066f071574ec262d41463883c52cd4ea3ebef17389f94f5c"
     ],
     "svelte|shell|app-shell|/shell|default|light|1280x900|square": [
-      "cffbe6d88a5916f70c7ab6958b69873d2b10082210a88573551ba027cb7c3dae",
-      "7a19df5d6172ce770723902c30e2f7c262e97211678f09ea9fe19ef88f0dcd86",
-      "40a4d83c92247d8ad889cc3afa82271b77466b790fd1730db5f8b803e85e20ef",
-      "8f37f96f418ea066dd8fab1b2944fa4b5cd0bac9cd990b434435ee020262fab2"
+      "1871e9b62852406ae0371a7ae7a253fb0ae3da15106f0170293fc2ff2e351277",
+      "78b1a0f1b69128bd0cf4c2bf83ac8170e0dbe9fb169598c3d4fd01561fb4ba17",
+      "74bcd45b5bacac78d63a89433d6a1a78bf9f988404683b2322c0ec51f424d42c",
+      "8d1239b647fdfc31621be340948681eb49560c2821996854f82628617db329e2"
     ],
     "svelte|shell|app-shell|/shell|default|light|1280x900|soft": [
-      "0f49d1bd02feff24e738b5b7f9e01dc147b1f0c23b6b991684e4f0faac04acbe",
-      "d2d4f93cd11d6e750f516d1b391dedc730e2895569606e5ea6a3b0319417e836",
-      "1d8f67d8b528eccb759898ba848bf7e6c48d03b551ae9a2f496c5563c863354d",
-      "caf2c2e6841c89c4e606f078de54c3d2a3473fa7f25d9e0539e3eb661ee1166b"
+      "c660625e0d64984f1138f80ab60b406b859852ea502ae47cb50ce21cbf2b0e55",
+      "6ad541ea61a6bd733eb8fd1138c23d09e7bf77b98770e378c2c5789294805eac",
+      "ceff058d86faba6865fad406a0865ac393fcd92d4f81f281808049133285fb92",
+      "907ea60afe3360856688f0bcc7f13fde600d0af1cd12b2218c5c0c647410dced"
     ],
     "svelte|shell|app-shell|/shell|default|light|390x844|square": [
-      "40a116c94c3f5c5419f2d870ed278481f5f38ef0b9eb0be4dd99c9254355cd1f",
-      "b66eddb6d4fb9810829fb1c2b77bda3452e62cbbb3004a86361773ffeafb265b",
-      "ba0536dc764917fb83e23ddef1e0a154484ae723608de2eb10535d8c4947ce35",
-      "14459813d5a93c43dfb4a130f1d926310f94603f32664a782268d6f3953f5237"
+      "ef290fb759f80a0f1ebeb55accd40347f6c6fb2e1ac4e83fc022f289efd6181d",
+      "4b2988e3910ef16265a39aba977d12e66845630091391650c453456455fed643",
+      "132636baef558a231da9245443b49581f4aa09d9fd877c70c129ea2f46ba7da4",
+      "0a12057e26e30b6e5e15ebc9c1bf8d749d4f96089485db7283f998955c5b539a"
     ],
     "svelte|shell|app-shell|/shell|default|light|390x844|soft": [
-      "80cf627a1b1f176ece1e7301c40779b1a2c55024b8a4afc2c6f9f90a857bd673",
-      "3f024148d733d6792be7bdf2a991c41afc2e301e9c3f0dd386337330bab3dd03",
-      "65114cce58e71d9dba73ddb81bf49823b6a5c2c7422dd9f2425f4f4930415208",
-      "72c01b7b38b9154576a5861eb7902724c10e9f5c5cd1c23bd79fc534caf1a993"
+      "d149f8619af9449ade57744bc84b3fc1fa0e04136e60b4db0649c2b3cca9d7cc",
+      "5ec00c2e030be876f439b9b17de1d66f535946864c05119dc6f29e30f9846d9d",
+      "239f87288bfc3c2d6506f3f04f68be40f3e066c236883719953703557b90def9",
+      "c106ea9d3ea24dd0d3583f3f28e4531c964d1f1ada48901bba906c8f133ad5ac"
     ],
     "svelte|shell|app-shell|/shell|default|dark|1280x900|square": [
-      "35dd75ab778475a4f8bb188b3f19b6a7a532a726721ba2fb731022486c223b29",
-      "49348ca53372f82936a1fb5d32c18abe2b509114dd537ddbb63c59f53969093a",
-      "f0f2cb36edf5a5e1900e54a781c2738ee75c0289595d18cd2d74a317000fc485",
-      "3de9d119d279e86089f17e318ed0dfbf7b2a93e29cc3c47ad772ff1679297409"
+      "a21b8f95868241121c6e8fed9278aef8a5f9fe7abf50b3ef5fcf3c29ba02c67e",
+      "c5eb9f001d72c0444af29d3641e8a2a7ab84f028eb47970b5382ce9367fcd6dc",
+      "a92d970c98ad217ec68a6877ae469c3f7a4711a69a531d80ebc721f0abbca28e",
+      "d71ff5c8501683c9e2230c5c2ffa383bf4518e1aaf86970e2007a40485eae2cd"
     ],
     "svelte|shell|app-shell|/shell|default|dark|1280x900|soft": [
-      "6f1bf1157ae94080e70c65b7c84ddba107b8540c04bc13ff51c107d3449d5094",
-      "c3c66dcc9f19144f8fef1c2e0eb7448243cbe9ed635b40caf784777b59330b5a",
-      "0b7ad39ef1060e530838feabe39264720e163737cd7c29b16d94296c28d5199f",
-      "ee2b366177fb45d6e74ca3c906ef1c7bb2980f0d22b4013c7fa85410c1f7836e"
+      "9fe0efa125bac687857d8df78d748f1207a6d9564ec226ffb758a1dce711b55b",
+      "fdccadad563014694de785d3c224a7aa78a66b21b5e6d0025fb2979e976bacc0",
+      "afe61a93e4f22bb25db4a0293ba4460ae75ecc5ecf4f4091fcb0644559369efa",
+      "0b7039c12d153173b92135ef5382a1cdba92378b3a40966374b3a8985466eb74"
     ],
     "svelte|shell|app-shell|/shell|default|dark|390x844|square": [
-      "f96a6ae177fb5fe8ec3169a2723cfead6c354bf14e07dc1c79fbd13824cc953a",
-      "df59cf56bd3c46ed032778b3c3984c6c2347f3d0f8e3176c5ad52c3f45aa2aa4",
-      "b463a40fd1b2152fca82d210261a577c44cbc83a988760f1e322b9957b91d095",
-      "4299d9a04cbd726d95d391b0a0b2763acad3e95c93414a803afa97b53a3d8e4a"
+      "12ffc4fe0e6dfcd0f2165c9fa25f3125ec986d368307da26525a58a97d0f3304",
+      "17adbd22794368c058eba62caede963415fa4de4fe905b9058d1b5dd39f7ad67",
+      "1900caec2651c58c02a5ff8f6ffd19fc29d1ce5297b897aa5d27ab754b079623",
+      "0cb6d83352f008af9e2f779150cfc6b3448a9c502faa83c4f437642a55427683"
     ],
     "svelte|shell|app-shell|/shell|default|dark|390x844|soft": [
-      "f3184ef47e975778bbf71d9318cb4a01036b68a23954a4e13275e29e10550e36",
-      "44ceed74973ff812ea86fc26241a0066ff0e79122559822cca88b45bea67081d",
-      "97a19a7b3364d99dfb9f25c93cb3c306cdc1e8da2fab75e324f472f4687cf0d3",
-      "514d1eb7bbdbe6abb1f175ed64b0755a55c62cad19f8ff40c3a50145829a4e4b"
+      "7ee18f700fd0cf1f31b43b50bcd9ea67d68380a1f6bc920212dd11724374fca4",
+      "980b2b989033aca4e88257341b764ff5459a8589fdd434b1341fdf2a3d27fca1",
+      "cea45e100ac200492fe6eb1a65b276194c9cc9671b92302d5af15769b8e9bf45",
+      "d00de1116888cb56ba685b8267a9ef9320efcd030b586f6038efeced290fd352"
+    ],
+    "svelte|shell|app-shell|/shell|default|light|1280x900|square|palette-open": [
+      "fee8a48c3db4b02367e4792da03ffa898a563270ae18af8885c04cb1c0d8ae86",
+      "c253c5c792020e2e4893bfcc503a9833ac2c4bc19089d1da2b9b279b28144dac",
+      "206bb14f5313b0550caabc8e7d31b74039ffb6d4c7bb8b504a22ad7f61fcb4a8",
+      "96831373b56ac067f273dc754cb458a3ce065c22b243d6cd80a5fc4e6d6e9f0d"
+    ],
+    "svelte|shell|app-shell|/shell|default|light|1280x900|soft|palette-open": [
+      "acd21e9c55a11853860013da13014e9753fdaac3597e2cebfd1978cb7b7a91d1",
+      "10abb7a20e51c3d917e1a298447cf90f08c561feab7a93b7969fb38ad6e2f217",
+      "e240fb69f8c81848237d7e082043797f1c9a0ff1ec42129b1157763537989ad6",
+      "037042f22c2b331479e3f92e8395901b9d3535fb6fa060ff7771489a3fcd9c10"
+    ],
+    "svelte|shell|app-shell|/shell|default|light|390x844|square|palette-open": [
+      "7d41119548169a8e565e44afcbbe13db26c17f38cc9dd95e2157a9fcad0b42d1",
+      "610aa9c7ab9b2692de9eee445d11c04b6e2e918d97fe112eb61451bfb3fafd90",
+      "e19e66dd843c97a35e7f68b6384c8abacf545ac3d2ed9dd5412406b1f4a2699e",
+      "a05dc2f2fab0e1dad748932b4f5a45ea2556ea740fb9f2f902e5215cbc1b55c8"
+    ],
+    "svelte|shell|app-shell|/shell|default|light|390x844|soft|palette-open": [
+      "979da50469de26ed02a24f0146868c6e7c111a14a9579eb1e0f71417537d9d96",
+      "29a8f58d98209c23cd9f3cdc2d2ee505ab5dc3be7689fc0138883205c96d9a0f",
+      "b86220a3929b5d956d5bf36b322dcfb28c655d8888f61beefc36d8b0abed19ee",
+      "fd658c840087f3e17db8ca927e11c568450660f17e59addba32885b3c43bbe04"
+    ],
+    "svelte|shell|app-shell|/shell|default|dark|1280x900|square|palette-open": [
+      "beb2f1efe3bf6ad4eb573c06f5470307e442da5efb343b61672b032548a2074d",
+      "64e23bc032fe073ec14f32c5bdc7725072eb838ab22f6b3d2a47f9e9d8335b1f",
+      "04336429a946e37fe0d6b77401882ae2605c74f9616618dfb40705ee4170009e",
+      "f66d48cc31a5aaca71641fc318f0d8972959667ede9b46371db968ab4564087b"
+    ],
+    "svelte|shell|app-shell|/shell|default|dark|1280x900|soft|palette-open": [
+      "2481c77e59f2d76b0729f91000cca778068982b8ca3e078daf3f1c345708a9ff",
+      "e2f7085b0ac6f62ac2b784ab1692b203739c3f5b7b830ea6143dd49c203ee51d",
+      "f1aa50b68dca22cef173a5d5555ee49dcacb2fd02cc37641beab3d1d4e43517c",
+      "c72700881f32b9a3a293247cacacb19bff7840fa718daef8c89a88649d33446f"
+    ],
+    "svelte|shell|app-shell|/shell|default|dark|390x844|square|palette-open": [
+      "994b5dd9a1cdabb2e4d0a42c9e9704b320b6e0ec506c267c7fb5b86aeabf408c",
+      "06963f954c6fc14326b390e3ede7cd0aaecdac8bec40fba57dd957f871183f6b",
+      "cd7c578ee823feb490790cb7633134bbaec1f96a0ba6a98a540ca8231fd1f1d7",
+      "52048c5d230afd1027834202eb81dd4facc649d4283499d7720ec08a41c6eee4"
+    ],
+    "svelte|shell|app-shell|/shell|default|dark|390x844|soft|palette-open": [
+      "f051ee83d766614bfeacfebbadf151f43e96baae271000179c38df9bfc236212",
+      "513fed171f5a0540a4300137ddd416add4a1262d40b4b389f9211ce6987cfa29",
+      "53a073b79960fd6dcea8503d43855371ff2b10c1630ce46b37c6430889feca34",
+      "22e29f284c6b6d137fc6f27b99a22c9a9b6e7a6160b55e25b0351f8674c74d90"
     ]
   }
 }
