@@ -523,12 +523,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         pendingSequence = Math.max(pendingSequence, state.pendingSequence + 1);
         partial.draftValue = committedInput;
         partial.pendingSequence = pendingSequence;
-        awaitInputSync();
       } else {
         partial.inputValue = committedInput;
         partial.draftValue = committedInput;
       }
     }
+    if (committedInput !== undefined && inputControlled) awaitInputSync();
     patch(partial);
     if (selectionChanged) inputs.onValueChange?.(nextValue);
     if (selectionChanged && config.booleanAlias === 'checked') inputs.onCheckedChange?.(
@@ -561,14 +561,17 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // value (rejecting the edit) never syncs, because adapters pass on changed inputs only: once the task ends without a
   // sync, the field goes back to the owner's value.
   let inputSyncTimer: unknown;
+  let torndown = false;
   const clearInputSync = () => {
     if (inputSyncTimer !== undefined) runtime.scheduler.clearTimeout(inputSyncTimer);
     inputSyncTimer = undefined;
   };
   const awaitInputSync = () => {
     clearInputSync();
+    if (torndown) return;
     inputSyncTimer = runtime.scheduler.setTimeout(() => {
       inputSyncTimer = undefined;
+      if (torndown) return;
       const current = store.getState();
       if (current.draftValue !== current.inputValue && !current.composing) patch({ draftValue: current.inputValue });
     }, 0);
@@ -608,15 +611,28 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     if (inputControlled && !sync) {
-      patch({ draftValue: next, pendingSequence: state.pendingSequence + 1 });
+      // Armed before the draft is published, so a subscriber that destroys the controller also clears it.
       awaitInputSync();
+      patch({ draftValue: next, pendingSequence: state.pendingSequence + 1 });
       inputs.onInputValueChange?.(next);
       return;
     }
     if (sync) clearInputSync();
     patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null });
+    repairEditableFocus();
     if (!sync) inputs.onInputValueChange?.(next);
   };
+
+  // When the query changes, an editable primitive's focus moves onto an option the list still shows (the first one if
+  // its focus had none or is now hidden), so Enter and the highlight follow what the user sees.
+  function repairEditableFocus(): void {
+    if (!config.editable || config.inputRole !== 'combobox') return;
+    const state = store.getState();
+    const shown = collection();
+    if (state.focusedItem !== null && shown.enabledKeys.includes(state.focusedItem)) return;
+    const next = reconcileCollectionKey(shown, { previousKey: null });
+    if (next !== state.focusedItem || next !== state.highlightedItem) patch({ focusedItem: next, highlightedItem: next });
+  }
 
   const collection = () => createListCollection({
     items: items.filter((item) => store.getState().visibleItems.includes(item.id)),
@@ -874,8 +890,18 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (state.disabled || state.readOnly || config.inputRole !== 'combobox') return false;
     if (!state.open && config.primitive !== 'Command') return false;
     const item = state.items.find((entry) => entry.id === focused);
-    return Boolean(item && !item.disabled && state.visibleItems.includes(focused));
+    if (!item || item.disabled || !state.visibleItems.includes(focused)) return false;
+    // Choosing the option already chosen, with its label already in the field and no popup to close, does nothing.
+    if (mode === 'single' && state.selectedKeys.includes(focused)) {
+      const text = inputControlled ? state.draftValue : state.inputValue;
+      const closes = Boolean(config.closeOnSelect && state.open);
+      if (text === item.textValue && !closes) return false;
+    }
+    return true;
   };
+
+  // The options of an editable combobox (Command, Combobox, Autocomplete). TagsInput chips keep their roving tab stop.
+  const listOptions = Boolean(config.editable && config.inputRole === 'combobox');
 
   const generatedFor = (part: string, key: string | null): UIFnPartProps => {
     const state = store.getState();
@@ -929,7 +955,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         describedby,
         expanded: config.inputRole === 'combobox' ? state.open : undefined,
         controls: config.inputRole === 'combobox' ? ids.ids[contentPart] : undefined,
-        activedescendant: config.inputRole === 'combobox' && state.highlightedItem ? ids.item(config.itemPart ?? 'item', state.highlightedItem) : undefined,
+        // Only an option the user can see: the list is shown (a Command's always is) and the option is not filtered out.
+        activedescendant: config.inputRole === 'combobox' && state.highlightedItem
+          && (state.open || config.primitive === 'Command') && state.visibleItems.includes(state.highlightedItem)
+          ? ids.item(config.itemPart ?? 'item', state.highlightedItem)
+          : undefined,
         autocomplete: config.inputRole === 'combobox' ? 'list' : undefined,
         invalid: state.invalid,
         required: state.required,
@@ -963,8 +993,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
             if (lastValue) actions.removeValue(lastValue);
             return;
           }
-          // Space types a space in an editable field; it never chooses the highlighted item.
-          if (config.editable && key === ' ') return;
+          // Space types a space in an editable field; it never chooses the highlighted item. A key that is part of an
+          // IME composition belongs to the IME.
+          if (config.editable && (key === ' ' || (event as { isComposing?: boolean } | undefined)?.isComposing)) return;
           // Enter that chooses the highlighted item is handled here, so a form does not submit and a keyboard
           // shortcut bound to the same keys (which skips cancelled events) does not run as well.
           if (key === 'Enter' && choosesFromShownList(event)) event?.preventDefault?.();
@@ -1054,9 +1085,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       ) ? { type: 'button' } : common.attributes,
       // An editable primitive keeps focus in its input and names the active option through aria-activedescendant,
       // so its options stay out of the Tab order and the highlighted one is marked with data-highlighted.
-      data: config.editable ? { ...common.data, highlighted: key !== null && state.highlightedItem === key } : common.data,
+      data: listOptions ? { ...common.data, highlighted: key !== null && state.highlightedItem === key } : common.data,
       role: part === 'itemControl' ? (config.itemRole === 'checkbox' ? 'checkbox' : 'radio') : config.itemRole,
-      tabIndex: !config.editable && state.focusedItem === key ? 0 : -1,
+      tabIndex: !listOptions && state.focusedItem === key ? 0 : -1,
       disabled: state.disabled || (item?.disabled ?? false),
       aria: {
         selected: config.selectionAria === 'selected' ? selected : undefined,
@@ -1222,6 +1253,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       }
     },
     destroy() {
+      torndown = true;
       clearOpenRequest();
       clearInputSync();
       store.destroy();

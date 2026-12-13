@@ -217,6 +217,11 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         const providers = commandsOnly ? [] : [...sources.values()];
         const matches = matchCommands(query, context, isCurrent);
         if (!isCurrent()) return snapshot;
+        // A command disposed while matching (from another command's `when`) is not kept.
+        for (let index = matches.length - 1; index >= 0; index -= 1) {
+          const { registration } = matches[index]!;
+          if (commands.get(registration.command.id) !== registration) matches.splice(index, 1);
+        }
         last = { query, context, matches };
         if (!providers.length) active = null;
         publish(query, commandsOnly, providers.length > 0, orderCommands(matches));

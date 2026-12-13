@@ -15,7 +15,7 @@ function keydown(key: string): UIFnPartEvent & { readonly preventDefault: Return
   return { key, preventDefault: vi.fn() } as unknown as UIFnPartEvent & { readonly preventDefault: ReturnType<typeof vi.fn> };
 }
 
-describe.each(factories)('editable %s keyboard', (_name, create) => {
+describe.each(factories)('editable %s keyboard', (name, create) => {
   it('selects nothing at creation when nullable is unset', () => {
     const controller = create({ items });
     expect(controller.getState().value).toBeNull();
@@ -103,6 +103,50 @@ describe.each(factories)('editable %s keyboard', (_name, create) => {
     controller.destroy();
   });
 
+  it('schedules no rollback when a subscriber destroys the controller during a controlled edit', () => {
+    vi.useFakeTimers();
+    // Open already, so the edit makes no further state change after the subscriber has destroyed the controller.
+    const controller = create({ items, defaultOpen: true, inputValue: 'ap', onInputValueChange: vi.fn() });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    controller.actions.setInputValue('apx');
+    expect(() => vi.runAllTimers()).not.toThrow();
+  });
+
+  it('moves focus onto a shown option when the query changes', () => {
+    const controller = create({ items, open: true, defaultInputValue: 'zzz' });
+    expect(controller.getState().highlightedItem).toBeNull();
+    controller.actions.setInputValue('ban');
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('cancels Enter on the option already chosen only when it closes a popup', () => {
+    const controller = create({ items, open: true, defaultValue: 'apple', defaultInputValue: 'Apple' });
+    const event = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(event);
+    // A Command keeps its list open, so the key does nothing there; a Combobox closes its popup.
+    expect(event.preventDefault).toHaveBeenCalledTimes(name === 'Command' ? 0 : 1);
+    controller.destroy();
+  });
+
+  it('selects nothing on an Enter that belongs to an IME composition', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, open: true, onValueChange });
+    const ime = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
+    controller.parts.input.getProps().on?.keydown?.(ime);
+    expect(onValueChange).not.toHaveBeenCalled();
+    controller.destroy();
+  });
+
+  it('names an active option only while the list is shown', () => {
+    const controller = create({ items });
+    const named = controller.parts.input.getProps().aria?.activedescendant;
+    expect(Boolean(named)).toBe(controller.getState().open);
+    controller.destroy();
+  });
+
   it('keeps the typed text in a controlled input until the owner syncs it', () => {
     const onInputValueChange = vi.fn();
     const controller = create({ items, inputValue: 'ap', onInputValueChange });
@@ -122,5 +166,15 @@ describe('non-editable selection defaults', () => {
     const select = createSelectController({ items });
     expect(select.getState().value).toBe('apple');
     select.destroy();
+  });
+});
+
+describe('TagsInput chips', () => {
+  it('keep their roving tab stop', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['one', 'two'] } as never);
+    const keys = tags.getState().items.map((item) => item.id);
+    expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
+    tags.destroy();
   });
 });
