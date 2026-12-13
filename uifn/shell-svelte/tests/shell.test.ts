@@ -1083,6 +1083,23 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(screen.getByRole('main'));
   });
 
+  it('does not take a toggle that was already there for a removed one', async () => {
+    parts({ narrow: true });
+    await tick();
+    const second = document.createElement('button');
+    second.dataset.uifnShellPart = 'sidebar-toggle';
+    screen.getByRole('main').append(second);
+    const toggle = sidebarToggle();
+    toggle.focus();
+    await fireEvent.click(toggle);
+    await tick();
+    toggle.remove();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
   it('stops watching a shadow root once its component leaves the open overlay', async () => {
     const { panel, host, inner } = await focusInShadowComponent();
     const removeListener = vi.spyOn(inner, 'removeEventListener');
