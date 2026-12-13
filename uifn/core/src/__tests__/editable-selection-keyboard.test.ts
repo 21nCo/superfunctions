@@ -211,6 +211,14 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     controller.destroy();
   });
 
+  it('stops a value and filter update once a subscriber destroys the controller', () => {
+    const controller = create({ items, value: null, defaultOpen: true });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.update({ value: 'banana', filter: (item) => item.id === 'banana' })).not.toThrow();
+  });
+
   it('moves focus to the next shown option when the focused one is removed', () => {
     const fruit = ['pear', 'plum', 'apple-one', 'apple-two', 'apple-three'].map((value) => ({ value, label: value }));
     const controller = create({ items: fruit, defaultInputValue: 'apple', defaultOpen: true });

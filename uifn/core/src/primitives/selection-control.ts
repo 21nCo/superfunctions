@@ -338,8 +338,7 @@ function visibleKeys(
 // A key that belongs to an IME composition. WebKit sends the Enter that confirms a composition after compositionend,
 // with isComposing false and keyCode 229.
 function imeKey(event?: UIFnPartEvent): boolean {
-  const key = event as { isComposing?: boolean; keyCode?: number } | undefined;
-  return Boolean(key?.isComposing || key?.keyCode === 229);
+  return Boolean(event?.isComposing || event?.keyCode === 229);
 }
 
 function eventValue(event?: UIFnPartEvent): string {
@@ -1290,6 +1289,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const moved = filterChanged || next.locale !== undefined
         ? repairedFocus(store.getQueuedState().inputValue, { ...store.getQueuedState(), ...patchable })
         : {};
+      // A subscriber can destroy the controller while an earlier step of this update publishes.
+      if (torndown) return;
       if (Object.keys(patchable).length > 0 || moved.focusedItem !== undefined) patch({ ...patchable, ...moved });
       else if (filterChanged) {
         // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
