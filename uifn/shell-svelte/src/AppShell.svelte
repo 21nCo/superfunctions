@@ -227,7 +227,10 @@
   function restoreFocus(): void {
     const target = returnFocus;
     returnFocus = undefined;
-    queueMicrotask(() => focusOr(target, main));
+    // An overlay that opened again in the meantime, such as after a sidebar swap, has already taken focus.
+    queueMicrotask(() => {
+      if (!shownOverlay) focusOr(target, main);
+    });
   }
 
   function closeOverlays(): boolean {
@@ -399,14 +402,19 @@
       // Called from an effect: reading the count there would make that effect depend on what it writes.
       untrack(() => { sidebarsMounted += 1; });
       return () => untrack(() => {
-        // The last <Sidebar> going away removes the narrow-screen toggle in the same update, after this runs. Focus
-        // on a part removed that way falls to the page, so it moves to main.
+        // The last <Sidebar> going away removes the narrow-screen toggle in the update that follows. Focus on a part
+        // removed that way falls to the page, so it moves to main.
         // Focus in an open overlay is the overlay's to return or recover.
         const active = activeElement();
         const held = active && !shownOverlay && within(root, active) ? active : null;
-        sidebarsMounted -= 1;
-        if (held) queueMicrotask(() => {
-          if (!held.isConnected && lostFocus(activeElement())) main?.focus({ preventScroll: true });
+        // A <Sidebar> replaced by another in one update ({#key}, or {#if} between two) unregisters before its
+        // replacement registers. Counting it out a microtask later keeps the count above zero in between, so the
+        // overlay, the toggle and the overlay's focus-return target survive the swap.
+        queueMicrotask(() => {
+          sidebarsMounted -= 1;
+          if (held) queueMicrotask(() => {
+            if (!held.isConnected && lostFocus(activeElement())) main?.focus({ preventScroll: true });
+          });
         });
       });
     },
