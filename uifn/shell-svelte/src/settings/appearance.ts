@@ -51,7 +51,20 @@ export type AppearanceSettingsLabelOverrides = {
     : AppearanceSettingsLabels[K];
 };
 
-export const DEFAULT_APPEARANCE_SETTINGS_LABELS: Readonly<AppearanceSettingsLabels> = Object.freeze({
+/** Labels that cannot change: label maps such as `families` are read-only too. */
+export type FrozenLabels<T> = {
+  readonly [K in keyof T]: T[K] extends Record<string, string> ? Readonly<T[K]> : T[K];
+};
+
+/** Freezes a set of labels and each label map inside it, so no consumer can change the defaults for later instances. */
+export function freezeLabels<T extends object>(labels: T): FrozenLabels<T> {
+  for (const value of Object.values(labels)) {
+    if (value !== null && typeof value === 'object') Object.freeze(value);
+  }
+  return Object.freeze(labels);
+}
+
+export const DEFAULT_APPEARANCE_SETTINGS_LABELS: FrozenLabels<AppearanceSettingsLabels> = freezeLabels({
   mode: 'Mode',
   modes: { light: 'Light', dark: 'Dark', system: 'System' },
   scheme: 'Color scheme',
@@ -86,18 +99,27 @@ export function registryDefaults(registry: AppearanceProfileRegistry = {}): Appe
 
 /** Labels with overrides applied: maps such as `families` extend the defaults, and undefined overrides are ignored. */
 export function mergeLabels(overrides: AppearanceSettingsLabelOverrides | undefined): AppearanceSettingsLabels {
-  return extendLabels(DEFAULT_APPEARANCE_SETTINGS_LABELS, overrides);
+  return extendLabels<AppearanceSettingsLabels>(DEFAULT_APPEARANCE_SETTINGS_LABELS, overrides);
 }
 
-/** Defaults with overrides applied: label maps extend the default maps, and undefined overrides are ignored. */
+/**
+ * Defaults with overrides applied: label maps extend the default maps, and undefined overrides, at the top level or
+ * inside a map, are ignored.
+ */
 export function extendLabels<T extends object>(defaults: Readonly<T>, overrides: object | undefined): T {
   const merged: Record<string, unknown> = { ...defaults };
   for (const [key, value] of Object.entries(overrides ?? {})) {
     if (value === undefined) continue;
     const base = merged[key];
-    merged[key] = base !== null && typeof base === 'object' && value !== null && typeof value === 'object' ? { ...base, ...value } : value;
+    merged[key] = base !== null && typeof base === 'object' && value !== null && typeof value === 'object'
+      ? { ...base, ...withoutUndefined(value) }
+      : value;
   }
   return merged as T;
+}
+
+function withoutUndefined(map: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(map).filter(([, value]) => value !== undefined));
 }
 
 /** The effective appearance: the saved choices under the policy, filled in from the registry defaults. */
