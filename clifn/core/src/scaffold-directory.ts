@@ -42,6 +42,8 @@ function canonicalDirectory(requested: string): DirectoryPath {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
+      // Some realpath implementations report a missing prefix before checking the full pathname length.
+      if (ancestor === requested && code === "ENOENT") lstatSync(requested, OPTIONAL_STAT);
       const parent = path.dirname(ancestor);
       if (parent === ancestor) throw error;
       ancestor = parent;
