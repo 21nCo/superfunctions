@@ -1,6 +1,7 @@
 import {
   FIRST_PARTY_THEMES,
   createAppearance,
+  definePolicy,
   parseAppearance,
   resolveAppearance,
   type AppearanceAxis,
@@ -36,6 +37,8 @@ export interface AppearanceSettingsLabels {
   sizeValue: (size: AppearanceSize) => string;
   density: string;
   densities: Record<ThemeDensity, string>;
+  /** Names of derived colour scheme families by family id, such as `uifn` for the standard pair. */
+  families: Record<string, string>;
   reset: string;
   /** Shown when the policy fixes every setting this screen offers. */
   empty: string;
@@ -54,6 +57,7 @@ export const DEFAULT_APPEARANCE_SETTINGS_LABELS: Readonly<AppearanceSettingsLabe
   sizeValue: (size: AppearanceSize) => `${Math.round(size * 100)}%`,
   density: 'Density',
   densities: { compact: 'Compact', comfortable: 'Comfortable', spacious: 'Spacious' },
+  families: { uifn: 'Standard', 'uifn-high-contrast': 'High contrast' },
   reset: 'Reset to defaults',
   empty: 'These appearance settings are managed for you.',
 });
@@ -62,12 +66,6 @@ export const DEFAULT_APPEARANCE_SETTINGS_LABELS: Readonly<AppearanceSettingsLabe
 export const SETTINGS_AXES = Object.freeze([
   'scheme.mode', 'scheme.light', 'scheme.dark', 'shape', 'typeface', 'size', 'density',
 ] as const satisfies readonly AppearanceAxis[]);
-
-// Labels for the first-party theme families; product families are named from their ids or by the app.
-const FIRST_PARTY_FAMILY_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  uifn: 'Standard',
-  'uifn-high-contrast': 'High contrast',
-});
 
 export function humanize(id: string): string {
   const words = id.split(/[-_\s]+/).filter(Boolean).join(' ');
@@ -148,38 +146,66 @@ export function themeSide(registry: AppearanceProfileRegistry, id: string): 'lig
   return /-dark$/.test(id) ? 'dark' : 'light';
 }
 
-/** Groups theme ids into families by their id without a `-light` or `-dark` suffix. */
-export function deriveSchemeFamilies(registry: AppearanceProfileRegistry, ids: readonly string[]): AppearanceSchemeFamily[] {
-  const families = new Map<string, { id: string; light?: string; dark?: string }>();
-  for (const id of ids) {
+/**
+ * Groups theme ids into families by their id without a `-light` or `-dark` suffix. A theme whose id is the stem
+ * itself claims that family first, whatever the order; another theme for a side already taken gets its own family.
+ */
+export function deriveSchemeFamilies(
+  registry: AppearanceProfileRegistry,
+  ids: readonly string[],
+  labels: Readonly<Record<string, string>> = DEFAULT_APPEARANCE_SETTINGS_LABELS.families,
+): AppearanceSchemeFamily[] {
+  const unique = [...new Set(ids)];
+  const stemOf = (id: string) => id.replace(/-(light|dark)$/, '');
+  const families = new Map<string, { id: string; light?: string; dark?: string; order: number }>();
+  const claimants = [...unique.filter((id) => stemOf(id) === id), ...unique.filter((id) => stemOf(id) !== id)];
+  for (const id of claimants) {
     const side = themeSide(registry, id);
-    const stem = id.replace(/-(light|dark)$/, '');
-    // A second theme for the same side of a stem gets a family of its own.
-    const key = families.get(stem)?.[side] !== undefined && families.get(stem)?.[side] !== id ? id : stem;
-    const family = families.get(key) ?? { id: key };
-    family[side] ??= id;
+    const stem = stemOf(id);
+    const taken = families.get(stem)?.[side] !== undefined;
+    const key = taken ? id : stem;
+    const family = families.get(key) ?? { id: key, order: Infinity };
+    family[side] = id;
+    family.order = Math.min(family.order, unique.indexOf(id));
     families.set(key, family);
   }
-  return [...families.values()].map((family) => ({ ...family, label: FIRST_PARTY_FAMILY_LABELS[family.id] ?? humanize(family.id) }));
+  return [...families.values()]
+    .sort((first, second) => first.order - second.order)
+    .map(({ order: _order, ...family }) => ({ ...family, label: labels[family.id] ?? humanize(family.id) }));
 }
 
 export interface SchemeChoices {
   /** True when themes are picked as families: the app's families, or derived ones that reach every allowed theme. */
   readonly paired: boolean;
-  /** The families whose themes the policy allows. */
+  /** The families users can pick: allowed by the policy, one per distinct choice. */
   readonly families: readonly AppearanceSchemeFamily[];
   /** Every family, including ones the policy does not allow, for naming themes. */
   readonly all: readonly AppearanceSchemeFamily[];
+  /** The light themes offered, when users may change the light theme. */
   readonly light?: readonly string[];
+  /** The dark themes offered, when users may change the dark theme. */
   readonly dark?: readonly string[];
 }
 
-// An axis's options of its own side: a policy that leaves an axis open allows every registered theme on it, dark
-// ones for light mode included, which a settings screen does not offer. Options of the other side only are kept.
-function sideOptions(registry: AppearanceProfileRegistry, options: readonly string[] | undefined, side: 'light' | 'dark') {
-  if (!options) return undefined;
-  const own = options.filter((id) => themeSide(registry, id) === side);
-  return own.length > 0 ? own : options;
+// The themes a scheme axis offers. A rule left open allows every registered theme, dark ones for light mode
+// included; there only themes of the axis's own side are offered, plus the rule's default and the current choice.
+// Options a product lists itself are all offered.
+function offeredThemes(
+  policy: AppearancePolicy,
+  open: AppearancePolicy,
+  registry: AppearanceProfileRegistry,
+  axis: 'scheme.light' | 'scheme.dark',
+  current: string,
+): readonly string[] | undefined {
+  const rule = policy.axes[axis];
+  if (rule.mode !== 'editable') return undefined;
+  const registered = open.axes[axis];
+  const isOpen = registered.mode === 'editable' && registered.options.length === rule.options.length &&
+    registered.options.every((id) => rule.options.includes(id));
+  if (!isOpen) return rule.options;
+  const side = axis === 'scheme.light' ? 'light' : 'dark';
+  const own = rule.options.filter((id) => themeSide(registry, id) === side || id === rule.default || id === current);
+  return own.length > 0 ? own : rule.options;
 }
 
 /** The families users can pick under the policy, and whether picking families reaches every allowed theme. */
@@ -187,17 +213,30 @@ export function schemeChoices(
   policy: AppearancePolicy,
   registry: AppearanceProfileRegistry,
   families: readonly AppearanceSchemeFamily[] | undefined,
+  current: AppearanceValue,
+  labels: Readonly<Record<string, string>> = DEFAULT_APPEARANCE_SETTINGS_LABELS.families,
 ): SchemeChoices {
-  const light = sideOptions(registry, editableOptions<string>(policy, 'scheme.light'), 'light');
-  const dark = sideOptions(registry, editableOptions<string>(policy, 'scheme.dark'), 'dark');
+  const open = definePolicy({}, registry);
+  const light = offeredThemes(policy, open, registry, 'scheme.light', current.scheme.light);
+  const dark = offeredThemes(policy, open, registry, 'scheme.dark', current.scheme.dark);
   if (!light && !dark) return { paired: false, families: [], all: [] };
-  const all = families ?? deriveSchemeFamilies(registry, [...new Set([...(light ?? []), ...(dark ?? [])])]);
-  const offered = all.filter((family) =>
-    (!light || (family.light !== undefined && light.includes(family.light))) &&
-    (!dark || (family.dark !== undefined && dark.includes(family.dark))));
+  // The app's families are checked against everything the policy allows; derived ones against the offered themes.
+  const allowedLight = families ? editableOptions<string>(policy, 'scheme.light') : light;
+  const allowedDark = families ? editableOptions<string>(policy, 'scheme.dark') : dark;
+  const all = families ?? deriveSchemeFamilies(registry, [...(light ?? []), ...(dark ?? [])], labels);
+  const seen = new Set<string>();
+  const offered = all.filter((family) => {
+    if (allowedLight && (family.light === undefined || !allowedLight.includes(family.light))) return false;
+    if (allowedDark && (family.dark === undefined || !allowedDark.includes(family.dark))) return false;
+    // Two families that differ only on a side users cannot change would save the same choice.
+    const choice = JSON.stringify([allowedLight ? family.light : null, allowedDark ? family.dark : null]);
+    if (seen.has(choice)) return false;
+    seen.add(choice);
+    return true;
+  });
   const covers = (options: readonly string[] | undefined, side: 'light' | 'dark') =>
     !options || options.every((id) => offered.some((family) => family[side] === id));
-  // Families the app names are the pairs it offers; derived families must reach every allowed theme.
+  // Families the app names are the pairs it offers; derived families must reach every offered theme.
   const paired = offered.length > 0 && (families !== undefined || (covers(light, 'light') && covers(dark, 'dark')));
   return { paired, families: offered, all, light, dark };
 }

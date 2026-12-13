@@ -35,7 +35,7 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   let {
     sections,
@@ -58,8 +58,8 @@
     const view = root?.ownerDocument.defaultView;
     if (!view?.matchMedia) return;
     const query = view.matchMedia(`(min-width: ${narrow}px)`);
-    wide = query.matches;
-    const update = () => { wide = query.matches; };
+    untrack(() => setWide(query.matches));
+    const update = () => setWide(query.matches);
     query.addEventListener?.('change', update);
     return () => query.removeEventListener?.('change', update);
   });
@@ -69,14 +69,30 @@
   const showList = $derived(wide || shown === undefined);
   const headingId = $derived(`uifn-settings-${uid}-heading`);
 
+  function part(name: string): HTMLElement | null | undefined {
+    return root?.querySelector<HTMLElement>(`[data-uifn-settings-part="${name}"]`);
+  }
+
+  // Crossing the breakpoint removes the list, the section or the back button; focus inside a removed part moves to
+  // the part that takes its place, and a focused section on a wide screen stays open on the narrow one.
+  function setWide(next: boolean): void {
+    if (next === wide) return;
+    const active = (root?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null;
+    const within = (element: HTMLElement | null | undefined) => Boolean(active && element?.contains(active));
+    if (!next && within(part('page')) && chosen === undefined && shown) current = shown.id;
+    else if (!next && within(part('nav')) && chosen) void focusAfterUpdate(() => heading);
+    else if (next && within(part('back'))) void focusAfterUpdate(() => heading);
+    wide = next;
+  }
+
   async function focusAfterUpdate(find: () => HTMLElement | null | undefined): Promise<void> {
     await tick();
     find()?.focus();
   }
 
-  function select(event: MouseEvent, id: string): void {
+  function select(event: MouseEvent, id: string, link: boolean): void {
     // A modified click on a link opens it elsewhere and leaves this page as it is.
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (link && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     current = id;
     // On narrow screens the list gives way to the section, so focus moves to its heading.
     if (!wide) void focusAfterUpdate(() => heading);
@@ -114,11 +130,11 @@
               {/if}
             {/snippet}
             {#if section.href === undefined}
-              <button type="button" data-uifn-settings-part="nav-item" data-section-id={section.id} aria-current={isCurrent ? 'page' : undefined} onclick={(event) => select(event, section.id)}>
+              <button type="button" data-uifn-settings-part="nav-item" data-section-id={section.id} aria-current={isCurrent ? 'page' : undefined} onclick={(event) => select(event, section.id, false)}>
                 {@render entry()}
               </button>
             {:else}
-              <a href={section.href} data-uifn-settings-part="nav-item" data-section-id={section.id} aria-current={isCurrent ? 'page' : undefined} onclick={(event) => select(event, section.id)}>
+              <a href={section.href} data-uifn-settings-part="nav-item" data-section-id={section.id} aria-current={isCurrent ? 'page' : undefined} onclick={(event) => select(event, section.id, true)}>
                 {@render entry()}
               </a>
             {/if}

@@ -110,13 +110,14 @@
 {/snippet}
 
 <div
-  bind:this={preview}
   class="settings-demo"
   style={themeStyle}
   data-uifn-workbench="svelte"
   data-uifn-loaded="true"
   data-uifn-settings-demo={policyName}
 >
+  <!-- The appearance is applied here, inside the page's theme, so the page's own style never overwrites it. -->
+  <div bind:this={preview} class="settings-demo-preview">
   <AppShell {layout} {sidebar} {topbar} mainLabel="Settings">
     <SettingsLayout
       bind:current
@@ -132,10 +133,12 @@
       ]}
     />
   </AppShell>
+  </div>
 </div>
 
 <style>
-  .settings-demo {
+  .settings-demo,
+  .settings-demo-preview {
     min-block-size: 100dvh;
     background: var(--uifn-color-surface-canvas);
     color: var(--uifn-color-text-primary);

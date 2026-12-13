@@ -249,7 +249,8 @@
   <ShellDemo {theme} {shape} />
 {:else if path === "/shell/settings" || path === "/shell/settings/scheme"}
   <!-- Settings in the app shell: every appearance axis editable, or only the colour scheme. -->
-  {#key path}
+  <!-- The demo starts from the page's theme and shape, so it starts again when either changes. -->
+  {#key `${path}|${theme}|${shape ?? ""}`}
     <SettingsDemo {theme} {shape} policyName={path === "/shell/settings/scheme" ? "scheme" : "all"} />
   {/key}
 {:else}

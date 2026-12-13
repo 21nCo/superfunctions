@@ -109,6 +109,10 @@ The palette portals to the document body (or to `container`), so put the theme's
   });
 </script>
 
+{#snippet profileSection()}
+  <p>Name and photo.</p>
+{/snippet}
+
 {#snippet appearanceSection()}
   <AppearanceSettings bind:appearance {policy} {registry} {store} />
 {/snippet}
@@ -122,10 +126,10 @@ The palette portals to the document body (or to `container`), so put the theme's
 - **`<SettingsLayout sections>`** shows a `navigation` landmark (`label`, "Settings") listing the sections and, beside it on wide screens, the current section as a region named by its heading (`headingLevel`, 2) with its `description`. `current` is bindable; on wide screens an unknown or missing id shows the first section and the current entry has `aria-current="page"`. Below `narrow` (768 pixels) the list and the section show one at a time: choosing a section moves focus to its heading, and its back button (`backLabel`, "All settings") returns to the list with focus on the entry it came from. A section with `href` is a link, otherwise a button; a modified click on a link is left to the browser. `icon` is a decorative snippet before the label.
 - **`<AppearanceSettings policy>`** offers the axes a policy from `definePolicy` makes editable, with only their allowed options, and hides fixed ones; when nothing is editable it shows a note (`labels.empty`). Pass the same `registry` (themes, shapes, typefaces and defaults) you pass to `definePolicy` and `createAppearance`.
   - **Mode**: light, dark or system.
-  - **Color scheme**: light and dark themes are picked together as families, each shown with a swatch of its light and dark theme (only the sides the policy lets users change). Families group theme ids that differ only by a `-light` or `-dark` suffix (the first-party ones are Standard and High contrast); pass `families` (`{ id, label, light, dark }`) to name or pair them yourself. When the derived families cannot reach every allowed theme, separate light and dark pickers are shown instead.
-  - **Shape**, **Typeface** (each option drawn in its face), **Interface size** and **Density**. Direction and contrast are not offered here.
+  - **Color scheme**: light and dark themes are picked together as families, each shown with a swatch of its light and dark theme (only the sides the policy lets users change). Families group theme ids that differ only by a `-light` or `-dark` suffix, named by `labels.families` (the first-party `uifn` and `uifn-high-contrast` are Standard and High contrast) or from the id; a rule left open, which allows every registered theme on both sides, offers only light themes for light mode and dark themes for dark mode, while options a product lists are all offered. Pass `families` (`{ id, label, light, dark }`) to name or pair them yourself. When the derived families cannot reach every allowed theme, separate light and dark pickers are shown instead.
+  - **Shape**, **Typeface** (each option drawn in its face), **Interface size** and **Density**. Direction and contrast are not offered here. Interface size sets `--uifn-size-scale` through `createAppearance`; the UIfn styles do not read it yet.
   - Each picker is a radio group: Tab reaches it, the arrow keys move and choose (left and right mirrored in right-to-left text), and Home and End choose the first and last option.
-  - `appearance` holds the user's saved choices and is bindable. A choice applies at once: it writes a new object to `appearance`, calls `store.save(appearance)` and `onchange(appearance, effective)`. Saved choices the policy overrides are kept, so a looser policy later restores them. **Reset to defaults** (`labels.reset`) clears the choices users can change here, returning them to the policy defaults, and saves that.
+  - `appearance` holds the user's saved choices and is bindable. A choice applies at once: it writes a new object to `appearance`, calls `onchange(appearance, effective)`, then `store.save(appearance)`, so a store that throws cannot hold back the preview. Saved choices the policy overrides are kept, so a looser policy later restores them. **Reset to defaults** (`labels.reset`) clears the choices users can change here, returning them to the policy defaults, and saves that.
   - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_SETTINGS_LABELS`), including `sizeValue(size)`, which formats an interface size.
 
 Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.

@@ -704,9 +704,11 @@
     border-radius: calc(var(--uifn-settings-radius) - 2px);
   }
 
+  /* The checked segment carries an accent ring and accent text, so it does not rely on its fill or weight. */
   :where([data-uifn-settings-part="group"][data-variant="segmented"] [data-uifn-settings-part="choice"][data-checked]) {
     background: var(--uifn-settings-surface);
-    box-shadow: 0 0 0 var(--uifn-border-width-default, 1px) var(--uifn-settings-border);
+    box-shadow: inset 0 0 0 1.5px var(--uifn-settings-checked);
+    color: var(--uifn-settings-current-fg);
     font-weight: var(--uifn-typography-weight-medium, 500);
   }
 
@@ -819,6 +821,11 @@
 
     :where([data-uifn-settings-part="swatch"]) {
       forced-color-adjust: none;
+    }
+
+    /* Forced colours repaint the preview's control to the canvas, so it gets an outline. */
+    :where([data-uifn-settings-part="shape-preview"] > span) {
+      border: 1px solid CanvasText;
     }
   }
 

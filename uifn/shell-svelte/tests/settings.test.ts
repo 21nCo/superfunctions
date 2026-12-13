@@ -11,6 +11,8 @@ import {
 } from '@uifn/theme';
 import AppearanceHarness from './fixtures/AppearanceHarness.svelte';
 import SettingsHarness from './fixtures/SettingsHarness.svelte';
+import ReactiveAppearanceHarness from './fixtures/ReactiveAppearanceHarness.svelte';
+import { deriveSchemeFamilies } from '../src/settings/appearance.js';
 
 afterEach(() => cleanup());
 
@@ -21,13 +23,13 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[] } = {}) {
+function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[]; labels?: Record<string, unknown>; save?: (appearance: SavedAppearance) => void } = {}) {
   const reg = options.registry ?? registry;
   const policy = definePolicy(input, reg);
-  const save = vi.fn();
+  const save = vi.fn(options.save);
   const onchange = vi.fn();
   const result = render(AppearanceHarness, {
-    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families },
+    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families, labels: options.labels },
   });
   const last = () => save.mock.calls.at(-1)?.[0] as SavedAppearance | undefined;
   const effective = () => onchange.mock.calls.at(-1)?.[1];
@@ -160,6 +162,72 @@ describe('AppearanceSettings', () => {
     const { last } = setup({ shape: { mode: 'fixed', value: 'soft' } }, { appearance: { shape: 'round' } });
     await fireEvent.click(radio('Density', 'Spacious'));
     expect(last()).toEqual({ shape: 'round', density: 'spacious' });
+  });
+
+  it('offers every scheme option a product lists, its default included', async () => {
+    const { last } = setup({ 'scheme.light': { mode: 'editable', options: ['uifn-light', 'uifn-dark'], default: 'uifn-dark' } });
+    expect(groupNames()).toContain('Light color scheme');
+    expect(within(group('Light color scheme')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Standard (Light)', 'Standard (Dark)']);
+    expect(checkedIn('Light color scheme')).toBe('uifn-dark');
+    await fireEvent.click(radio('Light color scheme', 'Standard (Light)'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
+    expect(last()).toEqual({});
+    expect(checkedIn('Light color scheme')).toBe('uifn-dark');
+  });
+
+  it('accepts app families that pair any themes the policy allows', async () => {
+    const { last } = setup({}, { families: [{ id: 'plain', label: 'Plain', light: 'uifn-light', dark: 'uifn-dark' }, { id: 'midnight', label: 'Midnight', light: 'uifn-dark', dark: 'uifn-dark' }] });
+    await fireEvent.click(radio('Color scheme', 'Midnight'));
+    expect(last()).toEqual({ scheme: { light: 'uifn-dark', dark: 'uifn-dark' } });
+    expect(checkedIn('Color scheme')).toBe('midnight');
+  });
+
+  it('shows one card per distinct choice', () => {
+    setup({ 'scheme.dark': { mode: 'fixed', value: 'uifn-dark' } }, { families: [
+      { id: 'a', label: 'First', light: 'uifn-light', dark: 'uifn-dark' },
+      { id: 'b', label: 'Second', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'c', label: 'Third', light: 'uifn-high-contrast-light', dark: 'uifn-dark' },
+    ] });
+    expect(within(group('Color scheme')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toEqual(['a', 'c']);
+  });
+
+  it('names derived families through labels', () => {
+    setup({}, { labels: { scheme: 'Palette', families: { uifn: 'Classique', 'uifn-high-contrast': 'Contraste élevé' } } });
+    expect(within(group('Palette')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Classique', 'Contraste élevé']);
+  });
+
+  it('applies a change even when the store throws', async () => {
+    const { onchange } = setup({}, { save: () => { throw new Error('test-quota-exceeded'); } });
+    const errors: unknown[] = [];
+    const handler = (event: ErrorEvent) => { errors.push(event.error); event.preventDefault(); };
+    window.addEventListener('error', handler);
+    try {
+      await fireEvent.click(radio('Shape', 'Round'));
+    } finally {
+      window.removeEventListener('error', handler);
+    }
+    expect(onchange).toHaveBeenCalledTimes(1);
+    expect(checkedIn('Shape')).toBe('round');
+  });
+
+  it('follows in-place edits of a $state appearance and takes a $state registry', async () => {
+    render(ReactiveAppearanceHarness);
+    expect(checkedIn('Mode')).toBe('light');
+    expect(within(group('Light color scheme')).getAllByRole('radio').map((input) => input.getAttribute('value'))).toContain('paper');
+    await fireEvent.click(screen.getByRole('button', { name: 'Make dark' }));
+    expect(checkedIn('Mode')).toBe('dark');
+  });
+
+  it('groups a stem theme with its family whatever the registration order', () => {
+    const themes = {
+      'ocean-light': { theme: { ...FIRST_PARTY_THEMES['uifn-light'], name: 'ocean-light' } },
+      ocean: { theme: { ...FIRST_PARTY_THEMES['uifn-light'], name: 'ocean' } },
+      'ocean-dark': { theme: { ...FIRST_PARTY_THEMES['uifn-dark'], name: 'ocean-dark' } },
+    };
+    expect(deriveSchemeFamilies({ themes }, ['ocean-light', 'ocean', 'ocean-dark'])).toEqual([
+      { id: 'ocean-light', label: 'Ocean light', light: 'ocean-light' },
+      { id: 'ocean', label: 'Ocean', light: 'ocean', dark: 'ocean-dark' },
+    ]);
   });
 
   it('operates every picker from the keyboard', async () => {
@@ -314,6 +382,42 @@ describe('SettingsLayout', () => {
     expect(oncurrent).not.toHaveBeenCalledWith('notifications');
     await fireEvent.click(link);
     expect(oncurrent).toHaveBeenLastCalledWith('notifications');
+  });
+
+  it('opens a section from a button with a modifier key held', async () => {
+    const { oncurrent } = setupLayout(true);
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Notifications' }), { shiftKey: true });
+    expect(oncurrent).toHaveBeenLastCalledWith('notifications');
+  });
+
+  it('keeps focus in place when the viewport crosses the breakpoint', async () => {
+    const { media, oncurrent } = setupLayout(true);
+    await tick();
+    const heading = screen.getByRole('heading', { name: 'Profile' });
+    heading.focus();
+    media.set(false);
+    await tick();
+    expect(oncurrent).toHaveBeenLastCalledWith('profile');
+    expect(screen.getByRole('region', { name: 'Profile' })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Profile' }));
+
+    screen.getByRole('button', { name: 'All settings' }).focus();
+    media.set(true);
+    await tick();
+    await tick();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Profile' }));
+  });
+
+  it('moves focus from the list to the shown section when the screen narrows', async () => {
+    const { media } = setupLayout(true, { current: 'appearance' });
+    await tick();
+    screen.getByRole('button', { name: 'Appearance' }).focus();
+    media.set(false);
+    await tick();
+    await tick();
+    expect(nav()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Appearance' }));
   });
 
   it('stops listening to the viewport when it unmounts', async () => {

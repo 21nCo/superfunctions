@@ -34,12 +34,15 @@
   const name = `uifn-settings-${uid}`;
   let group: HTMLFieldSetElement | undefined = $state();
 
+  // The computed direction covers `dir` attributes and CSS `direction` alike; :dir() is the fallback for
+  // environments that compute no direction.
   function isRtl(element: HTMLElement): boolean {
+    const computed = getComputedStyle(element).direction;
+    if (computed) return computed === 'rtl';
     try {
       return element.matches(':dir(rtl)');
     } catch {
-      // Browsers without :dir() report the inherited direction through the computed style.
-      return getComputedStyle(element).direction === 'rtl';
+      return false;
     }
   }
 

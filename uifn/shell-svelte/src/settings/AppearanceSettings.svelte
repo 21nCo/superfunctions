@@ -41,6 +41,7 @@
     schemeChoices,
     selectedFamily,
     themeLabel,
+    themeSide,
     shapePreviews,
     themePreviews,
     withChoices,
@@ -50,7 +51,7 @@
   let {
     appearance = $bindable(),
     policy,
-    registry = {},
+    registry: registryInput = {},
     store,
     onchange,
     families,
@@ -59,11 +60,15 @@
   }: AppearanceSettingsProps = $props();
 
   const labels = $derived({ ...DEFAULT_APPEARANCE_SETTINGS_LABELS, ...labelOverrides });
+  // Plain copies: a $state registry would reach structuredClone as a proxy, and reading the saved choices through
+  // ordinary property access tracks in-place edits of nested fields such as appearance.scheme.mode.
+  const registry = $derived($state.snapshot(registryInput) as AppearanceProfileRegistry);
+  const saved = $derived(withChoices(appearance, {}));
   const defaults = $derived(registryDefaults(registry));
-  const effective = $derived(effectiveAppearance(policy, appearance, defaults));
+  const effective = $derived(effectiveAppearance(policy, saved, defaults));
 
   const modes = $derived(editableOptions<ThemePreference>(policy, 'scheme.mode'));
-  const scheme = $derived(schemeChoices(policy, registry, families));
+  const scheme = $derived(schemeChoices(policy, registry, families, effective, labels.families));
   const shapes = $derived(editableOptions<string>(policy, 'shape'));
   const typefaces = $derived(editableOptions<string>(policy, 'typeface'));
   const sizes = $derived(editableOptions<AppearanceSize>(policy, 'size'));
@@ -81,16 +86,17 @@
 
   function commit(next: SavedAppearance): void {
     appearance = next;
-    store?.save(next);
+    // The change applies before it is saved, so a store that throws cannot hold back the preview.
     onchange?.(next, effectiveAppearance(policy, next, defaults));
+    store?.save(next);
   }
 
   function choose(choices: Partial<Record<AppearanceAxis, unknown>>): void {
-    commit(withChoices(appearance, choices));
+    commit(withChoices(saved, choices));
   }
 
   function reset(): void {
-    commit(withoutEditableChoices(appearance, policy));
+    commit(withoutEditableChoices(saved, policy));
   }
 
   function pickFamily(id: string): void {
@@ -100,6 +106,14 @@
       ...(scheme.light ? { 'scheme.light': picked.light } : {}),
       ...(scheme.dark ? { 'scheme.dark': picked.dark } : {}),
     });
+  }
+
+  // A picker's themes, named by family; themes that would share a name add their mode, such as "Standard (Dark)".
+  function themeOptions(ids: readonly string[]): ChoiceOption<string>[] {
+    const named = ids.map((id) => ({ value: id, label: themeLabel(scheme, id) }));
+    return named.map((item) => named.filter((other) => other.label === item.label).length > 1
+      ? { ...item, label: `${item.label} (${labels.modes[themeSide(registry, item.value)]})` }
+      : item);
   }
 
   const options = <T extends string | number>(values: readonly T[] | undefined, label: (value: T) => string): ChoiceOption<T>[] =>
@@ -142,10 +156,10 @@
       </ChoiceGroup>
     {:else}
       {#if scheme.light}
-        <ChoiceGroup part="scheme-light" variant="cards" legend={labels.lightScheme} options={options(scheme.light, (id) => themeLabel(scheme, id))} value={effective.scheme.light} onchange={(id) => choose({ 'scheme.light': id })} option={themeOption} />
+        <ChoiceGroup part="scheme-light" variant="cards" legend={labels.lightScheme} options={themeOptions(scheme.light)} value={effective.scheme.light} onchange={(id) => choose({ 'scheme.light': id })} option={themeOption} />
       {/if}
       {#if scheme.dark}
-        <ChoiceGroup part="scheme-dark" variant="cards" legend={labels.darkScheme} options={options(scheme.dark, (id) => themeLabel(scheme, id))} value={effective.scheme.dark} onchange={(id) => choose({ 'scheme.dark': id })} option={themeOption} />
+        <ChoiceGroup part="scheme-dark" variant="cards" legend={labels.darkScheme} options={themeOptions(scheme.dark)} value={effective.scheme.dark} onchange={(id) => choose({ 'scheme.dark': id })} option={themeOption} />
       {/if}
     {/if}
 
