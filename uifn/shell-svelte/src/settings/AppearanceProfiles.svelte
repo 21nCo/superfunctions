@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import type { AppearanceProfile, AppearanceProfileRegistry, AppearanceProfileStore, AppearanceValue, SavedAppearance } from '@uifn/theme';
+  import type { AppearancePolicy, AppearanceProfile, AppearanceProfileRegistry, AppearanceProfileStore, AppearanceValue, SavedAppearance } from '@uifn/theme';
   import type { AppearanceSchemeFamily, AppearanceSettingsLabelOverrides } from './appearance.js';
   import type { AppearanceSettingsStore } from './AppearanceSettings.svelte';
   import type { AppearanceProfilesLabelOverrides } from './profiles.js';
@@ -19,6 +19,8 @@
     appearanceStore?: AppearanceSettingsStore;
     /** The themes, shapes, typefaces and defaults, for naming each profile's choices. */
     registry?: AppearanceProfileRegistry;
+    /** The policy AppearanceSettings uses, so each summary names colour scheme families as its picker does. */
+    policy?: AppearancePolicy;
     /** Names light and dark theme pairs, as in AppearanceSettings. */
     families?: readonly AppearanceSchemeFamily[];
     /** Where the delete confirmation is placed, such as inside a themed container; by default the document body. */
@@ -50,6 +52,7 @@
     appearanceStore,
     container,
     registry = {},
+    policy,
     families,
     onapply,
     onchange,
@@ -268,7 +271,9 @@
     if (!profile || actionStore !== store) return;
     // Removed or replaced through the store meanwhile (a profile object is new after every change): nothing is deleted.
     if (store.list().find((item) => item.id === profile.id) !== profile) {
+      deleting = undefined;
       revision += 1;
+      void focusAfterUpdate(() => rowPart(profile.id, 'profile-delete') ?? field('profile-new'));
       return;
     }
     const index = profiles.findIndex((item) => item.id === profile.id);
@@ -353,7 +358,7 @@
             </div>
           {/if}
           <dl data-uifn-settings-part="profile-summary">
-            {#each profileSummary(profile.appearance, registry, families, labels, appearanceLabels) as item (item.part)}
+            {#each profileSummary(profile.appearance, registry, families, labels, appearanceLabels, policy) as item (item.part)}
               <div data-summary-part={item.part}>
                 <dt>{item.label}</dt>
                 <dd>{item.value}</dd>

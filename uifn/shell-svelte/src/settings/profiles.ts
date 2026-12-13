@@ -1,12 +1,14 @@
 import {
   AppearanceProfileError,
   FIRST_PARTY_THEMES,
+  type AppearancePolicy,
   type AppearanceProfileRegistry,
   type AppearanceValue,
 } from '@uifn/theme';
 import {
   deriveSchemeFamilies,
   extendLabels,
+  schemeChoices,
   humanize,
   type AppearanceSchemeFamily,
   type AppearanceSettingsLabels,
@@ -133,10 +135,13 @@ export function profileSummary(
   families: readonly AppearanceSchemeFamily[] | undefined,
   labels: AppearanceProfilesLabels,
   appearanceLabels: AppearanceSettingsLabels,
+  policy?: AppearancePolicy,
 ): ProfileSummaryItem[] {
   const { mode, light, dark } = appearance.scheme;
-  // Derived from every registered theme, as the picker groups them, so a theme with a family of its own keeps it.
-  const named = families ?? deriveSchemeFamilies(registry, [
+  // The picker's families under the policy; without one, derived from every registered theme as an open policy groups
+  // them, so a theme with a family of its own keeps it.
+  const picked = policy ? schemeChoices(policy, registry, families, appearanceLabels.families).all : [];
+  const named = picked.length > 0 ? picked : families ?? deriveSchemeFamilies(registry, [
     ...Object.keys(FIRST_PARTY_THEMES), ...Object.keys(registry.themes ?? {}), light, dark,
   ], appearanceLabels.families);
   const lightName = themeName(named, light);

@@ -6,6 +6,8 @@ import {
   FIRST_PARTY_THEMES,
   createMemoryProfileStorage,
   createProfileStore,
+  definePolicy,
+  type AppearancePolicy,
   type AppearanceProfileRegistry,
   type AppearanceProfileStorage,
   type SavedAppearance,
@@ -22,7 +24,7 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown; registry?: AppearanceProfileRegistry } = {}) {
+function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown; registry?: AppearanceProfileRegistry; policy?: AppearancePolicy } = {}) {
   let next = 0;
   const reg = options.registry ?? registry;
   const store = createProfileStore(options.storage ?? createMemoryProfileStorage(), {
@@ -33,7 +35,7 @@ function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProf
   const onchange = vi.fn();
   const saveAppearance = vi.fn(options.saveAppearance);
   const result = render(ProfilesHarness, {
-    props: { store, registry: reg, appearance: options.appearance, labels: options.labels, families: options.families, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
+    props: { store, registry: reg, appearance: options.appearance, labels: options.labels, families: options.families, policy: options.policy, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
   });
   return { ...result, store, onapply, onchange, saveAppearance };
 }
@@ -413,6 +415,19 @@ describe('AppearanceProfiles', () => {
     await settle();
     expect(store.list().map((profile) => profile.name)).toEqual(['Work']);
     expect(rowNames()).toEqual(['Work']);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete Work' }));
+  });
+
+  it('moves focus to the name field when the profile being confirmed was removed meanwhile', async () => {
+    const { store } = setup();
+    await saveProfile('Home');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Home' }));
+    await settle();
+    store.remove(store.list()[0]!.id);
+    await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await settle();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.activeElement).toBe(nameField());
   });
 
   it('moves focus to the name field when a new store closes the delete confirmation', async () => {
@@ -446,6 +461,20 @@ describe('AppearanceProfiles', () => {
     setup({ registry: { ...registry, themes }, appearance: { scheme: { mode: 'system', light: 'acme-light', dark: 'acme-dark' } } });
     await saveProfile('Acme');
     expect(summary('Acme')['Color scheme']).toBe('System · Acme light / Acme');
+  });
+
+  it('names families as the picker does under the policy it is given', async () => {
+    const light = FIRST_PARTY_THEMES['uifn-light'];
+    const dark = FIRST_PARTY_THEMES['uifn-dark'];
+    const themes = { acme: { theme: { ...light, name: 'acme' } }, 'acme-light': { theme: { ...light, name: 'acme-light' } }, 'acme-dark': { theme: { ...dark, name: 'acme-dark' } } };
+    const reg = { ...registry, themes };
+    const policy = definePolicy({
+      'scheme.light': { mode: 'editable', options: ['acme-light'], default: 'acme-light' },
+      'scheme.dark': { mode: 'editable', options: ['acme-dark'], default: 'acme-dark' },
+    }, reg);
+    setup({ registry: reg, policy, appearance: { scheme: { mode: 'system', light: 'acme-light', dark: 'acme-dark' } } });
+    await saveProfile('Acme');
+    expect(summary('Acme')['Color scheme']).toBe('System · Acme');
   });
 
   it('takes label overrides, extending the error messages', async () => {

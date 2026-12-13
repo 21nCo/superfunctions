@@ -148,7 +148,7 @@ The palette portals to the document body (or to `container`), so put the theme's
   </script>
 
   <!-- The same appearance and store as AppearanceSettings above, so an applied profile is saved and survives a reload. -->
-  <AppearanceProfiles store={profiles} bind:appearance appearanceStore={store} {registry} />
+  <AppearanceProfiles store={profiles} bind:appearance appearanceStore={store} {policy} {registry} />
   ```
 
   - **Save current appearance** saves the bound choices under the name typed; choices never made are filled in from the registry defaults, and the new profile becomes the active one. Names are trimmed, 1 to 60 characters and unique regardless of case; an empty, too long or taken name shows a message under the field (`labels.errors`), announced as an alert, and keeps the typed text; any other failure shows `labels.saveFailed`.
@@ -156,7 +156,7 @@ The palette portals to the document body (or to `container`), so put the theme's
   - **Rename** turns the profile's name into a field: Enter or **Save name** keeps the new name, Escape anywhere in the field's form or **Cancel** leaves it (without also closing a dialog the screen sits in, and not while an input method is composing), and focus returns to the profile's **Rename** button.
   - **Delete** asks for confirmation in an alert dialog, with **Cancel** focused first. Deleting the active profile keeps the current appearance as it is, unsaved, and says so. After a delete, focus moves to the next profile (the previous one when the last is deleted), or to the name field when none is left. Pass `container` to place the dialog inside a themed element rather than the document body.
   - `onchange(profiles)` follows every save, rename, apply and delete. When the store could not keep a change, such as when storage is full, a note says the change lasts only until the page is closed.
-  - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_PROFILES_LABELS`); the summary names modes, families, shapes and sizes with `appearanceLabels`, the labels `AppearanceSettings` takes, and `families` as there.
+  - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_PROFILES_LABELS`); the summary names modes, families, shapes and sizes with `appearanceLabels`, the labels `AppearanceSettings` takes, and `families` and `policy` as there, so colour schemes are named by the families the picker shows.
 
 Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Set them on any of these components; an `AppearanceSettings` or `AppearanceProfiles` inside a `SettingsLayout` inherits the layout's values. Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.
 
