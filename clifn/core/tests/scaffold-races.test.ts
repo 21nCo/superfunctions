@@ -42,6 +42,12 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     });
   }
 
+  function replaceEntry(original: string, replacement: { link: string } | { file: string }): void {
+    renameSync(original, join(scratch, "displaced"));
+    if ("link" in replacement) symlinkSync(replacement.link, original);
+    else writeFileSync(original, replacement.file);
+  }
+
   function expectScaffoldRejection(ops: readonly ScaffoldOperation[], code: ScaffoldErrorCode) {
     return expect(createScaffold().apply(ops, { cwd })).rejects.toMatchObject({ code });
   }
@@ -51,30 +57,40 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     ["parent", "directory link"],
     ["parent", "dangling link"],
     ["parent", "regular file"],
+    ["external alias", "directory link"],
   ] as const)("rejects a %s replaced by a %s at the file open", async (component, replacement) => {
-    const original = component === "root" ? cwd : join(cwd, "nested");
+    const alias = join(scratch, "alias");
+    const original = component === "root" ? cwd : component === "parent" ? join(cwd, "nested") : alias;
     const redirect = component === "root" ? join(outside, "nested") : outside;
+    const operation = component === "external alias"
+      ? { ...operations[0], path: join(alias, operations[0].path) }
+      : operations[0];
+    if (component === "external alias") symlinkSync(cwd, alias);
     mkdirSync(redirect, { recursive: true });
-    beforeFileOpen(() => {
-      renameSync(original, join(scratch, "displaced"));
-      if (replacement === "regular file") writeFileSync(original, "other writer");
-      else symlinkSync(replacement === "dangling link" ? join(outside, "missing") : outside, original);
-    });
+    const link = replacement === "dangling link" ? join(outside, "missing") : outside;
+    beforeFileOpen(() => replaceEntry(original, replacement === "regular file" ? { file: "other writer" } : { link }));
 
-    await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_INVALID_PATH");
+    await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(openAt).toHaveBeenCalledTimes(1);
     expect(readdirSync(redirect)).toEqual([]);
   });
 
-  it.skipIf(process.getuid?.() === 0).each(["error", "overwrite"] as const)(
-    "reports an invalid path when a replacement parent is inaccessible during %s",
-    async (ifExists) => {
-      const operation = { ...operations[0], ifExists };
-      if (ifExists === "overwrite") writeFileSync(join(cwd, operation.path), "original");
-      beforeFileOpen(() => {
-        const parent = join(cwd, "nested");
-        renameSync(parent, join(scratch, "displaced"));
-        symlinkSync(outside, parent);
-      });
+  it.skipIf(process.getuid?.() === 0).each([
+    ["parent", "error"],
+    ["parent", "overwrite"],
+    ["external alias", "error"],
+  ] as const)(
+    "reports an invalid path when a replacement %s is inaccessible during %s",
+    async (component, ifExists) => {
+      const original = component === "parent" ? join(cwd, "nested") : join(scratch, "alias");
+      const operation = {
+        ...operations[0],
+        path: component === "parent" ? operations[0].path : join(original, operations[0].path),
+        ifExists,
+      };
+      if (component === "external alias") symlinkSync(cwd, original);
+      if (ifExists === "overwrite") writeFileSync(join(cwd, operations[0].path), "original");
+      beforeFileOpen(() => replaceEntry(original, { link: outside }));
 
       chmodSync(outside, 0o000);
       try {
@@ -82,15 +98,14 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
       } finally {
         chmodSync(outside, 0o700);
       }
+      expect(openAt).toHaveBeenCalledTimes(1);
       expect(readdirSync(outside)).toEqual([]);
     },
   );
 
   it("keeps recursive directory creation bound to the checked parent", async () => {
     vi.mocked(mkdirAt).mockImplementationOnce((...args) => {
-      const parent = join(cwd, "nested");
-      renameSync(parent, join(scratch, "displaced"));
-      symlinkSync(outside, parent);
+      replaceEntry(join(cwd, "nested"), { link: outside });
       native.mkdirAt(...args);
     });
 

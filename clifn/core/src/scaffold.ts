@@ -109,17 +109,13 @@ async function resolveOperationPath(root: string, inputPath: string): Promise<st
   return resolved;
 }
 
-function assertLeafWithinRoot(root: string, file: string): void {
-  let resolved: string;
+function resolveLeaf(file: string): string | undefined {
   try {
-    resolved = realpathSync(file);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    // A missing leaf or a dangling/looping link has no resolved destination. The writer classifies the entry.
-    if (code === "ENOENT" || code === "ELOOP") return;
-    throw error;
+    return realpathSync.native(file);
+  } catch {
+    // A missing leaf or an unresolvable link has no resolved destination. The no-follow lookup classifies it.
+    return undefined;
   }
-  if (!isWithinRoot(root, resolved)) throw invalidPath();
 }
 
 function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, result: ScaffoldResult): ScaffoldResult {
@@ -127,7 +123,6 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
   return withScaffoldRoot(cwd, isWithinRoot, invalidPath, (root) => {
     for (const operation of operations) {
       const file = path.resolve(cwd, operation.path);
-      if (!isWithinRoot(cwd, file) && !isWithinRoot(root.physical, file)) throw invalidPath();
       if (operation.kind === "mkdir") {
         root.withDirectory(file, () => undefined);
         continue;
@@ -136,6 +131,19 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
       const relative = path.relative(cwd, file) || path.basename(file);
       const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) =>
         decideExisting(entry, operation.ifExists ?? "error", relative);
+      if (!isWithinRoot(cwd, file) && !isWithinRoot(root.physical, file)) {
+        // The leaf itself can be an alias into the root even when its parent is outside.
+        const resolved = resolveLeaf(file);
+        if (resolved !== undefined && !isWithinRoot(root.physical, resolved)) throw invalidPath();
+        if (resolved !== undefined) {
+          const entry = inspectFinalEntry(file, root.verify);
+          if (entry.kind === "symlink" || entry.kind === "directory") {
+            decide(entry);
+            result.skipped.push(relative);
+            continue;
+          }
+        }
+      }
       const isRoot = file === cwd || file === root.physical;
       const outcome = root.withDirectory(isRoot ? file : path.dirname(file), (directory) => {
         directory.verify();
@@ -143,7 +151,8 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
           decide({ kind: "directory" });
           return "skipped";
         }
-        assertLeafWithinRoot(root.physical, file);
+        const resolved = resolveLeaf(file);
+        if (resolved !== undefined && !isWithinRoot(root.physical, resolved)) throw invalidPath();
         return writeFileNoFollow(file, operation.content, decide, directory);
       });
       result[outcome].push(relative);

@@ -22,6 +22,7 @@ interface DirectoryEntry {
 
 interface ScaffoldRoot {
   physical: string;
+  verify(): void;
   withDirectory<T>(directory: string, use: (directory: WriteDirectory) => T): T;
 }
 
@@ -35,6 +36,7 @@ export function withScaffoldRoot<T>(
   const entry = lstatSync(root, { bigint: true });
   const rootEntry = resolveDirectory(root, root, entry);
   return withDescriptor(openDirectory(rootEntry), function useRoot(rootFd) {
+    const verifyRoot = () => checkDirectory(rootEntry);
     function withDirectory<U>(directory: string, body: (directory: WriteDirectory) => U): U {
       const ancestors = [rootEntry];
       let current = rootEntry;
@@ -42,10 +44,8 @@ export function withScaffoldRoot<T>(
       const verify = () => {
         for (const ancestor of ancestors) checkDirectory(ancestor);
       };
-      try {
-        // Absolute inputs may already be spelled under the verified physical root.
-        let logical = contains(root, directory) ? root : rootEntry.physical;
-        const relative = path.relative(logical, directory);
+      function walk(logical: string, target: string): void {
+        const relative = path.relative(logical, target);
         for (const name of relative === "" ? [] : relative.split(path.sep)) {
           logical = path.join(logical, name);
           const physical = path.join(current.physical, name);
@@ -67,6 +67,20 @@ export function withScaffoldRoot<T>(
           current = child;
           ancestors.push(child);
         }
+      }
+      try {
+        if (contains(root, directory)) {
+          walk(root, directory);
+        } else if (contains(rootEntry.physical, directory)) {
+          walk(rootEntry.physical, directory);
+        } else {
+          // An alias outside the lexical root can lead into it. Bind the existing prefix, then
+          // walk the missing suffix using the caller's spelling for permission and identity checks.
+          const alias = findAliasAncestor(directory, rootEntry.physical, verify);
+          ancestors.push(alias);
+          walk(rootEntry.physical, alias.physical);
+          walk(alias.logical, directory);
+        }
         return body({
           verify,
           open(file, flags, mode) {
@@ -83,8 +97,29 @@ export function withScaffoldRoot<T>(
       }
     }
 
-    return use({ physical: rootEntry.physical, withDirectory });
+    return use({ physical: rootEntry.physical, verify: verifyRoot, withDirectory });
   });
+
+  function findAliasAncestor(logical: string, boundary: string, verify: () => void): DirectoryEntry {
+    while (true) {
+      let physical: string;
+      try {
+        physical = realpathSync.native(logical);
+      } catch {
+        verify();
+        const parent = path.dirname(logical);
+        if (parent === logical) throw invalid();
+        logical = parent;
+        continue;
+      }
+      if (!contains(boundary, physical)) throw invalid();
+      const entry = lstatCurrentEntry(logical, verify);
+      if (!entry) throw invalid();
+      const alias = resolveDirectory(logical, physical, entry, boundary);
+      checkDirectory(alias);
+      return alias;
+    }
+  }
 
   function resolveDirectory(logical: string, physical: string, entry: BigIntStats, boundary?: string): DirectoryEntry {
     const alias = entry.isSymbolicLink();
@@ -102,11 +137,15 @@ export function withScaffoldRoot<T>(
   }
 
   function checkDirectory({ logical, physical, entry, directory }: DirectoryEntry): void {
-    if (!sameEntry(lstatSync(logical, OPTIONAL_STAT), entry) ||
-        !sameEntry(lstatSync(physical, OPTIONAL_STAT), directory) ||
-        (entry.isSymbolicLink() && !sameEntry(statSync(logical, OPTIONAL_STAT), directory))) {
-      throw invalid();
+    try {
+      if (sameEntry(lstatSync(logical, OPTIONAL_STAT), entry) &&
+          sameEntry(lstatSync(physical, OPTIONAL_STAT), directory) &&
+          (!entry.isSymbolicLink() || sameEntry(statSync(logical, OPTIONAL_STAT), directory))) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") throw error;
+      // A replaced prefix can make the tracked directory itself inaccessible.
     }
+    throw invalid();
   }
 
   function openDirectory(directory: DirectoryEntry): number {
