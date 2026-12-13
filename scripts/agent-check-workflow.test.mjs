@@ -92,6 +92,43 @@ const EXACT_STEPS = new Map([
   [ISOLATED, 'runs the checkout only as the isolated user'],
 ]);
 
+// The conditions a step may have to be skipped for an exact command, each written out whole: an exact command leaves
+// steps.exact.outputs.present 'true', and the filters, plan and select steps (all skipped for it) set no outputs. A
+// missing present output counts as an exact command (== 'false' is then false).
+const SKIPPED_FOR_EXACT = new Set([
+  "steps.exact.outputs.present == 'false'",
+  "steps.exact.outputs.present == 'false' && steps.filters.outputs.from_file != 'true'",
+  "steps.filters.outputs.from_file == 'true'",
+  "steps.select.outputs.build == 'true'",
+  "steps.select.outputs.typecheck == 'true'",
+  "steps.select.outputs.test == 'true'",
+  "${{ !cancelled() && steps.select.outputs.devfn == 'true' }}",
+  "${{ !cancelled() && (steps.select.outputs.test == 'true' || steps.select.outputs.devfn == 'true') }}",
+]);
+const skippedForExact = (condition) => SKIPPED_FOR_EXACT.has(condition ?? '');
+
+test('the workflow has one job, with uniquely named steps, the exact check first among the gated ones', () => {
+  assert.equal(lines.filter((line) => /^\s+steps:\s*$/.test(line)).length, 1);
+  assert.equal(lines.filter((line) => /^ {2}[A-Za-z0-9_-]+:\s*$/.test(line) && lines.indexOf('jobs:') < lines.indexOf(line)).length, 1);
+  assert.equal(new Set(steps.map((step) => step.name)).size, steps.length);
+  const read = steps.findIndex((step) => step.name === READ);
+  assert.equal(steps[read].id, 'exact');
+  // Before it, only pinned actions run.
+  for (const step of steps.slice(0, read)) assert.ok(EXACT_STEPS.has(step.name) && step.uses && !step.run, step.name);
+});
+
+test('a condition that only looks skipped is not accepted', () => {
+  assert.equal(skippedForExact("steps.exact.outputs.present == 'false'"), true);
+  for (const loose of [
+    "steps.exact.outputs.present != 'true'",
+    "steps.exact.outputs.present == 'false' || always()",
+    "always() || steps.exact.outputs.present == 'false'",
+    "${{ !cancelled() && (steps.select.outputs.test == 'true' || always()) }}",
+    "${{ !cancelled() && steps.select.outputs.devfn != 'true' }}",
+    undefined,
+  ]) assert.equal(skippedForExact(loose), false, String(loose));
+});
+
 test('the opt-in line declares the isolated user', () => {
   assert.match(source, /^# remote-check: command-file job=check isolation=user$/m);
 });
@@ -103,24 +140,21 @@ test('the checkout persists no credentials', () => {
 test('no other step runs for an exact command', () => {
   for (const step of steps) {
     if (EXACT_STEPS.has(step.name)) continue;
-    // Skipped for an exact command, directly or through outputs only the skipped selection steps set.
-    const condition = step.if ?? '';
-    assert.ok(
-      condition.includes("steps.exact.outputs.present != 'true'") ||
-        /^\$\{\{ !cancelled\(\) && \(?steps\.select\.outputs\./.test(condition) ||
-        /^steps\.(select|filters)\.outputs\.[a-z_]+ == 'true'$/.test(condition),
-      `${step.name} (line ${step.line}) runs for an exact command: if: ${condition || '(none)'}`,
-    );
+    assert.ok(skippedForExact(step.if), `${step.name} (line ${step.line}) runs for an exact command: if: ${step.if ?? '(none)'}`);
   }
-  for (const name of ['Read the filters file', 'Select packages']) {
-    assert.ok(stepNamed(name).if.includes("steps.exact.outputs.present != 'true'"), name);
+  // The steps whose outputs the other conditions read are skipped themselves.
+  for (const name of ['Read the filters file', 'Plan the affected packages', 'Select packages']) {
+    assert.match(stepNamed(name).if, /^steps\.exact\.outputs\.present == 'false'( && |$)/, name);
   }
 });
 
 test('the steps that run for an exact command hold no code from the checkout', () => {
-  for (const [name] of EXACT_STEPS) {
+  for (const [name, why] of EXACT_STEPS) {
     const step = stepNamed(name);
-    if (step.uses) assert.match(step.uses, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40} # /, name);
+    if (why === 'a pinned action') {
+      assert.match(step.uses, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40} # /, name);
+      assert.equal(step.run, undefined, name);
+    }
   }
   assert.match(stepNamed('Install Rust WASM target').run, /^cd "\$RUNNER_TEMP"\n/);
   assert.equal(stepNamed(ISOLATED).if, "steps.exact.outputs.present == 'true'");
@@ -152,7 +186,7 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
 // The check the fixture runs: what can it reach? It knows the credentials only by their SHA-256 hashes.
 const CHECK = `import { readFileSync, readdirSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 const hashes = JSON.parse(process.argv[2]);
 const holds = (text) => text.split(/[\\0\\n]/).some((entry) => hashes.includes(createHash('sha256').update(entry.slice(entry.indexOf('=') + 1)).digest('hex')));
@@ -161,7 +195,11 @@ const environments = readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name)
 });
 let config = 'unreadable';
 try { config = readFileSync(process.argv[3], 'utf8'); } catch {}
-const cargo = spawnSync('cargo', ['--version'], { encoding: 'utf8' });
+// As a Turbo task runs it, without the Rust homes in its environment.
+const { RUSTUP_HOME, CARGO_HOME, ...stripped } = process.env;
+const cargo = spawnSync('cargo', ['--version'], { encoding: 'utf8', env: stripped });
+// A process left behind, which the step must end.
+spawn('sleep', ['300'], { detached: true, stdio: 'ignore' }).unref();
 console.log('CHECK_RESULT ' + JSON.stringify({
   uid: process.getuid(),
   names: Object.keys(process.env).sort(),
@@ -248,7 +286,9 @@ function runExact(f, override) {
       AGENT_CHECK_SETUP: '[["npm","ci","--ignore-scripts"]]',
       ...(override ?? f.credentials),
     });
-    return { ...result, sent };
+    // Whether the step left a process of the isolated user running.
+    const left = spawnSync('pgrep', ['-u', f.user], { stdio: 'ignore' }).status !== 1;
+    return { ...result, sent, left };
   } finally {
     const base = `/var/lib/${f.user}`;
     spawnSync('sudo', ['-n', 'pkill', '-KILL', '-u', f.user], { stdio: 'ignore' });
@@ -271,7 +311,8 @@ liveTest('the exact command runs as the isolated user, on the screened tree, wit
   assert.equal(result.status, 0, result.text);
   neverPrinted(f, result);
   assert.ok(result.stdout.includes(`REMOTE_CHECK_COMMAND nonce=${result.sent.nonce} tree=${f.tree} isolation=checked argv=${JSON.stringify(f.argv)}\n`), result.text);
-  assert.match(result.stdout, /agent-check isolation: user agent-check-[0-9a-f]{8} \(uid \d+\), no sudo, no container socket; CHECKOUT_TOKEN, DEPOT_TOKEN not found in \d+ readable files/);
+  assert.match(result.stdout, /agent-check isolation: user agent-check-[0-9a-f]{8} \(uid \d+\), no sudo, no container socket; CHECKOUT_TOKEN, DEPOT_TOKEN not found in the \d+ files it can read/);
+  assert.equal(result.left, false, 'the background process the check started is gone');
   const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
   assert.notEqual(reached.uid, process.getuid());
   assert.notEqual(reached.uid, 0);
@@ -282,23 +323,32 @@ liveTest('the exact command runs as the isolated user, on the screened tree, wit
   assert.equal(reached.sudo, false);
   assert.equal(reached.content, 'screened\n');
   const cargo = path.join(process.env.CARGO_HOME || path.join(process.env.HOME, '.cargo'), 'bin', 'cargo');
-  if (spawnSync(cargo, ['--version'], { stdio: 'ignore' }).status === 0) assert.equal(reached.cargo, true, 'the read-only Rust toolchain runs');
+  if (spawnSync(cargo, ['--version'], { stdio: 'ignore' }).status === 0) assert.equal(reached.cargo, true, 'the read-only Rust toolchain runs without RUSTUP_HOME');
 });
 
 liveTest('a credential the isolated user can read stops the step before the command', () => {
   const f = fixture();
-  const leak = path.join(tmpdir(), `agent-check-leak-${randomUUID()}`);
-  writeFileSync(leak, `token=${f.credentials.DEPOT_TOKEN}\n`, { mode: 0o644 });
-  chmodSync(leak, 0o644);
+  // DEPOT_TOKEN across the boundary of the probe's first 4 MiB chunk of a 9 MiB file, and the checkout token in a
+  // file name, which must not be printed either.
+  const big = path.join(tmpdir(), `agent-check-leak-${randomUUID()}`);
+  const named = path.join(tmpdir(), `agent-check-leak-${f.credentials.CHECKOUT_TOKEN}`);
+  const content = Buffer.alloc(9 * 1024 * 1024, 'x');
+  content.write(f.credentials.DEPOT_TOKEN, 4 * 1024 * 1024 - 5);
+  writeFileSync(big, content);
+  writeFileSync(named, 'nothing here\n');
+  for (const file of [big, named]) chmodSync(file, 0o644);
   try {
     const result = runExact(f);
     assert.equal(result.status, 1, result.text);
     neverPrinted(f, result);
-    assert.ok(result.stdout.includes(`::error::the isolated user can read DEPOT_TOKEN (in ${leak})`), result.text);
+    assert.ok(result.stdout.includes('::error::the isolated user can read '), result.text);
+    assert.ok(result.stdout.includes(`DEPOT_TOKEN (in ${big})`), result.text);
+    assert.ok(result.stdout.includes('CHECKOUT_TOKEN (in '), result.text);
     assert.doesNotMatch(result.stdout, confirmation);
     assert.doesNotMatch(result.stdout, /CHECK_RESULT/);
   } finally {
-    rmSync(leak, { force: true });
+    rmSync(big, { force: true });
+    rmSync(named, { force: true });
   }
 });
 
@@ -306,7 +356,7 @@ liveTest('persisted checkout credentials stop the step', () => {
   const f = fixture({ persist: 'placeholder' });
   const result = runExact(f);
   assert.equal(result.status, 1, result.text);
-  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(http\.https:\/\/github\.com\/\.extraheader\)/);
+  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(http\.<url>\.extraheader\)/);
   assert.doesNotMatch(result.stdout, confirmation);
 });
 

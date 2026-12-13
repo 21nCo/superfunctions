@@ -133,7 +133,7 @@ jobs:
       # The plan diffs commits only, so the uploaded changes become one local commit first.
       # An exact command runs on the uploaded working tree as it arrived, so nothing is committed for it.
       - name: Commit the uploaded changes
-        if: steps.exact.outputs.present != 'true'
+        if: steps.exact.outputs.present == 'false'
         run: |
           git add -A -- . ':(exclude).depot/agent-check.filters'
           if ! git diff --cached --quiet; then
@@ -143,7 +143,7 @@ jobs:
 
       - name: Read the filters file
         id: filters
-        if: steps.exact.outputs.present != 'true'
+        if: steps.exact.outputs.present == 'false'
         run: |
           if [ ! -s .depot/agent-check.filters ]; then
             echo "from_file=false" >> "$GITHUB_OUTPUT"
@@ -166,7 +166,7 @@ jobs:
       # ci.yml, a change to McpFn alone also runs the JavaScript selection here (ci.yml checks it in its McpFn jobs).
       - name: Plan the affected packages
         id: plan
-        if: steps.exact.outputs.present != 'true' && steps.filters.outputs.from_file != 'true'
+        if: steps.exact.outputs.present == 'false' && steps.filters.outputs.from_file != 'true'
         env:
           CI_PLAN_MODE: affected
         # The planner's summary describes ci.yml's jobs; the Select step writes this job's own.
@@ -174,7 +174,7 @@ jobs:
 
       - name: Select packages
         id: select
-        if: steps.exact.outputs.present != 'true'
+        if: steps.exact.outputs.present == 'false'
         env:
           FROM_FILE: ${{ steps.filters.outputs.from_file }}
           FILE_FILTERS: ${{ steps.filters.outputs.filters }}
@@ -225,11 +225,11 @@ jobs:
       # An exact command installs and builds these as the isolated user instead (the run step below): with an uploaded
       # lockfile or script they run code from the checkout, which must never see the job's credentials.
       - name: Install dependencies
-        if: steps.exact.outputs.present != 'true'
+        if: steps.exact.outputs.present == 'false'
         run: npm ci --ignore-scripts
 
       - name: Build trusted native bindings
-        if: steps.exact.outputs.present != 'true'
+        if: steps.exact.outputs.present == 'false'
         run: |
           npm rebuild esbuild
           npm rebuild better-sqlite3
@@ -258,8 +258,11 @@ jobs:
             const path = require("node:path");
             const crypto = require("node:crypto");
             const { spawn, spawnSync } = require("node:child_process");
+            // Every credential value (and its encodings) found below; any message printed has them replaced by their names.
+            let needles = [];
+            const redact = (text) => needles.reduce((out, needle) => out.split(needle.text).join(`[${needle.name}]`), String(text));
             const fail = (message) => {
-              console.log(`::error::${message}`);
+              console.log(`::error::${redact(message)}`);
               process.exit(1);
             };
             // Every sudo, tar and git call below gets this environment and nothing else, so none of them ever holds a credential.
@@ -298,8 +301,11 @@ jobs:
             const credentialName = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|(^|_)KEY$/i;
             const credentials = Object.entries(process.env).filter(([name, value]) => credentialName.test(name) && value && value.length >= 8);
             if (!credentials.some(([name]) => name === "DEPOT_TOKEN")) fail("DEPOT_TOKEN is not in the environment of this step, so the probe cannot show that the isolated user cannot reach it");
-            const needles = credentials.flatMap(([name, value]) =>
-              [value, Buffer.from(value).toString("base64"), Buffer.from(`x-access-token:${value}`).toString("base64")].map((text) => ({ name, bytes: Buffer.from(text) })));
+            needles = credentials.flatMap(([name, value]) =>
+              [value, Buffer.from(value).toString("base64"), Buffer.from(`x-access-token:${value}`).toString("base64")].map((text) => ({ name, text, bytes: Buffer.from(text) })));
+            // The probe reads large files in chunks that overlap by this much, so no value can straddle two chunks unseen.
+            const OVERLAP = 4096;
+            if (needles.some((needle) => needle.bytes.length > OVERLAP)) fail(`a credential value is over ${OVERLAP} bytes, more than the probe can find across chunks`);
             const names = [...new Set(credentials.map(([name]) => name))].sort();
 
             // A user that exists only for this run, with no sudo rights and no groups but its own.
@@ -324,6 +330,7 @@ jobs:
               readOnly(rustupHome, `${tools}/rustup`);
               readOnly(cargoBin, `${tools}/cargo-bin`);
             }
+            const format = { 40: "sha1", 64: "sha256" }[tree.length];
 
             // The whole environment of the isolated user: an allowlist, never inherited.
             const env = {
@@ -339,11 +346,16 @@ jobs:
               return system(command, rest, what);
             };
 
-            // No checkout credentials persisted in the checkout this copy comes from (persist-credentials: false).
+            // Turbo tasks drop RUSTUP_HOME and CARGO_HOME, so the default homes must lead to the same toolchain.
+            if (rust) runAsUser(["ln", "-s", "--", `${tools}/rustup`, `${home}/.rustup`], "linking the Rust toolchain");
+
+            // No checkout credentials persisted in the checkout this copy comes from (persist-credentials: false). Only the kinds
+            // of setting are printed: a key can hold a URL with a credential in it.
             const gitConfig = path.join(workspace, ".git", "config");
             if (!fs.lstatSync(path.join(workspace, ".git"), { throwIfNoEntry: false })?.isDirectory()) fail("the checkout has no .git directory");
             const persisted = spawnSync("git", ["config", "--file", gitConfig, "--name-only", "--get-regexp", "^(include|includeif)\\.|^credential\\.|^http\\..*extraheader$|^url\\..*\\.insteadof$"], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "pipe"] });
-            if (persisted.status === 0) fail(`the checkout persisted credentials in .git/config (${persisted.stdout.toString().trim().split("\n").join(", ")})`);
+            const kinds = (keys) => [...new Set(keys.split("\n").filter(Boolean).map((key) => key.startsWith("http.") ? "http.<url>.extraheader" : key.startsWith("url.") ? "url.<base>.insteadof" : key.split(".")[0]))];
+            if (persisted.status === 0) fail(`the checkout persisted credentials in .git/config (${kinds(persisted.stdout.toString()).join(", ")})`);
             if (persisted.status !== 1) fail(`cannot read .git/config in the checkout: ${lastLine(persisted.stderr) || `exit ${persisted.status}`}`);
 
             // The private copy the check runs in: the checkout as Depot patched it, without the command file.
@@ -354,17 +366,44 @@ jobs:
             if (fs.existsSync(path.join(process.env.HOME, ".npm"))) copy(path.join(process.env.HOME, ".npm"), `${home}/.npm`, "./_logs", "copying the npm download cache");
 
             // The copy must be exactly the screened commit: a skipped patch, a partial one or another checkout gives another tree.
-            const index = ["env", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", `GIT_INDEX_FILE=${home}/tmp/agent-check-tree.index`];
-            runAsUser([...index, "git", "read-tree", "HEAD"], "reading the checked-out tree");
-            runAsUser([...index, "git", "add", "--all", "--force", "--", "."], "indexing the source");
-            const actual = runAsUser([...index, "git", "write-tree"], "hashing the source").trim();
-            runAsUser(["rm", "-f", "--", `${home}/tmp/agent-check-tree.index`], "removing the tree index");
+            // The tree is hashed from the bytes, modes and link targets as they are on disk, without git, so no attribute, filter
+            // or setting in the copy can change what is hashed or run anything.
+            function hashTree(root, algorithm) {
+              const fs = require("node:fs");
+              const crypto = require("node:crypto");
+              const object = (type, body) => crypto.createHash(algorithm).update(`${type} ${body.length}\0`).update(body).digest();
+              const slash = Buffer.from("/");
+              const walk = (dir, top) => {
+                const entries = [];
+                for (const name of fs.readdirSync(dir, { encoding: "buffer" })) {
+                  if (top && name.equals(Buffer.from(".git"))) continue;
+                  const file = Buffer.concat([dir, slash, name]);
+                  const info = fs.lstatSync(file);
+                  if (info.isDirectory()) {
+                    const id = walk(file, false);
+                    if (id) entries.push({ name, mode: "40000", key: Buffer.concat([name, slash]), id });
+                  } else if (info.isSymbolicLink()) {
+                    entries.push({ name, mode: "120000", key: name, id: object("blob", fs.readlinkSync(file, { encoding: "buffer" })) });
+                  } else if (info.isFile()) {
+                    entries.push({ name, mode: info.mode & 0o100 ? "100755" : "100644", key: name, id: object("blob", fs.readFileSync(file)) });
+                  } else {
+                    throw new Error(`${file} is not a file, a directory or a symbolic link`);
+                  }
+                }
+                // Git leaves out empty directories, and sorts a directory as its name followed by a slash.
+                if (!entries.length) return undefined;
+                entries.sort((a, b) => Buffer.compare(a.key, b.key));
+                return object("tree", Buffer.concat(entries.flatMap((entry) => [Buffer.from(`${entry.mode} `), entry.name, Buffer.from("\0"), entry.id])));
+              };
+              process.stdout.write((walk(Buffer.from(root), true) ?? object("tree", Buffer.alloc(0))).toString("hex"));
+            }
+            const actual = runAsUser(["node", "-e", `(${hashTree})(...JSON.parse(process.argv[1]))`, JSON.stringify([src, format])], "hashing the source").trim();
             if (actual !== tree) fail(`the source the check would run on (tree ${actual}) is not the screened commit (tree ${tree}): the upload was not applied as sent, or another checkout replaced it`);
             console.log(`agent-check source: tree ${actual}, as screened`);
 
             // The probe runs as the isolated user, in its environment, and sends back what it can read; this side looks for the
             // credential values in it, so they never reach that user.
-            function probe(roots, prune, cap) {
+            function probe(roots, prune, software, since, chunk, overlap) {
               const fs = require("node:fs");
               const { spawnSync } = require("node:child_process");
               const send = (type, name, data) => {
@@ -373,52 +412,65 @@ jobs:
                 head.write(type, 0, "latin1");
                 head.writeUInt32BE(label.length, 1);
                 head.writeUInt32BE(data.length, 5);
-                for (let chunk = Buffer.concat([head, label, data]); chunk.length;) {
+                for (let rest = Buffer.concat([head, label, data]); rest.length;) {
                   try {
-                    chunk = chunk.subarray(fs.writeSync(1, chunk));
+                    rest = rest.subarray(fs.writeSync(1, rest));
                   } catch (error) {
                     if (error.code !== "EAGAIN") throw error;
                   }
                 }
               };
-              const read = (file) => {
+              const stats = { files: 0, unchanged: 0, unreadable: 0, processes: 0 };
+              // Every byte of a file, in chunks that overlap, so a value never falls between two of them.
+              const scan = (file) => {
                 let fd;
                 try {
                   fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-                  const info = fs.fstatSync(fd);
-                  if (!info.isFile()) return undefined;
-                  if (info.size > cap) return null;
-                  return fs.readFileSync(fd);
+                  if (!fs.fstatSync(fd).isFile()) return;
+                  const buffer = Buffer.alloc(overlap + chunk);
+                  let kept = 0, read;
+                  while ((read = fs.readSync(fd, buffer, kept, chunk, null)) > 0) {
+                    const end = kept + read;
+                    send("F", file, buffer.subarray(0, end));
+                    // The last bytes of this chunk start the next one.
+                    kept = Math.min(overlap, end);
+                    buffer.copy(buffer, 0, end - kept, end);
+                  }
+                  stats.files += 1;
                 } catch {
-                  return undefined;
+                  stats.unreadable += 1;
                 } finally {
                   if (fd !== undefined) fs.closeSync(fd);
                 }
               };
-              const stats = { files: 0, large: 0, unreadable: 0, processes: 0 };
-              const skip = new Set(prune);
-              const stack = [...roots];
+              const under = (file, dirs) => dirs.some((dir) => file.equals(Buffer.from(dir)) || file.subarray(0, dir.length + 1).equals(Buffer.from(`${dir}/`)));
+              const stack = roots.map((root) => Buffer.from(root));
+              const slash = Buffer.from("/");
               while (stack.length) {
                 const dir = stack.pop();
-                let entries;
+                let names;
                 try {
-                  entries = fs.readdirSync(dir, { withFileTypes: true });
+                  names = fs.readdirSync(dir, { encoding: "buffer" });
                 } catch {
                   stats.unreadable += 1;
                   continue;
                 }
-                for (const entry of entries) {
-                  const file = `${dir === "/" ? "" : dir}/${entry.name}`;
-                  if (skip.has(file)) continue;
-                  if (entry.isDirectory()) stack.push(file);
-                  else if (entry.isFile()) {
-                    const data = read(file);
-                    if (data === null) stats.large += 1;
-                    else if (data === undefined) stats.unreadable += 1;
-                    else {
-                      stats.files += 1;
-                      send("F", file, data);
-                    }
+                for (const name of names) {
+                  const file = dir.equals(slash) ? Buffer.concat([slash, name]) : Buffer.concat([dir, slash, name]);
+                  if (under(file, prune)) continue;
+                  let info;
+                  try {
+                    info = fs.lstatSync(file);
+                  } catch {
+                    stats.unreadable += 1;
+                    continue;
+                  }
+                  if (info.isDirectory()) stack.push(file);
+                  else if (info.isFile()) {
+                    // Installed software is read only where it changed since the machine started: a credential issued for this
+                    // job can only be in a file written since then.
+                    if (under(file, software) && info.ctimeMs / 1000 < since) stats.unchanged += 1;
+                    else scan(file);
                   }
                 }
               }
@@ -442,13 +494,24 @@ jobs:
               const sudo = spawnSync("sudo", ["-n", "true"], { stdio: "ignore" });
               send("P", "access", Buffer.from(JSON.stringify({ uid: process.getuid(), euid: process.geteuid(), groups: process.getgroups(), sudo: sudo.status === 0, writable, stats })));
             }
-            const roots = [...new Set(["/etc", "/home", "/root", "/tmp", "/var", "/run", "/opt", "/srv", "/mnt", "/media", base, workspace, path.dirname(process.env.RUNNER_TEMP)].map((root) => path.resolve(root)))];
-            const covered = roots.filter((root) => !roots.some((other) => other !== root && (other === "/" || root.startsWith(`${other}/`))));
-            const prune = ["/opt/hostedtoolcache", tools];
-            const budgetMs = Number(process.env.AGENT_CHECK_PROBE_SECONDS || 600) * 1000;
-            const [probeCommand, ...probeArgs] = asUser(["node", "-e", `(${probe})(...JSON.parse(process.argv[1]))`, JSON.stringify([covered, prune, 8 * 1024 * 1024])]);
+            // The whole file system but the kernel views and the read-only toolchain mounts (the runner copies they show are read
+            // where the runner keeps them); installed software only where it changed since an hour before the machine started.
+            const prune = ["/proc", "/sys", "/dev", tools];
+            const software = ["/usr", "/opt", "/snap", "/boot"];
+            const booted = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
+            if (!booted) fail("cannot read when the machine started");
+            const budgetMs = Number(process.env.AGENT_CHECK_PROBE_SECONDS || 900) * 1000;
+            const [probeCommand, ...probeArgs] = asUser(["node", "-e", `(${probe})(...JSON.parse(process.argv[1]))`, JSON.stringify([["/", "/dev/shm"], prune, software, booted - 3600, 4 * 1024 * 1024, OVERLAP])]);
             const child = spawn(probeCommand, probeArgs, { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "inherit"] });
-            const stopUser = () => spawnSync("sudo", ["-n", "pkill", "-KILL", "-u", user], { cwd: "/", env: SYSTEM, stdio: "ignore" });
+            // Ends every process of the isolated user: kill -1 from that user reaches all of them at once, so a process that keeps
+            // forking cannot outrun it. -> whether none is left.
+            const stopUser = () => {
+              const left = () => spawnSync("pgrep", ["-u", user], { cwd: "/", env: SYSTEM, stdio: "ignore" }).status !== 1;
+              for (let attempt = 0; attempt < 20 && left(); attempt += 1) {
+                spawnSync("sudo", ["-n", "-u", user, "--", "kill", "-KILL", "-1"], { cwd: "/", env: SYSTEM, stdio: "ignore" });
+              }
+              return !left();
+            };
             const timer = setTimeout(() => {
               stopUser();
               fail(`the credential probe did not finish in ${budgetMs / 1000} s`);
@@ -489,25 +552,30 @@ jobs:
               if (access.uid === 0 || access.euid === 0 || access.sudo) fail("the isolated user has root or sudo rights");
               if (access.groups.some((group) => group !== gid)) fail(`the isolated user is in other groups (${access.groups.join(", ")})`);
               if (access.writable.length) fail(`the isolated user can write ${access.writable.join(", ")}`);
-              const { files, large, unreadable, processes } = access.stats;
-              console.log(`agent-check isolation: user ${user} (uid ${access.uid}), no sudo, no container socket; ${names.join(", ")} not found in ${files} readable files under ${covered.join(" ")}, the environments and command lines of ${processes} processes or its own environment (${large} files over 8 MiB and ${unreadable} unreadable entries skipped)`);
+              const { files, unchanged, unreadable, processes } = access.stats;
+              console.log(`agent-check isolation: user ${user} (uid ${access.uid}), no sudo, no container socket; ${names.join(", ")} not found in the ${files} files it can read, the environments and command lines of ${processes} processes or its own environment (skipped: ${unchanged} files of installed software unchanged since the machine started, ${unreadable} entries it cannot read)`);
               run();
             });
 
             function run() {
-              if (spawnSync("pgrep", ["-u", user], { cwd: "/", env: SYSTEM, stdio: "ignore" }).status !== 1) fail("a process of the isolated user is still running");
-              // Setup and the command run in this one call, so no code from the checkout runs before it or outside it.
+              if (!stopUser()) fail("a process of the isolated user is still running");
               let setup;
               try {
                 setup = JSON.parse(process.env.AGENT_CHECK_SETUP);
               } catch {}
               if (!Array.isArray(setup) || !setup.every((step) => Array.isArray(step) && step.length && step.every((arg) => typeof arg === "string"))) fail("AGENT_CHECK_SETUP must be a JSON array of argv arrays");
-              function launch(setupJson, argvJson) {
+              // The setup and the argv reach the user in a file it can read but not change (an argv can be longer than one
+              // argument may be), and the launcher reads it before the setup runs any code from the checkout.
+              const draft = path.join(process.env.RUNNER_TEMP, "agent-check-launch.json");
+              fs.writeFileSync(draft, JSON.stringify({ setup, argv }), { flag: "wx" });
+              sudo(["install", "-m", "0444", "-o", "root", "-g", "root", draft, `${base}/launch.json`], "writing the launch file");
+              function launch(file) {
                 const path = require("node:path");
                 const { spawnSync } = require("node:child_process");
+                const { setup, argv } = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
                 // A command killed by a signal reports 128 + the signal number, as a shell would.
                 const status = (result) => result.status ?? (result.signal ? 128 + (require("node:os").constants.signals[result.signal] ?? 0) : 1);
-                for (const step of JSON.parse(setupJson)) {
+                for (const step of setup) {
                   console.log(`agent-check setup: ${step.join(" ")}`);
                   const result = spawnSync(step[0], step.slice(1), { stdio: "inherit" });
                   if (result.error || result.status !== 0) {
@@ -515,7 +583,6 @@ jobs:
                     process.exit(result.error ? 127 : status(result) || 1);
                   }
                 }
-                const argv = JSON.parse(argvJson);
                 // Bare commands such as vitest come from the installed packages, as under npm exec.
                 const env = { ...process.env, PATH: [path.resolve("node_modules/.bin"), process.env.PATH].join(path.delimiter) };
                 const result = spawnSync(argv[0], argv.slice(1), { stdio: "inherit", env });
@@ -525,12 +592,16 @@ jobs:
                 }
                 process.exit(status(result));
               }
-              const [command, ...args] = asUser(["node", "-e", `(${launch})(process.argv[1], process.argv[2])`, JSON.stringify(setup), JSON.stringify(argv)]);
+              const [command, ...args] = asUser(["node", "-e", `(${launch})(process.argv[1])`, `${base}/launch.json`]);
               // The whole confirmation line is written before anything from the checkout runs, however long the argv.
               process.stdout.write(`REMOTE_CHECK_COMMAND nonce=${nonce} tree=${actual} isolation=checked argv=${JSON.stringify(argv)}\n`, () => {
                 const result = spawnSync(command, args, { cwd: "/", env: SYSTEM, stdio: "inherit" });
                 // Nothing the check started outlives it.
-                stopUser();
+                if (!stopUser()) {
+                  console.log("::error::a process of the isolated user is still running after the check");
+                  process.exitCode = 1;
+                  return;
+                }
                 process.exitCode = result.error ? 127 : result.status ?? 1;
               });
             }
