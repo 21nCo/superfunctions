@@ -2954,7 +2954,23 @@
     "svelte|shell|app-shell|/shell|default|dark|1280x900|square|palette-open": "e27afffafc86a3a2b2e06d1f2e043cd8ab48ae8817991088b3d2fa62f1290133",
     "svelte|shell|app-shell|/shell|default|dark|1280x900|soft|palette-open": "0056ec53d965f692ad5e08b5e40072927d47632f81f8d7278330862c10af7f0a",
     "svelte|shell|app-shell|/shell|default|dark|390x844|square|palette-open": "23892115b2a7bd256b56af88c2af2ce1550666ef3f1532640c6ee63df4661a9a",
-    "svelte|shell|app-shell|/shell|default|dark|390x844|soft|palette-open": "6d92fbc843f21b55385a26a7d3b9381605c7fdd0348cd65b4b568cee2e34337d"
+    "svelte|shell|app-shell|/shell|default|dark|390x844|soft|palette-open": "6d92fbc843f21b55385a26a7d3b9381605c7fdd0348cd65b4b568cee2e34337d",
+    "svelte|shell|settings|/shell/settings|default|light|1280x900|square": "b724a2831eb80d11c860d2a3d97ad812a9f9a60a5f80164bc6bb546cced55781",
+    "svelte|shell|settings|/shell/settings|default|light|1280x900|soft": "16e85d410de58bab1d95aa873e006a8601d5d00dce575458834acb3408cece68",
+    "svelte|shell|settings|/shell/settings|default|light|390x844|square": "a4dd89b3c27b1af7de6ef8d4cd619530359cea5e6ab55a3177fa3c25fcec118d",
+    "svelte|shell|settings|/shell/settings|default|light|390x844|soft": "6bfe022e2caad5c0199171747654fad46a6836e99b66aa9edab614c4d39b050e",
+    "svelte|shell|settings|/shell/settings|default|dark|1280x900|square": "3c9eaab82de325da8d8fd2e182981bacc31c28cd66c7af1fb21244af4a6a9db7",
+    "svelte|shell|settings|/shell/settings|default|dark|1280x900|soft": "d1fcce7e732444774cb16bad5fffe7c120a3c57e3646512c4c219a48aeefaae5",
+    "svelte|shell|settings|/shell/settings|default|dark|390x844|square": "fb34167402ca9d72671bd773ae8be0a26c91ca641119ad6fa5141b3bad2a8496",
+    "svelte|shell|settings|/shell/settings|default|dark|390x844|soft": "24284f69386df32386200634b1d010bb13c712b446681c3a7dfcc13f986ec74d",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|1280x900|square": "20a1f4544a03f5fb53b27f961a9f164f6d2f502b9522f880df73a3fdaf23b441",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|1280x900|soft": "42a1fbdea9917f1ae169f35ea20b6812101947be6ead552a204937095a3b2334",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|390x844|square": "d06b725fe1803d7550c33d727ed1ea4e09294e1b9338fee2a9c08e5028ebb188",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|390x844|soft": "f273f1d0bcddf25a57995b93ff51212f90b8b52af49ad9e9d2bbf6d3e2aec35e",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|1280x900|square": "e59e45d7168859acbb560b9b2c86b97a264452763aa22dc7c6592123d6c9389f",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|1280x900|soft": "76b83b86c78dbf37a14540f90d1d9a61fd25370d8cc9c11637968c96f4b19950",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|390x844|square": "1076f95c8abb2d331b3c47562d874b37515dadc5f0c523019cb99f1e0fccce66",
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|390x844|soft": "897bd446820a6416494b82e7dc9bf4e1198eeb8e07640eed72140a61d4d56a08"
   },
   "robustHashes": {
     "react|component|accordion|/components/accordion/qa/themes|themes|dark|1280x900": [
@@ -20680,6 +20696,102 @@
       "0ef2e82697e6ad43e44475858204a475b5f45a7cce668d273de7dd67acf72ae3",
       "67e66a8cbc2eccc36a5be4f71dcac96f28f52f3e2a144f3b1440b7af5de5c223",
       "cb051157a203248a746ea2f7ff645bcba0f5f99468fc1944d4323ba255767967"
+    ],
+    "svelte|shell|settings|/shell/settings|default|light|1280x900|square": [
+      "44cbbcf2149198f925e6b60f007d36bd20df9c52a0f0fa161926d34ce9d094a2",
+      "8cb1b439d0324439e014b455d338a6d7bb540a75b721bc0e2e93cfc5dd4be802",
+      "86e25ac82298b8d370bf1471dea980731252c9ea9553601931964af7d873c316",
+      "2816a99091032d781bfce57d56c6a594b7ba506e5cd7c054fef251a57a516a92"
+    ],
+    "svelte|shell|settings|/shell/settings|default|light|1280x900|soft": [
+      "964a0c7c9578ff452889cb0ee9a2b6b558ec88544c7ea269710cd7d266082f4b",
+      "eecc5409b34eb0e46630ce6ecd1bdfbff0544b0c84571c7eeb16d8f7b5784d38",
+      "54a16cf1612d2fc26fd78cd91453bf0bf0d2615f18f3d65fa5888a33f5d4615c",
+      "7c7abc0b13d7e707e91ddb812a20f221f175949551a8c62b86f088e0de6f4756"
+    ],
+    "svelte|shell|settings|/shell/settings|default|light|390x844|square": [
+      "584721fb815044403dbc2ee9bb14730745090c1be331dfde64c63c3fc1b32c30",
+      "5505371875b3cc80f9c2e680b528c23f6e37397e23ce7db5434bba8e641856b6",
+      "99d4ce7c13d8852797537b18db61a7b5b51248a25ed42b1b20438aecdcedc430",
+      "d483e372dc916c2c129f8c080884cf721b32181fdebfc6263caac006867c0d67"
+    ],
+    "svelte|shell|settings|/shell/settings|default|light|390x844|soft": [
+      "f443ed0b8a0c09672027e279b3a0c6ed1922337084849a0a011e9f8f5088e764",
+      "728c75e977602c384d1f7f1cd96230c65cb1347655e9bff6549df9b723742c81",
+      "84d711531770babd65140f7e6ec992192563d665d26c2fed20a0630eb0097f65",
+      "b40e51b8a25dc8c2e94f2354f3626ba948a6c944ecb8dea9447f1a030c9460f6"
+    ],
+    "svelte|shell|settings|/shell/settings|default|dark|1280x900|square": [
+      "32e8d030c676d7a4d9a7ed99fc38b802faeb3a1bfe467f49d9196cd7ce8c36ed",
+      "ee158c912d9bf28bf92413ca5c9b5dd1be83b2ba3bdb59520c837562fd84824d",
+      "9ce6c558d43a0cc9c940311b1a9d25683cabae2a69c8f98003fd53dabd93fd28",
+      "3b35bdd7e7b48c33c1af3af4847953a095a244561b632eca2c9ba2c22dc84228"
+    ],
+    "svelte|shell|settings|/shell/settings|default|dark|1280x900|soft": [
+      "8c772eeaeb3850dd3ff89a9fff4ab80e1b20b7d726c38a97240504a248dc4f96",
+      "c21bca7c0c121b9f5cd212c835fa756d58a7929f4a7ac584fc25419a3b280d50",
+      "a837527e10aa5c1d6947fd466fe660bec3770b828ac0c8ab7377b658237dc83d",
+      "e7af19dd372f3874ea4da7168c6a728b1933b89d1640845c07e1e53f3ae5f509"
+    ],
+    "svelte|shell|settings|/shell/settings|default|dark|390x844|square": [
+      "eaacce82af91e673ea3244f5e48837bc3db4c964cfe31165c12e03758dfd803a",
+      "ea2f801017c6f2ef6582c0b32c227b36c0ca1b4276c1c91b88727be6a7fc7e22",
+      "69e6f790756f99ba1ae0ec6bab47a8b16f8778af4857906eac94254055d3e8cd",
+      "c8c77a5125e68bc912a8eb10cfefd8edb4854286f88c28b54b9eef5ca70f334a"
+    ],
+    "svelte|shell|settings|/shell/settings|default|dark|390x844|soft": [
+      "9d47aecd8562ff736ca275d6a69b668a04cc3c9c6774913aee1513f2063db11d",
+      "7638a38f7771cf44f2439dce0862a83b0b555b571204b49297333c1a14f53d52",
+      "b2aeee12f4ab50b84371b8116a19ccd6cb4de8967c780e21276142792fc6633c",
+      "3d3f00b94f22607f566114590e52567a22f27829055c0dd159edde248f23eb16"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|1280x900|square": [
+      "472903266cbd389c222562cf2e486f118c1402d1c4938aadc9a5f5c78efb41b7",
+      "97195b4bc9efabf64f20b2b27c490c0f5573f30f304cf46cd839c48c43a2f914",
+      "ff79459184eac37a9182ca76ac0193bf205a7013cc3fcdb20ff59164117f31eb",
+      "7c1971ae6758dd1a8d55dcf7a68ceb1ae392dd7d6b47359bd8adb0e526f15bfb"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|1280x900|soft": [
+      "ce0bd6331ad67dbe9b55ff811fda26d687d4a0922655ab21a69852da2532dc57",
+      "442d24218771a67a96bebc48761b4ffd4d2f9c89899edd2e2fe5ba7e3ec42152",
+      "1d2ded5c1e9eeb09511eefe0fc35def20648c0406433a5666ebb64cad20b2044",
+      "4abb40d42325240e032e631691243d86edd317770a27997d491505b0391adaf2"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|390x844|square": [
+      "a2d5f022a5605700e3a8424fa37a20c3d2229d3c52cb4035143fe41343e75c80",
+      "2edd1396aafa9f74e6d55fb75ec8b7b661d2985395903f1a61553f348f7de356",
+      "aa091cbbfd3eb06dd9335310fd8df92d0358d1cdc6ee704140c31573a8fc4d86",
+      "2a834940433df8abcf7ccb81aac24f27fc38cb6d9374cec944e5eb402e0460f0"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|light|390x844|soft": [
+      "9bc8a8cf48e1dcea14e353e26dfc9f04d40d6a7ccce6025986fdcadfcfc96ca3",
+      "9011cc02c9771a3cc42199aa1b22d8097cdb1188cb176631ab5146684dd542a5",
+      "4489929f77d5c73f44b221a183d4f72768ec75384f3ae8f91ac732261e61ef69",
+      "19c42e9d838288f93d5848ec6a76f195aa7f21de71eae8a2f2aeb160fcde0765"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|1280x900|square": [
+      "560070159e834fbdffd5d0feeef31c0dda6f11935ad46e11e9cee942d71a09ec",
+      "5e831285ebaa238e209d1429b9ce407cc5b5052703a9c4fc2d7040796b4e0596",
+      "c227544b870fce35753501593327cc0afd68f83b2d0291ab2cf38e6ed44e3a73",
+      "81bfa296b091c24e2bda459f34345a263302b8034c3f24eb8b2bde2773630776"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|1280x900|soft": [
+      "3f33501b3f2f66d136082e2402c4a8e6878d4e46239fff44e9156f9b26f45bdb",
+      "de6a566114938160387ae4c05230b2dfa121982017b04b9951929e3ff58ef041",
+      "7df88b4e70b0cb99d16609d7a3b512ef1d05e3a4363f86559bc317940a6f8e71",
+      "e55c74d9086153fe686c3e0464dd79a0cd482fb7a362539bf0c99bb5cf9b8ac6"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|390x844|square": [
+      "619dd8fada33cb8956601708dead3fbc2b1bfd1bf89535fa8b73bfee43c55460",
+      "cb8c013d05378f24ec8dc8b511082e52979a0c9dc393f60d859259bf8afac55d",
+      "1da5a0d6ebccbf5ac28090c8414a580a347bc3404ecec005d0d9c8ae0e7b6414",
+      "f5c3616b2ebe49ea15687cd423f2339cb0269737e3dc228a1ab2ae362a639005"
+    ],
+    "svelte|shell|settings-scheme|/shell/settings/scheme|default|dark|390x844|soft": [
+      "89e13e54b8b030a181af039f305938a4068ea3bea2ed1e9022f573b05448dbcf",
+      "4560b19bdaa71c04d3571020d7553648e4c33bc6237d5de3d319a8fe9ff74506",
+      "dbe223f466c4255a456bd5ba14f1ba9809262bedb1ca02e7ebe882bfb457f65f",
+      "6df852400307ae7ceb1c642d5a932736ad1b628e1cbbb851c1d5f890cbeb4255"
     ]
   }
 }
