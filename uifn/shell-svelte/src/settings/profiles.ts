@@ -43,6 +43,8 @@ export interface AppearanceProfilesLabels {
   deleteActiveDescription: string;
   deleteConfirm: string;
   deleteCancel: string;
+  /** Shown when saving or renaming fails for a reason other than the name. */
+  saveFailed: string;
   /** Profile name validation messages. */
   errors: Record<AppearanceProfileNameError, string>;
   /** Each profile's summary. */
@@ -83,6 +85,7 @@ export const DEFAULT_APPEARANCE_PROFILES_LABELS: Readonly<AppearanceProfilesLabe
   deleteActiveDescription: 'The profile is removed. The current appearance stays as it is, but is no longer saved as a profile.',
   deleteConfirm: 'Delete',
   deleteCancel: 'Cancel',
+  saveFailed: 'The profile could not be saved. Try again.',
   errors: Object.freeze({
     'empty-name': 'Enter a profile name.',
     'name-too-long': 'Use 60 or fewer characters for the profile name.',
@@ -131,9 +134,11 @@ export function profileSummary(
   const named = families ?? deriveSchemeFamilies(registry, [light, dark], appearanceLabels.families);
   const lightName = themeName(named, light);
   const darkName = themeName(named, dark);
+  // In system mode a family that pairs exactly these themes names them, as the paired picker does.
+  const pair = named.find((family) => family.light === light && family.dark === dark);
   const themes = mode === 'light' ? lightName
     : mode === 'dark' ? darkName
-    : lightName === darkName ? lightName : `${lightName} / ${darkName}`;
+    : pair?.label ?? (lightName === darkName ? lightName : `${lightName} / ${darkName}`);
   const modeName = appearanceLabels.modes[mode] ?? humanize(mode);
   const face = appearance.typeface === undefined ? undefined
     : (registry.typefaces ?? []).find((item) => item.id === appearance.typeface)?.label ?? humanize(appearance.typeface);

@@ -10,6 +10,7 @@ import {
   type SavedAppearance,
 } from '@uifn/theme';
 import ProfilesHarness from './fixtures/ProfilesHarness.svelte';
+import type { AppearanceSchemeFamily } from '../src/index.js';
 
 afterEach(() => cleanup());
 
@@ -20,16 +21,19 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown> } = {}) {
+function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean } = {}) {
   let next = 0;
   const store = createProfileStore(options.storage ?? createMemoryProfileStorage(), {
     ...registry,
-    createId: () => `profile-${(next += 1)}`,
+    createId: options.createId ?? (() => `profile-${(next += 1)}`),
   });
   const onapply = vi.fn();
   const onchange = vi.fn();
-  const result = render(ProfilesHarness, { props: { store, registry, appearance: options.appearance, labels: options.labels, onapply, onchange } });
-  return { ...result, store, onapply, onchange };
+  const saveAppearance = vi.fn();
+  const result = render(ProfilesHarness, {
+    props: { store, registry, appearance: options.appearance, labels: options.labels, families: options.families, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
+  });
+  return { ...result, store, onapply, onchange, saveAppearance };
 }
 
 const nameField = () => screen.getByRole('textbox', { name: 'Profile name' }) as HTMLInputElement;
@@ -111,7 +115,7 @@ describe('AppearanceProfiles', () => {
   });
 
   it('applies a profile: it becomes active and its appearance is written to the binding', async () => {
-    const { store, onapply } = setup({ appearance: { shape: 'round' } });
+    const { store, onapply, saveAppearance } = setup({ appearance: { shape: 'round' } });
     await saveProfile('Round');
     await fireEvent.input(nameField(), { target: { value: 'Square' } });
     store.save('Square', { ...store.list()[0]!.appearance, shape: 'square' });
@@ -122,6 +126,9 @@ describe('AppearanceProfiles', () => {
     expect(store.active?.id).toBe(square.id);
     expect(shown()).toMatchObject({ shape: 'square', scheme: { mode: 'system' } });
     expect(onapply).toHaveBeenCalledWith(square, square.appearance);
+    expect(saveAppearance).toHaveBeenCalledTimes(1);
+    expect(saveAppearance).toHaveBeenLastCalledWith(square.appearance);
+    expect(saveAppearance.mock.calls[0]![0]).not.toBe(square.appearance);
     expect(row('Square').getAttribute('aria-current')).toBe('true');
     expect(row('Third').getAttribute('aria-current')).toBeNull();
   });
@@ -249,6 +256,64 @@ describe('AppearanceProfiles', () => {
     await saveProfile('Work');
     expect(rowNames()).toEqual(['Work']);
     expect(status()).toBe('Profiles could not be stored on this device, so this change lasts only until the page is closed.');
+  });
+
+  it('names a system-mode pair by the family that pairs exactly those themes', async () => {
+    const families = [
+      { id: 'standard', label: 'Standard', light: 'uifn-light', dark: 'uifn-dark' },
+      { id: 'custom', label: 'Custom', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+    ];
+    setup({ appearance: { scheme: { mode: 'system', dark: 'uifn-high-contrast-dark' } }, families });
+    await saveProfile('Paired');
+    expect(summary('Paired')['Color scheme']).toBe('System · Custom');
+  });
+
+  it('announces a name error when Enter submits the field', async () => {
+    setup();
+    await fireEvent.submit(nameField().closest('form')!);
+    await settle();
+    expect(screen.getByRole('alert').textContent).toBe('Enter a profile name.');
+  });
+
+  it('shows a save failure that is not about the name and keeps the typed name', async () => {
+    const { store } = setup({ createId: () => 'same-id' });
+    await saveProfile('First');
+    await saveProfile('Second');
+    expect(store.list().map((profile) => profile.name)).toEqual(['First']);
+    expect(screen.getByRole('alert').textContent).toBe('The profile could not be saved. Try again.');
+    expect(nameField().value).toBe('Second');
+  });
+
+  it('closes a rename with Escape from its buttons too', async () => {
+    setup();
+    await saveProfile('Work');
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename Work' }));
+    await settle();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Save name' }), { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('textbox', { name: 'New name for Work' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename Work' }));
+  });
+
+  it('after a delete, focuses the next profile\'s rename field while it is being renamed', async () => {
+    setup();
+    await saveProfile('Work');
+    await saveProfile('Home');
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Work' }));
+    await settle();
+    await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await settle();
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'New name for Home' }));
+  });
+
+  it('places the confirmation in the given container', async () => {
+    setup({ inContainer: true });
+    await saveProfile('Work');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Work' }));
+    await settle();
+    expect(screen.getByTestId('themed').contains(screen.getByRole('alertdialog'))).toBe(true);
   });
 
   it('takes label overrides, extending the error messages', async () => {

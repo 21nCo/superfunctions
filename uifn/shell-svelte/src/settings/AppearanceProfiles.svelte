@@ -1,6 +1,7 @@
 <script lang="ts" module>
   import type { AppearanceProfile, AppearanceProfileRegistry, AppearanceProfileStore, AppearanceValue, SavedAppearance } from '@uifn/theme';
   import type { AppearanceSchemeFamily, AppearanceSettingsLabelOverrides } from './appearance.js';
+  import type { AppearanceSettingsStore } from './AppearanceSettings.svelte';
   import type { AppearanceProfilesLabelOverrides } from './profiles.js';
 
   export interface AppearanceProfilesProps {
@@ -11,11 +12,18 @@
      * a profile writes its appearance here.
      */
     appearance?: SavedAppearance;
+    /**
+     * Where the current appearance is saved, as passed to AppearanceSettings: applying a profile saves its appearance
+     * there too, so it is still in use after a reload.
+     */
+    appearanceStore?: AppearanceSettingsStore;
     /** The themes, shapes, typefaces and defaults, for naming each profile's choices. */
     registry?: AppearanceProfileRegistry;
     /** Names light and dark theme pairs, as in AppearanceSettings. */
     families?: readonly AppearanceSchemeFamily[];
-    /** Called after a profile is applied, with the profile and its appearance. */
+    /** Where the delete confirmation is placed, such as inside a themed container; by default the document body. */
+    container?: HTMLElement | null;
+    /** Called after a profile is applied, with the profile and its appearance, before it is saved to appearanceStore. */
     onapply?: (profile: AppearanceProfile, appearance: AppearanceValue) => void;
     /** Called after a profile is saved, renamed, applied or deleted, with the profiles in the store. */
     onchange?: (profiles: readonly AppearanceProfile[]) => void;
@@ -33,11 +41,14 @@
   import { Button } from '@uifn/components-svelte/button';
   import { Input } from '@uifn/components-svelte/input';
   import { mergeLabels } from './appearance.js';
+  import { AppearanceProfileError } from '@uifn/theme';
   import { mergeProfileLabels, nameErrorMessage, profileSummary } from './profiles.js';
 
   let {
     store,
     appearance = $bindable(),
+    appearanceStore,
+    container,
     registry = {},
     families,
     onapply,
@@ -88,8 +99,9 @@
     onchange?.(store.list());
   }
 
-  function find(selector: string): HTMLElement | null | undefined {
-    return root?.querySelector<HTMLElement>(selector);
+  // Fields are found by their part, not by id: an id from a custom SSR prefix need not be a valid CSS selector.
+  function field(form: 'profile-new' | 'profile-rename-form'): HTMLInputElement | null | undefined {
+    return root?.querySelector<HTMLInputElement>(`[data-uifn-settings-part="${form}"] [data-uifn-settings-part="profile-name"]`);
   }
 
   function rowPart(id: string, part: string): HTMLElement | undefined {
@@ -111,9 +123,9 @@
       newName = '';
       newNameError = undefined;
     } catch (error) {
-      newNameError = nameErrorMessage(error, labels);
-      if (newNameError === undefined) throw error;
-      void focusAfterUpdate(() => find(`#${ids.name}`));
+      // Any other failure, such as an id factory that repeats an id, keeps the typed name for another try.
+      newNameError = nameErrorMessage(error, labels) ?? labels.saveFailed;
+      void focusAfterUpdate(() => field('profile-new'));
       return;
     } finally {
       revision += 1;
@@ -130,9 +142,12 @@
       return;
     }
     const value = profile.appearance;
-    appearance = { ...value, scheme: { ...value.scheme } };
+    const next = { ...value, scheme: { ...value.scheme } };
+    appearance = next;
     changed();
+    // As in AppearanceSettings: the change applies before it is saved, so a store that throws cannot hold it back.
     onapply?.(profile, value);
+    appearanceStore?.save(next);
   }
 
   function startRename(profile: AppearanceProfile): void {
@@ -140,7 +155,7 @@
     renameValue = profile.name;
     renameError = undefined;
     void focusAfterUpdate(() => {
-      const input = find(`#${ids.rename}`) as HTMLInputElement | null | undefined;
+      const input = field('profile-rename-form');
       input?.select();
       return input;
     });
@@ -157,14 +172,14 @@
     try {
       store.rename(profile.id, renameValue);
     } catch (error) {
-      renameError = nameErrorMessage(error, labels);
-      if (renameError === undefined) {
+      if (error instanceof AppearanceProfileError && error.code === 'profile-not-found') {
         // Removed elsewhere: close the field and show the store as it is now.
         renaming = undefined;
         revision += 1;
         return;
       }
-      void focusAfterUpdate(() => find(`#${ids.rename}`));
+      renameError = nameErrorMessage(error, labels) ?? labels.saveFailed;
+      void focusAfterUpdate(() => field('profile-rename-form'));
       return;
     }
     changed();
@@ -192,8 +207,10 @@
     if (renaming === profile.id) renaming = undefined;
     changed();
     const next = profiles[index] ?? profiles[index - 1];
-    // The dialog returns focus to the delete button, which is gone: the next profile, or the name field, takes it.
-    void focusAfterUpdate(() => (next ? rowPart(next.id, 'profile-apply') : undefined) ?? find(`#${ids.name}`));
+    // The dialog returns focus to the delete button, which is gone: the next profile (the previous one after the last
+    // is deleted), its rename field while it is being renamed, or the name field takes it.
+    void focusAfterUpdate(() => (next === undefined ? undefined
+      : next.id === renaming ? field('profile-rename-form') : rowPart(next.id, 'profile-apply')) ?? field('profile-new'));
   }
 
   function openChange(open: boolean): void {
@@ -223,7 +240,7 @@
       <Button type="submit" data-uifn-settings-part="profile-save">{labels.save}</Button>
     </div>
     {#if newNameError}
-      <p id={ids.nameError} data-uifn-settings-part="profile-error">{newNameError}</p>
+      <p id={ids.nameError} data-uifn-settings-part="profile-error" role="alert">{newNameError}</p>
     {/if}
   </form>
 
@@ -239,7 +256,9 @@
         {@const isActive = profile.id === activeId}
         <li data-uifn-settings-part="profile" data-profile-id={profile.id} data-active={isActive ? '' : undefined} aria-current={isActive ? 'true' : undefined}>
           {#if renaming === profile.id}
-            <form data-uifn-settings-part="profile-rename-form" novalidate onsubmit={(event) => rename(event, profile)}>
+            <!-- Escape from any of the form's controls (the field or its buttons) cancels the rename. -->
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <form data-uifn-settings-part="profile-rename-form" novalidate onsubmit={(event) => rename(event, profile)} onkeydown={(event) => renameKeydown(event, profile.id)}>
               <label data-uifn-settings-part="profile-field-label" for={ids.rename}>{labels.renameField(profile.name)}</label>
               <div data-uifn-settings-part="profile-field-row">
                 <Input
@@ -248,7 +267,6 @@
                   autocomplete="off"
                   value={renameValue}
                   oninput={(event: Event) => { renameValue = (event.currentTarget as HTMLInputElement).value; renameError = undefined; }}
-                  onkeydown={(event: KeyboardEvent) => renameKeydown(event, profile.id)}
                   aria-invalid={renameError ? 'true' : undefined}
                   aria-describedby={renameError ? ids.renameError : undefined}
                   data-uifn-settings-part="profile-name"
@@ -257,7 +275,7 @@
                 <Button type="button" variant="outline" data-uifn-settings-part="profile-rename-cancel" onclick={() => endRename(profile.id)}>{labels.renameCancel}</Button>
               </div>
               {#if renameError}
-                <p id={ids.renameError} data-uifn-settings-part="profile-error">{renameError}</p>
+                <p id={ids.renameError} data-uifn-settings-part="profile-error" role="alert">{renameError}</p>
               {/if}
             </form>
           {:else}
@@ -289,7 +307,8 @@
   {/if}
 
   <AlertDialog.Root open={confirmOpen} onOpenChange={openChange}>
-    <AlertDialog.Portal>
+    {#key container}
+    <AlertDialog.Portal {container}>
       <AlertDialog.Backdrop />
       <AlertDialog.Positioner>
         <AlertDialog.Content data-uifn-settings-part="profile-confirm">
@@ -304,5 +323,6 @@
         </AlertDialog.Content>
       </AlertDialog.Positioner>
     </AlertDialog.Portal>
+    {/key}
   </AlertDialog.Root>
 </div>

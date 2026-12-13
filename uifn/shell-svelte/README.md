@@ -146,13 +146,14 @@ The palette portals to the document body (or to `container`), so put the theme's
     const profiles = createProfileStore(createLocalStorageProfileStorage(), registry);
   </script>
 
-  <AppearanceProfiles store={profiles} bind:appearance {registry} />
+  <!-- The same appearance and store as AppearanceSettings above, so an applied profile is saved and survives a reload. -->
+  <AppearanceProfiles store={profiles} bind:appearance appearanceStore={store} {registry} />
   ```
 
-  - **Save current appearance** saves the bound choices under the name typed; choices never made are filled in from the registry defaults, and the new profile becomes the active one. Names are trimmed, 1 to 60 characters and unique regardless of case; an empty, too long or taken name shows a message under the field (`labels.errors`) and keeps the typed text.
-  - **Apply** makes a profile active and writes its appearance to `appearance`, then calls `onapply(profile, appearance)`. The active profile is marked (`aria-current`); applying it again restores it after later changes.
-  - **Rename** turns the profile's name into a field: Enter or **Save name** keeps the new name, Escape or **Cancel** leaves it, and focus returns to the profile's **Rename** button.
-  - **Delete** asks for confirmation in an alert dialog, with **Cancel** focused first. Deleting the active profile keeps the current appearance as it is, unsaved, and says so. After a delete, focus moves to the next profile, or to the name field when none is left.
+  - **Save current appearance** saves the bound choices under the name typed; choices never made are filled in from the registry defaults, and the new profile becomes the active one. Names are trimmed, 1 to 60 characters and unique regardless of case; an empty, too long or taken name shows a message under the field (`labels.errors`), announced as an alert, and keeps the typed text; any other failure shows `labels.saveFailed`.
+  - **Apply** makes a profile active, writes its appearance to `appearance`, calls `onapply(profile, appearance)`, then saves the appearance through `appearanceStore` (the `store` you pass to `AppearanceSettings`), so it is the one restored after a reload. The active profile is marked (`aria-current`); applying it again restores it after later changes.
+  - **Rename** turns the profile's name into a field: Enter or **Save name** keeps the new name, Escape anywhere in the field's form or **Cancel** leaves it, and focus returns to the profile's **Rename** button.
+  - **Delete** asks for confirmation in an alert dialog, with **Cancel** focused first. Deleting the active profile keeps the current appearance as it is, unsaved, and says so. After a delete, focus moves to the next profile (the previous one when the last is deleted), or to the name field when none is left. Pass `container` to place the dialog inside a themed element rather than the document body.
   - `onchange(profiles)` follows every save, rename, apply and delete. When the store could not keep a change, such as when storage is full, a note says the change lasts only until the page is closed.
   - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_PROFILES_LABELS`); the summary names modes, families, shapes and sizes with `appearanceLabels`, the labels `AppearanceSettings` takes, and `families` as there.
 

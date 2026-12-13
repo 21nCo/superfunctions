@@ -851,8 +851,13 @@
     color: var(--uifn-settings-fg-muted);
   }
 
+  /* An empty status stays in the accessibility tree, so the messages it later shows are announced. */
   :where([data-uifn-settings-part="profile-status"]:empty) {
-    display: none;
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   :where([data-uifn-settings-part="profile-list"]) {
