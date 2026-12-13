@@ -939,6 +939,33 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(panel);
   });
 
+  it('ignores changes in a watched shadow root after its component moves out of the shell', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    inner.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    const portal = document.createElement('div');
+    const outside = document.createElement('button');
+    document.body.append(portal, outside);
+    portal.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    outside.focus();
+    outside.remove();
+    (document.activeElement as HTMLElement | null)?.blur();
+    inner.append(document.createElement('span'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).not.toBe(panel);
+    portal.remove();
+  });
+
   it('places a frame before a component whose shadow root uses a positive tabindex', async () => {
     setup({ narrow: true });
     await tick();

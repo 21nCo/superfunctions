@@ -297,15 +297,24 @@
     if (!overlayTarget || !shell || typeof MutationObserver === 'undefined') return;
     const watched = new Set<ShadowRoot>();
     // A watched shadow root whose host has left the shell is dropped, so a replaced component isn't kept alive.
+    const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] };
     const observer = new MutationObserver(() => {
+      let pruned = false;
       for (const node of watched) {
         if (within(shell, node.host)) continue;
         node.removeEventListener('focusin', watchFocus);
         watched.delete(node);
+        pruned = true;
+      }
+      // An observer can't stop watching one node, so it starts over on the shell and the roots still in it; a root
+      // moved elsewhere, such as into a portal, then no longer pulls focus back.
+      if (pruned) {
+        observer.disconnect();
+        observer.observe(shell, options);
+        for (const node of watched) observer.observe(node, options);
       }
       recoverOverlayFocus();
     });
-    const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] };
     observer.observe(shell, options);
     // Focus moving between shadow roots inside one host doesn't reach the shell (focus events stop where the target
     // and related target meet), so each watched shadow root listens for focus too.
