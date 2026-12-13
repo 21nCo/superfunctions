@@ -107,10 +107,10 @@
       failed(error, next);
       return;
     }
-    // Outside the try, so an onerror that throws is not reported again. Promise.resolve reads a thenable's `then` once
-    // and turns a getter that throws into a rejection.
+    // Outside the try, so an onerror that throws is not reported again. A fresh promise reads a thenable's `then` once,
+    // and turns a getter that throws (even on a native promise, which Promise.resolve would hand back) into a rejection.
     if (result === false) failed(notSaved(), next);
-    else void Promise.resolve(result).then((saved) => { if (saved === false) failed(notSaved(), next); }, (error: unknown) => failed(error, next));
+    else void new Promise((resolve) => resolve(result)).then((saved) => { if (saved === false) failed(notSaved(), next); }, (error: unknown) => failed(error, next));
   }
 
   function notSaved(): Error {

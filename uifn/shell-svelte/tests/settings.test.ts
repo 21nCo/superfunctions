@@ -272,6 +272,17 @@ describe('AppearanceSettings', () => {
     expect(onerror).not.toHaveBeenCalled();
   });
 
+  it('reports a native promise whose then getter throws', async () => {
+    const onerror = vi.fn();
+    const result = Promise.resolve(undefined);
+    const failure = new Error('test-getter');
+    Object.defineProperty(result, 'then', { get() { throw failure; } });
+    setup({}, { save: () => result, onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onerror).toHaveBeenCalledWith(failure, expect.objectContaining({ shape: 'round' }));
+  });
+
   it('reads the then of a save result once', async () => {
     let reads = 0;
     const result = Object.defineProperty({}, 'then', { get() { reads += 1; return (resolve: (value: unknown) => void) => resolve(undefined); } });
