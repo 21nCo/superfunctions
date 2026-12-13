@@ -94,7 +94,8 @@ The palette portals to the document body (or to `container`), so put the theme's
   const registry = { typefaces: [{ id: 'system', label: 'System', family: 'system-ui, sans-serif' }] };
   const policy = definePolicy({ density: { mode: 'fixed', value: 'comfortable' } }, registry);
   const defaults = parseAppearance('{}', registry).appearance;
-  const store = { save: (saved) => { try { localStorage.setItem('appearance', JSON.stringify(saved)); } catch {} } };
+  // Returning false (or throwing) tells AppearanceProfiles an applied profile was not saved.
+  const store = { save: (saved) => { try { localStorage.setItem('appearance', JSON.stringify(saved)); } catch { return false; } } };
 
   // Start from no saved choices (also on the server) and read storage in the browser.
   let appearance = $state({});

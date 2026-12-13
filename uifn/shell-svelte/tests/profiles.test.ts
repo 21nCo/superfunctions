@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import {
+  FIRST_PARTY_THEMES,
   createMemoryProfileStorage,
   createProfileStore,
   type AppearanceProfileRegistry,
@@ -21,17 +22,18 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown } = {}) {
+function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown; registry?: AppearanceProfileRegistry } = {}) {
   let next = 0;
+  const reg = options.registry ?? registry;
   const store = createProfileStore(options.storage ?? createMemoryProfileStorage(), {
-    ...registry,
+    ...reg,
     createId: options.createId ?? (() => `profile-${(next += 1)}`),
   });
   const onapply = vi.fn();
   const onchange = vi.fn();
   const saveAppearance = vi.fn(options.saveAppearance);
   const result = render(ProfilesHarness, {
-    props: { store, registry, appearance: options.appearance, labels: options.labels, families: options.families, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
+    props: { store, registry: reg, appearance: options.appearance, labels: options.labels, families: options.families, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
   });
   return { ...result, store, onapply, onchange, saveAppearance };
 }
@@ -398,6 +400,52 @@ describe('AppearanceProfiles', () => {
     await rerender({ store: createProfileStore(createMemoryProfileStorage(), registry) });
     await settle();
     expect(document.activeElement).toBe(nameField());
+  });
+
+  it('does not delete a profile that was replaced in the same store while confirming', async () => {
+    const { store } = setup({ createId: () => 'fixed-id' });
+    await saveProfile('Home');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Home' }));
+    await settle();
+    store.remove('fixed-id');
+    store.save('Work', store.list()[0]?.appearance ?? ({} as never));
+    await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await settle();
+    expect(store.list().map((profile) => profile.name)).toEqual(['Work']);
+    expect(rowNames()).toEqual(['Work']);
+  });
+
+  it('moves focus to the name field when a new store closes the delete confirmation', async () => {
+    const { rerender } = setup();
+    await saveProfile('Home');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Home' }));
+    await settle();
+    await rerender({ store: createProfileStore(createMemoryProfileStorage(), registry) });
+    await settle();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.activeElement).toBe(nameField());
+  });
+
+  it('does not bring the appearance-save note back once the choices moved away', async () => {
+    const { rerender } = setup({ appearance: { shape: 'round' }, saveAppearance: () => false });
+    await saveProfile('Round');
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    expect(status()).toContain('The applied appearance could not be saved');
+    const applied = shown();
+    await rerender({ appearance: { shape: 'square' } });
+    await settle();
+    await rerender({ appearance: applied });
+    await settle();
+    expect(status()).toBe('');
+  });
+
+  it('names derived families from every registered theme, as the picker does', async () => {
+    const light = FIRST_PARTY_THEMES['uifn-light'];
+    const dark = FIRST_PARTY_THEMES['uifn-dark'];
+    const themes = { acme: { theme: { ...light, name: 'acme' } }, 'acme-light': { theme: { ...light, name: 'acme-light' } }, 'acme-dark': { theme: { ...dark, name: 'acme-dark' } } };
+    setup({ registry: { ...registry, themes }, appearance: { scheme: { mode: 'system', light: 'acme-light', dark: 'acme-dark' } } });
+    await saveProfile('Acme');
+    expect(summary('Acme')['Color scheme']).toBe('System · Acme light / Acme');
   });
 
   it('takes label overrides, extending the error messages', async () => {

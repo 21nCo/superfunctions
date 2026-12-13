@@ -83,7 +83,8 @@
   let renaming: string | undefined = $state();
   let renameValue = $state('');
   let renameError: string | undefined = $state();
-  let deleting: AppearanceProfile | undefined = $state();
+  // Raw: the confirmed profile is compared by identity with the store's current one.
+  let deleting: AppearanceProfile | undefined = $state.raw();
   let confirmOpen = $state(false);
   // The applied appearance whose save failed, as compared choices. The note holds while it is still the bound one; an
   // app's $state binding hands back a proxy, so the choices are compared, not the object.
@@ -92,10 +93,18 @@
   let actionStore: AppearanceProfileStore | undefined;
 
   const messages = $derived([
-    ...(unsavedApplied !== undefined && unsavedApplied === choicesKey(appearance) ? [labels.appearanceNotSaved] : []),
+    ...(unsavedApplied !== undefined ? [labels.appearanceNotSaved] : []),
     ...(persisted ? [] : [labels.notPersisted]),
     ...(activeId === undefined ? [labels.unsaved] : []),
   ]);
+
+  // Once the bound choices move away from the failed ones (a later change saves them anyway), the note is done for good.
+  $effect.pre(() => {
+    const current = choicesKey(appearance);
+    untrack(() => {
+      if (unsavedApplied !== undefined && unsavedApplied !== current) unsavedApplied = undefined;
+    });
+  });
 
   // A new store has its own profiles: a rename or delete begun on the old one is dropped, not applied to the new one.
   $effect.pre(() => {
@@ -104,7 +113,8 @@
       // A rename field that had focus goes away: the name field for a new profile takes focus.
       const active = root?.getRootNode() instanceof Node ? (root.getRootNode() as Document | ShadowRoot).activeElement : null;
       const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
-      if (active && form?.contains(active)) void focusAfterUpdate(() => field('profile-new'));
+      // So does an open delete confirmation, whose delete button may be gone.
+      if ((active && form?.contains(active)) || confirmOpen) void focusAfterUpdate(() => field('profile-new'));
       actionStore = undefined;
       renaming = undefined;
       renameError = undefined;
@@ -256,6 +266,11 @@
   function confirmDelete(): void {
     const profile = deleting;
     if (!profile || actionStore !== store) return;
+    // Removed or replaced through the store meanwhile (a profile object is new after every change): nothing is deleted.
+    if (store.list().find((item) => item.id === profile.id) !== profile) {
+      revision += 1;
+      return;
+    }
     const index = profiles.findIndex((item) => item.id === profile.id);
     // Deleting the active profile leaves the current appearance as it is, unsaved.
     store.remove(profile.id);

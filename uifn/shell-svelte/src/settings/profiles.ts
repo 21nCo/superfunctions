@@ -1,5 +1,6 @@
 import {
   AppearanceProfileError,
+  FIRST_PARTY_THEMES,
   type AppearanceProfileRegistry,
   type AppearanceValue,
 } from '@uifn/theme';
@@ -134,7 +135,10 @@ export function profileSummary(
   appearanceLabels: AppearanceSettingsLabels,
 ): ProfileSummaryItem[] {
   const { mode, light, dark } = appearance.scheme;
-  const named = families ?? deriveSchemeFamilies(registry, [light, dark], appearanceLabels.families);
+  // Derived from every registered theme, as the picker groups them, so a theme with a family of its own keeps it.
+  const named = families ?? deriveSchemeFamilies(registry, [
+    ...Object.keys(FIRST_PARTY_THEMES), ...Object.keys(registry.themes ?? {}), light, dark,
+  ], appearanceLabels.families);
   const lightName = themeName(named, light);
   const darkName = themeName(named, dark);
   // A family that pairs exactly these themes names them in every mode, as the paired picker does.
