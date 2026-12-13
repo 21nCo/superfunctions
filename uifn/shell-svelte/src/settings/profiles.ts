@@ -135,6 +135,15 @@ export function profileAppearance(
 ): AppearanceValue {
   // Without a policy the choices go to the store as they are, which reads them as it reads any saved appearance.
   if (!policy) return (saved ?? {}) as AppearanceValue;
+  try {
+    return withPolicyDefaults(saved ?? {}, registry, policy);
+  } catch {
+    // A getter that throws: the store reads the choices itself after checking the name, and fails the save there.
+    return (saved ?? {}) as AppearanceValue;
+  }
+}
+
+function withPolicyDefaults(saved: SavedAppearance, registry: AppearanceProfileRegistry, policy: AppearancePolicy): AppearanceValue {
   const defaults = registryDefaults(registry);
   const shown = effectiveAppearance(policy, saved, defaults);
   // The choices made are read as the store reads them, by plain property access. Only a choice that is undefined is
@@ -152,11 +161,12 @@ export function profileAppearance(
     if (value !== undefined) scheme[key] = value;
     else if (shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
   }
-  if (savedScheme !== undefined || Object.keys(scheme).length > 0) result.scheme = savedScheme !== null && typeof savedScheme === 'object' ? scheme : savedScheme;
+  // A scheme that is not an object goes to the store as it is.
+  if (savedScheme !== undefined && (savedScheme === null || typeof savedScheme !== 'object')) result.scheme = savedScheme;
+  else if (savedScheme !== undefined || Object.keys(scheme).length > 0) result.scheme = scheme;
   return result as unknown as AppearanceValue;
 }
 
-// A getter that throws fails the save, as it would in the store.
 function read(source: unknown, key: string): unknown {
   return source !== null && typeof source === 'object' ? (source as Record<string, unknown>)[key] : undefined;
 }

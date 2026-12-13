@@ -760,6 +760,27 @@ describe('AppearanceProfiles', () => {
     expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
   });
 
+  it('saves the policy scheme defaults when the appearance has no scheme', async () => {
+    const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' }, 'scheme.dark': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    const { store } = setup({ policy, appearance: { shape: 'round' } });
+    await saveProfile('Night');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark', dark: 'uifn-high-contrast-dark' } });
+  });
+
+  it('shows the name error first when a choice getter throws under a policy', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'square' } }, registry);
+    // Armed after the first render: the harness prints the appearance.
+    let armed = false;
+    const { store } = setup({ policy, appearance: { get shape(): string { if (armed) throw new Error('test-getter'); return 'round'; } } as unknown as SavedAppearance });
+    armed = true;
+    await fireEvent.submit(nameField().closest('form')!);
+    await settle();
+    expect(screen.getByRole('alert').textContent).toBe('Enter a profile name.');
+    await saveProfile('Named');
+    expect(screen.getByRole('alert').textContent).toBe('The profile could not be saved. Try again.');
+    expect(store.list()).toEqual([]);
+  });
+
   it('names a theme the policy fixes by its family among every registered theme', async () => {
     const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
     // A light theme in the dark slot is allowed but not offered by the dark picker, so no family is shown selected.
