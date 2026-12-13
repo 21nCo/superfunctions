@@ -287,3 +287,5 @@ export function createKyselyRawSql(db: any, dialect: KyselyDialect): RawSqlExecu
     },
   };
 }
+
+export { getKyselySql };

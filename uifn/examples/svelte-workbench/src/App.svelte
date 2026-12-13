@@ -56,6 +56,7 @@
   } from "@uifn/examples-shared";
   import type { PatternName, PatternRenderModel } from "@uifn/patterns";
   import CatalogComponentFixture from "./CatalogComponentFixture.svelte";
+  import ShellDemo from "./ShellDemo.svelte";
   import { svelteComponentLoaders } from "./component-loaders";
 
   type PatternMap = Record<string, (props: Record<string, unknown>) => PatternRenderModel>;
@@ -241,6 +242,10 @@
   }
 </script>
 
+{#if path === "/shell"}
+  <!-- The app shell owns the whole page, so it renders without the catalog chrome and its landmarks. -->
+  <ShellDemo {theme} {shape} />
+{:else}
 <div bind:this={shellElement} class="workbench-shell" style={catalogThemeStyle(theme)} data-uifn-workbench="svelte" data-uifn-loaded="true" data-uifn-theme={theme} data-uifn-shape={shape}>
   <div class="catalog-sidebar-host">{@html sidebarHtml}</div>
 
@@ -403,3 +408,4 @@
     <footer class="catalog-site-footer"><span>uifn · actual components, three native frameworks</span><a href="/components/">All frameworks</a></footer>
   </main>
 </div>
+{/if}

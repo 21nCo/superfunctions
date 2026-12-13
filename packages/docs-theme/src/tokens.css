@@ -83,3 +83,34 @@ body {
   overscroll-behavior: none;
   background: var(--color-fd-background);
 }
+
+/* Header links back to the product landing and Superfunctions, and the sidebar footer.
+   Plain class names: the docs apps' Tailwind doesn't scan this package. */
+.sf-docs-link {
+  font-size: 0.875rem;
+  color: var(--color-fd-muted-foreground);
+  text-decoration: none;
+}
+.sf-docs-link:hover {
+  color: var(--color-fd-foreground);
+}
+.sf-docs-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem 0.75rem;
+  padding: 1.5rem 0.5rem 0;
+  font-size: 0.875rem;
+  text-align: center;
+  color: var(--color-fd-muted-foreground);
+}
+
+/* Mermaid diagrams keep their natural size and scroll sideways in a narrow column. */
+.sf-docs-diagram {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+}
+.sf-docs-diagram > svg {
+  display: block;
+  margin: 0 auto;
+}

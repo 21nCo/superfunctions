@@ -2,9 +2,8 @@
   "title": "WatchFn",
   "pages": [
     "index",
-    "entry-points",
     "quick-start",
-    "behaviour",
-    "provenance-and-versions"
+    "entry-points",
+    "behaviour"
   ]
 }

@@ -3,7 +3,7 @@
   "method": "retrospective-agent-label-schema-smoke",
   "capturedAt": "2026-09-12T17:59:23.000Z",
   "pullRequest": {
-    "url": "https://github.com/21nCo/super-functions/pull/153",
+    "url": "https://github.com/21nCo/superfunctions/pull/153",
     "base": "e1b6a55209191fdc909c4e633982657b21096e9a",
     "head": "4efa97a895556b745ea679250c0f77a9d432b04e",
     "mergeBase": "e1b6a55209191fdc909c4e633982657b21096e9a"

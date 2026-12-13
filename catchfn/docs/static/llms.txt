@@ -4,12 +4,13 @@
 
 ## Documentation
 
-- [Evidence event formats](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/evidence-event-formats.md) — Every event has a schemaVersion, a kind ("console", "network", "breadcrumb", "error" or "websocket"), a seq capture-order number and a timestamp in epoch milliseconds, plus the fields of its kind.
-- [CatchFn](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/index.md) — Collect console, network and error evidence in the browser and Node, with redaction.
-- [Install](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/install.md) — Install catchfn: no runtime dependencies, for browsers and Node.js 18.17 or later.
-- [Packages](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/packages.md) — catchfn is the whole product: the collectors, the evidence event schema and validator, and the redaction helpers all ship in this one package, with no scoped packages to install alongside it.
-- [Patching and `stop()`](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md) — ConsoleCollector wraps console.log/info/warn/error/debug; NetworkCollector wraps fetch and XMLHttpRequest.prototype.open/send.
-- [Quick start](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/quick-start.md) — Create CatchFn's collectors, start them and collect the evidence they captured.
-- [Redaction](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/redaction.md) — The helpers that redact URLs, headers, objects and strings before evidence leaves the page.
-- [Serialization](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/serialization.md) — How CatchFn snapshots captured values: the forms it keeps, its size bounds and what it drops.
-- [Time-window queries](https://github.com/21nCo/super-functions/blob/dev/catchfn/docs/content/docs/time-window-queries.md) — Each collector keeps its newest events in a fixed-size buffer, and collect({ since, until }) returns those in a time window.
+- [Evidence event formats](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/evidence-event-formats.md) — Every event has a schemaVersion, a kind ("console", "network", "breadcrumb", "error" or "websocket"), a seq capture-order number and a timestamp in epoch milliseconds, plus the fields of its kind.
+- [CatchFn](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/index.md) — Collect console, network and error evidence in the browser and Node, with redaction.
+- [Install](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/install.md) — Install catchfn: no runtime dependencies, for browsers and Node.js 18.17 or later.
+- [Packages](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/packages.md) — catchfn is one package: the collectors, the event schema and validator, and the redaction helpers.
+- [Patching and stop()](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-and-stop.md) — What each collector replaces while it runs, and what stop() puts back.
+- [Patching edge cases](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/patching-details.md) — Exactly what each collector reads and replaces, and the limits against page code that patches the same APIs.
+- [Quick start](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/quick-start.md) — Create CatchFn's collectors, start them and collect the evidence they captured.
+- [Redaction](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/redaction.md) — The helpers that redact URLs, headers, objects and strings before evidence leaves the page.
+- [Serialization](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/serialization.md) — How CatchFn snapshots captured values: the forms it keeps, its size bounds and what it drops.
+- [Time-window queries](https://github.com/21nCo/superfunctions/blob/dev/catchfn/docs/content/docs/time-window-queries.md) — Each collector keeps its newest events in a fixed-size buffer, and collect({ since, until }) returns those in a time window.

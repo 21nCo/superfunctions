@@ -2122,11 +2122,14 @@ describe('@billfn/core', () => {
 
     const firstRun = billfn.runReconciliationJob({ jobId: firstReplay.data.job.id });
     await firstClaimed;
-    await expect(
-      billfn.runReconciliationJob({ jobId: secondReplay.data.job.id })
-    ).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
-    releaseFirstClaim();
-    await expect(firstRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+    try {
+      await expect(billfn.runReconciliationJob({ jobId: secondReplay.data.job.id })).rejects.toMatchObject({
+        code: 'BILLFN_CONFLICT', message: 'Webhook receipt is held by another runner'
+      });
+    } finally {
+      releaseFirstClaim();
+      await expect(firstRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+    }
 
     const eventsAfter = await db.findMany({
       model: 'billingEvents',

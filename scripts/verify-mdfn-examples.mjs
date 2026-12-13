@@ -211,7 +211,7 @@ async function runExample(browserName, browser, example, contextOptions) {
     await page.waitForFunction(() => document.querySelector("[data-example-markdown]")?.textContent?.includes("https://assets.example.test/browser-note.txt"));
     const markdownAfterFile = await page.locator("[data-example-markdown]").textContent() ?? "";
     check(
-      markdownAfterFile.includes("[MDFN package documentation](https://github.com/21nCo/super-functions/tree/next/mdfn)."),
+      markdownAfterFile.includes("[MDFN package documentation](https://github.com/21nCo/superfunctions/tree/next/mdfn)."),
       `MDFN_EXAMPLE_EXISTING_LINK_CORRUPTED:${example.framework}`,
     );
     check(

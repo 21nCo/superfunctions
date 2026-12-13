@@ -5,7 +5,7 @@ description: "LogFn's package entry points: the root, browser and server entries
 
 | Import | Contents |
 | --- | --- |
-| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below (compatible with the `next` package) |
+| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below |
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
 | `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |

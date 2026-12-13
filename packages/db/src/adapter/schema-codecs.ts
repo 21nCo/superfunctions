@@ -21,6 +21,7 @@ import type {
   WhereClause,
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
+import { carryDeleteReturningScopes } from "./delete-returning-scope.js";
 
 // Tracks codec ownership so wrapping an already-configured adapter never encodes JSON twice.
 const codecSchemas = new WeakMap<object, TableSchemaMap>();
@@ -129,6 +130,12 @@ export function transformWhereForStorage(
 
   return where.map((clause) => {
     const field = table.fields[clause.field];
+    if (clause.operator === 'eq_exact') {
+      if (field && field.type !== 'string') {
+        throw new TypeError(`eq_exact requires a text field: ${model}.${clause.field}`);
+      }
+      return clause;
+    }
     const jsonText = field?.type === "json" && field.jsonStorageType === "json-text";
     if (jsonText && !["eq", "ne", "in", "not_in"].includes(clause.operator)) {
       throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
@@ -248,10 +255,10 @@ function wrapAdapterBaseWithSchema(
       }),
     ...(executeDelete && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
-        const rows = await executeDelete<T>({
+        const rows = await executeDelete<T>(carryDeleteReturningScopes(params, {
           ...params,
           where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,
-        });
+        }));
         return rows.map((row) => transformRecordForRuntime(schema, params.model, row));
       },
     }),

@@ -34,6 +34,16 @@ describe("@mdfn/markdown", () => {
     expect(result.preservation.touchedRegionOnly).toBe(true);
   });
 
+  it("keeps each list's own marker when the whole document is serialized again", () => {
+    const original = "- a\n- b\n\nMiddle\n\n+ c\n+ d\n";
+    const parsed = parseMarkdown(original);
+    const unplaced = { type: "paragraph" as const, content: [{ type: "text" as const, text: "New" }], source: { from: -1, to: -1, preservation: "semantic" as const, dirty: true } };
+    const document = { ...parsed.document, content: [unplaced, ...parsed.document.content] };
+    const result = serializeMarkdown({ document, originalSource: original });
+    expect(result.diagnostics.some((entry) => entry.code === "MDFN_DOCUMENT_NORMALIZED")).toBe(true);
+    expect(result.markdown).toBe("New\n\n- a\n- b\n\nMiddle\n\n+ c\n+ d\n");
+  });
+
   it("enforces resource limits and supports explicit formatting", () => {
     expect(() => parseMarkdown("12345", { maxBytes: 4 })).toThrowError(/MDFN_SOURCE_TOO_LARGE/);
     expect(() => parseMarkdown(`${"> ".repeat(32)}deep`, { maxDepth: 8 })).toThrowError(/MDFN_DEPTH_LIMIT_EXCEEDED:8/);
@@ -112,5 +122,31 @@ describe("@mdfn/markdown", () => {
     const parsed = parseMarkdown(source);
     expect(parsed.document.content[0].content?.[0]).toMatchObject({ type: "asset", attrs: { provider: "filefn", id: "asset-1", documentId: "doc", versionId: "v1" } });
     expect(parsed.diagnostics.map((entry) => entry.code)).not.toContain("MDFN_UNSAFE_URL");
+  });
+
+  describe("edited blocks", () => {
+    const paragraph = (text: string, source?: { from: number; to: number; dirty?: boolean; removes?: { from: number; to: number }[] }) => ({
+      type: "paragraph", content: [{ type: "text", text }],
+      ...(source ? { source: { preservation: "semantic" as const, ...source } } : {}),
+    });
+    const run = (original: string, edit: (nodes: ReturnType<typeof parseMarkdown>["document"]["content"]) => unknown[]): string => {
+      const parsed = parseMarkdown(original);
+      return serializeMarkdown({ document: { ...parsed.document, content: edit(parsed.document.content) as never }, originalSource: original }).markdown;
+    };
+
+    it("writes an opaque block that replaces existing source verbatim", () => {
+      const original = "a\n";
+      const html = "<div>raw</div>";
+      expect(run(original, () => [{ type: "opaque", text: html, source: { from: 0, to: 1, preservation: "opaque", dirty: true } }])).toBe(`${html}\n`);
+    });
+
+    it("keeps the original list marker when an edited list gains an item", () => {
+      const original = "- a\n- b\n";
+      const parsed = parseMarkdown(original);
+      const list = parsed.document.content[0];
+      const item = list.content![0];
+      const edited = { ...list, source: { ...list.source!, dirty: true }, content: [...list.content!, item] };
+      expect(serializeMarkdown({ document: { ...parsed.document, content: [edited] }, originalSource: original }).markdown).toBe("- a\n- b\n- a\n");
+    });
   });
 });

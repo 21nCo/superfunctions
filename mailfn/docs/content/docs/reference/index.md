@@ -1,10 +1,11 @@
 ---
 title: Reference
-description: MailFn domain, deployment, threat, and package contracts.
+description: Package guides, the operations guide and the threat model.
 ---
 
-Start with the detailed [specification](/docs/reference/spec), [threat model](/docs/reference/threat-model), and [operations guide](/docs/reference/operations). The [consumer fixtures](/docs/reference/consumers) describe package-boundary checks.
-
-Package guides: [core](/docs/reference/core), [Cloudflare](/docs/reference/cloudflare), [client](/docs/reference/client), [facade](/docs/reference/facade), [testing](/docs/reference/testing), [CLI](/docs/reference/cli), [MCP](/docs/reference/mcp), and [SendFn adapter](/docs/reference/sendfn).
-
-These pages mirror source Markdown under `mailfn/`. Keep source and site copies aligned when changing a public contract.
+- [Operations guide](/docs/reference/operations) and [threat model](/docs/reference/threat-model):
+  read before receiving live mail.
+- Packages: [core](/docs/reference/core), [Cloudflare](/docs/reference/cloudflare),
+  [client](/docs/reference/client), [`mailfn`](/docs/reference/facade), [testing](/docs/reference/testing),
+  [CLI](/docs/reference/cli), [MCP](/docs/reference/mcp) and [SendFn adapter](/docs/reference/sendfn).
+- The full [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md) is on GitHub.

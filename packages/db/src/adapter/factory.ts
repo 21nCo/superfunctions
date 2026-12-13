@@ -3,6 +3,8 @@
  */
 
 import { mergeCapabilities } from './capabilities.js';
+import { carryDeleteReturningScopes } from './delete-returning-scope.js';
+import { OperationNotSupportedError } from './errors.js';
 import type {
   Adapter,
   AdapterFactoryConfig,
@@ -13,6 +15,7 @@ import type {
   LibraryOptions,
   Logger,
   TransactionAdapter,
+  WhereClause,
 } from './types.js';
 import {  NamespaceManager } from '../utils/namespace.js';
 import {
@@ -44,6 +47,13 @@ export function createAdapterFactory(
   };
 }
 
+function validateExactText(value: unknown): void {
+  // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
+  if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError('eq_exact requires a well-formed string');
+  }
+}
+
 /** Apply the factory's predicate and output transformations to a transaction-bound delete. */
 export function wrapDeleteManyReturning(
   context: AdapterContext,
@@ -51,10 +61,13 @@ export function wrapDeleteManyReturning(
 ): NonNullable<TransactionAdapter['deleteManyReturning']> {
   return async (params) => {
     context.log.debug('deleteManyReturning', params);
-    const rows = await execute({
+    for (const clause of params.where ?? []) {
+      if (clause.operator === 'eq_exact') validateExactText(clause.value);
+    }
+    const rows = await execute(carryDeleteReturningScopes(params, {
       ...params,
       where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
-    });
+    }));
     return Promise.all(rows.map((row) => context.transformOutput(row, params.model)));
   };
 }
@@ -165,6 +178,17 @@ function wrapAdapter(
 ): Adapter {
   const capabilities = mergeCapabilities(config.capabilities ?? {});
 
+  function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
+    for (const clause of where ?? []) {
+      if (clause.operator !== 'eq_exact') continue;
+      if (upsert || !capabilities.operations.exactStringEquality) {
+        throw new OperationNotSupportedError(upsert ? 'upsert with eq_exact' : 'eq_exact', config.adapterId);
+      }
+      validateExactText(clause.value);
+    }
+    return (transformWhereForStorage(context.schema, model, where) ?? where) as T;
+  }
+
   return {
     // Metadata
     id: config.adapterId,
@@ -184,7 +208,7 @@ function wrapAdapter(
       context.log.debug('findOne', params);
       const result = await implementation.findOne({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
       return result ? context.transformOutput(result, params.model) : null;
     },
@@ -193,7 +217,7 @@ function wrapAdapter(
       context.log.debug('findMany', params);
       const results = await implementation.findMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
       return Promise.all(results.map((r) => context.transformOutput(r, params.model)));
     },
@@ -203,7 +227,7 @@ function wrapAdapter(
       const transformed = await context.transformInput(params.data, params.model, 'update');
       const result = await implementation.update({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
         data: transformed,
       });
       return context.transformOutput(result, params.model);
@@ -213,7 +237,7 @@ function wrapAdapter(
       context.log.debug('delete', params);
       return implementation.delete({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -232,7 +256,7 @@ function wrapAdapter(
       const transformed = await context.transformInput(params.data, params.model, 'update');
       return implementation.updateMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
         data: transformed,
       });
     },
@@ -241,7 +265,7 @@ function wrapAdapter(
       context.log.debug('deleteMany', params);
       return implementation.deleteMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -260,7 +284,7 @@ function wrapAdapter(
       );
       const result = await implementation.upsert({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where, true),
         create: transformedCreate,
         update: transformedUpdate,
       });
@@ -271,7 +295,7 @@ function wrapAdapter(
       context.log.debug('count', params);
       return implementation.count({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 

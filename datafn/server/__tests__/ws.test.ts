@@ -293,12 +293,14 @@ describe("WebSocketManager", () => {
     const c2: WebSocketClient = { send: vi.fn(), close: vi.fn() };
     const c3: WebSocketClient = { send: vi.fn(), close: vi.fn() };
 
-    manager.addClient(c1, { namespace: "ns1" });
+    manager.addClient(c1, { namespace: "ns1", kvReadKeys: ["test-key"] });
     manager.addClient(c2, { namespace: "ns2" });
     manager.addClient(c3, { namespace: "ns1" });
 
+    expect(manager["clientKvReadIds"].has(c1)).toBe(true);
     manager.close();
 
+    expect(manager["clientKvReadIds"].size).toBe(0);
     expect(c1.close).toHaveBeenCalledWith(1001, "Going Away");
     expect(c2.close).toHaveBeenCalledWith(1001, "Going Away");
     expect(c3.close).toHaveBeenCalledWith(1001, "Going Away");

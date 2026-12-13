@@ -14,8 +14,8 @@ Thank you for your interest in contributing to PlugFn! This document provides gu
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/21nCo/super-functions.git
-cd super-functions/plugfn/python
+git clone https://github.com/21nCo/superfunctions.git
+cd superfunctions/plugfn/python
 ```
 
 2. Create a virtual environment:
@@ -402,7 +402,7 @@ Report violations to: support@superfunctions.dev
 ## Questions?
 
 - **Documentation**: https://docs.superfunctions.dev/plugfn
-- **GitHub Issues**: https://github.com/21nCo/super-functions/issues
+- **GitHub Issues**: https://github.com/21nCo/superfunctions/issues
 - **Discord**: Join our community
 - **Email**: support@superfunctions.dev
 

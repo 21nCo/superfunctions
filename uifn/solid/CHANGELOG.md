@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.29
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.28
+
+- Bind the Combobox popup to its input when the trigger is omitted.
+
+## 0.0.27
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
+
+## 0.0.26
+
+- Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.
+
+## 0.0.25
+
+- Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom.
+
+## 0.0.24
+
+- Use the current UIfn core, DOM and adapter-kit packages.
+
 ## 0.0.23
 
 - Align exact UIfn dependencies with the styled overlay update.

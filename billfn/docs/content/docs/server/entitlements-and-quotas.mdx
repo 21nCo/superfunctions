@@ -37,7 +37,7 @@ const canSync = await billfn.subscriptionProvider.hasFeature(
 await billfn.services.grants.create({
   billingAccountId: "ba_user_user_123",
   subject: { principalId: "user_123" }, // creates the billing account when missing
-  planKey: "nucleus",
+  planKey: "pro",
   kind: "trial", // or "comp"
   expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
   operator: { id: "authfn", type: "service" },
@@ -75,7 +75,7 @@ await billfn.quotaProvider.recordUsage({
 });
 ```
 
-Phase 1 quota behavior includes:
+Quota behavior:
 
 - negative usage deltas are rejected
 - usage meter updates retry instead of doing a naive read-modify-write once

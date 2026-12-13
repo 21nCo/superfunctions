@@ -6,7 +6,7 @@ const config: DocsConfig = {
     title: "CliFn",
     description: "Reusable CLI building blocks for command execution, output, configuration, credentials, and safe automation.",
     basePath: "/docs",
-    editLink: { pattern: "https://github.com/21nCo/super-functions/edit/dev/clifn/docs/{path}" },
+    editLink: { pattern: "https://github.com/21nCo/superfunctions/edit/dev/clifn/docs/{path}" },
   },
   compat: { preset: "none" },
   content: {
@@ -21,14 +21,14 @@ const config: DocsConfig = {
   navigation: {
     topNav: [
       { label: "Docs", href: "/docs" },
-      { label: "Packages", href: "/docs/reference" },
-      { label: "GitHub", href: "https://github.com/21nCo/super-functions/tree/dev/clifn", external: true },
+      { label: "Reference", href: "/docs/reference" },
+      { label: "GitHub", href: "https://github.com/21nCo/superfunctions/tree/dev/clifn", external: true },
     ],
     sidebars: {
       docs: { title: "Documentation", root: true, include: ["docs/**"] },
     },
   },
-  search: { enabled: true, scopes: ["docs"], bodyIndexing: "summary" },
+  search: { enabled: true, scopes: ["docs"], bodyIndexing: "full" },
   auth: { enabled: false, mode: "public" },
   analytics: { enabled: false, provider: "watchfn", respectDnt: true },
 };

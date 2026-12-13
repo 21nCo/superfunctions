@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "github": {
-    "repository": "21nCo/super-functions",
+    "repository": "21nCo/superfunctions",
     "signerWorkflows": [
-      "21nCo/super-functions/.github/workflows/uifn-phase-14-compat.yml"
+      "21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml"
     ]
   }
 }

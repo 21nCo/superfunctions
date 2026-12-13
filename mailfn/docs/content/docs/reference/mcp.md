@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/mcp"
-description: Source package guide for MailFn mcp.
+description: The MailFn MCP server for agents.
 ---
 
 Agent-safe MCP server for focused MailFn workflows.

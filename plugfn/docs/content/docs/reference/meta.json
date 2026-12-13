@@ -2,8 +2,6 @@
   "title": "Reference",
   "pages": [
     "index",
-    "readiness",
-    "client-boundary",
-    "release-gates"
+    "client-boundary"
   ]
 }

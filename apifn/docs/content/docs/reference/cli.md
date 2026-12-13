@@ -121,7 +121,7 @@ version rule below requires (a new major, or a new minor while the major is `0`)
 comparison needs `--base` or `--base-spec`; without either, it is skipped and a breaking change passes.
 
 ```bash
-apifn check --base origin/dev --format markdown --report apifn-check.md
+apifn check --base origin/main --format markdown --report apifn-check.md
 apifn check --write   # rewrite a stale spec instead of failing
 ```
 

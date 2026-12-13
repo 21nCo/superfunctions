@@ -99,11 +99,14 @@
   }
 }
 
+/* Touchpad overscroll (rubber-band) stops at the page edge instead of showing the
+   browser's canvas past it. */
 html,
 body {
   font-family: var(--docsfn-font-sans);
   color: var(--text);
   background: var(--bg);
+  overscroll-behavior: none;
 }
 body {
   margin: 0;
@@ -199,7 +202,7 @@ body {
 
 /* Anchored headings land below the sticky header (its measured height). */
 .rails-docs :is(h1, h2, h3, h4, h5, h6)[id],
-#rails-content {
+#main_content {
   scroll-margin-top: calc(var(--docsfn-sticky-top-offset, 57px) + 1rem);
 }
 
@@ -227,7 +230,17 @@ body {
   font-size: 14px;
   font-weight: 500;
   color: var(--strong);
+}
+.rails-brand-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
   text-decoration: none;
+}
+.rails-brand a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .rails-brand-mark {
   display: grid;
@@ -246,6 +259,7 @@ body {
 .rails-brand-family {
   color: var(--faint);
   font-weight: 400;
+  text-decoration: none;
 }
 .rails-header nav {
   display: flex;
@@ -369,10 +383,6 @@ body {
 }
 /* The published theme hides this column on mobile; an open drawer must override it. */
 @media (max-width: 1023px) {
-  /* docsfn's tablet rule for pages with both columns outranks its phone rule (DOC-22); keep one column. */
-  .rails-docs .docsfn-container:has(.docsfn-sidebar-col):has(.docsfn-toc-col) {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .rails-docs .docsfn-sidebar-col.docsfn-sidebar-col--open {
     display: block;
     top: var(--docsfn-sticky-top-offset);
@@ -439,11 +449,19 @@ body {
   min-width: 0;
   max-width: 100%;
 }
-/* The server wraps each table (rails/scroll-tables.ts) in a focusable region that scrolls;
-   the table keeps its native display. */
+/* Each table sits in a focusable region that scrolls (rails/scroll-tables.ts,
+   RailsTableScroll.svelte); the table keeps its native display. DocsFn's own bordered
+   wrapper inside it grows to the table's width, so the focusable region is the one that
+   scrolls and the arrow keys move it. */
 .rails-table-scroll {
   max-width: 100%;
   overflow-x: auto;
+}
+.rails-table-scroll .docsfn-table-wrap {
+  width: fit-content;
+  min-width: 100%;
+  max-width: none;
+  overflow-x: visible;
 }
 :is(.docsfn-main, .rails-home-body) th,
 :is(.docsfn-main, .rails-home-body) td {
@@ -539,7 +557,7 @@ body {
 }
 
 /* The skip link's target takes focus without drawing a ring around the article. */
-#rails-content:focus {
+#main_content:focus {
   outline: none;
 }
 
@@ -560,6 +578,9 @@ body {
   padding: 1.25rem 1.5rem;
 }
 .rails-footer p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
   margin: 0;
   font-size: 0.8125rem;
   color: var(--muted);
@@ -573,54 +594,20 @@ body {
   color: var(--strong);
 }
 
-/* Touchpad overscroll (rubber-band) stops at the page edge instead of showing the
-   browser's canvas past it; html and body already paint the theme background. */
-html,
-body {
-  overscroll-behavior: none;
-}
-
-/* Syntax colours (stand-in until @docsfn/svelte highlights code itself). highlight.ts
-   renders each token with --shiki-light and --shiki-dark; pick the one for the theme. */
-pre.rails-code.shiki,
-pre.rails-code.shiki span {
-  color: var(--shiki-light, var(--text));
-}
-:root[data-theme="dark"] pre.rails-code.shiki,
-:root[data-theme="dark"] pre.rails-code.shiki span {
-  color: var(--shiki-dark, var(--text));
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) pre.rails-code.shiki,
-  :root:not([data-theme="light"]) pre.rails-code.shiki span {
-    color: var(--shiki-dark, var(--text));
-  }
-}
-:is(.docsfn-main, .rails-home-body) pre.rails-code {
+/* Code blocks use the Rails monospace type. @docsfn/svelte colours each token for the page theme. */
+:is(.docsfn-main, .rails-home-body) pre[data-docsfn-code="true"] {
   background: var(--code-bg);
   font-family: var(--rails-mono);
   font-size: 13px;
   line-height: 1.6;
 }
 
-/* Footer pager: Next sits on the right and mirrors Previous (stand-in until
-   @docsfn/svelte aligns it itself). */
-.docsfn-pagination-next {
-  justify-content: flex-end;
-  text-align: right;
-}
-/* On the first page there is no Previous card, so keep Next in the right-hand column. */
-@media (min-width: 641px) {
-  .docsfn-pagination-next {
-    grid-column: 2;
-  }
-}
-
-/* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab). */
-.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre) {
+/* Tab panels that hold prose next to the code (DocsFn pads only the code inside a tab; a code
+   block is a bare pre or, from @docsfn/svelte 0.0.6, a .docsfn-code-block). */
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre, .docsfn-code-block) {
   margin-inline: 1rem;
 }
-.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre):first-child {
+.docsfn-content [data-docsfn-tabs="true"] [role="tabpanel"] > .docsfn-content > :not(pre, .docsfn-code-block):first-child {
   margin-top: 1rem;
 }
 

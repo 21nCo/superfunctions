@@ -32,6 +32,26 @@ describe("LLM consumer content roots", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it.each([".", "missing"])("refuses a collection configured with a list of directories (content root %s)", async (root) => {
+    const cwd = mkdtempSync(join(tmpdir(), "docs-llms-list-"));
+    try {
+      for (const directory of ["content/docs", "guide", "more"]) mkdirSync(join(cwd, directory), { recursive: true });
+      writeFileSync(join(cwd, "content", "docs", "index.md"), "# Default\n");
+      const config = {
+        schemaVersion: 1,
+        site: { title: "Fixture", basePath: "/docs" },
+        content: { root, docsDir: ["guide", "more"] },
+        navigation: { sidebars: { docs: { root: true, include: ["docs/**"] } } },
+        search: { enabled: false, scopes: [] },
+      };
+      writeFileSync(join(cwd, "docsfn.config.ts"), `export default ${JSON.stringify(config)};`);
+      await expect(loadLlmsSiteSource(cwd, { buildManifest, loadDocsConfig, FsContentProvider }))
+        .rejects.toThrow("Docs sites read one docs directory; got a list: guide, more");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("LLM loader front matter policy", () => {
@@ -491,12 +511,12 @@ describe("source links for unhosted sites", () => {
 
   it("rewrites known docs pages to their GitHub sources and keeps anchors", () => {
     expect(withSourceLinks("[Guide](/docs/guide#setup) [About](/docs/about)", manifest, "clifn", undefined))
-      .toBe("[Guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/guide/index.md#setup) [About](/docs/about)");
+      .toBe("[Guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/guide/index.md#setup) [About](/docs/about)");
   });
 
   it("keeps query strings on rewritten source links", () => {
     expect(withSourceLinks("[Guide](/docs/guide?tab=ts#setup)", manifest, "clifn", undefined))
-      .toBe("[Guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/guide/index.md?tab=ts#setup)");
+      .toBe("[Guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/guide/index.md?tab=ts#setup)");
   });
 
   it("leaves text unchanged when a public origin is configured", () => {

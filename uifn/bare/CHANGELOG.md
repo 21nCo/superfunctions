@@ -1,8 +1,33 @@
 # Changelog
 
+## 0.0.30
+
+- Align the front-door package with @uifn/core and @uifn/registry 0.0.30.
+
+## 0.0.29
+
+- Align the front-door package with the core and source installer.
+
+## 0.0.28
+
+- Align the front-door package with @uifn/core and @uifn/registry 0.0.28.
+
+## 0.0.27
+
+- Align the front-door package with @uifn/core and @uifn/registry 0.0.27.
+
+## 0.0.26
+
+- Align the front-door package with @uifn/core and @uifn/registry 0.0.26.
+
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
 ## 0.0.24
 
 - Align exact UIfn dependencies with the styled overlay update.
+- Check the package names and version the `uifn` command passes to npm before running it, and start npm or the CLI only with an argument array, never through a shell.
 
 ## 0.0.23
 

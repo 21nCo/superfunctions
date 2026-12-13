@@ -44,7 +44,7 @@
     "directory": "searchfn/core"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "publishConfig": {
     "access": "public"

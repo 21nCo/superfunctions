@@ -1,0 +1,44 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/probefn/test/**",
+        "$TURBO_ROOT$/probefn/packages/browser-runner/src/**",
+        "$TURBO_ROOT$/probefn/packages/session-reporter/src/**",
+        "$TURBO_ROOT$/probefn/packages/mcp-server/src/**"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/probefn/test/**",
+        "$TURBO_ROOT$/probefn/packages/browser-runner/src/**",
+        "$TURBO_ROOT$/probefn/packages/session-reporter/src/**",
+        "$TURBO_ROOT$/probefn/packages/mcp-server/src/**"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/probefn/test/**",
+        "$TURBO_ROOT$/probefn/packages/browser-runner/src/**",
+        "$TURBO_ROOT$/probefn/packages/session-reporter/src/**",
+        "$TURBO_ROOT$/probefn/packages/mcp-server/src/**"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/probefn/test/**",
+        "$TURBO_ROOT$/probefn/packages/browser-runner/src/**",
+        "$TURBO_ROOT$/probefn/packages/session-reporter/src/**",
+        "$TURBO_ROOT$/probefn/packages/mcp-server/src/**"
+      ]
+    }
+  }
+}

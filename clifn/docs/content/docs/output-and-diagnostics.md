@@ -34,4 +34,4 @@ const diagnostics = [createDiagnostic({
 process.stdout.write(formatDiagnosticsJson(redactDiagnostics(diagnostics)));
 ```
 
-Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/super-functions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.
+Redaction applies to diagnostic `details`; applications should still avoid putting credentials in messages or paths. Formatters sort diagnostics and add a trailing newline. Consult the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for types and the [source](https://github.com/21nCo/superfunctions/blob/dev/clifn/core/src/diagnostics.ts) for redaction rules.

@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/cli"
-description: Source package guide for MailFn cli.
+description: The mailfn command-line tool.
 ---
 
 Least-privilege MailFn CLI built with `@clifn/core`.

@@ -62,6 +62,9 @@ export interface UIFnNormalizedSelectionItem {
   readonly group?: string;
 }
 
+/** Decides whether an item stays visible for a non-empty query in an editable primitive (Combobox). */
+export type UIFnSelectionFilter = (item: UIFnNormalizedSelectionItem, query: string) => boolean;
+
 export interface UIFnSelectionInputs<TItem = UIFnSelectionItemInput> {
   readonly items?: readonly TItem[];
   readonly itemAdapter?: UIFnSelectionItemAdapter<TItem>;
@@ -300,8 +303,10 @@ function equalKeys(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((key, index) => key === right[index]);
 }
 
-function createIds(config: UIFnSelectionPrimitiveConfig, env: UIFnEnvironment): UIFnSelectionIds {
-  const resolved = createUIFnEnvironment(env);
+function createIds(
+  config: UIFnSelectionPrimitiveConfig,
+  resolved: ReturnType<typeof createUIFnEnvironment>,
+): UIFnSelectionIds {
   const allocator = createUIFnIdAllocator(resolved, config.primitive);
   const token = resolved.generateId(config.slug);
   const ids = Object.fromEntries(config.anatomy.map((part) => [
@@ -317,6 +322,17 @@ function createIds(config: UIFnSelectionPrimitiveConfig, env: UIFnEnvironment): 
       return `${rootId}-${part}-${normalizeUIFnIdToken(key) || 'item'}`;
     },
   });
+}
+
+function visibleKeys(
+  items: readonly UIFnNormalizedSelectionItem[],
+  query: string,
+  filter: UIFnSelectionFilter | undefined,
+  locale: string,
+): string[] {
+  if (filter) return items.filter((item) => filter(item, query)).map((item) => item.id);
+  const matcher = createLocaleMatcher(locale);
+  return items.filter((item) => matcher.includes(item.textValue, query)).map((item) => item.id);
 }
 
 function eventValue(event?: UIFnPartEvent): string {
@@ -336,7 +352,7 @@ function itemArgument(
 
 export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItemInput>(
   config: UIFnSelectionPrimitiveConfig,
-  inputs: UIFnSelectionInputs<TItem> = {},
+  inputs: UIFnSelectionInputs<TItem> & { readonly filter?: UIFnSelectionFilter } = {},
   env: UIFnEnvironment = {},
 ): UIFnSelectionController<TItem> {
   const contentPart = config.contentPart ?? 'content';
@@ -350,10 +366,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     ? (inputs.defaultChecked === true || inputs.defaultChecked === 'indeterminate' ? 'on' : null)
     : config.booleanAlias === 'pressed' ? (inputs.defaultPressed ? 'on' : null) : inputs.defaultValue;
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
-  const ids = createIds(config, env);
+  const runtime = createUIFnEnvironment(env);
+  const ids = createIds(config, runtime);
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
   let intrinsicDisabled = inputs.disabled ?? false;
+  // Read the caller's filter on each recompute: adapters pass a live inputs proxy, and update() can replace it.
+  let filterOverride: { readonly filter: UIFnSelectionFilter | undefined } | null = null;
+  const currentFilter = (): UIFnSelectionFilter | undefined => (filterOverride ? filterOverride.filter : inputs.filter);
   let fieldsetDisabled = false;
   const registrationCounts = new Map<string, number>();
   const dynamicallyRegistered = new Set<string>();
@@ -376,7 +396,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (formValues.some((value) => value === '[object Object]')) failSerialization({ reason: 'implicit-object-string' });
     const query = base.inputValue;
     const visible = config.editable && query
-      ? items.filter((item) => createLocaleMatcher(base.locale).includes(item.textValue, query)).map((item) => item.id)
+      ? visibleKeys(items, query, currentFilter(), base.locale)
       : items.map((item) => item.id);
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);
@@ -523,11 +543,30 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     });
   };
 
+  // A controlled owner commits a requested open state later, so several handlers of one event (a dismissing layer
+  // and the input both handling one Escape) would each ask again. The same request is made once until the owner
+  // syncs its state or the task ends.
+  let requestedOpen: boolean | null = null;
+  let requestTimer: unknown;
+  const clearOpenRequest = () => {
+    if (requestTimer !== undefined) runtime.scheduler.clearTimeout(requestTimer);
+    requestTimer = undefined;
+    requestedOpen = null;
+  };
   const setOpen = (next: boolean, sync = false) => {
+    if (sync) clearOpenRequest();
     const state = store.getState();
     if (state.open === next) return;
-    if (openControlled && !sync) inputs.onOpenChange?.(next);
-    else patch({ open: next });
+    if (openControlled && !sync) {
+      if (requestedOpen === next) return;
+      clearOpenRequest();
+      requestedOpen = next;
+      requestTimer = runtime.scheduler.setTimeout(() => {
+        requestTimer = undefined;
+        requestedOpen = null;
+      }, 0);
+      inputs.onOpenChange?.(next);
+    } else patch({ open: next });
     if (!sync && !openControlled) inputs.onOpenChange?.(next);
   };
 
@@ -1095,6 +1134,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     getState: store.getState,
     subscribe: store.subscribe,
     update(next) {
+      // Install a replacement filter first, so a recompute triggered by the same update never runs the old one.
+      const filterChanged = 'filter' in next;
+      if (filterChanged) filterOverride = { filter: (next as { readonly filter?: UIFnSelectionFilter }).filter };
       if (next.itemAdapter !== undefined) adapter = next.itemAdapter;
       if (next.items !== undefined) actions.setItems(next.items);
       if (next.value !== undefined) actions.syncValue(next.value, next.syncSequence);
@@ -1116,7 +1158,17 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
       if (Object.keys(patchable).length > 0) patch(patchable);
+      else if (filterChanged) {
+        // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
+        // Compare against the queued tail: a subscriber can swap filters while an earlier update is still queued.
+        const current = store.getQueuedState();
+        const recomputed = materialize(current);
+        if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
+      }
     },
-    destroy: store.destroy,
+    destroy() {
+      clearOpenRequest();
+      store.destroy();
+    },
   });
 }

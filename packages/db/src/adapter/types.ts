@@ -191,6 +191,8 @@ export interface WhereClause {
   field: string;
   operator:
     | 'eq'
+    /** Exact text equality, subject to the adapter's exactStringEquality capability. */
+    | 'eq_exact'
     | 'ne'
     | 'gt'
     | 'gte'

@@ -69,4 +69,4 @@ export type { PrismaAdapterConfig } from './prisma/index.js';
 
 // Kysely adapter
 export { kyselyAdapter } from './kysely/index.js';
-export type { KyselyAdapterConfig, KyselyDialect } from './kysely/index.js';
+export type { KyselyAdapterConfig, KyselyDeleteReturningNamespacePlugin, KyselyDialect } from './kysely/index.js';

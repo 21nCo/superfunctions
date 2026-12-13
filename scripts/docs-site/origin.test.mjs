@@ -53,7 +53,7 @@ it.each(["extfn", "authfn", "filefn"])("%s generator owns public URLs independen
       }
     }
   } finally { rmSync(base, { recursive: true, force: true }); }
-});
+}, 30_000); // runs the generator in four Node processes, each loading @docsfn/core and the whole content tree
 
 it.skipIf(process.platform === "win32")("actual deploy CLI forwards public targets and Node compatibility for all consumers", () => {
   const base = mkdtempSync(join(tmpdir(), "docs-deploy-origin-"));

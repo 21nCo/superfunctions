@@ -19,7 +19,7 @@ MDFN keeps the Markdown source authoritative while every editing surface stays i
 | Authoring | Product | Active |
 | Review | Editorial | Draft |
 
-Learn more in the [MDFN package documentation](https://github.com/21nCo/super-functions/tree/next/mdfn).
+Learn more in the [MDFN package documentation](https://github.com/21nCo/superfunctions/tree/next/mdfn).
 `;
 
 export function createExampleController(): EditorController {

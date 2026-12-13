@@ -28,6 +28,7 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
+import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
@@ -90,6 +91,7 @@ function buildWhere(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
   where: WhereClause[] | undefined,
+  dialect: DrizzleDialect,
 ) {
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
@@ -99,6 +101,8 @@ function buildWhere(
     const val = clause.value as any;
 
     switch (op) {
+      case 'eq_exact':
+        return exactTextSql(sql, dialect, col, val);
       case 'eq':
         if (val === null) {
           return isNull(col);
@@ -195,7 +199,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model, connection);
-      const condition = buildWhere(drizzleOps, table, where);
+      const condition = buildWhere(drizzleOps, table, where, dialect);
       return connection.delete(table).where(condition);
     };
 
@@ -263,7 +267,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         const q = db.select(selection as any).from(tbl);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const rows = await q.where(cond).limit(1).execute();
         return rows?.[0] ?? null;
       },
@@ -272,7 +276,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         let q = db.select(selection as any).from(tbl);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         if (cond) q = q.where(cond) as any;
         const order = buildOrder(drizzleOps, tbl, orderBy);
         if (order && order.length > 0) q = q.orderBy(...order) as any;
@@ -287,7 +291,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!where || where.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
           await q.execute();
@@ -305,7 +309,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async updateMany({ model, where, data }: UpdateManyParams): Promise<number> {
         const tbl = resolveTable(model);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const q = db.update(tbl).set(data as any).where(cond);
         const result = await q.execute();
         // drizzle returns driver-dependent result; for better-sqlite3 it's { changes: N, lastInsertRowid: X }
@@ -317,7 +321,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!where || where.length === 0) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         await db.delete(tbl).where(cond).execute();
       },
 
@@ -402,7 +406,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       async count({ model, where }: CountParams): Promise<number> {
         const tbl = resolveTable(model);
         const { sql } = drizzleOps;
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const rows = await db
           .select({ value: sql<number>`count(*)`.as('value') })
           .from(tbl)
@@ -505,7 +509,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql' },
         transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },

@@ -35,7 +35,7 @@ Whatever adapter you pick, your enabled plugin set determines the schema you
 need. The [Drizzle guide](./drizzle) includes complete Superfunctions and
 Drizzle Kit configuration plus the commands to generate and apply a migration.
 The CLI imports the configured app declaration, reads `authApp.getSchema()`,
-and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/super-functions/tree/dev/clifn) for full options.
+and writes the adapter-specific schema file. See [the CLI docs](https://github.com/21nCo/superfunctions/tree/dev/clifn) for full options.
 
 ## Namespacing
 

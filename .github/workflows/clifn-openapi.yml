@@ -44,3 +44,8 @@ jobs:
 
       - name: Test OpenAPI commands and types
         run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 openapi
+
+      - name: Test OAuth and native keychain
+        env:
+          CLIFN_REQUIRE_SYSTEM_KEYCHAIN: "1"
+        run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 tests/auth.test.ts tests/auth-native-value.test.ts

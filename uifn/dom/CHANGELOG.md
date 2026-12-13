@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.29
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.28
+
+- Keep portal styling defaults separate from caller attributes and let an input anchor a popup when the trigger is omitted.
+- An Escape that dismisses a layer no longer also closes a surrounding native modal `<dialog>`, even when a handler stops the keydown; the next Escape still does. A layer without a dismissal handler leaves Escape alone. A handler's own `requestClose()` on that dialog still closes it.
+
+## 0.0.27
+
+- Use @uifn/core 0.0.28.
+
+## 0.0.26
+
+- Use @uifn/core 0.0.27.
+
+## 0.0.25
+
+- Keep the keyboard-highlighted option of a Select, Combobox or Autocomplete popup in view inside the popup, and carry a component root's size and the nearest density onto portalled popups, menus and overlays.
+
+## 0.0.24
+
+- Use the current UIfn core.
+
 ## 0.0.23
 
 - Align exact UIfn dependencies with the styled overlay update.

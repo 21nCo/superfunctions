@@ -7,7 +7,7 @@ HostFn uses `rsync` to transfer your project files to the remote server. Rsync i
 
 ## How File Sync Works
 
-During **Phase 2** of deployment, HostFn runs rsync to sync your local project directory to the remote server:
+During the file sync step of deployment (step 3), HostFn runs rsync to sync your local project directory to the remote server:
 
 ```bash
 rsync -avz --delete -e "ssh -o StrictHostKeyChecking=no -o BatchMode=yes" \
