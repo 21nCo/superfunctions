@@ -43,6 +43,7 @@
     editableOptions,
     effectiveAppearance,
     humanize,
+    isThenable,
     registryDefaults,
     schemeChoices,
     mergeLabels,
@@ -99,15 +100,10 @@
     if (!store) return;
     try {
       const result = store.save(next);
-      if (isThenable(result)) result.then(undefined, (error: unknown) => failed(error, next));
+      if (isThenable(result)) Promise.resolve(result).catch((error: unknown) => failed(error, next));
     } catch (error) {
       failed(error, next);
     }
-  }
-
-  function isThenable(value: unknown): value is PromiseLike<unknown> {
-    return value !== null && (typeof value === 'object' || typeof value === 'function') &&
-      typeof (value as { then?: unknown }).then === 'function';
   }
 
   function failed(error: unknown, next: SavedAppearance): void {

@@ -42,7 +42,7 @@
   import { AlertDialog } from '@uifn/components-svelte/alert-dialog';
   import { Button } from '@uifn/components-svelte/button';
   import { Input } from '@uifn/components-svelte/input';
-  import { mergeLabels, withChoices } from './appearance.js';
+  import { isThenable, mergeLabels, withChoices } from './appearance.js';
   import { AppearanceProfileError } from '@uifn/theme';
   import { mergeProfileLabels, nameErrorMessage, profileSummary } from './profiles.js';
 
@@ -92,6 +92,8 @@
   // The applied appearance whose save failed, as compared choices. The note holds while it is still the bound one; an
   // app's $state binding hands back a proxy, so the choices are compared, not the object.
   let unsavedApplied: string | undefined = $state();
+  // Counts applies, so an asynchronous save that fails after a later apply does not mark that one unsaved.
+  let applies = 0;
   // The store a rename or delete was begun on: a store that replaced it never receives it.
   let actionStore: AppearanceProfileStore | undefined;
 
@@ -218,14 +220,23 @@
     changed();
     // As in AppearanceSettings: the change applies before it is saved, so a store that throws cannot hold it back.
     onapply?.(profile, value);
-    let failed: boolean;
-    try {
-      failed = appearanceStore?.save(next) === false;
-    } catch {
-      failed = true;
-    }
+    const run = ++applies;
+    const key = choicesKey(next);
     // The profile stays applied for now; the status says it will not survive a reload.
-    unsavedApplied = failed ? choicesKey(next) : undefined;
+    const fail = () => {
+      if (run === applies && choicesKey(appearance) === key) unsavedApplied = key;
+    };
+    unsavedApplied = undefined;
+    let result: unknown;
+    try {
+      result = appearanceStore?.save(next);
+    } catch {
+      fail();
+      return;
+    }
+    // A store that saves asynchronously fails when its promise rejects or resolves to false.
+    if (isThenable(result)) Promise.resolve(result).then((saved) => { if (saved === false) fail(); }, fail);
+    else if (result === false) fail();
   }
 
   function startRename(profile: AppearanceProfile): void {

@@ -237,6 +237,14 @@ describe('AppearanceSettings', () => {
     }
   });
 
+  it('reports nothing when a store saves through a thenable that fulfils', async () => {
+    const onerror = vi.fn();
+    setup({}, { save: () => ({ then: (resolve: (value: unknown) => void) => resolve(undefined) }), onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onerror).not.toHaveBeenCalled();
+  });
+
   it('keeps a default label when a label map entry is undefined', () => {
     setup({}, { labels: { families: { uifn: undefined, 'uifn-high-contrast': 'Contraste élevé' } } });
     expect(within(group('Color scheme')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Standard', 'Contraste élevé']);
