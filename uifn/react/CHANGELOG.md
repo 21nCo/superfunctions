@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+
 ## 0.0.32
 
 - Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.

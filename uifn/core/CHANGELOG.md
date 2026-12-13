@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.32
+
+- In an editable Command, Combobox, Autocomplete or TagsInput, Space types a space in the input instead of choosing the highlighted item.
+- A selection controller created with items and no `nullable` selects nothing until an item is chosen, matching its `nullable` default; pass `nullable: false` to start on the first item. The first enabled item is highlighted from the start, as it is when items arrive later.
+- Editable primitives keep their options out of the Tab order (`tabIndex` -1) and mark the highlighted option with `data-highlighted`, so focus stays in the input and Tab never lands on an option.
+- Enter that chooses the highlighted item in an editable input cancels the key, so a form does not submit and a keyboard shortcut bound to the same keys does not run as well.
+- A controlled input (`inputValue`) keeps the typed text until its owner syncs it, so typing in the middle of the text no longer moves the caret to the end.
+
 ## 0.0.31
 
 - `createLocaleMatcher().startsWith` and `.includes` compare whole characters with their accents, so an unaccented query matches an accented label (`reg` matches `Réglages`, `cafei` matches `Caféine`). Every match the code-point comparison found before still matches, including a prefix typed partway through a syllable.
