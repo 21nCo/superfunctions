@@ -218,6 +218,14 @@ describe('AppearanceSettings', () => {
     expect(checkedIn('Mode')).toBe('dark');
   });
 
+  it('keeps a choice the app adds in place when users change another one', async () => {
+    render(ReactiveAppearanceHarness);
+    await fireEvent.click(screen.getByRole('button', { name: 'Make compact' }));
+    expect(checkedIn('Density')).toBe('compact');
+    await fireEvent.click(radio('Shape', 'Round'));
+    expect(JSON.parse(screen.getByTestId('saved').textContent!)).toMatchObject({ density: 'compact', shape: 'round' });
+  });
+
   it('keeps the scheme pickers and focus in place while a theme is chosen', async () => {
     setup({}, { appearance: { scheme: { light: 'uifn-dark' } } });
     expect(groupNames()).toContain('Color scheme');
@@ -227,6 +235,14 @@ describe('AppearanceSettings', () => {
     await fireEvent.keyDown(first, { key: 'End' });
     expect(checkedIn('Color scheme')).toBe('uifn-high-contrast');
     expect(document.activeElement?.getAttribute('value')).toBe('uifn-high-contrast');
+  });
+
+  it('offers the scheme a reset lands on, even from the other side', async () => {
+    const darkDefault = { ...registry, defaults: { scheme: { mode: 'light', light: 'uifn-dark' } } } as AppearanceProfileRegistry;
+    setup({}, { registry: darkDefault, appearance: { scheme: { light: 'uifn-light' } } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
+    const checked = group(groupNames().find((name) => name.includes('olor scheme'))!).querySelector('input:checked');
+    expect(checked).not.toBeNull();
   });
 
   it('keeps its radios out of a surrounding form', async () => {

@@ -9,4 +9,6 @@
 </script>
 
 <button type="button" onclick={() => { appearance.scheme!.mode = 'dark'; }}>Make dark</button>
+<button type="button" onclick={() => { appearance.density = 'compact'; }}>Make compact</button>
+<output data-testid="saved">{JSON.stringify(appearance)}</output>
 <AppearanceSettings bind:appearance {policy} {registry} />

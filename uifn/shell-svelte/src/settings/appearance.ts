@@ -96,6 +96,8 @@ type MutableSaved = { -readonly [Key in keyof SavedAppearance]?: SavedAppearance
 function ownData(source: unknown, key: string): unknown {
   if (source === null || typeof source !== 'object') return undefined;
   try {
+    // `in` first: a reactive proxy (Svelte $state) then tracks a key that is missing now and added later.
+    if (!(key in source)) return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(source, key);
     // Read a data property through normal access too, so a reactive proxy (Svelte $state) tracks it.
     return descriptor && 'value' in descriptor ? (source as Record<string, unknown>)[key] : undefined;
@@ -220,7 +222,9 @@ function offeredThemes(
     registered.options.every((id) => rule.options.includes(id));
   if (!isOpen) return rule.options;
   const side = axis === 'scheme.light' ? 'light' : 'dark';
-  const own = rule.options.filter((id) => themeSide(registry, id) === side || id === rule.default);
+  // The theme a reset lands on stays offered, so the picker can always show it.
+  const reset = resolveAppearance(policy, undefined, registryDefaults(registry)).value.scheme[side];
+  const own = rule.options.filter((id) => themeSide(registry, id) === side || id === rule.default || id === reset);
   return own.length > 0 ? own : rule.options;
 }
 
