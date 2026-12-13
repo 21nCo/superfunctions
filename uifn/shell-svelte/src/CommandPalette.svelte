@@ -103,6 +103,19 @@
   // keeps its key (and its highlight) while the query changes.
   const tokens = new Map<string, string>();
 
+  // Groups get tokens too: the list derives element ids from them, and different names (two non-Latin names, or
+  // "Go to" and "Go-to") can normalize to the same id.
+  const groupTokens = new Map<string, string>();
+  function groupToken(group: string): string {
+    let token = groupTokens.get(group);
+    if (!token) {
+      token = `group-${groupTokens.size + 1}`;
+      groupTokens.set(group, token);
+    }
+    return token;
+  }
+
+
   // The command list keeps the value and text it last reported until the values passed to it change, so the palette
   // mirrors both and clears them on each opening: nothing chosen or typed in an earlier opening carries over.
   let selection = $state<string | null>(null);
@@ -125,6 +138,7 @@
         fieldText = '';
         selection = null;
         tokens.clear();
+        groupTokens.clear();
       }
       wasOpen = isOpen;
     });
@@ -134,19 +148,29 @@
   // state.
   let portalTarget = $state.raw(untrack(() => container));
   let portalOpen = false;
+  // A new portal mounts closed and opens on the next tick, so the dialog never opens while its portal remounts.
+  let portalReady = $state(true);
   $effect.pre(() => {
     const next = container;
     const isOpen = open;
     untrack(() => {
-      if (!isOpen || !portalOpen) portalTarget = next;
+      if ((!isOpen || !portalOpen) && next !== portalTarget) {
+        portalTarget = next;
+        portalReady = false;
+        void tick().then(() => { portalReady = true; });
+      }
       portalOpen = isOpen;
     });
   });
 
-  // The palette searches in a session of its own, so another consumer of the registry can neither replace its
-  // results nor cancel its sources.
+  // The palette searches in a session of its own while it is open, so another consumer of the registry can neither
+  // replace its results nor cancel its sources, and closing it cancels the sources it is waiting on.
   let session = $state.raw<CommandSearch<Context> | null>(null);
   $effect.pre(() => {
+    if (!open) {
+      session = null;
+      return;
+    }
     const created = commands.createSearch();
     session = created;
     return () => created.destroy();
@@ -215,7 +239,7 @@
   const items = $derived(sections.flatMap((section) => section.items.map((entry) => ({
     value: entry.key,
     label: entry.label,
-    ...(section.group === undefined ? {} : { group: section.group }),
+    ...(section.group === undefined ? {} : { group: untrack(() => groupToken(section.group!)) }),
   }))));
 
   const commandsOnly = $derived(query.trimStart().startsWith('>'));
@@ -321,7 +345,7 @@
   }
 </script>
 
-<Dialog.Root open={open} onOpenChange={setOpen}>
+<Dialog.Root open={open && portalReady} onOpenChange={setOpen}>
   <!-- The portal reads its container when it mounts, so a new container mounts a new portal. -->
   {#key portalTarget}
   <Dialog.Portal container={portalTarget}>
@@ -329,7 +353,7 @@
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
       <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
         <Command.Root
-          items={open && mounted ? items : []}
+          items={open && mounted && portalReady ? items : []}
           filter={showAll}
           nullable
           {open}
@@ -349,8 +373,9 @@
                   {@render row(entry)}
                 {/each}
               {:else}
-                <Command.Group value={section.group} aria-label={groupLabel(section.group)}>
-                  <Command.GroupHeading value={section.group}>{groupLabel(section.group)}</Command.GroupHeading>
+                {@const token = untrack(() => groupToken(section.group!))}
+                <Command.Group value={token} aria-label={groupLabel(section.group)}>
+                  <Command.GroupHeading value={token}>{groupLabel(section.group)}</Command.GroupHeading>
                   {#each section.items as entry (entry.key)}
                     {@render row(entry)}
                   {/each}

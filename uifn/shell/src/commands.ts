@@ -61,7 +61,8 @@ export interface CommandRegistry<Context> {
 
 interface SearchSession<Context> extends CommandSearch<Context> {
   removePublished(registration: CommandRegistration<Context> | SourceRegistration<Context>): void;
-  close(): void;
+  /** Closes the session at once and returns what notifies its subscribers and aborts its pending search. */
+  shut(): () => void;
 }
 
 interface SourceRegistration<Context> {
@@ -277,21 +278,25 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         ) !== registration);
         if (remaining.length !== results.length) publish(query, commandsOnly, loading, remaining);
       },
-      close() {
-        if (closed) return;
-        // Closed before aborting or notifying, so an abort handler or subscriber that searches again is refused.
-        // Subscribers hear the empty snapshot once, so a consumer showing results clears them.
+      shut() {
+        if (closed) return () => undefined;
+        // Closed and emptied before any callback runs, so a subscriber or abort handler that searches again is
+        // refused and reads no old results. Subscribers then hear the empty snapshot once.
         closed = true;
         sessions.delete(session);
         const request = active;
         active = null;
-        publish('', false, false, []);
+        const subscribers = [...listeners];
         listeners.clear();
-        request?.abort();
+        snapshot = empty;
+        return () => {
+          for (const listener of subscribers) notify(listener, empty);
+          request?.abort();
+        };
       },
       destroy() {
         if (session === shared) return;
-        session.close();
+        session.shut()();
       },
     };
     if (!destroyed) sessions.add(session);
@@ -363,7 +368,9 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       commands.clear();
       sources.clear();
       recent.clear();
-      for (const session of [...sessions]) session.close();
+      // Every session is closed before any of their subscribers or abort handlers run.
+      const finish = [...sessions].map((session) => session.shut());
+      for (const notifyAndAbort of finish) notifyAndAbort();
     },
   };
 }

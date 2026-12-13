@@ -372,6 +372,7 @@ describe('CommandPalette', () => {
       await rerender({ container: host, open: true });
       await settle();
       expect(host.contains(screen.getByRole('dialog'))).toBe(true);
+      expect(highlighted()).toBe(options()[0]);
     } finally {
       host.remove();
     }
@@ -385,6 +386,35 @@ describe('CommandPalette', () => {
     await settle();
     expect(screen.queryAllByRole('option')).toHaveLength(0);
     expect(status()).toBe('No results');
+  });
+
+  it('cancels the sources it is waiting on when it closes', async () => {
+    let signal: AbortSignal | undefined;
+    const search = vi.fn((query: string, _context: Context, requestSignal: AbortSignal) => {
+      if (query === 'zz') signal = requestSignal;
+      return query === 'zz' ? new Promise<never>(() => undefined) : [];
+    });
+    setup({ source: { id: 'people', search } });
+    await openWithShortcut();
+    await type('zz');
+    expect(signal?.aborted).toBe(false);
+    await fireEvent.keyDown(field(), { key: 'Escape' });
+    await settle();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('gives groups distinct ids even when their names normalize alike', async () => {
+    const commands = createCommands<Context>();
+    commands.register({ id: 'a', label: 'Alpha', group: 'ナビゲーション', run: () => undefined });
+    commands.register({ id: 'b', label: 'Beta', group: '作成', run: () => undefined });
+    commands.register({ id: 'c', label: 'Gamma', group: 'Go to', run: () => undefined });
+    commands.register({ id: 'd', label: 'Delta', group: 'Go-to', run: () => undefined });
+    render(PaletteHarness, { props: { commands, open: true } });
+    await settle();
+    const groups = screen.getAllByRole('group');
+    expect(groups.map((group) => group.getAttribute('aria-label')).sort()).toEqual(['Go to', 'Go-to', 'ナビゲーション', '作成'].sort());
+    const ids = [...document.querySelectorAll('[data-uifn-part="group"], [data-uifn-part="groupHeading"]')].map((element) => element.id);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('portals into a given container, so a shortcut scoped to it closes the palette from the field', async () => {

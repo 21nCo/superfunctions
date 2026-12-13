@@ -502,4 +502,21 @@ describe('createCommands', () => {
     expect(resultIds(await retried!)).toEqual([]);
     expect(session.getSnapshot()).toMatchObject({ query: '', loading: false });
   });
+
+  it('closes every session before any subscriber hears the shutdown', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const first = registry.createSearch();
+    const second = registry.createSearch();
+    await first.search('doc', undefined);
+    await second.search('doc', undefined);
+    let during: CommandSnapshot<void> | undefined;
+    first.subscribe((snapshot) => {
+      if (snapshot.query === '' && !during) void second.search('doc', undefined).then((value) => { during = value; });
+    });
+    registry.destroy();
+    await Promise.resolve();
+    expect(resultIds(second.getSnapshot())).toEqual([]);
+    expect(during && resultIds(during)).toEqual([]);
+  });
 });
