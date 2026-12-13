@@ -109,15 +109,16 @@
   <p class="settings-demo-note">Email and in-app notifications.</p>
 {/snippet}
 
-<div
-  class="settings-demo"
-  style={themeStyle}
-  data-uifn-workbench="svelte"
-  data-uifn-loaded="true"
-  data-uifn-settings-demo={policyName}
->
-  <!-- The appearance is applied here, inside the page's theme, so the page's own style never overwrites it. -->
-  <div bind:this={preview} class="settings-demo-preview">
+<div class="settings-demo" style={themeStyle}>
+  <!-- The appearance (data-uifn-shape included) is applied here, inside the page's theme, so the page's own style
+       never overwrites it. -->
+  <div
+    bind:this={preview}
+    class="settings-demo-preview"
+    data-uifn-workbench="svelte"
+    data-uifn-loaded="true"
+    data-uifn-settings-demo={policyName}
+  >
   <AppShell {layout} {sidebar} {topbar} mainLabel="Settings">
     <SettingsLayout
       bind:current
