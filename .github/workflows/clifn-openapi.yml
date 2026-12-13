@@ -5,6 +5,7 @@ on:
     branches: [dev]
     paths:
       - "clifn/core/**"
+      - "devfn/cli/**"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
       - "package-lock.json"
@@ -34,7 +35,12 @@ jobs:
           node-version: "22"
 
       - name: Install CliFn dependencies
+        if: runner.os != 'Windows'
         run: npm ci --workspace "@clifn/core" --include-workspace-root=false --ignore-scripts --no-audit --no-fund
+
+      - name: Install Windows fixture dependencies
+        if: runner.os == 'Windows'
+        run: npm ci --workspace "@clifn/core" --workspace "@devfn/cli" --workspace "@devfn/compose" --workspace "@devfn/config" --workspace "@devfn/core" --workspace "@devfn/ports" --workspace "@devfn/processes" --workspace "@devfn/proxy" --include-workspace-root --ignore-scripts --no-audit --no-fund
 
       - name: Build CliFn
         run: npm run build --workspace "@clifn/core"
@@ -49,3 +55,13 @@ jobs:
         env:
           CLIFN_REQUIRE_SYSTEM_KEYCHAIN: "1"
         run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 tests/auth.test.ts tests/auth-native-value.test.ts
+
+      - name: Test scaffold and configuration final entries on Windows
+        if: runner.os == 'Windows'
+        run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 final-symlink-writes tests/config.test.ts tests/scaffold.test.ts
+
+      - name: Build DevFn and test init final entries on Windows
+        if: runner.os == 'Windows'
+        run: >-
+          npx turbo run build --filter=@devfn/cli --concurrency=2
+          && npm test --workspace "@devfn/cli" -- --maxWorkers=2 --minWorkers=1 test/cli.test.ts -t 'init|runtime ignore|leaves the outside target untouched|rolls back only the manifest'
