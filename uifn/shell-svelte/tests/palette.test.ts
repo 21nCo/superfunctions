@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { createCommands, type CommandOptions, type CommandSource, type ShortcutRegistry } from '@uifn/shell';
 import PaletteHarness from './fixtures/PaletteHarness.svelte';
+import { createReactiveContext } from './fixtures/reactive-context.svelte.js';
 
 afterEach(() => cleanup());
 
@@ -250,6 +251,40 @@ describe('CommandPalette', () => {
     expect(runs).toEqual([]);
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(input.value).toBe('new ');
+  });
+
+  it('keeps results out of the Tab order and marks the active one', async () => {
+    setup();
+    await openWithShortcut();
+    for (const option of options()) expect(option.tabIndex).toBe(-1);
+    expect(options().map((option) => option.hasAttribute('data-highlighted'))).toEqual([true, false, false]);
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    await settle();
+    expect(options().map((option) => option.hasAttribute('data-highlighted'))).toEqual([false, true, false]);
+  });
+
+  it('never runs a result on a modified Space', async () => {
+    const { runs } = setup();
+    await openWithShortcut();
+    await fireEvent.keyDown(field(), { key: ' ', ctrlKey: true });
+    await fireEvent.keyDown(field(), { key: ' ', metaKey: true });
+    await settle();
+    expect(runs).toEqual([]);
+    expect((field() as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('searches again when a reactive context changes in place', async () => {
+    const context = createReactiveContext();
+    const commands = createCommands<{ user: string; section?: string }>();
+    commands.register({ id: 'archive', label: 'Archive message', when: (value) => value.section === 'inbox', run: () => undefined });
+    commands.register({ id: 'complete', label: 'Complete task', when: (value) => value.section === 'tasks', run: () => undefined });
+    render(PaletteHarness, { props: { commands, open: true, context } });
+    await settle();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['Archive message']);
+    context.section = 'tasks';
+    await settle();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['Complete task']);
   });
 
   it('offers a named close button that returns focus', async () => {

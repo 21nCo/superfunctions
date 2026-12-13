@@ -132,8 +132,10 @@
     const source = commands;
     const text = query;
     const value = context;
+    // Searching is tracked, so a `when` or source that reads reactive state (such as a field of a `$state` context)
+    // searches again when that state changes.
+    void source.search(text, value);
     untrack(() => {
-      void source.search(text, value);
       snapshot = source.getSnapshot();
     });
   });
@@ -226,11 +228,36 @@
 
   const navigationKeys = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']);
 
+  // Results are reached from the search field, never by Tab, so the palette marks the active result itself: the
+  // one the field names as its aria-activedescendant.
+  let activeId = $state<string | null>(null);
+  let watched: { input: HTMLInputElement; observer: MutationObserver } | null = null;
+
+  function watchField(event: FocusEvent): void {
+    const input = event.currentTarget as HTMLInputElement;
+    if (watched?.input === input) return;
+    watched?.observer.disconnect();
+    const read = () => { activeId = input.getAttribute('aria-activedescendant'); };
+    const observer = new MutationObserver(read);
+    observer.observe(input, { attributes: true, attributeFilter: ['aria-activedescendant'] });
+    watched = { input, observer };
+    read();
+  }
+
+  $effect(() => () => {
+    watched?.observer.disconnect();
+    watched = null;
+  });
+
+  const isActive = (key: string) => activeId !== null && activeId.endsWith(`-item-${key}`);
+
   function handleInputKeydown(event: KeyboardEvent): void {
     const input = event.currentTarget as HTMLInputElement;
-    // Space types a space in the search field; it never runs the highlighted result.
-    if (event.key === ' ' && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    // Space types a space in the search field and never runs the highlighted result, with or without modifiers;
+    // a Space that is part of an input method composition is left to it.
+    if (event.key === ' ' && !event.isComposing) {
       event.preventDefault();
+      if (event.ctrlKey || event.metaKey) return;
       input.setRangeText(' ', input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
       input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ' ', inputType: 'insertText' }));
       return;
@@ -273,7 +300,7 @@
           data-mode={commandsOnly ? 'commands' : 'search'}
         >
           <Command.Label>{label}</Command.Label>
-          <Command.Input {placeholder} onkeydown={handleInputKeydown} />
+          <Command.Input {placeholder} onfocus={watchField} onkeydown={handleInputKeydown} />
           <Command.List>
             {#each sections as section (section.group ?? null)}
               {#if section.group === undefined}
@@ -306,7 +333,7 @@
 </Dialog.Root>
 
 {#snippet row(entry: Entry)}
-  <Command.Item value={entry.key}>
+  <Command.Item value={entry.key} tabindex={-1} data-highlighted={isActive(entry.key)}>
     {#if entry.icon && icon}
       <span data-uifn-shell-part="command-palette-icon" aria-hidden="true">{@render icon(entry.icon, entry.result)}</span>
     {/if}
