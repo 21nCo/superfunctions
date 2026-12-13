@@ -173,7 +173,10 @@
       }
       if (!target) return;
       const container = byId(target);
-      if (!returnFocus && active && !lostFocus(active) && !within(container, active)) returnFocus = active;
+      // Making the rest of the shell inert can blur the opener before this runs (a layout call from a shortcut rather
+      // than a toggle), so the element focused before the update stands in for it.
+      const opener = !lostFocus(active) ? active : focusBefore?.isConnected ? focusBefore : null;
+      if (!returnFocus && opener && !within(container, opener)) returnFocus = opener;
       overlayFocusTarget(target)?.focus({ preventScroll: true });
     });
   });
@@ -285,7 +288,8 @@
   function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
     userKeydown?.(event);
     if (event.defaultPrevented || !overlayShown) return;
-    if (event.key === 'Tab') trapTab(event);
+    // A modified Tab belongs to the browser or platform, as in Sidebar's resize handle.
+    if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) trapTab(event);
     else if (event.key === 'Escape' && closeOverlays()) event.preventDefault();
   }
 

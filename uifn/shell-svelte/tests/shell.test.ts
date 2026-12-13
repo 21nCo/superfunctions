@@ -383,6 +383,65 @@ describe('AppShell', () => {
     expect(document.activeElement).toBe(projects);
   });
 
+  it('leaves a modified Tab to the browser while an overlay is open', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(sidebarToggle());
+    await tick();
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    expect(document.activeElement).toBe(nav);
+    for (const modifier of ['ctrlKey', 'altKey', 'metaKey'] as const) {
+      const event = new KeyboardEvent('keydown', { key: 'Tab', [modifier]: true, bubbles: true, cancelable: true });
+      nav.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(nav);
+    }
+  });
+
+  it('returns focus to the opener when making the shell inert blurs it before the overlay opens', async () => {
+    // Browsers blur a focused element as soon as it becomes inert; jsdom does not, so the setter does it here.
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'inert');
+    const setAttribute = Element.prototype.setAttribute;
+    const blurIfInside = (element: Element) => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && element.contains(active)) active.blur();
+    };
+    Element.prototype.setAttribute = function (this: Element, name: string, value: string) {
+      setAttribute.call(this, name, value);
+      if (name === 'inert') blurIfInside(this);
+    };
+    Object.defineProperty(HTMLElement.prototype, 'inert', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return descriptor?.get ? descriptor.get.call(this) : this.hasAttribute('inert');
+      },
+      set(this: HTMLElement, value: boolean) {
+        if (descriptor?.set) descriptor.set.call(this, value);
+        else if (value) setAttribute.call(this, 'inert', '');
+        else this.removeAttribute('inert');
+        if (value) blurIfInside(this);
+      },
+    });
+    try {
+      const { layout } = setup({ narrow: true });
+      await tick();
+      const toggle = sidebarToggle();
+      toggle.focus();
+      layout.toggleSidebar();
+      await tick();
+      expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+      await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      await tick();
+      await Promise.resolve();
+      expect(sidebarRoot().hidden).toBe(true);
+      expect(document.activeElement).toBe(toggle);
+    } finally {
+      Element.prototype.setAttribute = setAttribute;
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, 'inert', descriptor);
+      else delete (HTMLElement.prototype as { inert?: boolean }).inert;
+    }
+  });
+
   it('keeps Tab on the close button of a panel sheet with no other stops', async () => {
     setup({ narrow: true });
     await tick();
