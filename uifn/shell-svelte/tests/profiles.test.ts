@@ -463,6 +463,17 @@ describe('AppearanceProfiles', () => {
     expect(summary('Acme')['Color scheme']).toBe('System · Acme light / Acme');
   });
 
+  it('names the family a paired picker shows selected under the policy', async () => {
+    const families = [
+      { id: 'standard', label: 'Standard', light: 'uifn-light', dark: 'uifn-dark' },
+      { id: 'custom', label: 'Custom', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+    ];
+    const policy = definePolicy({ 'scheme.dark': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'system', light: 'uifn-light', dark: 'uifn-high-contrast-dark' } } });
+    await saveProfile('Shared');
+    expect(summary('Shared')['Color scheme']).toBe('System · Standard');
+  });
+
   it('names families as the picker does under the policy it is given', async () => {
     const light = FIRST_PARTY_THEMES['uifn-light'];
     const dark = FIRST_PARTY_THEMES['uifn-dark'];

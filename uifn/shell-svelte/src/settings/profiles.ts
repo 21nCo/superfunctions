@@ -9,6 +9,7 @@ import {
   deriveSchemeFamilies,
   extendLabels,
   schemeChoices,
+  selectedFamily,
   humanize,
   type AppearanceSchemeFamily,
   type AppearanceSettingsLabels,
@@ -140,14 +141,17 @@ export function profileSummary(
   const { mode, light, dark } = appearance.scheme;
   // The picker's families under the policy; without one, derived from every registered theme as an open policy groups
   // them, so a theme with a family of its own keeps it.
-  const picked = policy ? schemeChoices(policy, registry, families, appearanceLabels.families).all : [];
+  const choices = policy ? schemeChoices(policy, registry, families, appearanceLabels.families) : undefined;
+  const picked = choices?.all ?? [];
   const named = picked.length > 0 ? picked : families ?? deriveSchemeFamilies(registry, [
     ...Object.keys(FIRST_PARTY_THEMES), ...Object.keys(registry.themes ?? {}), light, dark,
   ], appearanceLabels.families);
   const lightName = themeName(named, light);
   const darkName = themeName(named, dark);
   // A family that pairs exactly these themes names them in every mode, as the paired picker does.
-  const pair = named.find((family) => family.light === light && family.dark === dark);
+  // A paired picker names the family it would show selected; otherwise the family that pairs exactly these themes.
+  const pair = (choices?.paired ? selectedFamily(choices, appearance) : undefined) ??
+    named.find((family) => family.light === light && family.dark === dark);
   const themes = pair?.label ?? (mode === 'light' ? lightName
     : mode === 'dark' ? darkName
     : lightName === darkName ? lightName : `${lightName} / ${darkName}`);
