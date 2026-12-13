@@ -34,16 +34,20 @@ const styledDataDisplay = new Set([
   "card", "meter", "pagination", "progress", "scroll-area", "separator", "table",
 ]);
 
+// The Svelte app shell page: the whole viewport in the square and soft shapes.
+const shellRoute = { path: "/shell", family: "shell", slug: "app-shell", title: "App shell" };
+const shellShapes = ["square", "soft"];
+
 // Selection controls whose options live in a popup: the selection matrix also captures them open.
 const styledSelectionPopups = new Set(["combobox", "select"]);
 
 function visualMatrixOptions(shared, filters) {
   const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly;
-  const themes = filters.shapeOnly || styledMatrix ? shapeThemes : shared.workbenchThemes;
+  const themes = filters.shapeOnly || styledMatrix || filters.shellOnly ? shapeThemes : shared.workbenchThemes;
   return {
     themes: filters.theme ? [filters.theme] : themes,
-    viewportIds: filters.viewport ? [filters.viewport] : styledMatrix ? ["desktop", "mobile"] : Object.keys(viewports),
-    shapes: styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
+    viewportIds: filters.viewport ? [filters.viewport] : styledMatrix || filters.shellOnly ? ["desktop", "mobile"] : Object.keys(viewports),
+    shapes: filters.shellOnly ? shellShapes : styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
     captureSelector: filters.controlsOnly || filters.selectionOnly || filters.dataDisplayOnly ? ".fixture-grid" : undefined,
     openOverlay: filters.overlaysOnly,
     popupSlugs: filters.selectionOnly ? styledSelectionPopups : undefined,
@@ -316,6 +320,7 @@ function routeSelector(route) {
   if (route.family === "component") return `[data-uifn-component="${route.slug}"]`;
   if (route.family === "pattern") return `[data-uifn-pattern="${route.slug}"]`;
   if (route.family === "sf") return `[data-uifn-sf="${route.slug}"]`;
+  if (route.family === "shell") return `[data-uifn-shell="root"]`;
   return `[data-uifn-scenario="${route.slug}"]`;
 }
 
@@ -1474,6 +1479,7 @@ export async function runBrowserQa({ command, argv }) {
     filters.overlaysOnly && "--overlays-only",
     filters.selectionOnly && "--selection-only",
     filters.dataDisplayOnly && "--data-display-only",
+    filters.shellOnly && "--shell-only",
   ].filter(Boolean);
   if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
   if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly) {
@@ -1484,6 +1490,17 @@ export async function runBrowserQa({ command, argv }) {
     }
     if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error(`${flag} requires a light or dark theme`);
     if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error(`${flag} requires a desktop or mobile viewport`);
+  }
+  if (filters.shellOnly) {
+    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", route: shellRoute.path })) {
+      if (filters[name] && filters[name] !== value) throw new Error(`--shell-only requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    if (filters.family && filters.family !== shellRoute.family) throw new Error(`--shell-only requires --family ${shellRoute.family}`);
+    if (filters.slug && filters.slug !== shellRoute.slug) throw new Error(`--shell-only requires --slug ${shellRoute.slug}`);
+    if (filters.profile) throw new Error("--shell-only does not take --profile");
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--shell-only requires a light or dark theme");
+    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--shell-only requires a desktop or mobile viewport");
   }
   if (filters.shapeOnly) {
     const required = { scope: "visual", framework: "svelte", route: shapeBaselineRoute, viewport: "desktop" };
@@ -1497,13 +1514,13 @@ export async function runBrowserQa({ command, argv }) {
   const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
-  let routes = shared.workbenchRoutes.filter((route) =>
+  let routes = filters.shellOnly ? [shellRoute] : shared.workbenchRoutes.filter((route) =>
     routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
       && (!filters.overlaysOnly || styledOverlays.has(route.slug))
       && (!filters.selectionOnly || styledSelection.has(route.slug))
       && (!filters.dataDisplayOnly || styledDataDisplay.has(route.slug))
   );
-  if (!routes.length && filters.route && !filters.shapeOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly && !filters.dataDisplayOnly) {
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.shellOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly && !filters.dataDisplayOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;

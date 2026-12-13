@@ -15,6 +15,7 @@
     "@uifn/examples-shared": "*",
     "@uifn/patterns": "*",
     "@uifn/sf": "*",
+    "@uifn/shell-svelte": "*",
     "@uifn/svelte": "*",
     "svelte": "^5.46.1"
   },
