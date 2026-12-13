@@ -217,6 +217,94 @@ describe('CommandPalette', () => {
     expect(options()).toHaveLength(3);
   });
 
+  it('runs the same command again in a later opening and reopens with an empty, expanded field', async () => {
+    const { runs } = setup();
+    await openWithShortcut();
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await settle();
+    expect(runs).toEqual(['go-inbox:test-user']);
+    await openWithShortcut();
+    expect((field() as HTMLInputElement).value).toBe('');
+    expect(field().getAttribute('aria-expanded')).toBe('true');
+    expect(options()[0].getAttribute('aria-selected')).not.toBe('true');
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await settle();
+    expect(runs).toEqual(['go-inbox:test-user', 'go-inbox:test-user']);
+    await openWithShortcut();
+    await type('inbox');
+    await fireEvent.keyDown(field(), { key: 'Escape' });
+    await settle();
+    await openWithShortcut();
+    expect(field().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('types a space instead of running the highlighted result', async () => {
+    const { runs } = setup();
+    await openWithShortcut();
+    await type('new');
+    const input = field() as HTMLInputElement;
+    input.setSelectionRange(3, 3);
+    const notCancelled = await fireEvent.keyDown(input, { key: ' ' });
+    await settle();
+    expect(notCancelled).toBe(false);
+    expect(runs).toEqual([]);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('new ');
+  });
+
+  it('offers a named close button that returns focus', async () => {
+    setup();
+    await openWithShortcut();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(before());
+  });
+
+  it('scrolls the highlighted result into view as the keyboard moves', async () => {
+    setup();
+    await openWithShortcut();
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
+    try {
+      await fireEvent.keyDown(field(), { key: 'End' });
+      await settle();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+    expect(highlighted()).toBe(options()[2]);
+    expect(scrolled.at(-1)).toBe(options()[2]);
+  });
+
+  it('keeps results whose ids would collide apart', async () => {
+    const run = vi.fn();
+    const { commands } = setup({ source: { id: 'a:b', search: () => [{ id: 'c', label: 'Zq one', run }] } });
+    commands.registerSource({ id: 'a', search: () => [{ id: 'b:c', label: 'Zq two', run }] });
+    commands.register({ id: 'zq_x', label: 'Zq three', run });
+    commands.register({ id: 'zq-x', label: 'Zq four', run });
+    await openWithShortcut();
+    await type('zq');
+    const labels = options().map((option) => option.textContent?.trim()).sort();
+    expect(labels).toEqual(['Zq four', 'Zq one', 'Zq three', 'Zq two']);
+    expect(new Set(options().map((option) => option.id)).size).toBe(4);
+  });
+
+  it('runs a chosen command once, on the registry it was chosen from', async () => {
+    const first = vi.fn();
+    const commands = createCommands<Context>();
+    commands.register({ id: 'only', label: 'Only command', run: first });
+    const replacement = createCommands<Context>();
+    const { rerender } = render(PaletteHarness, {
+      props: { commands, open: true, onOpenChange: (next: boolean) => { if (!next) void rerender({ commands: replacement }); } },
+    });
+    await settle();
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await settle();
+    expect(first).toHaveBeenCalledTimes(1);
+  });
+
   it('opens through the bindable open prop and leaves the keys out with keys={false}', async () => {
     const { rerender } = setup({ keys: false });
     await openWithShortcut();

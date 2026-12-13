@@ -283,8 +283,11 @@ function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
   const { themes, viewportIds, shapes, popupSlugs } = filters.scope === "visual"
     ? visualMatrixOptions(shared, filters)
     : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
-  // A route with an open-popup capture runs each cell twice: closed, then with the popup open.
-  const routeVariants = routes.reduce((count, route) => count + (popupSlugs?.has(route.slug) ? 2 : 1), 0);
+  // A route with an open-popup capture runs each cell twice: closed, then with the popup open. In the visual
+  // scope the app shell also runs each cell with the command palette open.
+  const routeVariants = routes.reduce((count, route) => count + 1
+    + (popupSlugs?.has(route.slug) ? 1 : 0)
+    + (filters.scope === "visual" && route.family === "shell" ? 1 : 0), 0);
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),

@@ -17,6 +17,8 @@
     shortcutId?: string;
     /** Accessible name of the dialog and its search field. */
     label?: string;
+    /** Accessible name of the close button. */
+    closeLabel?: string;
     placeholder?: string;
     /** Shown when nothing matches. */
     emptyText?: string;
@@ -50,6 +52,7 @@
     keys = 'Mod+K',
     shortcutId = 'command-palette',
     label = 'Command palette',
+    closeLabel = 'Close',
     placeholder = 'Search or type > for commands',
     emptyText = 'No results',
     loadingText = 'Searching…',
@@ -92,12 +95,33 @@
     return target.register({ id, keys: shortcutKeys, allowInInput: true, run: () => setOpen(!untrack(() => open)) });
   });
 
+  // Each result gets a short token for its key, so two results never share a key or an element id, and a result
+  // keeps its key (and its highlight) while the query changes.
+  const tokens = new Map<string, string>();
+
+  // The command list keeps the value and text it last reported until the values passed to it change, so the palette
+  // mirrors both and clears them on each opening: nothing chosen or typed in an earlier opening carries over.
+  let selection = $state<string | null>(null);
+  let fieldText = $state('');
+
+  // The list gets its results only once mounted and open: it highlights the first result when they arrive, and
+  // nothing is selected until a result is chosen.
+  let mounted = $state(false);
+  $effect(() => {
+    mounted = true;
+  });
+
   // Each opening starts from an empty query.
   let wasOpen = false;
   $effect.pre(() => {
     const isOpen = open;
     untrack(() => {
-      if (isOpen && !wasOpen) query = '';
+      if (isOpen && !wasOpen) {
+        query = '';
+        fieldText = '';
+        selection = null;
+        tokens.clear();
+      }
       wasOpen = isOpen;
     });
   });
@@ -120,11 +144,21 @@
     return commands.subscribe((next) => { snapshot = next; });
   });
 
+  function tokenFor(result: CommandResult<Context>): string {
+    const identity = JSON.stringify(result.kind === 'command' ? ['command', result.item.id] : ['source', result.source, result.item.id]);
+    let token = tokens.get(identity);
+    if (!token) {
+      token = `result-${tokens.size + 1}`;
+      tokens.set(identity, token);
+    }
+    return token;
+  }
+
   const entries = $derived.by(() => {
     const seen = new Set<string>();
     const list: Entry[] = [];
     for (const result of snapshot.results) {
-      const key = result.kind === 'command' ? `command:${result.item.id}` : `source:${result.source}:${result.item.id}`;
+      const key = untrack(() => tokenFor(result));
       if (seen.has(key)) continue;
       seen.add(key);
       list.push({
@@ -166,19 +200,23 @@
   let committing = false;
 
   async function choose(key: string): Promise<void> {
+    // A second Enter or click before the palette has closed runs nothing.
+    if (!open) return;
     const entry = entries.find((candidate) => candidate.key === key);
     if (!entry) return;
+    const registry = commands;
     const value = context;
     // Close first, so focus is back where it was before the command moves it. The registry reports a failing
     // command to its onError and resolves false.
     setOpen(false);
     await tick();
-    const succeeded = await commands.run(entry.result, value);
+    const succeeded = await registry.run(entry.result, value);
     onRun?.(entry.result, succeeded);
   }
 
   function handleValueChange(value: unknown): void {
     const key = Array.isArray(value) ? value[0] : value;
+    selection = typeof key === 'string' ? key : null;
     if (typeof key !== 'string') return;
     // The command list also writes the chosen label into the field; the query stays.
     committing = true;
@@ -186,7 +224,29 @@
     void choose(key);
   }
 
+  const navigationKeys = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']);
+
+  function handleInputKeydown(event: KeyboardEvent): void {
+    const input = event.currentTarget as HTMLInputElement;
+    // Space types a space in the search field; it never runs the highlighted result.
+    if (event.key === ' ' && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      input.setRangeText(' ', input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ' ', inputType: 'insertText' }));
+      return;
+    }
+    // Keep the highlighted result in view as the keyboard moves through a long list.
+    if (navigationKeys.has(event.key)) {
+      void tick().then(() => {
+        const id = input.getAttribute('aria-activedescendant');
+        const option = id ? input.ownerDocument.getElementById(id) : null;
+        option?.scrollIntoView?.({ block: 'nearest' });
+      });
+    }
+  }
+
   function handleInputValueChange(value: string): void {
+    fieldText = value;
     if (committing) {
       committing = false;
       return;
@@ -201,17 +261,19 @@
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
       <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
         <Command.Root
-          items={items}
+          items={open && mounted ? items : []}
           filter={showAll}
-          value={null}
-          inputValue={query}
+          nullable
+          {open}
+          value={selection}
+          inputValue={fieldText}
           onValueChange={handleValueChange}
           onInputValueChange={handleInputValueChange}
           data-uifn-shell-part="command-palette-command"
           data-mode={commandsOnly ? 'commands' : 'search'}
         >
           <Command.Label>{label}</Command.Label>
-          <Command.Input {placeholder} />
+          <Command.Input {placeholder} onkeydown={handleInputKeydown} />
           <Command.List>
             {#each sections as section (section.group ?? null)}
               {#if section.group === undefined}
@@ -234,6 +296,9 @@
             {/if}
           </Command.List>
         </Command.Root>
+        <Dialog.Close aria-label={closeLabel} data-uifn-shell-part="command-palette-close">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        </Dialog.Close>
         <div role="status" data-uifn-shell-part="command-palette-status">{open ? status : ''}</div>
       </Dialog.Content>
     </Dialog.Positioner>
