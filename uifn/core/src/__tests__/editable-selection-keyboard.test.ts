@@ -177,7 +177,36 @@ describe('non-editable selection defaults', () => {
   });
 });
 
+describe('closed Combobox', () => {
+  it('chooses nothing on Enter while its list is hidden and leaves the key to the form', () => {
+    const onValueChange = vi.fn();
+    const combobox = createComboboxController({ items, onValueChange });
+    const event = keydown('Enter');
+    combobox.parts.input.getProps().on?.keydown?.(event);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    combobox.destroy();
+  });
+});
+
 describe('TagsInput chips', () => {
+  it('read the shown draft of a controlled field for Backspace and commit keys', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['red'], inputValue: '', onInputValueChange: vi.fn() } as never);
+    tags.actions.setInputValue('written');
+    tags.parts.input.getProps().on?.keydown?.(keydown('Backspace'));
+    expect(tags.getState().selectedKeys).toEqual(['red']);
+    tags.destroy();
+  });
+
+  it('keep a roving tab stop after an initial query that matched none of them', async () => {
+    const { createTagsInputController } = await import('../primitives');
+    const tags = createTagsInputController({ defaultValue: ['red', 'blue'], defaultInputValue: 'zzz' } as never);
+    const keys = tags.getState().items.map((item) => item.id);
+    expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
+    tags.destroy();
+  });
+
   it('keep their roving tab stop', async () => {
     const { createTagsInputController } = await import('../primitives');
     const tags = createTagsInputController({ defaultValue: ['one', 'two'] } as never);

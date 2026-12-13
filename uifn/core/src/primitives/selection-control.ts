@@ -426,7 +426,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
 
   const initialInputValue = inputControlled ? inputs.inputValue! : inputs.defaultInputValue ?? '';
   // An editable primitive starts on an option its initial query shows, so the highlight never names a hidden row.
-  const initiallyShown = config.editable && initialInputValue
+  const initiallyShown = config.editable && config.inputRole === 'combobox' && initialInputValue
     ? new Set(visibleKeys(items, initialInputValue, currentFilter(), inputs.locale ?? 'en'))
     : null;
   const initialFocus = reconcileCollectionKey(createListCollection({
@@ -889,14 +889,20 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
 
   // Whether Enter in the input chooses an option the user can see: the list is shown (a Command's always is), the control
   // is writable and the focused option is visible and enabled. Only then is the key cancelled.
-  const choosesFromShownList = (event: UIFnPartEvent | undefined): boolean => {
+  const enterReachesOption = (event: UIFnPartEvent | undefined): boolean => {
     const state = store.getState();
     const focused = state.focusedItem;
     if (!focused || state.composing || (event as { isComposing?: boolean } | undefined)?.isComposing) return false;
     if (state.disabled || state.readOnly || config.inputRole !== 'combobox') return false;
     if (!state.open && config.primitive !== 'Command') return false;
     const item = state.items.find((entry) => entry.id === focused);
-    if (!item || item.disabled || !state.visibleItems.includes(focused)) return false;
+    return Boolean(item && !item.disabled && state.visibleItems.includes(focused));
+  };
+  const choosesFromShownList = (event: UIFnPartEvent | undefined): boolean => {
+    if (!enterReachesOption(event)) return false;
+    const state = store.getState();
+    const focused = state.focusedItem!;
+    const item = state.items.find((entry) => entry.id === focused)!;
     // Choosing the option already chosen, with its label already in the field and no popup to close, does nothing.
     if (mode === 'single' && state.selectedKeys.includes(focused)) {
       const text = inputControlled ? state.draftValue : state.inputValue;
@@ -982,18 +988,23 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         input: (event) => actions.setInputValue(eventValue(event)),
         keydown: (event) => {
           const key = event?.key ?? '';
+          // The text the field shows: a controlled draft its owner has yet to sync counts.
+          const shownText = () => {
+            const current = store.getState();
+            return current.composing || inputControlled ? current.draftValue : current.inputValue;
+          };
           if (
             config.inputCommitKeys?.includes(key)
-            && store.getState().inputValue.trim().length > 0
+            && shownText().trim().length > 0
           ) {
             event?.preventDefault?.();
-            actions.addValue(store.getState().inputValue);
+            actions.addValue(shownText());
             return;
           }
           if (
             config.inputCommitKeys
             && key === 'Backspace'
-            && store.getState().inputValue.length === 0
+            && shownText().length === 0
           ) {
             const lastValue = store.getState().selectedKeys.at(-1);
             if (lastValue) actions.removeValue(lastValue);
@@ -1005,6 +1016,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           // Enter that chooses the highlighted item is handled here, so a form does not submit and a keyboard
           // shortcut bound to the same keys (which skips cancelled events) does not run as well.
           if (key === 'Enter' && choosesFromShownList(event)) event?.preventDefault?.();
+          // In an editable combobox, Enter chooses only an option the user can see; otherwise it is left to the form.
+          if (key === 'Enter' && listOptions && !enterReachesOption(event)) return;
           actions.handleKeyDown(key);
         },
         compositionstart: () => actions.compositionStart(),

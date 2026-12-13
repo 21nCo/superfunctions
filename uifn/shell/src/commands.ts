@@ -305,7 +305,8 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         if (closed || !search) return;
         const { command } = registration;
         if (search.matches.some((match) => match.registration === registration)) return;
-        if (!canRun(command, search.context) || commands.get(command.id) !== registration) return;
+        // A `when` that searches again and then throws reports nothing: its search is no longer current.
+        if (!canRun(command, search.context, () => last === search) || commands.get(command.id) !== registration) return;
         const rank = commandRank(command, search.query, matcher, words);
         // A callback may have searched again or matched this registration meanwhile.
         if (rank === undefined || last !== search || search.matches.some((match) => match.registration === registration)) return;

@@ -597,4 +597,25 @@ describe('createCommands', () => {
     registry.register(command('logs', 'Open logs'));
     expect(resultIds(second.getSnapshot())).toEqual(['docs', 'logs']);
   });
+
+  it('reports no error from a live registration whose when searched again before throwing', async () => {
+    const onError = vi.fn();
+    const registry = createCommands({ onError });
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('open', undefined);
+    let searched = false;
+    registry.register(command('logs', 'Open logs', {
+      when: () => {
+        if (!searched) {
+          searched = true;
+          void session.search('open', undefined);
+          throw new Error('test-stale-when');
+        }
+        return true;
+      },
+    }));
+    expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'test-stale-when' }), expect.anything());
+  });
 });
+
