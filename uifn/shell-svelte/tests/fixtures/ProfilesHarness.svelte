@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { AppearancePolicy, AppearanceProfile, AppearanceProfileRegistry, AppearanceProfileStore, AppearanceValue, SavedAppearance } from '@uifn/theme';
-  import { AppearanceProfiles, type AppearanceProfilesLabelOverrides, type AppearanceSchemeFamily, type AppearanceSettingsStore } from '../../src/index.js';
+  import { AppearanceProfiles, type AppearanceProfilesLabelOverrides, type AppearanceSchemeFamily, type AppearanceSettingsLabelOverrides, type AppearanceSettingsStore } from '../../src/index.js';
 
   let {
     appearance = $bindable(),
     store,
     registry,
     labels,
+    appearanceLabels,
     appearanceStore,
     families,
     inContainer = false,
@@ -22,6 +23,7 @@
     store: AppearanceProfileStore;
     registry?: AppearanceProfileRegistry;
     labels?: AppearanceProfilesLabelOverrides;
+    appearanceLabels?: AppearanceSettingsLabelOverrides;
     onapply?: (profile: AppearanceProfile, appearance: AppearanceValue) => void;
     onchange?: (profiles: readonly AppearanceProfile[]) => void;
   } = $props();
@@ -31,5 +33,5 @@
 
 <button type="button">Before</button>
 <div data-testid="themed" bind:this={themed}></div>
-<AppearanceProfiles bind:appearance {store} {registry} {labels} {appearanceStore} {policy} {families} container={inContainer ? themed : undefined} {onapply} {onchange} />
+<AppearanceProfiles bind:appearance {store} {registry} {labels} {appearanceLabels} {appearanceStore} {policy} {families} container={inContainer ? themed : undefined} {onapply} {onchange} />
 <pre data-testid="appearance">{JSON.stringify(appearance ?? null)}</pre>

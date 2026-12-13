@@ -4,6 +4,7 @@ import {
   type AppearancePolicy,
   type AppearanceProfileRegistry,
   type AppearanceValue,
+  type SavedAppearance,
 } from '@uifn/theme';
 import {
   deriveSchemeFamilies,
@@ -15,6 +16,7 @@ import {
   schemeChoices,
   selectedFamily,
   humanize,
+  withChoices,
   type AppearanceSchemeFamily,
   type AppearanceSettingsLabels,
 } from './appearance.js';
@@ -123,6 +125,33 @@ export function nameErrorMessage(error: unknown, labels: AppearanceProfilesLabel
   return undefined;
 }
 
+/**
+ * The appearance a new profile saves: the choices made, with choices never made filled in from the policy's defaults,
+ * as the screen shows them. Without a policy the store fills them in from the registry defaults.
+ */
+export function profileAppearance(
+  saved: SavedAppearance | undefined,
+  registry: AppearanceProfileRegistry,
+  policy?: AppearancePolicy,
+): AppearanceValue {
+  const choices = withChoices(saved, {});
+  if (!policy) return choices as AppearanceValue;
+  const defaults = registryDefaults(registry);
+  const shown = effectiveAppearance(policy, choices, defaults);
+  // Only defaults the policy sets are filled in, so a choice left to the registry defaults stays for the store to fill.
+  const fill: Record<string, unknown> = {};
+  const scheme: Record<string, unknown> = {};
+  for (const key of ['mode', 'light', 'dark'] as const) {
+    if (choices.scheme?.[key] === undefined && shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
+  }
+  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
+    if (choices[key] === undefined && shown[key] !== undefined && shown[key] !== defaults[key]) fill[key] = shown[key];
+  }
+  const filled: Record<string, unknown> = { ...fill, ...choices };
+  if (Object.keys(scheme).length > 0) filled.scheme = { ...scheme, ...choices.scheme };
+  return filled as unknown as AppearanceValue;
+}
+
 export interface ProfileSummaryItem {
   readonly part: 'scheme' | 'shape' | 'typeface' | 'size';
   readonly label: string;
@@ -150,12 +179,17 @@ export function profileSummary(
   // them, so a theme with a family of its own keeps it.
   const choices = policy ? schemeChoices(policy, registry, families, appearanceLabels.families) : undefined;
   const picked = choices?.all ?? [];
-  const named = picked.length > 0 ? picked : families ?? deriveSchemeFamilies(registry, [
+  const derived = () => deriveSchemeFamilies(registry, [
     ...Object.keys(FIRST_PARTY_THEMES), ...Object.keys(registry.themes ?? {}), light, dark,
   ], appearanceLabels.families);
-  const lightName = themeName(named, light);
-  const darkName = themeName(named, dark);
-  // A family that pairs exactly these themes names them in every mode, as the paired picker does.
+  const named = picked.length > 0 ? picked : families ?? derived();
+  // A theme the picker does not offer, such as one the policy fixes, is named by its family among every registered
+  // theme.
+  const nameOf = (id: string) => named.some((family) => family.light === id || family.dark === id)
+    ? themeName(named, id)
+    : themeName(derived(), id);
+  const lightName = nameOf(light);
+  const darkName = nameOf(dark);
   // A paired picker names the family it would show selected; otherwise the family that pairs exactly these themes.
   const pair = (choices?.paired ? selectedFamily(choices, appearance) : undefined) ??
     named.find((family) => family.light === light && family.dark === dark);
