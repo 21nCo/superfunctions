@@ -86,6 +86,13 @@ describe('record framing', () => {
     expect(await decodeJournal(text, partitionId, identity)).toEqual({ state: 'ok', record: journal });
   });
 
+  it('checksums the same serialization it stores', async () => {
+    let reads = 0;
+    const text = await frameRecord({ toJSON: () => ({ partitionId, lastGeneration: (reads += 1) }) });
+    expect(text.slice(0, 64)).toBe(await sha256Hex(text.slice(65)));
+    expect(reads).toBe(1);
+  });
+
   it('rejects a damaged frame before reading its JSON', async () => {
     const text = await frameRecord(journal);
     const tampered = text.replace('"test-operation"', '"test-operation-2"');
@@ -149,6 +156,8 @@ describe('durable queue state', () => {
 
   it.each([
     [{ ...journal, holds: [null] }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, dispatched: 'false' } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, dispatched: false } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dataFile: 'g8.bin' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, phase: 'unknown' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, policy: undefined } }, 'invalid'],
@@ -182,10 +191,12 @@ describe('durable queue state', () => {
     const staleHold = { holdId: 'test-hold', generation: entry.generation - 1 };
     const staleTombstone = { ...tombstone, entry: { ...entry, holds: [staleHold] } };
     const unstamped = { ...tombstone, removedAt: null };
+    const unpublished = { ...tombstone, entry: { ...entry, publication: false } };
+    const badReason = { ...tombstone, entry: { ...entry, verification: { verified: true, reason: 0 } } };
     const meta = {
       journalVersion: JOURNAL_VERSION, partitionId, lastGeneration: entry.generation + 10,
       migrated: ['test-legacy-id'], migratedKeys: ['test-legacy-key'], revision: 14, epoch: 'test-epoch',
-      tombstones: [incomplete, tombstone, brokenHold, staleTombstone, unstamped],
+      tombstones: [incomplete, tombstone, brokenHold, staleTombstone, unstamped, unpublished, badReason],
     };
     expect(await readMeta(meta)).toEqual({ state: 'ok', meta: { ...meta, tombstones: [tombstone] } });
   });
@@ -241,8 +252,13 @@ describe('durable queue state', () => {
   it('accepts matching journal and tombstone evidence during removal and rejects generation exhaustion', async () => {
     const tombstone = tombstoneAt(7);
     const journalRead = await readJournal(journalAt(7));
-    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [tombstone] }, { 'test-entry-key': journalRead }))
+    const remove = { kind: 'remove', key: 'test-entry-key', entryId: 'test-entry-7', operationId: 'test-operation-7', generation: 7 };
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [tombstone], action: remove }, { 'test-entry-key': journalRead }))
       .toMatchObject({ state: 'ok', meta: { lastGeneration: 7, tombstones: [tombstone] } });
+    for (const action of [undefined, { ...remove, kind: 'create' }, { ...remove, key: 'other-entry-key' }]) {
+      expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [tombstone], action }, { 'test-entry-key': journalRead }))
+        .toMatchObject({ state: 'unrecoverable' });
+    }
     expect(await readMeta({ partitionId, lastGeneration: Number.MAX_SAFE_INTEGER }))
       .toEqual({ state: 'unrecoverable', reason: 'Queue generation counter is exhausted' });
   });
@@ -264,11 +280,40 @@ describe('durable queue state', () => {
       { 'other-entry-key': { state: 'missing' } as const },
       { [createAction.key]: { state: 'missing' } as const, 'other-entry-key': { state: 'missing' } as const },
     ]) expect(await readMeta(meta, journals)).toEqual({ state: 'unrecoverable', reason: unverified });
+    expect(await readMeta(meta, { [createAction.key]: { state: 'missing' }, 'other-entry-key': matching }))
+      .toEqual({ state: 'unrecoverable', reason: unverified });
     const cleanup = { ...createAction, kind: 'cleanup', key: 'test-retired-path' };
     expect(await readMeta({ ...meta, action: cleanup }, { [cleanup.key]: { state: 'missing' } }))
       .toEqual({ state: 'unrecoverable', reason: unverified });
     expect(await readMeta({ ...meta, lastGeneration: 9, tombstones: [tombstoneAt(7)] }))
       .toEqual({ state: 'unrecoverable', reason: 'Conflicting identities for generation 7' });
+  });
+
+  it('keeps the live generation a pending replacement would supersede at the same key', async () => {
+    const live = await readJournal(journal);
+    for (const kind of ['create', 'abort']) {
+      const action = { ...createAction, kind, operationId: 'test-replacement-operation', generation: 9 };
+      expect(await readMeta({ partitionId, lastGeneration: 9, action }, { [action.key]: live }))
+        .toMatchObject({ state: 'ok', meta: { lastGeneration: 9, action } });
+    }
+    for (const action of [
+      { ...createAction, kind: 'remove', operationId: 'test-replacement-operation', generation: 9 },
+      { ...createAction, entryId: 'other-entry', operationId: 'test-replacement-operation', generation: 9 },
+      { ...createAction, operationId: 'test-replacement-operation', generation: 7 },
+      { ...createAction, operationId: 'test-replacement-operation', generation: 6 },
+    ]) {
+      expect(await readMeta({ partitionId, lastGeneration: 9, action }, { [action.key]: live })).toMatchObject({ state: 'unrecoverable' });
+    }
+  });
+
+  it('lets only a complete snapshot claim a generation another record owns', async () => {
+    const tombstone = tombstoneAt(7);
+    const live = await readJournal({ ...journalAt(7), entryId: 'other-entry' });
+    const brokenHold = { ...tombstone, entry: { ...tombstone.entry, holds: [null] } };
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [brokenHold] }, { 'test-entry-key': live }))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 7, tombstones: [] } });
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [tombstone] }, { 'test-entry-key': live }))
+      .toMatchObject({ state: 'unrecoverable' });
   });
 
   it('never lowers the next generation below any surviving evidence across seeded corruptions', async () => {
