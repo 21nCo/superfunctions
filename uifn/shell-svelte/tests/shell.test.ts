@@ -988,6 +988,24 @@ describe('AppShell edge cases', () => {
     for (const element of [frame, host]) element.remove();
   });
 
+  it('skips a frame that CSS hides without the tabindex used to order it', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const style = document.createElement('style');
+    style.textContent = 'iframe[data-pending]:not([tabindex]) { visibility: hidden; }';
+    document.head.append(style);
+    const frame = document.createElement('iframe');
+    frame.dataset.pending = '';
+    const after = document.createElement('button');
+    panel.append(frame, after);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    tab(close);
+    expect(document.activeElement).toBe(after);
+    for (const element of [frame, after, style]) element.remove();
+  });
+
   it('skips a frame inside a component host with a negative tabindex', async () => {
     setup({ narrow: true });
     await tick();

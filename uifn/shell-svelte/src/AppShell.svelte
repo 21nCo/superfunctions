@@ -26,7 +26,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { focusUIFnElement, getUIFnTabbable } from '@uifn/dom';
+  import { focusUIFnElement, getUIFnTabbable, isUIFnFocusable } from '@uifn/dom';
   import { createShellLayout } from '@uifn/shell';
   import { setShellContext } from './context.js';
   import { deferMatchMedia } from './deferred-media.js';
@@ -261,7 +261,10 @@
     } finally {
       for (const frame of frames) frame.removeAttribute('tabindex');
     }
-    const stops = items.filter((element) => !unreachable(element));
+    // Checked again without the attribute, so a frame that CSS hides once it is restored is not a stop.
+    const marked = new Set<Element>(frames);
+    const stops = items.filter((element) => !unreachable(element)
+      && (!marked.has(element) || isUIFnFocusable(element, { displayCheck: display })));
     event.preventDefault();
     const index = stops.indexOf(activeElement() as HTMLElement);
     const next = index === -1
