@@ -86,13 +86,18 @@ export function registryDefaults(registry: AppearanceProfileRegistry = {}): Appe
 
 /** Labels with overrides applied: maps such as `families` extend the defaults, and undefined overrides are ignored. */
 export function mergeLabels(overrides: AppearanceSettingsLabelOverrides | undefined): AppearanceSettingsLabels {
-  const merged: Record<string, unknown> = { ...DEFAULT_APPEARANCE_SETTINGS_LABELS };
+  return extendLabels(DEFAULT_APPEARANCE_SETTINGS_LABELS, overrides);
+}
+
+/** Defaults with overrides applied: label maps extend the default maps, and undefined overrides are ignored. */
+export function extendLabels<T extends object>(defaults: Readonly<T>, overrides: object | undefined): T {
+  const merged: Record<string, unknown> = { ...defaults };
   for (const [key, value] of Object.entries(overrides ?? {})) {
     if (value === undefined) continue;
     const base = merged[key];
     merged[key] = base !== null && typeof base === 'object' && value !== null && typeof value === 'object' ? { ...base, ...value } : value;
   }
-  return merged as unknown as AppearanceSettingsLabels;
+  return merged as T;
 }
 
 /** The effective appearance: the saved choices under the policy, filled in from the registry defaults. */
