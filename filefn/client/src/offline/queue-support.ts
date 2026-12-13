@@ -239,12 +239,14 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
     tombstone.entry?.entryId === tombstone.entryId && tombstone.entry.generation === tombstone.generation &&
     typeof tombstone.removedAt === 'string' && typeof tombstone.entry.createdAt === 'string' &&
     typeof tombstone.entry.updatedAt === 'string' && hasEntryFields(tombstone.entry) &&
-    verificationOutcome(tombstone.entry.verification)?.verified === true && hasStoredUpload(tombstone.entry) &&
+    tombstone.entry.verification?.verified === true && ['undefined', 'string'].includes(typeof tombstone.entry.verification.reason) && hasStoredUpload(tombstone.entry) &&
     publicationResult(tombstone.entry.publication) !== NOT_JSON && tombstone.entry.phase === 'published' && tombstone.entry.state === 'published' &&
     Array.isArray(tombstone.entry.holds) && tombstone.entry.holds.every((hold) => isStoredHold(hold) && hold.generation === tombstone.generation));
-  const removed = new Set(storedTombstones.flatMap(({ entryId, generation, entry }) =>
-    [[entryId, entry?.operationId, generation], [entry?.entryId, entry?.operationId, entry?.generation]].map((id) => JSON.stringify(id))));
-  if (action && ['create', 'abort'].includes(action.kind) && removed.has(JSON.stringify([action.entryId, action.operationId, action.generation]))) return unrecoverable('A pending action names a retired generation');
+  // A row whose outer and entry fields agree retires its generation for every operation; the operation only tells disagreeing rows apart.
+  const removed = new Set(storedTombstones.flatMap(({ entryId, generation, entry }) => (entryId === entry?.entryId && generation === entry?.generation
+    ? [[entryId, null, generation]] : [[entryId, entry?.operationId, generation], [entry?.entryId, entry?.operationId, entry?.generation]]).map((id) => JSON.stringify(id))));
+  const isRetired = (entryId: unknown, operationId: unknown, generation: unknown) => [operationId, null].some((id) => removed.has(JSON.stringify([entryId, id, generation])));
+  if (action && ['create', 'abort'].includes(action.kind) && isRetired(action.entryId, action.operationId, action.generation)) return unrecoverable('A pending action names a retired generation');
   const entries: Array<Pick<OfflineQueueEntry, 'entryId' | 'operationId' | 'generation' | 'fileId' | 'upload'>> = snapshots.map(({ entry }) => entry);
   for (const [key, journal] of Object.entries(journals)) {
     const pending = action?.key === key && action.kind !== 'cleanup' ? action : undefined;
@@ -252,9 +254,10 @@ export async function decodePartitionMeta(text: string | null, partitionId: stri
     const record = journal.state === 'ok' && journal.record.binding.partitionId === partitionId ? journal.record : undefined;
     const { generation = 0, operationId } = record?.current ?? {};
     const exact = action?.entryId === record?.entryId && action?.operationId === operationId && action?.generation === generation;
-    const retired = removed.has(JSON.stringify([record?.entryId, operationId, generation]));
+    const retired = isRetired(record?.entryId, operationId, generation);
     if (!record || keyed.size === keyed.add(record.entryId).size || (pending ? (exact ? pending.kind !== 'remove' && retired : retired || pending.kind === 'remove' ||
-        pending.entryId !== record.entryId || generation >= pending.generation) : exact || retired)) return unrecoverable('Cannot establish generation history from an unverified journal');
+        pending.entryId !== record.entryId || generation >= pending.generation) : exact || retired || action?.key === key ||
+        (action?.kind !== 'cleanup' && action?.entryId === record.entryId))) return unrecoverable('Cannot establish generation history from an unverified journal');
     entries.push({ ...record.current, entryId: record.entryId });
   }
   const generations = new Map<number, string>();

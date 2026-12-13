@@ -376,6 +376,43 @@ describe('durable queue state', () => {
     expect(publicationResult({ result })).toBe(NOT_JSON);
   });
 
+  it('retires a generation whose tombstone lost its operation identity', async () => {
+    const tombstone = tombstoneAt(7);
+    const anonymous = { ...tombstone, entry: { ...tombstone.entry, operationId: undefined } };
+    const create = { ...createAction, entryId: tombstone.entryId, operationId: 'test-new-operation' };
+    expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [anonymous], action: create }, { [create.key]: { state: 'missing' } }))
+      .toEqual({ state: 'unrecoverable', reason: 'A pending action names a retired generation' });
+    expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [anonymous] }, { 'test-entry-key': await readJournal(journalAt(7)) }))
+      .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('refuses a cleanup action keyed where a live journal is stored', async () => {
+    const cleanup = { ...createAction, kind: 'cleanup', operationId: 'test-retired-operation', generation: 6 };
+    expect(await readMeta({ partitionId, lastGeneration: 7, action: cleanup }, { [cleanup.key]: await readJournal(journal) }))
+      .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('keeps the tombstone of a verified generation that recorded a reason', async () => {
+    const verified = { ...publishedJournal, current: { ...publishedJournal.current, verification: { verified: true, byHook: false, reason: 'test-reason' } } };
+    const read = await readJournal(verified);
+    expect(read.state).toBe('ok');
+    const entry = snapshot(verified);
+    const tombstone = { entryId: entry.entryId, generation: entry.generation, removedAt: timestamp, entry };
+    expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [tombstone] }))
+      .toMatchObject({ state: 'ok', meta: { tombstones: [tombstone] } });
+  });
+
+  it('refuses a journal of the pending entry stored away from the action key', async () => {
+    const elsewhere = await readJournal({ ...journal, current: { ...journal.current } });
+    for (const kind of ['create', 'abort', 'remove']) {
+      const action = { ...createAction, kind, operationId: 'test-replacement-operation', generation: 9 };
+      for (const journals of <Array<Record<string, JournalRead>>>[
+        { [action.key]: { state: 'missing' }, 'other-entry-key': elsewhere },
+        { 'other-entry-key': elsewhere },
+      ]) expect(await readMeta({ partitionId, lastGeneration: 9, action }, journals)).toMatchObject({ state: 'unrecoverable' });
+    }
+  });
+
   it('reads a large hold list without exhausting the call stack', async () => {
     const tombstone = tombstoneAt(7);
     const holds = Array.from({ length: 150_000 }, (_, index) => ({ holdId: `test-hold-${index}`, generation: 7 }));
