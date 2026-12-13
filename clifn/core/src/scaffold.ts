@@ -132,8 +132,9 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
       const relative = path.relative(cwd, file) || path.basename(file);
       const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) =>
         decideExisting(entry, operation.ifExists ?? "error", relative);
-      const parent = root.resolveDirectory(path.dirname(file));
-      if (!isWithinRoot(root.physical, parent.physical)) {
+      // A request for the root itself only needs to classify its existing entry.
+      const parent = file === cwd || file === root.physical ? undefined : root.resolveDirectory(path.dirname(file));
+      if (!parent || !isWithinRoot(root.physical, parent.physical)) {
         // An existing leaf may resolve back into the root. Its outside parent can never be used for a write.
         const resolved = resolveLeaf(file);
         if (resolved === undefined || !isWithinRoot(root.physical, resolved)) throw invalidPath();

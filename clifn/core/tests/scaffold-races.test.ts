@@ -199,9 +199,13 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
   it.skipIf(!permissionsSupported).each([
     ["filesystem writes denied", true, false, "ERR_ACCESS_DENIED"],
     ["native addons denied", false, true, "ERR_DLOPEN_DISABLED"],
-    ["both granted", true, true, "ok"],
+    ["both granted and reads limited to the project and dependencies", true, true, "ok"],
   ] as const)("honors Node permissions for file creation and mkdir with %s", (_, addons, writes, outcome) => {
-    const permissions = [permissionFlag, "--allow-fs-read=*"];
+    const workspace = fileURLToPath(new URL("../../../", import.meta.url));
+    const reads = outcome === "ok"
+      ? [`--allow-fs-read=${workspace}*`, `--allow-fs-read=${cwd}`, `--allow-fs-read=${join(cwd, "*")}`]
+      : ["--allow-fs-read=*"];
+    const permissions = [permissionFlag, ...reads];
     if (addons) permissions.push("--allow-addons");
     if (writes) permissions.push(`--allow-fs-write=${join(cwd, "*")}`);
     const source = fileURLToPath(new URL("../src/scaffold.ts", import.meta.url));
@@ -214,10 +218,11 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
       for (const op of [
         { kind: "write-file", path: "result.txt", content: "test-content" },
         { kind: "mkdir", path: "generated" },
+        { kind: "write-file", path: ".", content: "test-content", ifExists: "skip" },
       ]) {
         try {
-          await scaffold.apply([op], { cwd });
-          console.log("ok");
+          const result = await scaffold.apply([op], { cwd });
+          console.log(result.skipped.length ? "skipped" : "ok");
         } catch (error) {
           console.log(error.code);
         }
@@ -225,11 +230,13 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     `;
     const child = spawnSync(process.execPath, [...permissions, "--input-type=module", "-e", script, source, cwd], {
       encoding: "utf8",
+      // A harness preload may live outside the child's read grants.
+      env: { ...process.env, NODE_OPTIONS: "" },
       timeout: 10_000,
     });
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
-    expect(child.stdout.trim().split("\n")).toEqual([outcome, outcome]);
+    expect(child.stdout.trim().split("\n")).toEqual([outcome, outcome, "skipped"]);
     const expected = outcome === "ok" ? ["generated", "nested", "result.txt"] : ["nested"];
     expect(readdirSync(cwd).sort()).toEqual(expected);
   });
