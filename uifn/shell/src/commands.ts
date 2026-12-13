@@ -207,6 +207,8 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         const { signal } = request;
         active = request;
         const isCurrent = () => active === request && !signal.aborted;
+        // The last search no longer stands for this session's results; this one does once its commands are matched.
+        last = null;
         previous?.abort();
         if (!isCurrent()) return snapshot;
         const input = rawQuery.trim();
@@ -282,6 +284,11 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         return () => { listeners.delete(subscription); };
       },
       removePublished(registration) {
+        // A disposed command leaves the cached matches too, so a long-lived session keeps no disposed callbacks.
+        if (last) {
+          const index = last.matches.findIndex((match) => match.registration === registration);
+          if (index !== -1) last.matches.splice(index, 1);
+        }
         const { query, commandsOnly, loading, results } = snapshot;
         const remaining = results.filter((result) => (
           result.kind === 'command' ? resultCommands.get(result) : resultSources.get(result)
@@ -292,9 +299,11 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         const search = last;
         if (closed || !search) return;
         const { command } = registration;
+        if (search.matches.some((match) => match.registration === registration)) return;
         if (!canRun(command, search.context) || commands.get(command.id) !== registration) return;
         const rank = commandRank(command, search.query, matcher, words);
-        if (rank === undefined || last !== search) return;
+        // A callback may have searched again or matched this registration meanwhile.
+        if (rank === undefined || last !== search || search.matches.some((match) => match.registration === registration)) return;
         search.matches.push({ registration, rank });
         const { query, commandsOnly, loading, results } = snapshot;
         publish(query, commandsOnly, loading, [

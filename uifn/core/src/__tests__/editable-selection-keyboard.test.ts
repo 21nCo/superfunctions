@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-import { createComboboxController, createCommandController } from '../primitives';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createComboboxController, createCommandController, createSelectController } from '../primitives';
 import type { UIFnPartEvent } from '../parts';
 
 const items = [{ value: 'apple', label: 'Apple' }, { value: 'banana', label: 'Banana' }];
+
+afterEach(() => { vi.useRealTimers(); });
 
 const factories = [
   ['Command', createCommandController],
@@ -39,7 +41,7 @@ describe.each(factories)('editable %s keyboard', (_name, create) => {
   });
 
   it('chooses the highlighted item on Enter and cancels the key', () => {
-    const controller = create({ items });
+    const controller = create({ items, open: true });
     const event = keydown('Enter');
     controller.parts.input.getProps().on?.keydown?.(event);
     expect(controller.getState().value).toBe('apple');
@@ -67,6 +69,40 @@ describe.each(factories)('editable %s keyboard', (_name, create) => {
     controller.destroy();
   });
 
+  it('leaves Enter uncancelled when the focused option is filtered out, the control is read-only or IME is composing', () => {
+    const filtered = create({ items, open: true, defaultInputValue: 'zzz' });
+    const hidden = keydown('Enter');
+    filtered.parts.input.getProps().on?.keydown?.(hidden);
+    expect(hidden.preventDefault).not.toHaveBeenCalled();
+    filtered.destroy();
+    const readOnly = create({ items, open: true, readOnly: true });
+    const locked = keydown('Enter');
+    readOnly.parts.input.getProps().on?.keydown?.(locked);
+    expect(locked.preventDefault).not.toHaveBeenCalled();
+    readOnly.destroy();
+    const composing = create({ items, open: true });
+    const ime = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
+    composing.parts.input.getProps().on?.keydown?.(ime);
+    expect(ime.preventDefault).not.toHaveBeenCalled();
+    composing.destroy();
+  });
+
+  it('starts the highlight on an option its initial query shows', () => {
+    const controller = create({ items, open: true, defaultInputValue: 'ban' });
+    expect(controller.getState().highlightedItem).toBe('banana');
+    controller.destroy();
+  });
+
+  it('puts the owner value back when a controlled edit is not synced by the end of the task', () => {
+    vi.useFakeTimers();
+    const controller = create({ items, inputValue: 'ap', onInputValueChange: vi.fn() });
+    controller.actions.setInputValue('apx');
+    expect(controller.parts.input.getProps().attributes?.value).toBe('apx');
+    vi.runAllTimers();
+    expect(controller.parts.input.getProps().attributes?.value).toBe('ap');
+    controller.destroy();
+  });
+
   it('keeps the typed text in a controlled input until the owner syncs it', () => {
     const onInputValueChange = vi.fn();
     const controller = create({ items, inputValue: 'ap', onInputValueChange });
@@ -78,5 +114,13 @@ describe.each(factories)('editable %s keyboard', (_name, create) => {
     controller.actions.syncInputValue('owner');
     expect(controller.parts.input.getProps().attributes?.value).toBe('owner');
     controller.destroy();
+  });
+});
+
+describe('non-editable selection defaults', () => {
+  it('still starts a Select with items on its first enabled item', () => {
+    const select = createSelectController({ items });
+    expect(select.getState().value).toBe('apple');
+    select.destroy();
   });
 });

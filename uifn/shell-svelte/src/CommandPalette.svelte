@@ -90,12 +90,19 @@
     onOpenChange?.(next);
   }
 
-  // An Escape pressed inside the palette, which the dialog dismisses it on. A shortcut bound to Escape then leaves
-  // it alone, so the key closes the palette once instead of closing and reopening it.
+  // An Escape pressed while the palette is open, which the modal dialog dismisses it on wherever focus is. A shortcut
+  // bound to Escape then leaves it alone, so the key closes the palette once instead of closing and reopening it. The
+  // window's capture phase sees the key before the dialog or the shortcut registry does.
   let dismissedBy: Event | null = null;
-  function handleContentKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape') dismissedBy = event;
-  }
+  $effect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const view = window;
+    const mark = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismissedBy = event;
+    };
+    view.addEventListener('keydown', mark, true);
+    return () => view.removeEventListener('keydown', mark, true);
+  });
 
   // The open shortcut also closes the palette, from its search field too. Keys the palette handles itself run only
   // their own action: the command list cancels the Enter that runs a result, which the shortcut registry skips.
@@ -323,7 +330,7 @@
   <Dialog.Portal container={portalTarget}>
     <Dialog.Backdrop data-uifn-shell-part="command-palette-backdrop" />
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
-      <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette" onkeydown={handleContentKeydown}>
+      <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
         <Command.Root
           items={open && portalReady ? items : []}
           filter={showAll}

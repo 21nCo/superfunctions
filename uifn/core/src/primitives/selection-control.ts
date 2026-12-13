@@ -385,10 +385,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let initialKeys = normalizeSelectionValue(aliasValue, mode);
   const enabledKeys = () => items.filter((item) => !item.disabled).map((item) => item.id);
   if (!controlled) initialKeys = Object.freeze(initialKeys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
-  // The same default as the state's `nullable` below: an unset `nullable` allows an empty selection, so a controller
-  // created with items selects none of them until one is chosen.
-  const initialNullable = inputs.nullable ?? true;
-  if (!initialNullable && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
+  // An editable primitive (Command, Combobox) with an unset `nullable` selects nothing until an item is chosen, matching
+  // the state's `nullable` default below. Other primitives keep starting on the first enabled item unless told otherwise.
+  const selectsFirst = inputs.nullable === false || (inputs.nullable === undefined && !config.editable);
+  if (selectsFirst && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
   const materialize = (
     base: Omit<UIFnSelectionState, 'value' | 'checked' | 'pressed' | 'items' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>
       & Partial<Pick<UIFnSelectionState, 'value' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>>,
@@ -425,7 +425,15 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   };
 
   const initialInputValue = inputControlled ? inputs.inputValue! : inputs.defaultInputValue ?? '';
-  const initialFocus = reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), { previousKey: initialKeys[0] ?? null });
+  // An editable primitive starts on an option its initial query shows, so the highlight never names a hidden row.
+  const initiallyShown = config.editable && initialInputValue
+    ? new Set(visibleKeys(items, initialInputValue, currentFilter(), inputs.locale ?? 'en'))
+    : null;
+  const initialFocus = reconcileCollectionKey(createListCollection({
+    items: initiallyShown ? items.filter((item) => initiallyShown.has(item.id)) : items,
+    getKey: (item) => item.id,
+    isDisabled: (item) => item.disabled,
+  }), { previousKey: initialKeys[0] ?? null });
   const store = createStateChannel<UIFnSelectionState, UIFnSelectionValue>(materialize({
     primitive: config.primitive,
     mode,
@@ -449,7 +457,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     disabled: intrinsicDisabled,
     readOnly: inputs.readOnly ?? false,
     required: inputs.required ?? false,
-    nullable: initialNullable,
+    nullable: inputs.nullable ?? true,
     name: inputs.name,
     form: inputs.form,
     orientation: inputs.orientation ?? 'vertical',
@@ -515,6 +523,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         pendingSequence = Math.max(pendingSequence, state.pendingSequence + 1);
         partial.draftValue = committedInput;
         partial.pendingSequence = pendingSequence;
+        awaitInputSync();
       } else {
         partial.inputValue = committedInput;
         partial.draftValue = committedInput;
@@ -546,6 +555,23 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       lastErrorCode: null,
       lastError: null,
     });
+  };
+
+  // A controlled input shows what was typed until its owner answers, so the caret stays put. An owner that keeps its
+  // value (rejecting the edit) never syncs, because adapters pass on changed inputs only: once the task ends without a
+  // sync, the field goes back to the owner's value.
+  let inputSyncTimer: unknown;
+  const clearInputSync = () => {
+    if (inputSyncTimer !== undefined) runtime.scheduler.clearTimeout(inputSyncTimer);
+    inputSyncTimer = undefined;
+  };
+  const awaitInputSync = () => {
+    clearInputSync();
+    inputSyncTimer = runtime.scheduler.setTimeout(() => {
+      inputSyncTimer = undefined;
+      const current = store.getState();
+      if (current.draftValue !== current.inputValue && !current.composing) patch({ draftValue: current.inputValue });
+    }, 0);
   };
 
   // A controlled owner commits a requested open state later, so several handlers of one event (a dismissing layer
@@ -583,9 +609,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     }
     if (inputControlled && !sync) {
       patch({ draftValue: next, pendingSequence: state.pendingSequence + 1 });
+      awaitInputSync();
       inputs.onInputValueChange?.(next);
       return;
     }
+    if (sync) clearInputSync();
     patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null });
     if (!sync) inputs.onInputValueChange?.(next);
   };
@@ -837,6 +865,18 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     },
   };
 
+  // Whether Enter in the input chooses an option the user can see: the list is shown (a Command's always is), the control
+  // is writable and the focused option is visible and enabled. Only then is the key cancelled.
+  const choosesFromShownList = (event: UIFnPartEvent | undefined): boolean => {
+    const state = store.getState();
+    const focused = state.focusedItem;
+    if (!focused || state.composing || (event as { isComposing?: boolean } | undefined)?.isComposing) return false;
+    if (state.disabled || state.readOnly || config.inputRole !== 'combobox') return false;
+    if (!state.open && config.primitive !== 'Command') return false;
+    const item = state.items.find((entry) => entry.id === focused);
+    return Boolean(item && !item.disabled && state.visibleItems.includes(focused));
+  };
+
   const generatedFor = (part: string, key: string | null): UIFnPartProps => {
     const state = store.getState();
     const item = key ? state.items.find((entry) => entry.id === key) : undefined;
@@ -927,7 +967,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           if (config.editable && key === ' ') return;
           // Enter that chooses the highlighted item is handled here, so a form does not submit and a keyboard
           // shortcut bound to the same keys (which skips cancelled events) does not run as well.
-          if (key === 'Enter' && store.getState().focusedItem && !store.getState().composing) event?.preventDefault?.();
+          if (key === 'Enter' && choosesFromShownList(event)) event?.preventDefault?.();
           actions.handleKeyDown(key);
         },
         compositionstart: () => actions.compositionStart(),
@@ -1183,6 +1223,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     },
     destroy() {
       clearOpenRequest();
+      clearInputSync();
       store.destroy();
     },
   });

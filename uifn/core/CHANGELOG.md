@@ -3,10 +3,10 @@
 ## 0.0.32
 
 - In an editable Command, Combobox, Autocomplete or TagsInput, Space types a space in the input instead of choosing the highlighted item.
-- A selection controller created with items and no `nullable` selects nothing until an item is chosen, matching its `nullable` default; pass `nullable: false` to start on the first item. The first enabled item is highlighted from the start, as it is when items arrive later.
+- An editable Command, Combobox or Autocomplete created with items and no `nullable` selects nothing until an item is chosen, matching its `nullable` default; pass `nullable: false` to start on the first item. Other selection primitives still start on the first enabled item. The first enabled option the initial query shows is highlighted from the start, as it is when items arrive later.
 - Editable primitives keep their options out of the Tab order (`tabIndex` -1) and mark the highlighted option with `data-highlighted`, so focus stays in the input and Tab never lands on an option.
-- Enter that chooses the highlighted item in an editable input cancels the key, so a form does not submit and a keyboard shortcut bound to the same keys does not run as well.
-- A controlled input (`inputValue`) keeps the typed text until its owner syncs it, so typing in the middle of the text no longer moves the caret to the end.
+- Enter that chooses a visible, enabled option from a shown list in a writable editable input cancels the key, so a form does not submit and a keyboard shortcut bound to the same keys does not run as well. Enter in a closed, read-only or composing input is left alone.
+- A controlled input (`inputValue`) keeps the typed text until its owner syncs it, so typing in the middle of the text no longer moves the caret to the end. An owner that keeps its value (rejecting the edit) gets it back in the field at the end of the task.
 
 ## 0.0.31
 

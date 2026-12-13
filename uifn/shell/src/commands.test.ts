@@ -583,4 +583,18 @@ describe('createCommands', () => {
     registry.destroy();
     expect(late).not.toHaveBeenCalled();
   });
+
+  it('adds a registration once even when a subscriber searches another session during registration', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const first = registry.createSearch();
+    const second = registry.createSearch();
+    await first.search('open', undefined);
+    await second.search('open', undefined);
+    first.subscribe((snapshot) => {
+      if (resultIds(snapshot).includes('logs')) void second.search('open', undefined);
+    });
+    registry.register(command('logs', 'Open logs'));
+    expect(resultIds(second.getSnapshot())).toEqual(['docs', 'logs']);
+  });
 });
