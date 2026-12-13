@@ -900,6 +900,80 @@ describe('AppShell edge cases', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it('shows no sidebar toggle on narrow screens for a custom sidebar snippet', async () => {
+    const { media } = parts({ narrow: true, customSidebar: true });
+    await tick();
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    media.set(false);
+    await tick();
+    expect(sidebarToggle().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('places a frame before a component whose shadow root uses a positive tabindex', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const frame = document.createElement('iframe');
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    inner.innerHTML = '<button type="button" tabindex="1">A</button><button type="button">B</button>';
+    const [first, second] = Array.from(inner.querySelectorAll('button'));
+    panel.append(frame, host);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    tab(close);
+    expect(document.activeElement).toBe(frame);
+    expect(frame.hasAttribute('tabindex')).toBe(false);
+    tab(frame);
+    expect(inner.activeElement).toBe(first);
+    tab(first);
+    expect(inner.activeElement).toBe(second);
+    for (const element of [frame, host]) element.remove();
+  });
+
+  it('skips a frame inside a component host with a negative tabindex', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    host.tabIndex = -1;
+    host.attachShadow({ mode: 'open' }).append(document.createElement('iframe'));
+    const after = document.createElement('button');
+    panel.append(host, after);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    tab(close);
+    expect(document.activeElement).toBe(after);
+    for (const element of [host, after]) element.remove();
+  });
+
+  it('brings focus back into the overlay when a control is removed inside a nested shadow root', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const outer = host.attachShadow({ mode: 'open' });
+    const outerButton = document.createElement('button');
+    const nestedHost = document.createElement('div');
+    const nested = nestedHost.attachShadow({ mode: 'open' });
+    const wrapper = document.createElement('div');
+    const nestedButton = document.createElement('button');
+    wrapper.append(nestedButton);
+    nested.append(wrapper);
+    outer.append(outerButton, nestedHost);
+    panel.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    outerButton.focus();
+    nestedButton.focus();
+    expect(nested.activeElement).toBe(nestedButton);
+    nestedButton.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(panel);
+    host.remove();
+  });
+
   it('opens the overlay over a <Sidebar> the shell renders', async () => {
     const { layout } = parts({ narrow: true });
     await tick();

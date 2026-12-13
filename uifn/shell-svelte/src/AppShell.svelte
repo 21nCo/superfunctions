@@ -26,7 +26,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { focusUIFnElement, getUIFnTabbable, isUIFnFocusable } from '@uifn/dom';
+  import { focusUIFnElement, getUIFnTabbable } from '@uifn/dom';
   import { createShellLayout } from '@uifn/shell';
   import { setShellContext } from './context.js';
   import { deferMatchMedia } from './deferred-media.js';
@@ -232,23 +232,14 @@
     return false;
   }
 
-  /**
-   * The container's elements in the order the browser tabs through them: an open shadow root's content in place of
-   * its host, and a slot's assigned elements in place of the slot, as the tabbable stops are collected.
-   */
-  function flatTreeOrder(container: Element): Element[] {
-    const result: Element[] = [];
-    const visit = (children: Iterable<Element>) => {
-      for (const element of children) {
-        result.push(element);
-        if (element.localName === 'slot') {
-          const assigned = (element as HTMLSlotElement).assignedElements({ flatten: false });
-          visit(assigned.length > 0 ? assigned : element.children);
-        } else visit(element.shadowRoot ? element.shadowRoot.children : element.children);
-      }
-    };
-    visit(container.shadowRoot ? container.shadowRoot.children : container.children);
-    return result;
+  /** Frames without a tabindex attribute in the container, including those inside open shadow roots. */
+  function implicitFrames(container: Element | ShadowRoot): HTMLIFrameElement[] {
+    const frames: HTMLIFrameElement[] = [];
+    for (const element of container.querySelectorAll('*')) {
+      if (element.localName === 'iframe' && !element.hasAttribute('tabindex')) frames.push(element as HTMLIFrameElement);
+      if (element.shadowRoot) frames.push(...implicitFrames(element.shadowRoot));
+    }
+    return frames;
   }
 
   /** Keeps Tab inside the open overlay, so focus can't leave it for the page around the shell. */
@@ -258,17 +249,17 @@
     // Only the tab stops that are rendered count, so one hidden by CSS can't end the cycle early. A frame is one
     // stop: keys pressed inside its document don't reach the shell, as with any dialog in the parent page.
     const display = layoutless() ? 'none' : 'full';
-    const items = getUIFnTabbable(container, { displayCheck: display, includeIframes: false });
-    // Frames without a tabindex attribute are tab stops in the browser too, including those inside open shadow roots.
-    // They follow every positive tabindex, so each goes before the first tabindex 0 stop that follows it.
-    const order = flatTreeOrder(container);
-    const position = new Map(order.map((element, index) => [element, index]));
-    const frames = order.filter((element): element is HTMLIFrameElement => element.localName === 'iframe'
-      && !element.hasAttribute('tabindex') && isUIFnFocusable(element, { displayCheck: display }));
-    for (const frame of frames) {
-      const at = position.get(frame)!;
-      const index = items.findIndex((item) => item.tabIndex <= 0 && (position.get(item) ?? -1) > at);
-      items.splice(index === -1 ? items.length : index, 0, frame);
+    // Frames without a tabindex attribute are tab stops in the browser too, but the tabbable collection only matches
+    // elements with one. They are marked tabindex 0 for this synchronous collection only, so they are ordered like
+    // every other stop: by shadow and slot scope, after positive tabindex in their scope, and skipped inside a host
+    // with a negative tabindex. The shell's own observer ignores tabindex changes.
+    const frames = implicitFrames(container);
+    for (const frame of frames) frame.setAttribute('tabindex', '0');
+    let items: HTMLElement[];
+    try {
+      items = getUIFnTabbable(container, { displayCheck: display, includeIframes: false });
+    } finally {
+      for (const frame of frames) frame.removeAttribute('tabindex');
     }
     const stops = items.filter((element) => !unreachable(element));
     event.preventDefault();
@@ -307,15 +298,22 @@
     const observer = new MutationObserver(recoverOverlayFocus);
     const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] };
     observer.observe(shell, options);
+    // Focus moving between shadow roots inside one host doesn't reach the shell (focus events stop where the target
+    // and related target meet), so each watched shadow root listens for focus too.
+    const watched = new Set<ShadowRoot>();
     const watchFocus = () => {
       for (const node of composedAncestors(activeElement())) {
-        if (node instanceof ShadowRoot && within(shell, node.host)) observer.observe(node, options);
+        if (!(node instanceof ShadowRoot) || watched.has(node) || !within(shell, node.host)) continue;
+        watched.add(node);
+        observer.observe(node, options);
+        node.addEventListener('focusin', watchFocus);
       }
     };
     watchFocus();
     shell.addEventListener('focusin', watchFocus);
     return () => {
       shell.removeEventListener('focusin', watchFocus);
+      for (const node of watched) node.removeEventListener('focusin', watchFocus);
       observer.disconnect();
     };
   });
@@ -341,11 +339,15 @@
     get panelOpen() { return panelOpen; },
     get hasPanel() { return hasPanel; },
     get hasSidebar() { return hasSidebar; },
+    get sidebarMounted() { return sidebarsMounted > 0; },
+    get sidebarOverlayOpen() { return sidebarOverlayOpen; },
     sidebarId,
     panelId,
     mainId,
     toggleSidebar(trigger) {
       if (!hasSidebar) return;
+      // On narrow screens only a mounted <Sidebar> has an overlay to open.
+      if (current.narrow && sidebarsMounted === 0) return;
       if (current.narrow && !current.sidebarOverlayOpen) rememberTrigger(trigger);
       layout.toggleSidebar();
     },
