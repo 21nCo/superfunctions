@@ -12,8 +12,9 @@ import {
 import AppearanceHarness from './fixtures/AppearanceHarness.svelte';
 import SettingsHarness from './fixtures/SettingsHarness.svelte';
 import ReactiveAppearanceHarness from './fixtures/ReactiveAppearanceHarness.svelte';
-import { deriveSchemeFamilies } from '../src/settings/appearance.js';
-import type { AppearanceSettingsLabelOverrides } from '../src/index.js';
+import NestedSettingsHarness from './fixtures/NestedSettingsHarness.svelte';
+import { deriveSchemeFamilies, mergeLabels } from '../src/settings/appearance.js';
+import { DEFAULT_APPEARANCE_PROFILES_LABELS, DEFAULT_APPEARANCE_SETTINGS_LABELS, type AppearanceSettingsLabelOverrides } from '../src/index.js';
 
 afterEach(() => cleanup());
 
@@ -24,13 +25,13 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[]; labels?: Record<string, unknown>; save?: (appearance: SavedAppearance) => void; inForm?: boolean } = {}) {
+function setup(input: AppearancePolicyInput = {}, options: { appearance?: SavedAppearance; registry?: AppearanceProfileRegistry; dir?: 'ltr' | 'rtl'; families?: { id: string; label: string; light?: string; dark?: string }[]; labels?: Record<string, unknown>; save?: (appearance: SavedAppearance) => unknown; onerror?: (error: unknown, appearance: SavedAppearance) => void; inForm?: boolean } = {}) {
   const reg = options.registry ?? registry;
   const policy = definePolicy(input, reg);
   const save = vi.fn(options.save);
   const onchange = vi.fn();
   const result = render(AppearanceHarness, {
-    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families, labels: options.labels, inForm: options.inForm },
+    props: { policy, registry: reg, appearance: options.appearance, store: { save }, onchange, dir: options.dir, families: options.families, labels: options.labels, inForm: options.inForm, onerror: options.onerror },
   });
   const last = () => save.mock.calls.at(-1)?.[0] as SavedAppearance | undefined;
   const effective = () => onchange.mock.calls.at(-1)?.[1];
@@ -197,18 +198,113 @@ describe('AppearanceSettings', () => {
     expect(within(group('Palette')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Classique', 'Contraste élevé']);
   });
 
-  it('applies a change even when the store throws', async () => {
-    const { onchange } = setup({}, { save: () => { throw new Error('test-quota-exceeded'); } });
-    const errors: unknown[] = [];
-    const handler = (event: ErrorEvent) => { errors.push(event.error); event.preventDefault(); };
+  it('applies a change even when the store throws, and reports the error', async () => {
+    const failure = new Error('test-quota-exceeded');
+    const onerror = vi.fn();
+    const { onchange } = setup({}, { save: () => { throw failure; }, onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    expect(onchange).toHaveBeenCalledTimes(1);
+    expect(checkedIn('Shape')).toBe('round');
+    expect(onerror).toHaveBeenCalledWith(failure, expect.objectContaining({ shape: 'round' }));
+  });
+
+  it('applies a change when the store rejects, without an unhandled rejection', async () => {
+    const failure = new Error('test-save-rejected');
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', listener);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const onerror = vi.fn();
+      const { onchange } = setup({}, { save: () => Promise.reject(failure), onerror });
+      await fireEvent.click(radio('Shape', 'Round'));
+      expect(onchange).toHaveBeenCalledTimes(1);
+      expect(checkedIn('Shape')).toBe('round');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onerror).toHaveBeenCalledWith(failure, expect.objectContaining({ shape: 'round' }));
+      cleanup();
+
+      // Without onerror the failure is logged instead.
+      setup({}, { save: () => Promise.reject(failure) });
+      await fireEvent.click(radio('Density', 'Compact'));
+      expect(checkedIn('Density')).toBe('compact');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(consoleError).toHaveBeenCalledWith(expect.any(String), failure);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listener);
+      consoleError.mockRestore();
+    }
+  });
+
+  it.each([
+    ['returns false', () => false],
+    ['resolves to false', () => Promise.resolve(false)],
+  ])('reports a store that %s, keeping the change', async (_case, save) => {
+    const onerror = vi.fn();
+    setup({}, { save, onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(checkedIn('Shape')).toBe('round');
+    expect(onerror).toHaveBeenCalledTimes(1);
+    expect(onerror).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ shape: 'round' }));
+  });
+
+  it('calls an onerror that throws only once for a false result', async () => {
+    const onerror = vi.fn((error: unknown) => { throw error; });
+    setup({}, { save: () => false, onerror });
+    const handler = (event: ErrorEvent) => event.preventDefault();
     window.addEventListener('error', handler);
     try {
-      await fireEvent.click(radio('Shape', 'Round'));
+      await fireEvent.click(radio('Shape', 'Round')).catch(() => {});
     } finally {
       window.removeEventListener('error', handler);
     }
-    expect(onchange).toHaveBeenCalledTimes(1);
+    expect(onerror).toHaveBeenCalledTimes(1);
     expect(checkedIn('Shape')).toBe('round');
+  });
+
+  it('reports nothing when a store saves through a thenable that fulfils', async () => {
+    const onerror = vi.fn();
+    setup({}, { save: () => ({ then: (resolve: (value: unknown) => void) => resolve(undefined) }), onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onerror).not.toHaveBeenCalled();
+  });
+
+  it('reports a native promise whose then getter throws', async () => {
+    const onerror = vi.fn();
+    const result = Promise.resolve(undefined);
+    const failure = new Error('test-getter');
+    Object.defineProperty(result, 'then', { get() { throw failure; } });
+    setup({}, { save: () => result, onerror });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onerror).toHaveBeenCalledWith(failure, expect.objectContaining({ shape: 'round' }));
+  });
+
+  it('reads the then of a save result once', async () => {
+    let reads = 0;
+    const result = Object.defineProperty({}, 'then', { get() { reads += 1; return (resolve: (value: unknown) => void) => resolve(undefined); } });
+    setup({}, { save: () => result });
+    await fireEvent.click(radio('Shape', 'Round'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toBe(1);
+  });
+
+  it('keeps a default label when a label map entry is undefined', () => {
+    setup({}, { labels: { families: { uifn: undefined, 'uifn-high-contrast': 'Contraste élevé' } } });
+    expect(within(group('Color scheme')).getAllByRole('radio').map((input) => input.closest('label')?.textContent?.trim())).toEqual(['Standard', 'Contraste élevé']);
+    expect(mergeLabels({ modes: { dark: undefined } }).modes.dark).toBe('Dark');
+  });
+
+  it('freezes the nested default label maps', () => {
+    for (const key of ['modes', 'shapes', 'densities', 'families'] as const) {
+      expect(Object.isFrozen(DEFAULT_APPEARANCE_SETTINGS_LABELS[key])).toBe(true);
+    }
+    expect(() => { (DEFAULT_APPEARANCE_SETTINGS_LABELS.families as Record<string, string>).uifn = 'Changed'; }).toThrow(TypeError);
+    expect(mergeLabels(undefined).families.uifn).toBe('Standard');
+    expect(Object.isFrozen(DEFAULT_APPEARANCE_PROFILES_LABELS.errors)).toBe(true);
   });
 
   it('follows in-place edits of a $state appearance and takes a $state registry', async () => {
@@ -242,8 +338,7 @@ describe('AppearanceSettings', () => {
     const darkDefault = { ...registry, defaults: { scheme: { mode: 'light', light: 'uifn-dark' } } } as AppearanceProfileRegistry;
     setup({}, { registry: darkDefault, appearance: { scheme: { light: 'uifn-light' } } });
     await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
-    const checked = group(groupNames().find((name) => name.includes('olor scheme'))!).querySelector('input:checked');
-    expect(checked).not.toBeNull();
+    expect(checkedIn('Light color scheme')).toBe('uifn-dark');
   });
 
   it('uses separate scheme pickers when the default pair is not a family', async () => {
@@ -396,7 +491,7 @@ describe('SettingsLayout', () => {
   beforeEach(() => { original = window.matchMedia; });
   afterEach(() => { window.matchMedia = original; });
 
-  function setupLayout(wide: boolean, props: { current?: string; withLinks?: boolean; without?: string } = {}) {
+  function setupLayout(wide: boolean, props: { current?: string; withLinks?: boolean; without?: string; revised?: boolean } = {}) {
     const media = viewport(wide);
     window.matchMedia = media.matchMedia as unknown as typeof window.matchMedia;
     const oncurrent = vi.fn();
@@ -550,6 +645,41 @@ describe('SettingsLayout', () => {
     await tick();
     await tick();
     expect(document.activeElement).toBe(focused);
+  });
+
+  it('keeps focus in a nested layout when its outer layout updates', async () => {
+    const media = viewport(false);
+    window.matchMedia = media.matchMedia as unknown as typeof window.matchMedia;
+    const { rerender } = render(NestedSettingsHarness, { props: {} });
+    await tick();
+    const entry = within(screen.getByRole('navigation', { name: 'Account settings' })).getByRole('button', { name: /Email/ });
+    entry.focus();
+    await rerender({ extra: true });
+    await tick();
+    await tick();
+    expect(document.activeElement).toBe(entry);
+  });
+
+  it('moves focus to the heading when the app replaces the shown section\'s content', async () => {
+    const { rerender } = setupLayout(true, { current: 'appearance' });
+    await tick();
+    screen.getByRole('button', { name: 'Edit theme' }).focus();
+    await rerender({ revised: true });
+    await tick();
+    await tick();
+    expect(screen.getByText('Revised appearance fields')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Appearance' }));
+  });
+
+  it('leaves focus in the section when the app re-renders it with the same content', async () => {
+    const { rerender } = setupLayout(true, { current: 'appearance' });
+    await tick();
+    const control = screen.getByRole('button', { name: 'Edit theme' });
+    control.focus();
+    await rerender({ withLinks: true });
+    await tick();
+    await tick();
+    expect(document.activeElement).toBe(control);
   });
 
   it('stops listening to the viewport when it unmounts', async () => {

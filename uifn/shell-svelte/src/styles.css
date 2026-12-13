@@ -421,6 +421,18 @@
     color: var(--uifn-component-fg-muted, currentColor);
   }
 
+  /* Hover and pressed match the shell's ghost icon buttons (the sidebar and panel toggles). */
+  [data-uifn-shell-part="command-palette-close"]:hover:not(:disabled) {
+    background: var(--uifn-component-bg-muted);
+    color: var(--uifn-component-fg, currentColor);
+  }
+
+  [data-uifn-shell-part="command-palette-close"]:active:not(:disabled) {
+    background: var(--uifn-component-bg-muted);
+    color: var(--uifn-component-fg, currentColor);
+    box-shadow: inset 0 0 0 var(--uifn-component-border-width, 1px) var(--uifn-component-fg, currentColor);
+  }
+
   [data-uifn-shell-part="command-palette-close"] > svg {
     inline-size: var(--uifn-space-4, 1rem);
     block-size: var(--uifn-space-4, 1rem);
@@ -509,9 +521,9 @@
     }
   }
 
-  /* Settings: SettingsLayout and AppearanceSettings. Override the --uifn-settings-* variables on either root; inside
-     SettingsLayout, AppearanceSettings inherits them from the layout. */
-  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"]:not([data-uifn-settings="root"] *)) {
+  /* Settings: SettingsLayout, AppearanceSettings and AppearanceProfiles. Override the --uifn-settings-* variables on
+     any of their roots; inside SettingsLayout, the screens inherit them from the layout. */
+  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"]:not([data-uifn-settings="root"] *), [data-uifn-settings-part="profiles"]:not([data-uifn-settings="root"] *)) {
     --uifn-settings-gap: var(--uifn-space-6, 1.5rem);
     --uifn-settings-nav-width: 14rem;
     --uifn-settings-content-width: 44rem;
@@ -528,7 +540,7 @@
     --uifn-settings-focus-ring: var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, Highlight));
   }
 
-  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"]) {
+  :where([data-uifn-settings="root"], [data-uifn-settings-part="appearance"], [data-uifn-settings-part="profiles"]) {
     color: var(--uifn-settings-fg);
     font-family: var(--uifn-typography-family-sans, ui-sans-serif, system-ui, sans-serif);
     font-size: var(--uifn-typography-size-md, .875rem);
@@ -546,7 +558,7 @@
     grid-template-columns: var(--uifn-settings-nav-width) minmax(0, 1fr);
   }
 
-  :where([data-uifn-settings="root"] *, [data-uifn-settings-part="appearance"] *) {
+  :where([data-uifn-settings="root"] *, [data-uifn-settings-part="appearance"] *, [data-uifn-settings-part="profiles"] *) {
     box-sizing: border-box;
   }
 
@@ -809,6 +821,121 @@
     justify-content: flex-start;
   }
 
+  :where([data-uifn-settings-part="profiles"]) {
+    display: grid;
+    gap: var(--uifn-space-4, 1rem);
+  }
+
+  :where([data-uifn-settings-part="profile-new"], [data-uifn-settings-part="profile-rename-form"]) {
+    display: grid;
+    gap: var(--uifn-space-1-5, .375rem);
+  }
+
+  :where([data-uifn-settings-part="profile-field-label"]) {
+    font-weight: var(--uifn-typography-weight-medium, 500);
+  }
+
+  :where([data-uifn-settings-part="profile-field-row"], [data-uifn-settings-part="profile-actions"], [data-uifn-settings-part="profile-confirm-actions"]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+  }
+
+  :where([data-uifn-settings-part="profile-field-row"] > [data-uifn-settings-part="profile-name"]) {
+    flex: 1 1 14rem;
+    min-inline-size: 0;
+  }
+
+  :where([data-uifn-settings-part="profile-confirm-actions"]) {
+    justify-content: flex-end;
+    margin-block-start: var(--uifn-space-4, 1rem);
+  }
+
+  :where([data-uifn-settings-part="profile-error"]) {
+    margin: 0;
+    color: var(--uifn-color-danger-solid, #b42318);
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+  }
+
+  :where([data-uifn-settings-part="profile-status"]) {
+    margin: 0;
+    color: var(--uifn-settings-fg-muted);
+  }
+
+  /* An empty status stays in the accessibility tree, so the messages it later shows are announced. */
+  :where([data-uifn-settings-part="profile-status"]:empty) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  :where([data-uifn-settings-part="profile-list"]) {
+    display: grid;
+    gap: var(--uifn-space-2, .5rem);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  :where([data-uifn-settings-part="profile"]) {
+    display: grid;
+    gap: var(--uifn-space-2, .5rem);
+    padding: var(--uifn-space-3, .75rem) var(--uifn-space-4, 1rem);
+    border: var(--uifn-border-width-default, 1px) solid var(--uifn-settings-border);
+    border-radius: var(--uifn-settings-card-radius);
+    background: var(--uifn-settings-surface);
+  }
+
+  :where([data-uifn-settings-part="profile"][data-active]) {
+    border-color: var(--uifn-settings-checked);
+    box-shadow: 0 0 0 1px var(--uifn-settings-checked);
+  }
+
+  :where([data-uifn-settings-part="profile-header"]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+  }
+
+  :where([data-uifn-settings-part="profile-name-text"]) {
+    font-weight: var(--uifn-typography-weight-medium, 500);
+    overflow-wrap: anywhere;
+  }
+
+  :where([data-uifn-settings-part="profile-active"]) {
+    padding: 0 var(--uifn-space-2, .5rem);
+    border-radius: var(--uifn-radius-full, 999px);
+    background: var(--uifn-settings-current-bg);
+    color: var(--uifn-settings-current-fg);
+    font-size: var(--uifn-typography-size-sm, .75rem);
+  }
+
+  :where([data-uifn-settings-part="profile-summary"]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uifn-space-1, .25rem) var(--uifn-space-4, 1rem);
+    margin: 0;
+    color: var(--uifn-settings-fg-muted);
+  }
+
+  :where([data-uifn-settings-part="profile-summary"] > div) {
+    display: flex;
+    gap: var(--uifn-space-1, .25rem);
+  }
+
+  :where([data-uifn-settings-part="profile-summary"] dt)::after {
+    content: ":";
+  }
+
+  :where([data-uifn-settings-part="profile-summary"] dd) {
+    margin: 0;
+    color: var(--uifn-settings-fg);
+  }
+
   @media (forced-colors: active) {
     :where([data-uifn-settings-part="nav-item"][aria-current="page"]) {
       border-inline-start: .25rem solid CanvasText;
@@ -820,6 +947,10 @@
     }
 
     :where([data-uifn-settings-part="choice"][data-checked]) {
+      border: 2px solid Highlight;
+    }
+
+    :where([data-uifn-settings-part="profile"][data-active]) {
       border: 2px solid Highlight;
     }
 

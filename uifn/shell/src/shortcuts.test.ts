@@ -311,7 +311,8 @@ describe('createShortcuts', () => {
       shortcuts.destroy();
     });
     press('l');
-    expect(events).toEqual(['run', 'complete']);
+    // The second notice is the destroyed registry's own: it tells each subscriber once that it is empty.
+    expect(events).toEqual(['run', 'complete', 'complete']);
   });
 
   it('returns a usable disposer if a subscriber throws during registration', () => {
@@ -382,5 +383,25 @@ describe('createShortcuts', () => {
     press('l');
     expect(run).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('tells subscribers once when it is destroyed, so labels read after it are gone', () => {
+    shortcuts.register({ id: 'palette', keys: 'Mod+K', run: vi.fn() });
+    const labels: (string | undefined)[] = [];
+    let unsubscribeLate = () => {};
+    shortcuts.subscribe(() => {
+      labels.push(shortcuts.describeShortcut('palette'));
+      if (labels.length === 2) unsubscribeLate();
+    });
+    const late = vi.fn();
+    unsubscribeLate = shortcuts.subscribe(late);
+    late.mockClear();
+    shortcuts.destroy();
+    expect(labels).toEqual(['Ctrl+K', undefined]);
+    expect(late).not.toHaveBeenCalled();
+    const after = vi.fn();
+    shortcuts.subscribe(after);
+    shortcuts.destroy();
+    expect(after).not.toHaveBeenCalled();
   });
 });

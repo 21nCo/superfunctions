@@ -530,4 +530,88 @@ describe('CommandPalette', () => {
     unmount();
     expect(() => registry!.register({ id: 'late', keys: 'Mod+L', run: () => undefined })).toThrow();
   });
+
+  it('closes once on Escape when Escape is its own key', async () => {
+    setup({ keys: 'Escape' });
+    before().focus();
+    await fireEvent.keyDown(before(), { key: 'Escape' });
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await fireEvent.keyDown(field(), { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(before());
+    // Escape from outside the dialog's content while it is open also closes it once.
+    await fireEvent.keyDown(before(), { key: 'Escape' });
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // An Escape sent to the window alone never reaches the dialog, so the shortcut closes the palette.
+    await fireEvent.keyDown(before(), { key: 'Escape' });
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('runs the highlighted result once on Mod+Enter when that is its own key, and stays closed', async () => {
+    const { runs } = setup({ keys: 'Mod+Enter' });
+    before().focus();
+    await fireEvent.keyDown(before(), { key: 'Enter', ctrlKey: true });
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await type('new');
+    await fireEvent.keyDown(field(), { key: 'Enter', ctrlKey: true });
+    await settle();
+    expect(runs).toEqual(['new-issue:test-user']);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps the caret where a character is typed in the middle of the query', async () => {
+    setup();
+    await openWithShortcut();
+    await type('nw');
+    const input = field() as HTMLInputElement;
+    input.value = 'new';
+    input.setSelectionRange(2, 2);
+    await fireEvent.input(input);
+    await settle();
+    expect(input.value).toBe('new');
+    expect(input.selectionStart).toBe(2);
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue']);
+  });
+
+  it('shows a command registered while it is open', async () => {
+    const { commands } = setup();
+    await openWithShortcut();
+    await type('issue');
+    expect(options()).toHaveLength(1);
+    commands.register({ id: 'close-issue', label: 'Close issue', run: () => undefined });
+    await settle();
+    expect(options().map((option) => option.textContent?.trim())).toEqual(['New issue', 'Close issue']);
+  });
+
+  it('reports a shortcut it cannot register and still opens through the open prop', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { rerender } = setup({
+        onShortcuts: (registry) => { registry.register({ id: 'command-palette', keys: 'Mod+J', run: () => undefined }); },
+      });
+      await settle();
+      expect(report).toHaveBeenCalledWith(
+        'UIfn command palette could not register its shortcut "command-palette".',
+        expect.objectContaining({ name: 'ShortcutError' }),
+      );
+      await openWithShortcut();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await rerender({ open: true });
+      await settle();
+      expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeTruthy();
+    } finally {
+      report.mockRestore();
+    }
+  });
 });

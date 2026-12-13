@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { createShellLayout, type ShellLayoutOptions } from '@uifn/shell';
+import PartsHarness from './fixtures/PartsHarness.svelte';
 import ShellHarness from './fixtures/ShellHarness.svelte';
 
 afterEach(() => cleanup());
@@ -762,5 +763,378 @@ describe('AppShell', () => {
     void unmount(app);
     expect(listeners.size).toBe(0);
     target.remove();
+  });
+});
+
+describe('AppShell edge cases', () => {
+  const tab = (target: Element, shiftKey = false) => {
+    const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true, composed: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  async function openSheet() {
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    return document.querySelector<HTMLElement>('aside')!;
+  }
+
+  /** Opens the panel sheet with a component in it and focuses the button inside the component's shadow root. */
+  async function focusInShadowComponent() {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    inner.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    return { panel, host, inner, button };
+  }
+
+  function parts(options: { narrow?: boolean; customSidebar?: boolean; onSidebarToggleClick?: (event: MouseEvent) => void } = {}) {
+    const media = viewport(options.narrow ?? false);
+    const layout = createShellLayout({ matchMedia: media.matchMedia });
+    const result = render(PartsHarness, { props: { layout, customSidebar: options.customSidebar, onSidebarToggleClick: options.onSidebarToggleClick } });
+    return { layout, media, rerender: result.rerender };
+  }
+
+  it('counts a frame inside a component shadow root as a tab stop in the overlay', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const before = document.createElement('button');
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const frame = document.createElement('iframe');
+    inner.append(frame);
+    const after = document.createElement('button');
+    panel.append(before, host, after);
+    before.focus();
+    tab(before);
+    expect(inner.activeElement).toBe(frame);
+    tab(frame);
+    expect(document.activeElement).toBe(after);
+    tab(after, true);
+    expect(inner.activeElement).toBe(frame);
+    for (const element of [before, host, after]) element.remove();
+  });
+
+  it('keeps a positive tabindex ahead of a frame that comes first in the document', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const frame = document.createElement('iframe');
+    const first = document.createElement('button');
+    first.tabIndex = 1;
+    panel.append(frame, first);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    panel.focus();
+    tab(panel);
+    expect(document.activeElement).toBe(first);
+    tab(first);
+    expect(document.activeElement).toBe(close);
+    tab(close);
+    expect(document.activeElement).toBe(frame);
+    for (const element of [frame, first]) element.remove();
+  });
+
+  it('brings focus back into the overlay when a control is removed inside a component shadow root', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const wrapper = document.createElement('div');
+    const button = document.createElement('button');
+    wrapper.append(button);
+    inner.append(wrapper);
+    panel.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    button.focus();
+    expect(inner.activeElement).toBe(button);
+    // Removing the focused control in the shadow tree fires no focusout at the shell in browsers that skip blur on
+    // removal; the observer on the shadow root sees it.
+    const focusout = vi.fn();
+    shellRoot().addEventListener('focusout', focusout);
+    button.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(focusout).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(panel);
+    shellRoot().removeEventListener('focusout', focusout);
+    host.remove();
+  });
+
+  it('does not reopen the panel sheet when a removed panel comes back', async () => {
+    const { rerender } = setup({ narrow: true });
+    await tick();
+    const toggle = screen.getByRole('button', { name: 'Toggle details panel' });
+    toggle.focus();
+    await openSheet();
+    expect(document.activeElement).toBe(document.querySelector('aside'));
+    await rerender({ withPanel: false });
+    await tick();
+    await Promise.resolve();
+    expect(document.querySelector('aside')).toBeNull();
+    expect(document.querySelector('[data-uifn-shell-part="scrim"]')).toBeNull();
+    await rerender({ withPanel: true });
+    await tick();
+    await Promise.resolve();
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(document.querySelector('[data-uifn-shell-part="scrim"]')).toBeNull();
+    expect((screen.getByRole('main') as HTMLElement & { inert: boolean }).inert).toBe(false);
+    expect(document.activeElement).not.toBe(document.querySelector('aside'));
+  });
+
+  it('moves focus to main when the sidebar holding it is removed on a wide screen', async () => {
+    const { rerender } = setup();
+    await tick();
+    screen.getByRole('link', { name: 'Projects' }).focus();
+    await rerender({ withSidebar: false });
+    await tick();
+    await Promise.resolve();
+    expect(document.querySelector('[data-uifn-shell-part="sidebar"]')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('opens no overlay for a custom sidebar snippet without <Sidebar>', async () => {
+    const { layout } = parts({ narrow: true, customSidebar: true });
+    await tick();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    expect(document.querySelector('[data-uifn-shell-part="scrim"]')).toBeNull();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    expect((screen.getByRole('main') as HTMLElement & { inert: boolean }).inert).toBe(false);
+    const home = screen.getByRole('link', { name: 'Home' });
+    home.focus();
+    const event = tab(home);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('shows no sidebar toggle on narrow screens for a custom sidebar snippet', async () => {
+    const { media } = parts({ narrow: true, customSidebar: true });
+    await tick();
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    media.set(false);
+    await tick();
+    expect(sidebarToggle().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('moves focus to main when switching to a custom sidebar removes the focused toggle', async () => {
+    const { rerender } = parts({ narrow: true });
+    await tick();
+    sidebarToggle().focus();
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('stops watching a shadow root once its component leaves the open overlay', async () => {
+    const { panel, host, inner } = await focusInShadowComponent();
+    const removeListener = vi.spyOn(inner, 'removeEventListener');
+    host.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeListener).toHaveBeenCalledWith('focusin', expect.any(Function));
+    expect(document.activeElement).toBe(panel);
+  });
+
+  it('ignores changes in a watched shadow root after its component moves out of the shell', async () => {
+    const { panel, host, inner } = await focusInShadowComponent();
+    const portal = document.createElement('div');
+    const outside = document.createElement('button');
+    document.body.append(portal, outside);
+    portal.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    outside.focus();
+    outside.remove();
+    (document.activeElement as HTMLElement | null)?.blur();
+    inner.append(document.createElement('span'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).not.toBe(panel);
+    portal.remove();
+  });
+
+  it('ignores a watched component that moved out of the shell through another shadow root', async () => {
+    const { panel, host, inner } = await focusInShadowComponent();
+    const stopover = document.createElement('div');
+    const stopoverRoot = stopover.attachShadow({ mode: 'open' });
+    panel.append(stopover);
+    stopoverRoot.append(host);
+    await Promise.resolve();
+    const portal = document.createElement('div');
+    document.body.append(portal);
+    portal.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    outside.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(document.body);
+    inner.append(document.createElement('span'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).not.toBe(panel);
+    for (const element of [stopover, portal]) element.remove();
+  });
+
+  it('brings focus back when a component hides the wrapper around the slot holding the focused control', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const wrapper = document.createElement('div');
+    wrapper.append(document.createElement('slot'));
+    inner.append(wrapper);
+    const button = document.createElement('button');
+    host.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    wrapper.hidden = true;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(panel);
+    host.remove();
+  });
+
+  it('places a frame before a component whose shadow root uses a positive tabindex', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const frame = document.createElement('iframe');
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    inner.innerHTML = '<button type="button" tabindex="1">A</button><button type="button">B</button>';
+    const [first, second] = Array.from(inner.querySelectorAll('button'));
+    panel.append(frame, host);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    tab(close);
+    expect(document.activeElement).toBe(frame);
+    expect(frame.hasAttribute('tabindex')).toBe(false);
+    tab(frame);
+    expect(inner.activeElement).toBe(first);
+    tab(first);
+    expect(inner.activeElement).toBe(second);
+    for (const element of [frame, host]) element.remove();
+  });
+
+  it('skips a frame that CSS hides without the tabindex used to order it', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const style = document.createElement('style');
+    style.textContent = 'iframe[data-pending]:not([tabindex]) { visibility: hidden; }';
+    document.head.append(style);
+    const frame = document.createElement('iframe');
+    frame.dataset.pending = '';
+    const after = document.createElement('button');
+    panel.append(frame, after);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    tab(close);
+    expect(document.activeElement).toBe(after);
+    for (const element of [frame, after, style]) element.remove();
+  });
+
+  it('skips a frame inside a component host with a negative tabindex', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    host.tabIndex = -1;
+    host.attachShadow({ mode: 'open' }).append(document.createElement('iframe'));
+    const after = document.createElement('button');
+    panel.append(host, after);
+    const close = screen.getByRole('button', { name: 'Close details' });
+    close.focus();
+    tab(close);
+    expect(document.activeElement).toBe(after);
+    for (const element of [host, after]) element.remove();
+  });
+
+  it('brings focus back into the overlay when a control is removed inside a nested shadow root', async () => {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const outer = host.attachShadow({ mode: 'open' });
+    const outerButton = document.createElement('button');
+    const nestedHost = document.createElement('div');
+    const nested = nestedHost.attachShadow({ mode: 'open' });
+    const wrapper = document.createElement('div');
+    const nestedButton = document.createElement('button');
+    wrapper.append(nestedButton);
+    nested.append(wrapper);
+    outer.append(outerButton, nestedHost);
+    panel.append(host);
+    await Promise.resolve();
+    await Promise.resolve();
+    outerButton.focus();
+    nestedButton.focus();
+    expect(nested.activeElement).toBe(nestedButton);
+    nestedButton.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(panel);
+    host.remove();
+  });
+
+  it('opens the overlay over a <Sidebar> the shell renders', async () => {
+    const { layout } = parts({ narrow: true });
+    await tick();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    expect(document.querySelector('[data-uifn-shell-part="scrim"]')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+  });
+
+  it('keeps the caller name, tooltip, role and labelling where the computed ones do not apply', async () => {
+    const { layout } = parts();
+    await tick();
+    const search = screen.getByRole('link', { name: 'Search everything' });
+    expect(search.getAttribute('title')).toBe('Find anything');
+    expect(screen.getByRole('link', { name: 'Inbox, 2 new' })).toBeTruthy();
+    const settings = screen.getByRole('button', { name: 'App settings' });
+    expect(settings.getAttribute('title')).toBe('Preferences');
+    const [plain, labelled] = Array.from(document.querySelectorAll('[data-uifn-shell-part="sidebar-section"]'));
+    expect(plain.getAttribute('role')).toBe('list');
+    expect(plain.getAttribute('aria-labelledby')).toBe('tools-heading');
+    expect(labelled.getAttribute('role')).toBe('group');
+    expect(labelled.getAttribute('aria-labelledby')).not.toBe('tools-heading');
+    layout.toggleSidebar();
+    await tick();
+    expect(search.getAttribute('title')).toBe('Search');
+  });
+
+  it('runs a sidebar toggle click handler first and lets it keep the state', async () => {
+    const onSidebarToggleClick = vi.fn((event: MouseEvent) => event.preventDefault());
+    const { layout } = parts({ onSidebarToggleClick });
+    await tick();
+    await fireEvent.click(sidebarToggle());
+    expect(onSidebarToggleClick).toHaveBeenCalledTimes(1);
+    expect(layout.state.sidebar).toBe('open');
+    expect(sidebarToggle().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps the default sidebar width when options set other sidebar fields', async () => {
+    const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
+    render(OwnLayout, { props: { options: { sidebar: { minWidth: 200 } } } });
+    await tick();
+    expect(shellRoot().style.getPropertyValue('--uifn-shell-sidebar-width')).toBe('232px');
   });
 });

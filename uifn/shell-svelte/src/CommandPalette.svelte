@@ -43,7 +43,7 @@
   import { tick, untrack } from 'svelte';
   import { Command } from '@uifn/components-svelte/command';
   import { Dialog } from '@uifn/components-svelte/dialog';
-  import type { CommandSearch, CommandSnapshot } from '@uifn/shell';
+  import { ShortcutError, type CommandSearch, type CommandSnapshot } from '@uifn/shell';
   import { getShortcuts, shortcutLabels } from './shortcuts.svelte.js';
 
   let {
@@ -90,13 +90,45 @@
     onOpenChange?.(next);
   }
 
-  // The open shortcut also closes the palette, from its search field too.
+  // An Escape pressed while the palette is open, which the modal dialog dismisses it on wherever focus is. A shortcut
+  // bound to Escape then leaves it alone, so the key closes the palette once instead of closing and reopening it. The
+  // dialog listens on the document, so only an Escape that passes through the document is marked; one sent to the
+  // window alone never reaches the dialog and still runs the shortcut.
+  let dismissedBy: Event | null = null;
+  $effect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const root = document;
+    const mark = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismissedBy = event;
+    };
+    root.addEventListener('keydown', mark, true);
+    return () => root.removeEventListener('keydown', mark, true);
+  });
+
+  // The open shortcut also closes the palette, from its search field too. Keys the palette handles itself run only
+  // their own action: the command list cancels the Enter that runs a result, which the shortcut registry skips.
   $effect(() => {
     const target = shortcutRegistry;
     const shortcutKeys = keys;
     const id = shortcutId;
     if (!target || shortcutKeys === false) return;
-    return target.register({ id, keys: shortcutKeys, allowInInput: true, run: () => setOpen(!untrack(() => open)) });
+    try {
+      return target.register({
+        id,
+        keys: shortcutKeys,
+        allowInInput: true,
+        run: (event) => {
+          if (event === dismissedBy) return;
+          setOpen(!untrack(() => open));
+        },
+      });
+    } catch (error) {
+      // A duplicate id (two palettes sharing a registry during a route change) or unparsable keys: this palette
+      // registers no shortcut, and the app hears why.
+      if (!(error instanceof ShortcutError) && (error as { code?: unknown } | null)?.code !== 'UIFN_SHORTCUT_INVALID') throw error;
+      console.error(`UIfn command palette could not register its shortcut "${id}".`, error);
+      return undefined;
+    }
   });
 
   // Each result gets a short token for its key, so two results never share a key or an element id, and a result
@@ -120,13 +152,6 @@
   // mirrors both and clears them on each opening: nothing chosen or typed in an earlier opening carries over.
   let selection = $state<string | null>(null);
   let fieldText = $state('');
-
-  // The list gets its results only once mounted and open: it highlights the first result when they arrive, and
-  // nothing is selected until a result is chosen.
-  let mounted = $state(false);
-  $effect(() => {
-    mounted = true;
-  });
 
   // Each opening starts from an empty query.
   let wasOpen = false;
@@ -250,7 +275,6 @@
   const showAll = () => true;
 
   let committing = false;
-  let discarding: { input: HTMLInputElement; start: number; end: number } | false = false;
 
   async function choose(key: string): Promise<void> {
     // A second Enter or click before the palette has closed runs nothing.
@@ -270,19 +294,6 @@
   function handleValueChange(value: unknown): void {
     const key = Array.isArray(value) ? value[0] : value;
     selection = typeof key === 'string' ? key : null;
-    if (discarding) {
-      // Put the list back as it was, before the browser handles the key: nothing selected, the field showing the
-      // query and the caret where it was.
-      const restore = discarding;
-      committing = true;
-      queueMicrotask(() => {
-        committing = false;
-        selection = null;
-        fieldText = query;
-        void tick().then(() => restore.input.setSelectionRange(restore.start, restore.end));
-      });
-      return;
-    }
     if (typeof key !== 'string') return;
     // The command list also writes the chosen label into the field; the query stays.
     committing = true;
@@ -292,39 +303,8 @@
 
   const navigationKeys = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']);
 
-  // Results are reached from the search field, never by Tab, so the palette marks the active result itself: the
-  // one the field names as its aria-activedescendant.
-  let activeId = $state<string | null>(null);
-  let watched: { input: HTMLInputElement; observer: MutationObserver } | null = null;
-
-  function watchField(event: FocusEvent): void {
-    const input = event.currentTarget as HTMLInputElement;
-    if (watched?.input === input) return;
-    watched?.observer.disconnect();
-    const read = () => { activeId = input.getAttribute('aria-activedescendant'); };
-    const observer = new MutationObserver(read);
-    observer.observe(input, { attributes: true, attributeFilter: ['aria-activedescendant'] });
-    watched = { input, observer };
-    read();
-  }
-
-  $effect(() => () => {
-    watched?.observer.disconnect();
-    watched = null;
-  });
-
-  const isActive = (key: string) => activeId !== null && activeId.endsWith(`-item-${key}`);
-
   function handleInputKeydown(event: KeyboardEvent): void {
     const input = event.currentTarget as HTMLInputElement;
-    // Space never runs the highlighted result. The event stays uncancelled, so the browser types the space and a
-    // shortcut bound to Space still sees it; the selection the command list makes from it is discarded.
-    if (event.key === ' ') {
-      const end = input.value.length;
-      discarding = { input, start: input.selectionStart ?? end, end: input.selectionEnd ?? end };
-      queueMicrotask(() => { discarding = false; });
-      return;
-    }
     // Keep the highlighted result in view as the keyboard moves through a long list.
     if (navigationKeys.has(event.key)) {
       void tick().then(() => {
@@ -353,9 +333,8 @@
     <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
       <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
         <Command.Root
-          items={open && mounted && portalReady ? items : []}
+          items={open && portalReady ? items : []}
           filter={showAll}
-          nullable
           {open}
           value={selection}
           inputValue={fieldText}
@@ -365,7 +344,7 @@
           data-mode={commandsOnly ? 'commands' : 'search'}
         >
           <Command.Label>{label}</Command.Label>
-          <Command.Input {placeholder} onfocus={watchField} onkeydown={handleInputKeydown} />
+          <Command.Input {placeholder} onkeydown={handleInputKeydown} />
           <Command.List>
             {#each sections as section (section.group ?? null)}
               {#if section.group === undefined}
@@ -400,7 +379,7 @@
 </Dialog.Root>
 
 {#snippet row(entry: Entry)}
-  <Command.Item value={entry.key} tabindex={-1} data-highlighted={isActive(entry.key)}>
+  <Command.Item value={entry.key}>
     {#if entry.icon && icon}
       <span data-uifn-shell-part="command-palette-icon" aria-hidden="true">{@render icon(entry.icon, entry.result)}</span>
     {/if}

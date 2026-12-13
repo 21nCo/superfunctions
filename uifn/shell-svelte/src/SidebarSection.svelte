@@ -12,7 +12,8 @@
 <script lang="ts">
   import { getShellContext } from './context.js';
 
-  let { label, children, class: className, ...rest }: SidebarSectionProps = $props();
+  // Without a label the section is not a group, so the caller's role and labelling apply.
+  let { label, children, class: className, role, 'aria-labelledby': labelledBy, ...rest }: SidebarSectionProps = $props();
 
   const shell = getShellContext();
   const id = $props.id();
@@ -22,8 +23,8 @@
 <div
   {...rest}
   class={className}
-  role={label ? 'group' : undefined}
-  aria-labelledby={label ? headingId : undefined}
+  role={label ? 'group' : role}
+  aria-labelledby={label ? headingId : labelledBy}
   data-uifn-shell-part="sidebar-section"
 >
   {#if label}
