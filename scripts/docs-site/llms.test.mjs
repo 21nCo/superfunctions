@@ -511,12 +511,12 @@ describe("source links for unhosted sites", () => {
 
   it("rewrites known docs pages to their GitHub sources and keeps anchors", () => {
     expect(withSourceLinks("[Guide](/docs/guide#setup) [About](/docs/about)", manifest, "clifn", undefined))
-      .toBe("[Guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/guide/index.md#setup) [About](/docs/about)");
+      .toBe("[Guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/guide/index.md#setup) [About](/docs/about)");
   });
 
   it("keeps query strings on rewritten source links", () => {
     expect(withSourceLinks("[Guide](/docs/guide?tab=ts#setup)", manifest, "clifn", undefined))
-      .toBe("[Guide](https://github.com/21nCo/super-functions/blob/dev/clifn/docs/content/docs/guide/index.md?tab=ts#setup)");
+      .toBe("[Guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/guide/index.md?tab=ts#setup)");
   });
 
   it("leaves text unchanged when a public origin is configured", () => {

@@ -278,6 +278,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           fulltext: false,
           returning: true,
           strictUpdateNotFound: true,
+          exactStringEquality: true,
         },
         transactions: {
           supported: true,
@@ -705,6 +706,8 @@ function matchesWhere(record: any, where: WhereClause[]): boolean {
  */
 function matchesClause(value: any, clause: WhereClause): boolean {
   switch (clause.operator) {
+    case 'eq_exact':
+      return typeof value === 'string' && value === clause.value;
     case 'eq':
       return clause.value === null ? isNullish(value) : value === clause.value;
     case 'ne':

@@ -89,7 +89,7 @@ describe(`${product} docs LLM prebuild front matter policy`, () => {
     for (const title of ["Default YAML fixture", "Explicit YAML fixture"]) assert.ok(index.includes(title), title);
     for (const body of ["Plain fixture body.", "Default fixture body.", "Explicit fixture body."]) assert.ok(full.includes(body), body);
     assert.doesNotMatch(full, /title: /);
-    assert.ok(index.includes(`](https://github.com/21nCo/super-functions/blob/dev/${product}/docs/content/docs/default.md)`));
+    assert.ok(index.includes(`](https://github.com/21nCo/superfunctions/blob/dev/${product}/docs/content/docs/default.md)`));
     assert.deepEqual(readdirSync(scratch), []);
   });
 

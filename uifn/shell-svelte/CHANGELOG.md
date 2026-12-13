@@ -1,0 +1,7 @@
+# Changelog
+
+## 0.1.0-experimental.1
+
+- Add `AppShell`, `Sidebar`, `SidebarSection`, `SidebarItem`, `SidebarToggle`, `TopBar` and `PanelToggle` for Svelte, driven by the `@uifn/shell` layout controller.
+- Add `CommandPalette` (opens on `Mod+K`, grouped and ranked commands with icons and shortcut hints, `>` command mode, app search sources, focus return), `ShortcutHint` and `useShortcuts`, and re-export `createCommands` and `createShortcuts`.
+- Add `SettingsLayout` (section list beside the section on wide screens, list then section on narrow screens) and `AppearanceSettings` (mode, paired light and dark colour schemes grouped by family with swatches, shape, typeface, interface size and density, showing only the axes an appearance policy makes editable, with live changes, saving through a store and a reset to the policy defaults).

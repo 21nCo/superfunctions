@@ -129,6 +129,6 @@ Handoff codes carry their `regionId`. If a code created on `us-east-1` is exchan
 
 ## Related
 
-- [SDKs → Swift](../sdk/swift) — `AuthFnSwift` exposes `exchangeNativeHandoff` and `startNativeHandoff`.
+- [SDKs → Swift](../sdk/swift) — `AuthFnClient` exposes `exchangeNativeHandoff`.
 - [Plugins → Social OAuth](./social-oauth) — `defaultHandoffMode: 'session-token'`.
 - [Recipes → Native mobile handoff](../recipes/native-mobile-handoff) — end-to-end walkthrough.

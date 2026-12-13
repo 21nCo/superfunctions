@@ -35,7 +35,7 @@ The starter also includes:
 - `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md).
 - An [npm update check](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
 
-## Add cliFn to an existing CLI
+## Add CliFn to an existing CLI
 
 ```sh
 npm install @clifn/core

@@ -3,7 +3,7 @@ title: Architecture
 description: Built-in search engine, package layers, adapter contract, and response semantics.
 ---
 
-SearchFn has two core pieces: a **built-in search engine** (`@searchfn/core`) that handles tokenization, indexing, scoring, and ranking in-process, and an **adapter contract** (`SearchAdapter`) that provides a uniform interface across the built-in engine and external backends. Both tiers are production-ready — the built-in engine powers offline-first apps and in-process search, while external backends serve use cases that need shared state or backend-specific capabilities.
+SearchFn has two core pieces: a **built-in search engine** (`@searchfn/core`) that handles tokenization, indexing, scoring, and ranking in-process, and an **adapter contract** (`SearchAdapter`) that provides a uniform interface across the built-in engine and external backends. The built-in engine powers offline-first apps and in-process search, while external backends serve use cases that need shared state or backend-specific capabilities.
 
 ## Built-in Search Engine
 

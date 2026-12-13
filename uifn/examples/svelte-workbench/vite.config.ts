@@ -27,6 +27,7 @@ export default defineConfig({
       },
       { find: /^@uifn\/svelte$/, replacement: path.resolve(__dirname, "../../svelte/lib/index.ts") },
       { find: /^@uifn\/core\/utils$/, replacement: path.resolve(__dirname, "../../core/src/utils/index.ts") },
+      { find: /^@uifn\/core\/algorithms$/, replacement: path.resolve(__dirname, "../../core/src/algorithms/index.ts") },
       {
         find: /^@uifn\/core\/primitives\/overlay$/,
         replacement: path.resolve(__dirname, "../../core/dist/primitives/overlay.mjs"),
@@ -50,6 +51,12 @@ export default defineConfig({
       { find: /^@uifn\/examples-shared$/, replacement: path.resolve(__dirname, "../shared/src/index.ts") },
       { find: /^@uifn\/patterns$/, replacement: path.resolve(__dirname, "../../patterns/src/index.ts") },
       { find: /^@uifn\/sf$/, replacement: path.resolve(__dirname, "../../sf/src/index.ts") },
+      { find: /^@uifn\/shell$/, replacement: path.resolve(__dirname, "../../shell/src/index.ts") },
+      {
+        find: /^@uifn\/shell-svelte\/styles\.css$/,
+        replacement: path.resolve(__dirname, "../../shell-svelte/src/styles.css"),
+      },
+      { find: /^@uifn\/shell-svelte$/, replacement: path.resolve(__dirname, "../../shell-svelte/src/index.ts") },
     ],
   },
   build: {

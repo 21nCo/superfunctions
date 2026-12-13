@@ -18,8 +18,10 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```
   </Tab>
   <Tab value="Python">
+    The Python package is not on PyPI at its current version (PyPI has an older 0.0.1), so install it from the repository. `@dev` follows the latest code and can change between installs; put a commit SHA in its place for a reproducible install.
+
     ```bash
-    pip install datafn
+    pip install "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python"
     ```
 
     Or in `pyproject.toml`:
@@ -27,7 +29,7 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     ```toml
     [project]
     dependencies = [
-        "datafn",
+        "datafn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=datafn/python",
     ]
     ```
   </Tab>
@@ -149,7 +151,9 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
     | `schema` | `dict` | Required. DataFn schema definition with `resources` and optional `relations`. |
     | `db` | `Adapter` | Database adapter implementing the adapter protocol. |
     | `authorize` | `callable` | Async authorization callback `(ctx, action, payload) -> bool`. |
-    | `limits` | `dict` | Optional limits: `maxLimit`, `maxTransactSteps`, `maxPayloadBytes`. |
+    | `limits` | `dict` | Optional limits, with the Python SDK's own defaults (which differ from the `@datafn/server` defaults under [Limits](#limits)): `maxLimit` (1000), `maxPullLimit` (5000), `maxTransactSteps` (100), `maxBatchSize` (100), `maxIdLength` (255), `maxSelectTokens` (50), `maxFilterKeysPerLevel` (20), `maxSortFields` (10), `maxAggregations` (10). The Python SDK has no `maxPayloadBytes`. Queries (also inside transactions) read `maxLimit`, `maxSelectTokens`, `maxFilterKeysPerLevel`, `maxSortFields` and `maxAggregations`; pull reads `maxPullLimit`; transact reads `maxTransactSteps`. `maxBatchSize` (the length of one mutation's `records` array) and `maxIdLength` apply to the mutation route and to mutations inside transactions; sync push does not read them and applies the SDK's built-in defaults instead. These checks are partial (the number of mutations in a `/datafn/mutation` list or a push is not limited, and not every record id is length-checked), so do not rely on them as a security boundary. |
+
+    The Python SDK does not enforce a request body size or a rate limit, and an ordinary resource without `permissions` can be read and written (no deny-by-default; resources whose `shareable` capability (in the resource's own `capabilities`; schema-level capabilities are not read) sets `default: "private"` are the exception: queries and mutations that name them need explicit `permissions`, but a relation mutation on another resource can still change their rows, so authorize relation targets yourself (the Python SDK reads `default`, not `visibilityDefault`)). Enforce body size and rate limits in your host framework or proxy, and see the [production checklist](/docs/documentation/security/production-checklist#python-server-sdk) before exposing it to untrusted clients.
   </Tab>
 </Tabs>
 
@@ -181,6 +185,8 @@ DataFn supports both TypeScript (Node.js) and Python servers. Use the language t
 | `debug` | `boolean` | `NODE_ENV !== 'production'` | When `false`, error messages are generic (no field names or schema details). |
 
 ### Limits
+
+These are the `@datafn/server` (TypeScript) options and defaults.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

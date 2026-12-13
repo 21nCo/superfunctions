@@ -129,6 +129,12 @@ export function transformWhereForStorage(
 
   return where.map((clause) => {
     const field = table.fields[clause.field];
+    if (clause.operator === 'eq_exact') {
+      if (field && field.type !== 'string') {
+        throw new TypeError(`eq_exact requires a text field: ${model}.${clause.field}`);
+      }
+      return clause;
+    }
     const jsonText = field?.type === "json" && field.jsonStorageType === "json-text";
     if (jsonText && !["eq", "ne", "in", "not_in"].includes(clause.operator)) {
       throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);

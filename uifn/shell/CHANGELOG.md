@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.1.0-experimental.8
+
+- Add `createSearch()` to the command registry: a search session of its own, whose searches, snapshot and subscribers are independent of other sessions and of the registry's shared one.
+- Add `hasRightPanel`, which says whether the layout was created with the `rightPanel` option.
+
+## 0.1.0-experimental.7
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.1.0-experimental.6
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.1.0-experimental.5
+
+- Use the current UIfn core.
+
+## 0.1.0-experimental.4
+
+- Use the current UIfn core.
+
+## 0.1.0-experimental.3
+
+- Use the current UIfn core.
+
+## 0.1.0-experimental.2
+
+- Use the current UIfn core.
+
 ## 0.1.0-experimental.1
 
 - Add a shell layout controller with a resizable sidebar, an optional right panel, a configurable top bar, and storage-backed layout preferences.

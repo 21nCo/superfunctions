@@ -14,6 +14,8 @@ export interface UIFnOutsideInteraction {
 export interface UIFnDismissableLayerOptions {
   readonly id?: string;
   readonly element: HTMLElement | (() => HTMLElement | null);
+  /** Additional inside elements that can change as a framework replaces part nodes. */
+  readonly insideElements?: () => readonly (Element | null)[];
   readonly enabled?: boolean;
   readonly dismissOnPointerOutside?: boolean;
   readonly dismissOnFocusOutside?: boolean;
@@ -64,6 +66,24 @@ function once(callback: () => void): () => void {
   };
 }
 
+// Whether an open <dialog> receives the browser's Escape close request: a modal one unless closedby says
+// otherwise, or any open one whose closedby asks for it.
+function receivesCloseRequest(node: Node): node is HTMLDialogElement {
+  if ((node as Element).localName !== 'dialog' || !(node as HTMLDialogElement).open) return false;
+  const closedBy = (node as Element).getAttribute('closedby')?.toLowerCase();
+  if (closedBy === 'any' || closedBy === 'closerequest') return true;
+  if (closedBy === 'none') return false;
+  return (node as Element).matches(':modal');
+}
+
+// The nearest dialog that receives the close request, walking out through shadow roots, open or closed.
+function closeRequestDialog(start: Node | null): HTMLDialogElement | null {
+  for (let node: Node | null = start; node; node = node.parentNode ?? (node as ShadowRoot).host ?? null) {
+    if (receivesCloseRequest(node)) return node;
+  }
+  return null;
+}
+
 function resolveElement(layer: LayerRecord): HTMLElement | null {
   return typeof layer.options.element === 'function'
     ? layer.options.element()
@@ -83,17 +103,14 @@ function isPointerEvent(value: Event): value is PointerEvent {
   return 'pointerId' in value && 'pointerType' in value;
 }
 
-function pathIsInside(scope: UIFnDomScope, layer: LayerRecord, event: Event): boolean {
+function pathIsInside(layer: LayerRecord, event: Event): boolean {
   const path = eventPath(event);
-  const element = resolveElement(layer);
-  if (element && path.includes(element)) return true;
-  for (const branch of layer.branches) {
-    if (path.includes(branch)) return true;
-  }
+  const elements = [resolveElement(layer), ...(layer.options.insideElements?.() ?? []), ...layer.branches];
+  if (elements.some((element) => element && path.includes(element))) return true;
   if (isPointerEvent(event) && event.pointerId >= 0) {
     const target = event.target;
     if (isElement(target) && target.hasPointerCapture?.(event.pointerId)) {
-      return !!element?.contains(target) || [...layer.branches].some((branch) => branch.contains(target));
+      return elements.some((element) => element?.contains(target));
     }
   }
   return false;
@@ -180,7 +197,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
   };
 
   const dismissPointer = (layer: LayerRecord, event: PointerEvent) => {
-    if (pathIsInside(scope, layer, event) || isScrollbarInteraction(scope, event)) return;
+    if (pathIsInside(layer, event) || isScrollbarInteraction(scope, event)) return;
     const outside = createOutsideEvent(scope, 'pointerdownOutside', event);
     layer.options.onPointerDownOutside?.(outside);
     const interact = createOutsideEvent(scope, 'interactOutside', event);
@@ -199,6 +216,50 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
     }
   };
 
+  // An Escape that dismissed a layer must not also act as a native close request (a modal <dialog>
+  // around an inline popup would close too). Cancel it once it has finished bubbling, so element
+  // handlers still see an uncanceled keydown; the close request is processed after dispatch. A
+  // handler that stops the keydown keeps it from the window, so the cancel event of the dialog
+  // that receives the close request around the keydown's target is canceled instead, and only that
+  // dialog's. Both listeners end with the task that dispatched the keydown. Each keydown keeps its own pair, so an
+  // Escape a handler dispatches while another is in flight never disarms the outer one.
+  const pendingEscapes = new Map<Event, () => void>();
+  // The keydown's composed path reaches through open shadow roots; a closed one hides its dialog from it, so the
+  // layer's own element is walked out instead. Resolve it before the layer dismisses, which may detach that element.
+  const closeRequestTarget = (event: Event, layer: LayerRecord) =>
+    (event.composedPath() as Node[]).find(receivesCloseRequest) ?? closeRequestDialog(resolveElement(layer));
+  const consumeNativeEscape = (event: Event, resolved: HTMLDialogElement | null) => {
+    pendingEscapes.get(event)?.();
+    // Only a real key press makes a close request; a script's synthetic Escape must not veto a later requestClose().
+    const dialog = event.isTrusted ? resolved : null;
+    const target = scope.window;
+    const release = () => {
+      target.removeEventListener('keydown', cancelKey);
+      dialog?.removeEventListener('cancel', cancelRequest);
+      target.clearTimeout(timer);
+      if (pendingEscapes.get(event) === release) pendingEscapes.delete(event);
+    };
+    // Another keydown dispatched from a handler while this Escape is in flight leaves both listeners armed for it.
+    const cancelKey = (next: Event) => {
+      if (next !== event) return;
+      next.preventDefault();
+      release();
+    };
+    // A handler that already canceled the keydown has suppressed the key's own close request, so a close request the
+    // dialog then receives is the handler's own (requestClose()) and goes through.
+    // A close request made while the keydown is still dispatching is a handler's own requestClose(), never the key's,
+    // which the browser makes only after dispatch; it goes through and the fallback stays armed for the key's.
+    const cancelRequest = (next: Event) => {
+      if (next.target !== dialog || event.eventPhase !== Event.NONE) return;
+      if (!event.defaultPrevented) next.preventDefault();
+      release();
+    };
+    target.addEventListener('keydown', cancelKey);
+    dialog?.addEventListener('cancel', cancelRequest);
+    const timer = target.setTimeout(release, 0);
+    pendingEscapes.set(event, release);
+  };
+
   const onPointerDown = (rawEvent: Event) => {
       const event = rawEvent as PointerEvent;
       const layer = topLayer('pointer');
@@ -206,7 +267,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       const rightClick = event.button === 2 || (event.button === 0 && event.ctrlKey);
       if (rightClick && layer.options.dismissOnRightClick !== true) return;
       if (event.pointerType === 'touch') {
-        pendingTouch = pathIsInside(scope, layer, event) ? null : { layerId: layer.id, originalEvent: event };
+      pendingTouch = pathIsInside(layer, event) ? null : { layerId: layer.id, originalEvent: event };
         return;
       }
       dismissPointer(layer, event);
@@ -228,7 +289,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
     scope.on('pointercancel', onPointerCancel, true),
     scope.on('focusin', (event) => {
       const layer = topLayer('focus');
-      if (!layer || pathIsInside(scope, layer, event)) return;
+      if (!layer || pathIsInside(layer, event)) return;
       const outside = createOutsideEvent(scope, 'focusOutside', event);
       layer.options.onFocusOutside?.(outside);
       const interact = createOutsideEvent(scope, 'interactOutside', event);
@@ -253,8 +314,10 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       const escape = createOutsideEvent(scope, 'escapeKeyDown', event);
       layer.options.onEscapeKeyDown?.(escape);
       trace('escape', layer, { canceled: escape.defaultPrevented });
-      if (layer.options.dismissOnEscape !== false && !escape.defaultPrevented) {
-        layer.options.onDismiss?.('escape', event);
+      if (layer.options.dismissOnEscape !== false && !escape.defaultPrevented && layer.options.onDismiss) {
+        const dialog = closeRequestTarget(event, layer);
+        layer.options.onDismiss('escape', event);
+        consumeNativeEscape(event, dialog);
       }
     }, true),
   ];
@@ -263,7 +326,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       scope.on('mousedown', onPointerDown, true),
       scope.on('touchstart', (event) => {
         const layer = topLayer('pointer');
-        if (layer && !pathIsInside(scope, layer, event)) {
+        if (layer && !pathIsInside(layer, event)) {
           pendingTouch = { layerId: layer.id, originalEvent: event as unknown as PointerEvent };
         }
       }, { capture: true, passive: true }),
@@ -341,6 +404,7 @@ export function createUIFnDismissableLayerStack(scope: UIFnDomScope): UIFnDismis
       if (destroyed) return;
       destroyed = true;
       pendingTouch = null;
+      for (const release of [...pendingEscapes.values()]) release();
       for (const layer of [...layers]) {
         layer.destroyed = true;
         layer.branches.clear();

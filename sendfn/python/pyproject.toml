@@ -60,6 +60,7 @@ dev = [
   "mypy>=1.7.0",
   "ruff>=0.1.6",
   "black>=23.11.0",
+  "boto3>=1.34.0",  # the SES lifecycle tests drive the real SDK against a local server
   "types-boto3>=1.0.0",
 ]
 fastapi = [
@@ -73,8 +74,8 @@ flask = [
 
 [project.urls]
 Documentation = "https://docs.superfunctions.dev/sendfn"
-Repository = "https://github.com/21nCo/super-functions"
-Issues = "https://github.com/21nCo/super-functions/issues"
+Repository = "https://github.com/21nCo/superfunctions"
+Issues = "https://github.com/21nCo/superfunctions/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["sendfn"]

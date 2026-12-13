@@ -7,15 +7,10 @@ The Python package mirrors the typed remote-consumption surface of the TypeScrip
 
 ## Install
 
-For local development in this monorepo:
+The Python SDK is not published on PyPI yet. Install it from the repository (Python 3.10 or later); its one Superfunctions dependency, `superfunctions-core`, comes from PyPI:
 
 ```bash
-cd billfn/python
-python3.10 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e ../../packages/python-core
-pip install -e ".[dev]"
+pip install "billfn @ git+https://github.com/21nCo/superfunctions.git@dev#subdirectory=billfn/python"
 ```
 
 ## Sync Client

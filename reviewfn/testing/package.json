@@ -19,7 +19,7 @@
   "engines": { "node": ">=22" },
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/21nCo/superfunctions.git", "directory": "reviewfn/testing" },
-  "bugs": { "url": "https://github.com/21nCo/super-functions/issues" },
+  "bugs": { "url": "https://github.com/21nCo/superfunctions/issues" },
   "sideEffects": false,
   "publishConfig": { "access": "public" }
 }

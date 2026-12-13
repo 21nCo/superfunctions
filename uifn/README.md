@@ -31,7 +31,7 @@ The private `@uifn/create` editor is a client of the same preset contract. Run `
 
 ## Experimental products
 
-`@uifn/patterns`, `@uifn/sf`, and `@uifn/shell` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
+`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, and `@uifn/shell-svelte` are independently versioned experimental products. They publish under the `experimental` dist-tag, have separate gates and changelogs, and cannot block, enter, or be bundled into the stable release lane.
 
 ## Verification
 

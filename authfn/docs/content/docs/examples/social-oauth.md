@@ -51,4 +51,4 @@ npm run test:e2e
 
 - [Plugins → Social OAuth](../plugins/social-oauth)
 - [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/social-oauth)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/social-oauth)

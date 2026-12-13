@@ -17,7 +17,7 @@ import { createDefaultAuthorizer } from "@filefn/server";
 const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   authorizer,
 });
 ```

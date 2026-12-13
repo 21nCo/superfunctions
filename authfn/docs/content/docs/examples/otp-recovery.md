@@ -56,4 +56,4 @@ await page.fill('[data-testid=otp-code]', code);
 - [Plugins → Email OTP](../plugins/email-otp)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/otp-recovery)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/otp-recovery)

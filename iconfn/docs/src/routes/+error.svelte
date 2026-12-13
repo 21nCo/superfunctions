@@ -6,7 +6,7 @@
   <title>{$page.status} — IconFn docs</title>
 </svelte:head>
 
-<main class="docsfn-layout" id="rails-content" tabindex="-1">
+<main class="docsfn-layout" id="main_content" tabindex="-1">
   <h1>{$page.status}</h1>
   <p>{$page.error?.message ?? "Unable to load this page."}</p>
 </main>

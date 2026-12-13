@@ -1,0 +1,143 @@
+# @uifn/shell-svelte
+
+Svelte 5 app shell for UIfn. `AppShell` lays out a sidebar, a top bar, the main content and an optional side panel, driven by the layout controller from `@uifn/shell`. The shell's gaps follow `--uifn-shape-shell-gap` and its panel corners `--uifn-shape-panel-radius`, so the same app renders boxed panels with the `square` shape and separated, rounded panels with `soft` or `round`.
+
+This package is experimental and publishes under the `experimental` dist-tag.
+
+```svelte
+<script>
+  import { AppShell, Sidebar, SidebarSection, SidebarItem, TopBar, PanelToggle } from '@uifn/shell-svelte';
+  import '@uifn/components/styles.css';
+  import '@uifn/shell-svelte/styles.css';
+</script>
+
+<AppShell options={{ sidebar: { width: 248 }, narrow: 768 }} panelLabel="Details">
+  {#snippet sidebar()}
+    <Sidebar label="Primary">
+      <SidebarSection label="Workspace">
+        <SidebarItem label="Inbox" href="/inbox" badge={3} badgeLabel="3 unread" current>
+          {#snippet icon()}<InboxIcon />{/snippet}
+        </SidebarItem>
+        <SidebarItem label="Projects" href="/projects" />
+      </SidebarSection>
+    </Sidebar>
+  {/snippet}
+  {#snippet topbar()}
+    <TopBar title="Inbox">
+      {#snippet actions()}<PanelToggle />{/snippet}
+    </TopBar>
+  {/snippet}
+  {#snippet panel()}
+    <p>Details for the selected item.</p>
+  {/snippet}
+
+  <h1>Inbox</h1>
+</AppShell>
+```
+
+Import `@uifn/components/styles.css` once for the buttons and badges the shell uses, then `@uifn/shell-svelte/styles.css`. Both stylesheets declare the UIfn layer order and put their rules in the `uifn.components` cascade layer, so unlayered app styles win.
+
+## Layout
+
+Pass `layout` to share a controller you created with `createShellLayout` (for example to persist preferences through a storage adapter), or `options` to let the shell create one and destroy it on unmount. The shell reads the layout once; create a new `AppShell` to switch controllers. When the shell has a `panel`, create the layout with `rightPanel` (for example `createShellLayout({ storage, rightPanel: {} })`) so the panel's state is saved with the other preferences; a layout without it still opens the panel, but the shell keeps that state itself.
+
+- **Sidebar** (`<Sidebar>`): a `navigation` landmark (`label`, default "Primary") with optional `header` and `footer` snippets. On wide screens it is open, collapsed to an icon rail, or hidden. While open, its resize handle is a focusable `separator` with `aria-valuenow`: the arrow keys move it 16 pixels (64 with Shift, mirrored in right-to-left layouts), Home and End jump to the minimum and maximum width, and a pointer can drag it. Widths stay within the layout's `sidebarWidthBounds`.
+- **Sections and items** (`<SidebarSection>`, `<SidebarItem>`): a section is a labelled group. An item is a link with `href`, otherwise a button. `current` sets `aria-current="page"`. `badge` shows a count or status; `badgeLabel` is what screen readers hear after the item's label. On the collapsed rail only the icon shows (an item without one shows its label's first letter): the label stays the accessible name and becomes the tooltip, and a badge becomes a dot.
+- **Top bar** (`<TopBar>`): a `header` with the sidebar toggle (shown only when the shell has a `sidebar`), `title`, content (`children`) and `actions`. In `minimal` mode, from the layout or the `mode` prop, it keeps only the toggle and the actions.
+- **Side panel** (`panel` snippet): a `complementary` landmark named by `panelLabel`. `<PanelToggle>` opens and closes it.
+- **Skip link**: the first focusable element; it moves focus to `main`.
+
+## Narrow screens
+
+Below the layout's `narrow` breakpoint (768 pixels by default) the sidebar and the panel open over the content with a scrim. Only one is open at a time. Opening one moves focus into it, keeps Tab inside it and makes the rest of the shell inert; Escape, a click on the scrim or the overlay's own close button closes it. The close buttons are named by `closeLabel` on `<Sidebar>` ("Close sidebar") and `panelCloseLabel` on `AppShell` ("Close details"), so touch screen reader and switch users have a control to dismiss the overlay. However it closes (Escape, the scrim, its close button, an item, a wider viewport or the layout), focus that was inside it returns to the control that opened it, or to `main`. Choosing a sidebar item closes the sidebar unless its `onclick` handler calls `preventDefault()`. The panel's narrow-screen sheet does not change the saved desktop preference.
+
+## Command palette and shortcuts
+
+```svelte
+<script>
+  import { CommandPalette, ShortcutHint, createCommands, useShortcuts } from '@uifn/shell-svelte';
+
+  let open = $state(false);
+  const shortcuts = useShortcuts();
+  const commands = createCommands({ groupOrder: ['Go to', 'Create'] });
+  shortcuts.register({ id: 'new-issue', keys: 'C', run: newIssue });
+  commands.register({ id: 'new-issue', label: 'New issue', group: 'Create', icon: 'plus', shortcut: 'new-issue', run: newIssue });
+  commands.registerSource({ id: 'Issues', search: (query, context, signal) => searchIssues(query, { signal }) });
+  $effect(() => () => commands.destroy());
+</script>
+
+<button type="button" onclick={() => (open = true)}>Search <ShortcutHint id="command-palette" /></button>
+<CommandPalette {commands} bind:open>
+  {#snippet icon(name)}<Icon {name} aria-hidden="true" />{/snippet}
+</CommandPalette>
+```
+
+- **`useShortcuts(options)`** creates the app's shortcut registry from `@uifn/shell` for the component that calls it, usually the app root, shares it with the `ShortcutHint` and `CommandPalette` below it, and destroys it when that component unmounts. It listens on `window` unless you pass `target`; `platform` and `chordTimeoutMs` go to `createShortcuts`.
+- **`<ShortcutHint id>`** renders a registered shortcut as a `<kbd>`, such as `⌘K` on Apple platforms and `Ctrl+K` elsewhere, and follows registrations. It renders nothing for an unknown id, and nothing on the server, which cannot know the platform. Pass `shortcuts` to read another registry.
+- **`<CommandPalette commands>`** takes a registry from `createCommands` and registers `Mod+K` (the `keys` prop; `false` registers none) as the `command-palette` shortcut (`shortcutId`), which opens and closes it, also from its search field. `open` is bindable. It is a modal dialog named by `label` ("Command palette") with a search field (a combobox) and a listbox of results; the highlighted result is the field's `aria-activedescendant`, and a polite status inside the dialog announces the result count (`resultsText`), `loadingText` and `emptyText`.
+  - Results are ranked by the registry and grouped under their `group`; a source's result without one goes under its source's id. `groupLabel` maps a group to its heading. Each opening starts from an empty query with the first result highlighted; the arrow keys, Home and End move the highlight (scrolling it into view), which stays on a result that still matches as the query changes. Space types in the field and never runs a result.
+  - The palette searches again when the query, `commands` or `context` changes; to refresh after app state changes, pass a new `context` object. It shows only results for its own query, even if something else searches the same registry.
+  - A query starting with `>` searches commands alone. Search sources answer as they finish; until one does and nothing else matched, the palette shows `loadingText`.
+  - A close button at the end of the search row, named by `closeLabel` ("Close"), dismisses it for touch screen reader users; Escape does too.
+  - Enter or a click closes the palette, returns focus to where it was, then runs the result with `context`, so a command that moves focus keeps it. A command that throws or rejects goes to the registry's `onError`; `onRun(result, succeeded)` reports each run.
+  - `icon(name, result)` renders a result's `icon` name; render `aria-hidden` artwork. A command's `shortcut` names a registered shortcut id, shown at the end of its row.
+
+The palette portals to the document body (or to `container`), so put the theme's variables where it inherits them (for example on `:root`). With `useShortcuts({ target })` scoped to an element, pass that element (or one inside it) as `container`, so the palette's own shortcut still reaches the registry from its search field. A new `container` takes effect the next time the palette opens. Its parts carry `data-uifn-shell-part="command-palette"` and related values; `--uifn-shell-palette-width` (40rem) sets its width.
+
+## Settings
+
+```svelte
+<script>
+  import { AppShell, AppearanceSettings, SettingsLayout } from '@uifn/shell-svelte';
+  import { applyAppearance, createAppearance, definePolicy, parseAppearance, resolveAppearance } from '@uifn/theme';
+
+  const registry = { typefaces: [{ id: 'system', label: 'System', family: 'system-ui, sans-serif' }] };
+  const policy = definePolicy({ density: { mode: 'fixed', value: 'comfortable' } }, registry);
+  const defaults = parseAppearance('{}', registry).appearance;
+  const store = { save: (saved) => { try { localStorage.setItem('appearance', JSON.stringify(saved)); } catch {} } };
+
+  // Start from no saved choices (also on the server) and read storage in the browser.
+  let appearance = $state({});
+  $effect.pre(() => {
+    try { appearance = JSON.parse(localStorage.getItem('appearance') ?? '{}') ?? {}; } catch {}
+  });
+  let current = $state();
+  const effective = $derived(resolveAppearance(policy, appearance, defaults).value);
+
+  // Apply the effective appearance, so each choice previews at once.
+  $effect(() => {
+    const controller = createAppearance({ ...registry, ...effective, environment: window });
+    let restore = applyAppearance(document.documentElement, controller.getSnapshot());
+    const stop = controller.subscribe((snapshot) => { restore(); restore = applyAppearance(document.documentElement, snapshot); });
+    return () => { stop(); restore(); controller.destroy(); };
+  });
+</script>
+
+{#snippet profileSection()}
+  <p>Name and photo.</p>
+{/snippet}
+
+{#snippet appearanceSection()}
+  <AppearanceSettings bind:appearance {policy} {registry} {store} />
+{/snippet}
+
+<SettingsLayout bind:current sections={[
+  { id: 'profile', label: 'Profile', content: profileSection },
+  { id: 'appearance', label: 'Appearance', description: 'Choose how the app looks.', content: appearanceSection },
+]} />
+```
+
+- **`<SettingsLayout sections>`** shows a `navigation` landmark (`label`, "Settings") listing the sections and, beside it on wide screens, the current section as a region named by its heading (`headingLevel`, 2) with its `description`. `current` is bindable; on wide screens an unknown or missing id shows the first section and the current entry has `aria-current="page"`. Below `narrow` (768 pixels) the list and the section show one at a time: choosing a section moves focus to its heading, and its back button (`backLabel`, "All settings") returns to the list with focus on the entry it came from. A section with `href` is a link, otherwise a button; a modified click on a link is left to the browser. `icon` is a decorative snippet before the label.
+- **`<AppearanceSettings policy>`** offers the axes a policy from `definePolicy` makes editable, with only their allowed options, and hides fixed ones; when nothing is editable it shows a note (`labels.empty`). Pass the same `registry` (themes, shapes, typefaces and defaults) you pass to `definePolicy` and `createAppearance`.
+  - **Mode**: light, dark or system.
+  - **Color scheme**: light and dark themes are picked together as families, each shown with a swatch of its light and dark theme (only the sides the policy lets users change). Families group theme ids that differ only by a `-light` or `-dark` suffix, named by `labels.families` (the first-party `uifn` and `uifn-high-contrast` are Standard and High contrast) or from the id; a rule that allows every registered theme (one left open, or one listing them all) offers only light themes for light mode and dark themes for dark mode, plus its default, while any shorter list a product gives is offered in full. Pass `families` (`{ id, label, light, dark }`) to name or pair them yourself; those are the only pairs offered, so include the default pair if reset should show as a selected family. When the derived families cannot reach every allowed theme, or do not include the default pair, separate light and dark pickers are shown instead.
+  - **Shape**, **Typeface** (each option drawn in its face), **Interface size** and **Density**. Direction and contrast are not offered here. Interface size sets `--uifn-size-scale` through `createAppearance`; the UIfn styles do not read it yet.
+  - Each picker is a radio group: Tab reaches it, the arrow keys move and choose (left and right mirrored in right-to-left text), and Home and End choose the first and last option.
+  - `appearance` holds the user's saved choices and is bindable. A choice applies at once: it writes a new object to `appearance`, calls `onchange(appearance, effective)`, then `store.save(appearance)`, so a store that throws cannot hold back the preview. Saved choices the policy overrides are kept, so a looser policy later restores them. **Reset to defaults** (`labels.reset`) clears the choices users can change here, returning them to the policy defaults, and saves that.
+  - Every visible string is in `labels` (see `DEFAULT_APPEARANCE_SETTINGS_LABELS`), including `sizeValue(size)`, which formats an interface size. Maps such as `families` or `modes` extend the defaults, so `{ families: { acme: 'Acme' } }` keeps Standard and High contrast.
+
+Styling hooks are `data-uifn-settings="root"` and `data-uifn-settings-part` attributes, plus `--uifn-settings-*` variables such as `--uifn-settings-nav-width` (14rem) and `--uifn-settings-content-width` (44rem). Set them on either component; an `AppearanceSettings` inside a `SettingsLayout` inherits the layout's values. Pickers follow `--uifn-shape-control-radius` and `--uifn-shape-panel-radius`.
+
+## Custom parts
+
+`getShellContext()` returns the enclosing shell's layout, its current state and the ids of the sidebar, main and panel elements, for building your own toggles or items. Styling hooks are `data-uifn-shell="root"` and `data-uifn-shell-part` attributes, plus `--uifn-shell-*` variables on the root such as `--uifn-shell-gap`, `--uifn-shell-radius`, `--uifn-shell-rail-width`, `--uifn-shell-panel-width` `--uifn-shell-main-padding` and `--uifn-shell-main-min-width` (the width the content keeps when the sidebar and panel are wide; the panel gives way first).

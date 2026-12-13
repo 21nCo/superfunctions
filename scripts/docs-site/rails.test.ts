@@ -133,7 +133,7 @@ describe("Rails docs helpers", () => {
     const home = await load(undefined);
     expect(home.rails).toMatchObject({ route: "/docs", isHome: true, title: "Welcome", markdownPath: "/docs.md" });
     const start = await load("getting-started");
-    expect(start.rails).toMatchObject({ isHome: false, showTitle: true, markdownPath: "/docs/getting-started.md", cards: [] });
+    expect(start.rails).toMatchObject({ isHome: false, showTitle: true, showLede: true, markdownPath: "/docs/getting-started.md", cards: [] });
     const guides = await load("guides");
     expect(guides.rails.showTitle).toBe(false);
     // Tables on every page, not only the home overview, scroll inside their own region.

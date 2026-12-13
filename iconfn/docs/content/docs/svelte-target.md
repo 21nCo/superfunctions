@@ -1,6 +1,6 @@
 ---
 title: "Svelte target"
-description: "Set a target's framework to \"svelte\" to generate typed Svelte components."
+description: "Generate typed Svelte 5 components."
 ---
 
 Set a target's `framework` to `"svelte"` to generate typed Svelte components. The

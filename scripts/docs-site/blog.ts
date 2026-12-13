@@ -26,10 +26,15 @@ export function assertDocsBlogMount(manifest: DocsManifest): void {
   }
 }
 
-export function loadBlogIndex(source: DocsSiteSource) {
+/** The product site's own blog, which the docs Blog link opens while the docs blog has no posts. */
+export const productBlogPath = "/blog";
+
+export function loadBlogIndex(source: DocsSiteSource, { emptyRedirect }: { emptyRedirect?: string } = {}) {
   const posts = Object.values(source.manifest.posts)
     .filter((post) => !post.draft)
     .sort((left, right) => right.date.localeCompare(left.date));
+  // An empty docs blog would say "No posts yet" next to a product blog that has posts.
+  if (posts.length === 0 && emptyRedirect) redirect(307, emptyRedirect);
   return {
     posts: posts.map(({ id, slug, title, date, excerpt, summary, path }) => ({
       id, slug, title, date, excerpt, summary, path,
