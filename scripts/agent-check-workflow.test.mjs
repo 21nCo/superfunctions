@@ -311,7 +311,7 @@ liveTest('the exact command runs as the isolated user, on the screened tree, wit
   assert.equal(result.status, 0, result.text);
   neverPrinted(f, result);
   assert.ok(result.stdout.includes(`REMOTE_CHECK_COMMAND nonce=${result.sent.nonce} tree=${f.tree} isolation=checked argv=${JSON.stringify(f.argv)}\n`), result.text);
-  assert.match(result.stdout, /agent-check isolation: user agent-check-[0-9a-f]{8} \(uid \d+\), no sudo, no container socket; CHECKOUT_TOKEN, DEPOT_TOKEN not found in the \d+ files it can read/);
+  assert.match(result.stdout, /agent-check isolation: user agent-check-[0-9a-f]{8} \(uid \d+\), no sudo, no container socket; CHECKOUT_TOKEN, DEPOT_TOKEN not found in \d+ path names, the \d+ files it can read/);
   assert.equal(result.left, false, 'the background process the check started is gone');
   const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
   assert.notEqual(reached.uid, process.getuid());
@@ -350,6 +350,50 @@ liveTest('a credential the isolated user can read stops the step before the comm
     rmSync(big, { force: true });
     rmSync(named, { force: true });
   }
+});
+
+// Runs the step with the given files in place and expects it to stop on each credential, at the place given.
+const expectLeak = (plant, where) => {
+  const f = fixture();
+  const cleanup = plant(f);
+  try {
+    const result = runExact(f);
+    assert.equal(result.status, 1, result.text);
+    neverPrinted(f, result);
+    assert.ok(result.stdout.includes('::error::the isolated user can read '), result.text);
+    for (const [name, place] of Object.entries(where(f))) assert.ok(result.stdout.includes(`${name} (in ${place}`), result.text);
+    assert.doesNotMatch(result.stdout, confirmation);
+    assert.doesNotMatch(result.stdout, /CHECK_RESULT/);
+  } finally {
+    cleanup();
+  }
+};
+
+liveTest('a credential in shared memory or behind a directory the user cannot list stops the step', () => {
+  const shm = path.join('/dev/shm', `agent-check-leak-${randomUUID()}`);
+  const hidden = path.join(tmpdir(), `agent-check-hidden-${randomUUID()}`);
+  expectLeak((f) => {
+    writeFileSync(shm, `before ${f.credentials.DEPOT_TOKEN} after\n`);
+    chmodSync(shm, 0o644);
+    mkdirSync(hidden);
+    writeFileSync(path.join(hidden, 'kept'), `${f.credentials.CHECKOUT_TOKEN}\n`);
+    chmodSync(path.join(hidden, 'kept'), 0o644);
+    // Others can enter this directory but not list it, so only a known path reaches the file.
+    chmodSync(hidden, 0o711);
+    return () => {
+      rmSync(shm, { force: true });
+      rmSync(hidden, { recursive: true, force: true });
+    };
+  }, () => ({ DEPOT_TOKEN: shm, CHECKOUT_TOKEN: path.join(hidden, 'kept') }));
+});
+
+liveTest('an empty file named with a credential stops the step', () => {
+  let named;
+  expectLeak((f) => {
+    named = path.join(tmpdir(), `agent-check-empty-${f.credentials.DEPOT_TOKEN}`);
+    writeFileSync(named, '');
+    return () => rmSync(named, { force: true });
+  }, () => ({ DEPOT_TOKEN: `the name ${path.join(tmpdir(), 'agent-check-empty-')}[DEPOT_TOKEN]` }));
 });
 
 liveTest('persisted checkout credentials stop the step', () => {

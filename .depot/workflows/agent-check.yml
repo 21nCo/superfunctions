@@ -401,9 +401,67 @@ jobs:
             if (actual !== tree) fail(`the source the check would run on (tree ${actual}) is not the screened commit (tree ${tree}): the upload was not applied as sent, or another checkout replaced it`);
             console.log(`agent-check source: tree ${actual}, as screened`);
 
-            // The probe runs as the isolated user, in its environment, and sends back what it can read; this side looks for the
-            // credential values in it, so they never reach that user.
-            function probe(roots, prune, software, since, chunk, overlap) {
+            // What the isolated user can reach, found in two parts. As root, a lister walks the whole file system (the kernel views
+            // aside) and sends every path back here, where its name is searched; regular files go on to the probe, which runs as
+            // the isolated user, in its environment, and opens each one itself, so its own permissions decide what it can read,
+            // including files in directories it can enter but not list and the read-only toolchain mounts. It sends back what it
+            // read, and this side searches that for the credential values, which never reach the isolated user.
+            function list(roots, prune, keep, software, since) {
+              const fs = require("node:fs");
+              const slash = Buffer.from("/");
+              const under = (file, dirs) => dirs.some((dir) => file.equals(Buffer.from(dir)) || file.subarray(0, dir.length + 1).equals(Buffer.from(`${dir}/`)));
+              let pending = [], size = 0, unchanged = 0;
+              const flush = () => {
+                for (let rest = Buffer.concat(pending); rest.length;) {
+                  try {
+                    rest = rest.subarray(fs.writeSync(1, rest));
+                  } catch (error) {
+                    if (error.code !== "EAGAIN") throw error;
+                  }
+                }
+                pending = [];
+                size = 0;
+              };
+              // A record: f (a regular file to read) or n (any other entry, for its name), the path, then a NUL byte.
+              const emit = (type, file) => {
+                pending.push(Buffer.from(type), file, Buffer.from([0]));
+                size += file.length + 2;
+                if (size > 1024 * 1024) flush();
+              };
+              const stack = roots.map((root) => Buffer.from(root));
+              while (stack.length) {
+                const dir = stack.pop();
+                let names;
+                try {
+                  names = fs.readdirSync(dir, { encoding: "buffer" });
+                } catch {
+                  continue;
+                }
+                for (const name of names) {
+                  const file = dir.equals(slash) ? Buffer.concat([slash, name]) : Buffer.concat([dir, slash, name]);
+                  if (under(file, prune) && !under(file, keep)) continue;
+                  let info;
+                  try {
+                    info = fs.lstatSync(file);
+                  } catch {
+                    continue;
+                  }
+                  if (info.isDirectory()) {
+                    emit("n", file);
+                    stack.push(file);
+                  } else if (info.isFile() && !(under(file, software) && info.ctimeMs / 1000 < since)) {
+                    emit("f", file);
+                  } else {
+                    // Installed software unchanged since the machine started can hold no credential issued for this job.
+                    if (info.isFile()) unchanged += 1;
+                    emit("n", file);
+                  }
+                }
+              }
+              pending.push(Buffer.from(`s${JSON.stringify({ unchanged })}`), Buffer.from([0]));
+              flush();
+            }
+            function probe(chunk, overlap) {
               const fs = require("node:fs");
               const { spawnSync } = require("node:child_process");
               const send = (type, name, data) => {
@@ -420,7 +478,7 @@ jobs:
                   }
                 }
               };
-              const stats = { files: 0, unchanged: 0, unreadable: 0, processes: 0 };
+              const stats = { files: 0, unreadable: 0, processes: 0 };
               // Every byte of a file, in chunks that overlap, so a value never falls between two of them.
               const scan = (file) => {
                 let fd;
@@ -443,89 +501,100 @@ jobs:
                   if (fd !== undefined) fs.closeSync(fd);
                 }
               };
-              const under = (file, dirs) => dirs.some((dir) => file.equals(Buffer.from(dir)) || file.subarray(0, dir.length + 1).equals(Buffer.from(`${dir}/`)));
-              const stack = roots.map((root) => Buffer.from(root));
-              const slash = Buffer.from("/");
-              while (stack.length) {
-                const dir = stack.pop();
-                let names;
-                try {
-                  names = fs.readdirSync(dir, { encoding: "buffer" });
-                } catch {
-                  stats.unreadable += 1;
-                  continue;
+              let rest = Buffer.alloc(0);
+              process.stdin.on("data", (data) => {
+                const all = rest.length ? Buffer.concat([rest, data]) : data;
+                let start = 0, at;
+                while ((at = all.indexOf(0, start)) >= 0) {
+                  scan(all.subarray(start, at));
+                  start = at + 1;
                 }
-                for (const name of names) {
-                  const file = dir.equals(slash) ? Buffer.concat([slash, name]) : Buffer.concat([dir, slash, name]);
-                  if (under(file, prune)) continue;
-                  let info;
-                  try {
-                    info = fs.lstatSync(file);
-                  } catch {
-                    stats.unreadable += 1;
-                    continue;
-                  }
-                  if (info.isDirectory()) stack.push(file);
-                  else if (info.isFile()) {
-                    // Installed software is read only where it changed since the machine started: a credential issued for this
-                    // job can only be in a file written since then.
-                    if (under(file, software) && info.ctimeMs / 1000 < since) stats.unchanged += 1;
-                    else scan(file);
-                  }
-                }
-              }
-              for (const pid of fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name))) {
-                stats.processes += 1;
-                for (const part of ["environ", "cmdline"]) {
-                  try {
-                    send("F", `/proc/${pid}/${part}`, fs.readFileSync(`/proc/${pid}/${part}`));
-                  } catch {}
-                }
-              }
-              send("F", "its own environment", Buffer.from(Object.entries(process.env).map(([name, value]) => `${name}=${value}`).join("\0")));
-              const writable = ["/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock", "/run/buildkit/buildkitd.sock", "/run/podman/podman.sock"].filter((socket) => {
-                try {
-                  fs.accessSync(socket, fs.constants.W_OK);
-                  return true;
-                } catch {
-                  return false;
-                }
+                rest = all.subarray(start);
               });
-              const sudo = spawnSync("sudo", ["-n", "true"], { stdio: "ignore" });
-              send("P", "access", Buffer.from(JSON.stringify({ uid: process.getuid(), euid: process.geteuid(), groups: process.getgroups(), sudo: sudo.status === 0, writable, stats })));
+              process.stdin.on("end", () => {
+                for (const pid of fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name))) {
+                  stats.processes += 1;
+                  for (const part of ["environ", "cmdline"]) {
+                    try {
+                      send("F", `/proc/${pid}/${part}`, fs.readFileSync(`/proc/${pid}/${part}`));
+                    } catch {}
+                  }
+                }
+                send("F", "its own environment", Buffer.from(Object.entries(process.env).map(([name, value]) => `${name}=${value}`).join("\0")));
+                const writable = ["/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock", "/run/buildkit/buildkitd.sock", "/run/podman/podman.sock"].filter((socket) => {
+                  try {
+                    fs.accessSync(socket, fs.constants.W_OK);
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                });
+                const sudo = spawnSync("sudo", ["-n", "true"], { stdio: "ignore" });
+                send("P", "access", Buffer.from(JSON.stringify({ uid: process.getuid(), euid: process.geteuid(), groups: process.getgroups(), sudo: sudo.status === 0, writable, stats })));
+              });
             }
-            // The whole file system but the kernel views and the read-only toolchain mounts (the runner copies they show are read
-            // where the runner keeps them); installed software only where it changed since an hour before the machine started.
-            const prune = ["/proc", "/sys", "/dev", tools];
-            const software = ["/usr", "/opt", "/snap", "/boot"];
+            // Installed software, the toolchain mounts among it, is read only where it changed since an hour before the machine
+            // started: a credential issued for this job can only be in a file written since then.
+            const software = ["/usr", "/opt", "/snap", "/boot", "/var/lib/docker", "/var/lib/containerd", tools];
             const booted = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
             if (!booted) fail("cannot read when the machine started");
             const budgetMs = Number(process.env.AGENT_CHECK_PROBE_SECONDS || 900) * 1000;
-            const [probeCommand, ...probeArgs] = asUser(["node", "-e", `(${probe})(...JSON.parse(process.argv[1]))`, JSON.stringify([["/", "/dev/shm"], prune, software, booted - 3600, 4 * 1024 * 1024, OVERLAP])]);
-            const child = spawn(probeCommand, probeArgs, { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "inherit"] });
-            // Ends every process of the isolated user: kill -1 from that user reaches all of them at once, so a process that keeps
-            // forking cannot outrun it. -> whether none is left.
+            const lister = spawn("sudo", ["-n", "--", process.execPath, "-e", `(${list})(...JSON.parse(process.argv[1]))`,
+              JSON.stringify([["/", "/dev/shm"], ["/proc", "/sys", "/dev"], ["/dev/shm"], software, booted - 3600])], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "inherit"] });
+            const [probeCommand, ...probeArgs] = asUser(["node", "-e", `(${probe})(...JSON.parse(process.argv[1]))`, JSON.stringify([4 * 1024 * 1024, OVERLAP])]);
+            const child = spawn(probeCommand, probeArgs, { cwd: "/", env: SYSTEM, stdio: ["pipe", "pipe", "inherit"] });
+            // Ends every process of the isolated user: kill -1 from that user reaches all of them at once (its real user id is
+            // enough), so a process that keeps forking cannot outrun it. -> whether none is left, by real or effective user id.
             const stopUser = () => {
-              const left = () => spawnSync("pgrep", ["-u", user], { cwd: "/", env: SYSTEM, stdio: "ignore" }).status !== 1;
+              const left = () => ["-u", "-U"].some((flag) => spawnSync("pgrep", [flag, user], { cwd: "/", env: SYSTEM, stdio: "ignore" }).status !== 1);
               for (let attempt = 0; attempt < 20 && left(); attempt += 1) {
                 spawnSync("sudo", ["-n", "-u", user, "--", "kill", "-KILL", "-1"], { cwd: "/", env: SYSTEM, stdio: "ignore" });
+                for (const flag of ["-u", "-U"]) spawnSync("sudo", ["-n", "pkill", "-KILL", flag, user], { cwd: "/", env: SYSTEM, stdio: "ignore" });
               }
               return !left();
             };
             const timer = setTimeout(() => {
+              lister.kill("SIGKILL");
               stopUser();
               fail(`the credential probe did not finish in ${budgetMs / 1000} s`);
             }, budgetMs);
             const found = new Map();
-            let access, chunks = [], buffered = 0;
-            const inspect = (type, name, data) => {
-              if (type === "P") access = JSON.parse(data.toString("utf8"));
+            const look = (credential, where) => {
               for (const needle of needles) {
-                if (data.includes(needle.bytes) || Buffer.from(name).includes(needle.bytes)) found.set(needle.name, found.get(needle.name) ?? name);
+                if (credential.includes(needle.bytes)) found.set(needle.name, found.get(needle.name) ?? where);
               }
             };
-            // Frames: a type byte, the label and data lengths (32-bit big-endian), the label, the data. Chunks are joined only once
-            // a whole frame has arrived.
+            let listed = 0, listing, listerCode, records = Buffer.alloc(0);
+            // Records from the lister: every name is searched, and regular files go on to the probe (paused while it catches up).
+            lister.stdout.on("data", (data) => {
+              const all = records.length ? Buffer.concat([records, data]) : data;
+              const forward = [];
+              let start = 0, at;
+              while ((at = all.indexOf(0, start)) >= 0) {
+                const type = String.fromCharCode(all[start]);
+                const file = all.subarray(start + 1, at);
+                start = at + 1;
+                if (type === "s") {
+                  listing = JSON.parse(file.toString("utf8"));
+                  continue;
+                }
+                listed += 1;
+                look(file, `the name ${file.toString("utf8")}`);
+                if (type === "f") forward.push(file, Buffer.from([0]));
+              }
+              records = all.subarray(start);
+              if (forward.length && !child.stdin.write(Buffer.concat(forward))) {
+                lister.stdout.pause();
+                child.stdin.once("drain", () => lister.stdout.resume());
+              }
+            });
+            lister.on("close", (code, signal) => {
+              listerCode = code === 0 && !records.length && listing ? 0 : signal ?? `exit ${code}`;
+              child.stdin.end();
+            });
+            let access, chunks = [], buffered = 0;
+            // Frames from the probe: a type byte, the label and data lengths (32-bit big-endian), the label, the data. Chunks are
+            // joined only once a whole frame has arrived.
             let needed = 9;
             child.stdout.on("data", (chunk) => {
               chunks.push(chunk);
@@ -538,7 +607,9 @@ jobs:
                   break;
                 }
                 const labelEnd = 9 + pending.readUInt32BE(1);
-                inspect(pending.toString("latin1", 0, 1), pending.toString("utf8", 9, labelEnd), pending.subarray(labelEnd, needed));
+                const type = pending.toString("latin1", 0, 1), label = pending.toString("utf8", 9, labelEnd), data = pending.subarray(labelEnd, needed);
+                if (type === "P") access = JSON.parse(data.toString("utf8"));
+                look(data, label);
                 pending = pending.subarray(needed);
                 chunks = pending.length ? [pending] : [];
                 buffered = pending.length;
@@ -547,13 +618,14 @@ jobs:
             });
             child.on("close", (code, signal) => {
               clearTimeout(timer);
+              if (listerCode !== 0) fail(`the file listing for the credential probe did not finish (${listerCode})`);
               if (code !== 0 || buffered || !access) fail(`the credential probe did not finish (${signal ?? `exit ${code}`})`);
               if (found.size) fail(`the isolated user can read ${[...found].map(([name, where]) => `${name} (in ${where})`).join(", ")}`);
               if (access.uid === 0 || access.euid === 0 || access.sudo) fail("the isolated user has root or sudo rights");
               if (access.groups.some((group) => group !== gid)) fail(`the isolated user is in other groups (${access.groups.join(", ")})`);
               if (access.writable.length) fail(`the isolated user can write ${access.writable.join(", ")}`);
-              const { files, unchanged, unreadable, processes } = access.stats;
-              console.log(`agent-check isolation: user ${user} (uid ${access.uid}), no sudo, no container socket; ${names.join(", ")} not found in the ${files} files it can read, the environments and command lines of ${processes} processes or its own environment (skipped: ${unchanged} files of installed software unchanged since the machine started, ${unreadable} entries it cannot read)`);
+              const { files, unreadable, processes } = access.stats;
+              console.log(`agent-check isolation: user ${user} (uid ${access.uid}), no sudo, no container socket; ${names.join(", ")} not found in ${listed} path names, the ${files} files it can read, the environments and command lines of ${processes} processes or its own environment (skipped: ${unreadable} files it cannot read, ${listing.unchanged} files of installed software unchanged since the machine started)`);
               run();
             });
 
