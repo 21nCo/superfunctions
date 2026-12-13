@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.30
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
 ## 0.0.29
 
 - Align exact UIfn dependencies with the composed Svelte components release.

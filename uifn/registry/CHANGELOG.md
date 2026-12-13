@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.31
+
+- Release alongside @uifn/core 0.0.31 so the uifn front door matches both.
+
 ## 0.0.30
 
 - Catalog @uifn/components-svelte 0.0.29 with the composed Svelte components.
