@@ -4,6 +4,10 @@
 
   /** Where AppearanceSettings saves each change. */
   export interface AppearanceSettingsStore {
+    /**
+     * Returns `false` when the appearance could not be saved, or a promise that rejects or resolves to `false`; any other
+     * result counts as saved. Failures are reported through `onerror`.
+     */
     save(appearance: SavedAppearance): unknown;
   }
 
@@ -21,6 +25,11 @@
     store?: AppearanceSettingsStore;
     /** Called after each change and the reset with the saved choices and the effective appearance. */
     onchange?: (appearance: SavedAppearance, effective: AppearanceValue) => void;
+    /**
+     * Called when the store fails to save a change: `save` throws, returns `false`, or returns a promise that rejects or
+     * resolves to `false` (reported as an Error). The change stays applied. Without it the error is logged to the console.
+     */
+    onerror?: (error: unknown, appearance: SavedAppearance) => void;
     /** Pairs light and dark themes; by default themes are grouped by their id without `-light` or `-dark`. */
     families?: readonly AppearanceSchemeFamily[];
     /** Visible strings; label maps such as `modes` or `families` extend the defaults. */
@@ -55,6 +64,7 @@
     registry: registryInput = {},
     store,
     onchange,
+    onerror,
     families,
     labels: labelOverrides,
     class: className,
@@ -87,9 +97,29 @@
 
   function commit(next: SavedAppearance): void {
     appearance = next;
-    // The change applies before it is saved, so a store that throws cannot hold back the preview.
+    // The change applies before it is saved, so a store that fails cannot hold back the preview.
     onchange?.(next, effectiveAppearance(policy, next, defaults));
-    store?.save(next);
+    if (!store) return;
+    let result: unknown;
+    try {
+      result = store.save(next);
+    } catch (error) {
+      failed(error, next);
+      return;
+    }
+    // Outside the try, so an onerror that throws is not reported again. A fresh promise reads a thenable's `then` once,
+    // and turns a getter that throws (even on a native promise, which Promise.resolve would hand back) into a rejection.
+    if (result === false) failed(notSaved(), next);
+    else void new Promise((resolve) => resolve(result)).then((saved) => { if (saved === false) failed(notSaved(), next); }, (error: unknown) => failed(error, next));
+  }
+
+  function notSaved(): Error {
+    return new Error('The store could not save the appearance.');
+  }
+
+  function failed(error: unknown, next: SavedAppearance): void {
+    if (onerror) onerror(error, next);
+    else console.error('AppearanceSettings: the store could not save the appearance.', error);
   }
 
   function choose(choices: Partial<Record<AppearanceAxis, unknown>>): void {

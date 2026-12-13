@@ -333,13 +333,50 @@ describe('AppearanceProfiles', () => {
   it.each([
     ['throws', () => { throw new Error('quota'); }],
     ['returns false', () => false],
+    ['rejects', () => Promise.reject(new Error('test-save-rejected'))],
+    ['resolves to false', () => Promise.resolve(false)],
   ])('keeps an applied profile and says so when the appearance store %s', async (_case, save) => {
     const { store } = setup({ appearance: { shape: 'round' }, saveAppearance: save });
     await saveProfile('Round');
     await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    await settle();
     expect(store.active?.name).toBe('Round');
     expect(shown()).toMatchObject({ shape: 'round' });
     expect(status()).toBe('The applied appearance could not be saved on this device, so it lasts only until the page is closed.');
+  });
+
+  it('shows no note when a save fails late after the appearance moved away and back', async () => {
+    let reject: (error: unknown) => void = () => {};
+    const saves = [() => new Promise((_resolve, fail) => { reject = fail; }), () => undefined];
+    const { rerender } = setup({ appearance: { shape: 'round' }, saveAppearance: () => (saves.shift() ?? (() => undefined))() });
+    await saveProfile('Round');
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    await settle();
+    const applied = shown();
+    await rerender({ appearance: { shape: 'square' } });
+    await settle();
+    await rerender({ appearance: applied });
+    await settle();
+    reject(new Error('test-save-rejected'));
+    await settle();
+    expect(status()).toBe('');
+  });
+
+  it('says so when reading the result of a save throws', async () => {
+    const result = Object.defineProperty({}, 'then', { get() { throw new Error('test-getter'); } });
+    setup({ appearance: { shape: 'round' }, saveAppearance: () => result });
+    await saveProfile('Round');
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    await settle();
+    expect(status()).toBe('The applied appearance could not be saved on this device, so it lasts only until the page is closed.');
+  });
+
+  it('shows no note when an asynchronous appearance store saves', async () => {
+    setup({ appearance: { shape: 'round' }, saveAppearance: () => Promise.resolve(undefined) });
+    await saveProfile('Round');
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    await settle();
+    expect(status()).toBe('');
   });
 
   it('cancels a rename on Escape before a containing overlay sees it, but not during composition', async () => {

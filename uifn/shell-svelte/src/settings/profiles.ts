@@ -9,6 +9,8 @@ import {
   deriveSchemeFamilies,
   effectiveAppearance,
   extendLabels,
+  freezeLabels,
+  type FrozenLabels,
   registryDefaults,
   schemeChoices,
   selectedFamily,
@@ -71,7 +73,7 @@ export type AppearanceProfilesLabelOverrides = {
     : AppearanceProfilesLabels[K];
 };
 
-export const DEFAULT_APPEARANCE_PROFILES_LABELS: Readonly<AppearanceProfilesLabels> = Object.freeze({
+export const DEFAULT_APPEARANCE_PROFILES_LABELS: FrozenLabels<AppearanceProfilesLabels> = freezeLabels({
   name: 'Profile name',
   save: 'Save current appearance',
   list: 'Saved profiles',
@@ -95,11 +97,11 @@ export const DEFAULT_APPEARANCE_PROFILES_LABELS: Readonly<AppearanceProfilesLabe
   deleteConfirm: 'Delete',
   deleteCancel: 'Cancel',
   saveFailed: 'The profile could not be saved. Try again.',
-  errors: Object.freeze({
+  errors: {
     'empty-name': 'Enter a profile name.',
     'name-too-long': 'Use 60 or fewer characters for the profile name.',
     'duplicate-name': 'A profile already uses that name.',
-  }),
+  },
   summaryScheme: 'Color scheme',
   summaryShape: 'Shape',
   summaryTypeface: 'Typeface',
@@ -109,7 +111,7 @@ export const DEFAULT_APPEARANCE_PROFILES_LABELS: Readonly<AppearanceProfilesLabe
 
 /** Labels with overrides applied: the `errors` map extends the defaults, and undefined overrides are ignored. */
 export function mergeProfileLabels(overrides: AppearanceProfilesLabelOverrides | undefined): AppearanceProfilesLabels {
-  return extendLabels(DEFAULT_APPEARANCE_PROFILES_LABELS, overrides);
+  return extendLabels<AppearanceProfilesLabels>(DEFAULT_APPEARANCE_PROFILES_LABELS, overrides);
 }
 
 /** The message for a store error, or undefined when the error is not about the profile name. */

@@ -92,6 +92,10 @@
   // The applied appearance whose save failed, as compared choices. The note holds while it is still the bound one; an
   // app's $state binding hands back a proxy, so the choices are compared, not the object.
   let unsavedApplied: string | undefined = $state();
+  // Counts applies, so an asynchronous save that fails after a later apply, or after the bound choices moved away from
+  // the applied ones even if they came back, does not mark them unsaved.
+  let applies = 0;
+  let appliedKey: string | undefined;
   // The store a rename or delete was begun on: a store that replaced it never receives it.
   let actionStore: AppearanceProfileStore | undefined;
 
@@ -106,6 +110,10 @@
     const current = choicesKey(appearance);
     untrack(() => {
       if (unsavedApplied !== undefined && unsavedApplied !== current) unsavedApplied = undefined;
+      if (appliedKey !== undefined && appliedKey !== current) {
+        appliedKey = undefined;
+        applies += 1;
+      }
     });
   });
 
@@ -218,14 +226,22 @@
     changed();
     // As in AppearanceSettings: the change applies before it is saved, so a store that throws cannot hold it back.
     onapply?.(profile, value);
-    let failed: boolean;
-    try {
-      failed = appearanceStore?.save(next) === false;
-    } catch {
-      failed = true;
-    }
+    const run = ++applies;
+    const key = choicesKey(next);
+    appliedKey = key;
     // The profile stays applied for now; the status says it will not survive a reload.
-    unsavedApplied = failed ? choicesKey(next) : undefined;
+    const fail = () => {
+      if (run === applies && choicesKey(appearance) === key) unsavedApplied = key;
+    };
+    unsavedApplied = undefined;
+    try {
+      const result = appearanceStore?.save(next);
+      // A store that saves asynchronously fails when its promise rejects or resolves to false.
+      if (result === false) fail();
+      else void Promise.resolve(result).then((saved) => { if (saved === false) fail(); }, fail);
+    } catch {
+      fail();
+    }
   }
 
   function startRename(profile: AppearanceProfile): void {
