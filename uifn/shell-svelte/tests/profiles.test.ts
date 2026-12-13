@@ -374,6 +374,32 @@ describe('AppearanceProfiles', () => {
     expect(other.list().map((profile) => profile.name)).toEqual(['Work']);
   });
 
+  it('keeps the appearance-save note beside later status, and drops it once the appearance changes', async () => {
+    const { store, rerender } = setup({ appearance: { shape: 'round' }, saveAppearance: () => false });
+    await saveProfile('Round');
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply Round' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Round' }));
+    await settle();
+    await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    await settle();
+    expect(store.list()).toEqual([]);
+    expect(status()).toBe('The applied appearance could not be saved on this device, so it lasts only until the page is closed. The current appearance is not saved as a profile.');
+    await rerender({ appearance: { shape: 'square' } });
+    await settle();
+    expect(status()).toBe('The current appearance is not saved as a profile.');
+  });
+
+  it('moves focus to the name field when a new store removes the focused rename field', async () => {
+    const { rerender } = setup();
+    await saveProfile('Work');
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename Work' }));
+    await settle();
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'New name for Work' }));
+    await rerender({ store: createProfileStore(createMemoryProfileStorage(), registry) });
+    await settle();
+    expect(document.activeElement).toBe(nameField());
+  });
+
   it('takes label overrides, extending the error messages', async () => {
     setup({ labels: { save: 'Keep', errors: { 'empty-name': 'Name it.' } } });
     await fireEvent.click(screen.getByRole('button', { name: 'Keep' }));

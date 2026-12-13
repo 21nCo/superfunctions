@@ -40,7 +40,7 @@
   import { AlertDialog } from '@uifn/components-svelte/alert-dialog';
   import { Button } from '@uifn/components-svelte/button';
   import { Input } from '@uifn/components-svelte/input';
-  import { mergeLabels } from './appearance.js';
+  import { mergeLabels, withChoices } from './appearance.js';
   import { AppearanceProfileError } from '@uifn/theme';
   import { mergeProfileLabels, nameErrorMessage, profileSummary } from './profiles.js';
 
@@ -85,12 +85,27 @@
   let renameError: string | undefined = $state();
   let deleting: AppearanceProfile | undefined = $state();
   let confirmOpen = $state(false);
-  let appearanceNotSaved = $state(false);
+  // The applied appearance whose save failed, as compared choices. The note holds while it is still the bound one; an
+  // app's $state binding hands back a proxy, so the choices are compared, not the object.
+  let unsavedApplied: string | undefined = $state();
+  // The store a rename or delete was begun on: a store that replaced it never receives it.
+  let actionStore: AppearanceProfileStore | undefined;
+
+  const messages = $derived([
+    ...(unsavedApplied !== undefined && unsavedApplied === choicesKey(appearance) ? [labels.appearanceNotSaved] : []),
+    ...(persisted ? [] : [labels.notPersisted]),
+    ...(activeId === undefined ? [labels.unsaved] : []),
+  ]);
 
   // A new store has its own profiles: a rename or delete begun on the old one is dropped, not applied to the new one.
   $effect.pre(() => {
     void store;
     untrack(() => {
+      // A rename field that had focus goes away: the name field for a new profile takes focus.
+      const active = root?.getRootNode() instanceof Node ? (root.getRootNode() as Document | ShadowRoot).activeElement : null;
+      const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
+      if (active && form?.contains(active)) void focusAfterUpdate(() => field('profile-new'));
+      actionStore = undefined;
       renaming = undefined;
       renameError = undefined;
       deleting = undefined;
@@ -123,6 +138,10 @@
     renameError: `uifn-profiles-${uid}-rename-error`,
     status: `uifn-profiles-${uid}-status`,
   });
+
+  function choicesKey(value: SavedAppearance | undefined): string {
+    return JSON.stringify(withChoices(value, {}));
+  }
 
   function changed(): void {
     revision += 1;
@@ -177,16 +196,18 @@
     changed();
     // As in AppearanceSettings: the change applies before it is saved, so a store that throws cannot hold it back.
     onapply?.(profile, value);
+    let failed: boolean;
     try {
-      const saved: unknown = appearanceStore?.save(next);
-      appearanceNotSaved = saved === false;
+      failed = appearanceStore?.save(next) === false;
     } catch {
-      // The profile stays applied for now; the status says it will not survive a reload.
-      appearanceNotSaved = true;
+      failed = true;
     }
+    // The profile stays applied for now; the status says it will not survive a reload.
+    unsavedApplied = failed ? choicesKey(next) : undefined;
   }
 
   function startRename(profile: AppearanceProfile): void {
+    actionStore = store;
     renaming = profile.id;
     renameValue = profile.name;
     renameError = undefined;
@@ -205,6 +226,10 @@
 
   function rename(event: SubmitEvent, profile: AppearanceProfile): void {
     event.preventDefault();
+    if (actionStore !== store) {
+      renaming = undefined;
+      return;
+    }
     try {
       store.rename(profile.id, renameValue);
     } catch (error) {
@@ -223,13 +248,14 @@
   }
 
   function askDelete(profile: AppearanceProfile): void {
+    actionStore = store;
     deleting = profile;
     confirmOpen = true;
   }
 
   function confirmDelete(): void {
     const profile = deleting;
-    if (!profile || !store.list().some((item) => item.id === profile.id && item.name === profile.name)) return;
+    if (!profile || actionStore !== store) return;
     const index = profiles.findIndex((item) => item.id === profile.id);
     // Deleting the active profile leaves the current appearance as it is, unsaved.
     store.remove(profile.id);
@@ -273,9 +299,7 @@
     {/if}
   </form>
 
-  <p id={ids.status} data-uifn-settings-part="profile-status" role="status">
-    {#if appearanceNotSaved}{labels.appearanceNotSaved}{:else if !persisted}{labels.notPersisted}{:else if activeId === undefined}{labels.unsaved}{/if}
-  </p>
+  <p id={ids.status} data-uifn-settings-part="profile-status" role="status">{messages.join(' ')}</p>
 
   {#if profiles.length === 0}
     <p data-uifn-settings-part="empty">{labels.empty}</p>
