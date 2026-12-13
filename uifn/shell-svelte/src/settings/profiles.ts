@@ -135,12 +135,15 @@ export function profileAppearance(
 ): AppearanceValue {
   // Without a policy the choices go to the store as they are, which reads them as it reads any saved appearance.
   if (!policy) return (saved ?? {}) as AppearanceValue;
-  try {
-    return withPolicyDefaults(saved ?? {}, registry, policy);
-  } catch {
-    // A getter that throws: the store reads the choices itself after checking the name, and fails the save there.
-    return (saved ?? {}) as AppearanceValue;
+  // Read only when the store reads the appearance, after it has checked the name: each choice is read once, and a
+  // getter that throws fails the save there.
+  let merged: Record<string, unknown> | undefined;
+  const value = () => (merged ??= withPolicyDefaults(saved ?? {}, registry, policy) as unknown as Record<string, unknown>);
+  const lazy: Record<string, unknown> = {};
+  for (const key of ['scheme', 'shape', 'typeface', 'size', 'density', 'direction', 'contrast']) {
+    Object.defineProperty(lazy, key, { enumerable: true, get: () => value()[key] });
   }
+  return lazy as unknown as AppearanceValue;
 }
 
 function withPolicyDefaults(saved: SavedAppearance, registry: AppearanceProfileRegistry, policy: AppearancePolicy): AppearanceValue {

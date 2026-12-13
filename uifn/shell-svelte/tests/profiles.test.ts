@@ -781,6 +781,21 @@ describe('AppearanceProfiles', () => {
     expect(store.list()).toEqual([]);
   });
 
+  it('reads each choice once when saving under a policy, so a getter that fails once fails the save', async () => {
+    const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' } }, registry);
+    let armed = false;
+    let reads = 0;
+    const { store } = setup({ policy, appearance: { get shape(): string { if (armed && (reads += 1) === 1) throw new Error('test-getter'); return 'round'; } } as unknown as SavedAppearance });
+    armed = true;
+    await saveProfile('Once');
+    expect(screen.getByRole('alert').textContent).toBe('The profile could not be saved. Try again.');
+    expect(store.list()).toEqual([]);
+    expect(reads).toBe(1);
+    await saveProfile('Twice');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+    expect(reads).toBe(2);
+  });
+
   it('names a theme the policy fixes by its family among every registered theme', async () => {
     const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
     // A light theme in the dark slot is allowed but not offered by the dark picker, so no family is shown selected.
