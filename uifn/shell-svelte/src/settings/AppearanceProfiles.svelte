@@ -183,8 +183,8 @@
   }
 
   function activeElement(): Element | null {
-    const node = root?.getRootNode();
-    return node instanceof Document || node instanceof ShadowRoot ? node.activeElement : null;
+    // Read from the root node itself: a document or shadow root from another window (an iframe) fails instanceof.
+    return (root?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null;
   }
 
   function changed(): void {

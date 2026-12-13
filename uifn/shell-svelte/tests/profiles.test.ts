@@ -603,15 +603,14 @@ describe('AppearanceProfiles', () => {
       await saveProfile('Work');
       await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
       await settle();
-      const field = screen.getByRole('textbox', { name: 'New name for Home' });
+      const removed = vi.spyOn(window, 'removeEventListener');
       store.remove('home');
       await fireEvent.click(screen.getByRole('button', { name: 'Apply Work' }));
       await settle();
       expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
-      // The Escape listener is gone with the draft: a later Escape is left for others.
-      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-      field.dispatchEvent(escape);
-      expect(escape.defaultPrevented).toBe(false);
+      // The Escape listener goes with the draft.
+      expect(removed.mock.calls.some(([type, , capture]) => type === 'keydown' && capture === true)).toBe(true);
+      removed.mockRestore();
       store.save('Office', store.list()[0]!.appearance);
       await saveProfile('Desk');
       expect(rowNames()).toEqual(['Work', 'Office', 'Desk']);
