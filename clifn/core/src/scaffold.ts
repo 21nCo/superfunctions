@@ -125,33 +125,29 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
       if (operation.path.includes("\0")) throw invalidPath();
       const file = path.resolve(cwd, operation.path);
       if (operation.kind === "mkdir") {
-        root.withDirectory(file, () => undefined);
+        root.withDirectory(root.resolveDirectory(file), "mkdir", () => undefined);
         continue;
       }
 
       const relative = path.relative(cwd, file) || path.basename(file);
       const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) =>
         decideExisting(entry, operation.ifExists ?? "error", relative);
-      if (!isWithinRoot(cwd, file) && !isWithinRoot(root.physical, file)) {
-        // The leaf itself can be an alias into the root even when its parent is outside.
+      const parent = root.resolveDirectory(path.dirname(file));
+      if (!isWithinRoot(root.physical, parent.physical)) {
+        // An existing leaf may resolve back into the root. Its outside parent can never be used for a write.
         const resolved = resolveLeaf(file);
-        if (resolved !== undefined && !isWithinRoot(root.physical, resolved)) throw invalidPath();
-        if (resolved !== undefined) {
-          const entry = inspectFinalEntry(file, root.verify);
-          if (entry.kind === "symlink" || entry.kind === "directory") {
-            decide(entry);
-            result.skipped.push(relative);
-            continue;
-          }
-        }
+        if (resolved === undefined || !isWithinRoot(root.physical, resolved)) throw invalidPath();
+        const entry = inspectFinalEntry(file, () => {
+          root.verify();
+          if (resolveLeaf(file) !== resolved) throw invalidPath();
+        });
+        if (entry.kind !== "symlink" && entry.kind !== "directory") throw invalidPath();
+        decide(entry);
+        result.skipped.push(relative);
+        continue;
       }
-      const isRoot = file === cwd || file === root.physical;
-      const outcome = root.withDirectory(isRoot ? file : path.dirname(file), (directory) => {
+      const outcome = root.withDirectory(parent, "write-file", (directory) => {
         directory.verify();
-        if (isRoot) {
-          decide({ kind: "directory" });
-          return "skipped";
-        }
         const resolved = resolveLeaf(file);
         if (resolved !== undefined && !isWithinRoot(root.physical, resolved)) throw invalidPath();
         return writeFileNoFollow(file, operation.content, decide, directory);

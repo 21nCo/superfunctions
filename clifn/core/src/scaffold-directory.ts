@@ -1,5 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { constants as osConstants } from "node:os";
 import path from "node:path";
+import { getSystemErrorMap } from "node:util";
 
 import { lstatCurrentEntry, withDescriptor, type WriteDirectory } from "./no-follow-write.js";
 import { mkdirAt, openAt, openDirectoryAt } from "./scaffold-at.js";
@@ -21,22 +23,38 @@ interface DirectoryEntry {
 interface ScaffoldRoot {
   physical: string;
   verify(): void;
-  withDirectory<T>(directory: string, use: (directory: WriteDirectory) => T): T;
+  resolveDirectory(requested: string): DirectoryPath;
+  withDirectory<T>(directory: DirectoryPath, operation: "mkdir" | "write-file", use: (directory: WriteDirectory) => T): T;
 }
 
-function canonicalDirectory(requested: string): { physical: string; existing: string } {
+interface DirectoryPath {
+  requested: string;
+  physical: string;
+  existing: string;
+}
+
+function canonicalDirectory(requested: string): DirectoryPath {
   let ancestor = requested;
   while (true) {
     try {
       const existing = realpathSync.native(ancestor);
-      return { existing, physical: path.resolve(existing, path.relative(ancestor, requested)) };
+      return { requested, existing, physical: path.resolve(existing, path.relative(ancestor, requested)) };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw error;
+      ancestor = parent;
     }
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) return { physical: requested, existing: ancestor };
-    ancestor = parent;
   }
+}
+
+function directoryError(code: "EEXIST" | "ENOTDIR", requested: string): NodeJS.ErrnoException {
+  const errno = -osConstants.errno[code];
+  const message = getSystemErrorMap().get(errno)?.[1];
+  return Object.assign(new Error(`${code}: ${message}, mkdir '${requested}'`), {
+    code, errno, path: requested, syscall: "mkdir",
+  });
 }
 
 /** A mkdir or file open takes a single basename relative to a verified directory descriptor. */
@@ -88,11 +106,22 @@ export function withScaffoldRoot<T>(
   return withDescriptor(rootFd, () => {
     verifyDescriptor(rootFd, rootIdentity);
     verifyRoot();
-    return use({ physical: physicalRoot, verify: verifyRoot, withDirectory });
+    return use({ physical: physicalRoot, verify: verifyRoot, resolveDirectory, withDirectory });
 
-    function withDirectory<U>(requested: string, body: (directory: WriteDirectory) => U): U {
+    function resolveDirectory(requested: string): DirectoryPath {
+      try {
+        return canonicalDirectory(requested);
+      } finally {
+        verifyRoot();
+      }
+    }
+
+    function withDirectory<U>(
+      { requested, physical: target, existing }: DirectoryPath,
+      operation: "mkdir" | "write-file",
+      body: (directory: WriteDirectory) => U,
+    ): U {
       verifyRoot();
-      const { physical: target, existing } = canonicalDirectory(requested);
       if (!contains(physicalRoot, target) || !contains(physicalRoot, existing)) throw invalid();
 
       const ancestors: DirectoryEntry[] = [];
@@ -122,7 +151,10 @@ export function withScaffoldRoot<T>(
             }
             identity = lstatCurrentEntry(physical, verify);
           }
-          if (!identity?.isDirectory()) throw invalid();
+          if (!identity || identity.isSymbolicLink()) throw invalid();
+          if (!identity.isDirectory()) {
+            throw directoryError(operation === "mkdir" && physical === target ? "EEXIST" : "ENOTDIR", requested);
+          }
           ancestors.push({ physical, identity });
           const previous = fd;
           fd = openDirectoryAt(previous, physical, DIRECTORY, verify);

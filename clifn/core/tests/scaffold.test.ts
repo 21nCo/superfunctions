@@ -136,6 +136,10 @@ describe("createScaffold", () => {
       await mkdir(path.join(root, "sub"), { recursive: true });
     });
 
+    function operationAt(kind: ScaffoldOperation["kind"], target: string): ScaffoldOperation {
+      return kind === "mkdir" ? { kind, path: target } : { kind, path: target, content: "replacement" };
+    }
+
     it.each([
       ["canonical path from an aliased cwd", "alias", "root", ""],
       ["ancestor alias from a physical cwd", "root", "prefix/root", ""],
@@ -164,19 +168,33 @@ describe("createScaffold", () => {
       await expect(readFile(path.join(root, subdir, "output.txt"), "utf8")).resolves.toBe("alias output");
     });
 
-    it.each(["mkdir", "write-file"] as const)("rejects a null byte before creating parents for %s", async (kind) => {
-      const target = path.join("missing", "bad\0name", "child");
-      const operation: ScaffoldOperation = kind === "mkdir" ? { kind, path: target } : { kind, path: target, content: "no" };
-      await expect(scaffold.apply([operation], { cwd: root })).rejects.toMatchObject({ code: "CLIFN_SCAFFOLD_INVALID_PATH" });
-      await expect(stat(path.join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+    it.each([
+      ["null byte", "bad\0name", "CLIFN_SCAFFOLD_INVALID_PATH"],
+      ["overlong path", "x".repeat(8192), "ENAMETOOLONG"],
+    ] as const)("rejects a %s before creating parent directories", async (_, name, code) => {
+      for (const kind of ["mkdir", "write-file"] as const) {
+        const operation = operationAt(kind, path.join("missing", name, "child"));
+        await expect(scaffold.apply([operation], { cwd: root })).rejects.toMatchObject({ code });
+        await expect(stat(path.join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+
+    it.each([
+      ["mkdir", "file", "EEXIST"],
+      ["mkdir", "file/child", "ENOTDIR"],
+      ["write-file", "file/child", "ENOTDIR"],
+    ] as const)("reports the filesystem error for %s at %s", async (kind, target, code) => {
+      const file = path.join(root, "file");
+      await writeFile(file, "original");
+      await expect(scaffold.apply([operationAt(kind, target)], { cwd: root })).rejects.toMatchObject({ code });
+      await expect(readFile(file, "utf8")).resolves.toBe("original");
     });
 
     it.each(["mkdir", "write-file"] as const)("rejects an alias outside the root for %s", async (kind) => {
       const outside = path.join(parent, "outside");
       await mkdir(outside);
       await symlink(outside, alias, "dir");
-      const target = path.join(alias, "output");
-      const operation: ScaffoldOperation = kind === "mkdir" ? { kind, path: target } : { kind, path: target, content: "no" };
+      const operation = operationAt(kind, path.join(alias, "output"));
       for (const dryRun of [true, false]) {
         await expect(scaffold.apply([operation], { cwd: root, dryRun }))
           .rejects.toMatchObject({ code: "CLIFN_SCAFFOLD_INVALID_PATH" });
@@ -197,6 +215,38 @@ describe("createScaffold", () => {
     });
 
     it.each([
+      ["error", "original", "CLIFN_SCAFFOLD_EXISTS"],
+      ["skip", "original", undefined],
+      ["overwrite", "original", "CLIFN_SCAFFOLD_INVALID_PATH"],
+      ["skip", "dangling", "CLIFN_SCAFFOLD_INVALID_PATH"],
+      ["skip", "outside", "CLIFN_SCAFFOLD_INVALID_PATH"],
+    ] as const)("applies the %s policy when an outside parent links to %s", async (ifExists, destination, code) => {
+      const outside = path.join(parent, "outside");
+      await mkdir(outside);
+      await symlink(outside, path.join(root, "bridge"), "dir");
+      const target = path.join(destination === "outside" ? outside : root, destination);
+      if (destination !== "dangling") await writeFile(target, "original");
+      const leaf = path.join(outside, "leaf");
+      await symlink(target, leaf);
+      const operation = { kind: "write-file", path: "bridge/leaf", content: "replacement", ifExists } as const;
+
+      for (const dryRun of [true, false]) {
+        const result = scaffold.apply([operation], { cwd: root, dryRun });
+        if (code) await expect(result).rejects.toMatchObject({ code });
+        else await expect(result).resolves.toEqual({ written: [], skipped: ["bridge/leaf"] });
+      }
+      await expect(readlink(leaf)).resolves.toBe(target);
+      if (destination === "dangling") await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      else await expect(readFile(target, "utf8")).resolves.toBe("original");
+    });
+
+    async function linkTo(target: string): Promise<string> {
+      const leaf = path.join(root, "link");
+      await symlink(target, leaf);
+      return leaf;
+    }
+
+    it.each([
       ["error", "CLIFN_SCAFFOLD_EXISTS"],
       ["skip", undefined],
       ["overwrite", "CLIFN_SCAFFOLD_INVALID_PATH"],
@@ -204,8 +254,7 @@ describe("createScaffold", () => {
       const file = path.join(root, "file");
       await writeFile(file, "original");
       const target = path.join(file, "child");
-      const leaf = path.join(root, "link");
-      await symlink(target, leaf);
+      const leaf = await linkTo(target);
       await expect(stat(leaf)).rejects.toMatchObject({ code: "ENOTDIR" });
 
       const result = scaffold.apply([{ kind: "write-file", path: "link", content: "replacement", ifExists }], { cwd: root });
@@ -218,9 +267,8 @@ describe("createScaffold", () => {
     it.skipIf(process.getuid?.() === 0)("classifies a leaf link whose target yields EACCES", async () => {
       const directory = path.join(root, "sub");
       const target = path.join(directory, "file");
-      const leaf = path.join(root, "link");
       await writeFile(target, "original");
-      await symlink(target, leaf);
+      const leaf = await linkTo(target);
       await chmod(directory, 0o000);
       try {
         await expect(stat(leaf)).rejects.toMatchObject({ code: "EACCES" });

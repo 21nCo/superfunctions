@@ -78,6 +78,11 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expect(readdirSync(directory)).toEqual([]);
   }
 
+  async function expectCollision(file: string): Promise<void> {
+    await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_EXISTS");
+    expect(readFileSync(file, "utf8")).toBe("other writer");
+  }
+
   it.each([
     ["root", "directory link"],
     ["parent", "directory link"],
@@ -174,8 +179,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     const file = join(cwd, operations[0].path);
     beforeFileOpen(() => writeFileSync(file, "other writer"));
 
-    await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_EXISTS");
-    expect(readFileSync(file, "utf8")).toBe("other writer");
+    await expectCollision(file);
   });
 
   it("verifies the newly created entry before writing any bytes", async () => {
@@ -188,9 +192,8 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
       return fd;
     });
 
-    await expectScaffoldRejection(operations, "CLIFN_SCAFFOLD_EXISTS");
+    await expectCollision(file);
     expect(readFileSync(displaced, "utf8")).toBe("");
-    expect(readFileSync(file, "utf8")).toBe("other writer");
   });
 
   it.skipIf(!permissionsSupported).each([
