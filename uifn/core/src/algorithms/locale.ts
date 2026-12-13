@@ -24,7 +24,7 @@ export function createLocaleMatcher(locale = 'en'): LocaleMatcher {
     }
     return false;
   };
-  // Compares code-point slices (a prefix typed partway through a syllable, such as `कि` in `हिंदी`, still
+  // Compares code-point slices (a prefix typed partway through a syllable, such as `हि` in `हिंदी`, still
   // matches), then, when either side has combining marks, slices of whole characters with their marks.
   // NFKD turns an accent into a mark, so `é` is two code points but one character: the second pass lets
   // `reg` match `Réglages`, which a code-point slice of the query's length cannot.
