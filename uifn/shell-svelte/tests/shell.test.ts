@@ -556,6 +556,52 @@ describe('AppShell', () => {
     expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
   });
 
+  it('counts a frame as one tab stop in the panel sheet', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    const before = document.createElement('button');
+    const frame = document.createElement('iframe');
+    const after = document.createElement('button');
+    panel.append(before, frame, after);
+    before.focus();
+    before.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(frame);
+    frame.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(after);
+    for (const element of [before, frame, after]) element.remove();
+  });
+
+  it('brings focus back into the overlay when its focused control is disabled in place', async () => {
+    setup({ narrow: true });
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle details panel' }));
+    await tick();
+    const panel = document.querySelector<HTMLElement>('aside')!;
+    const button = document.createElement('button');
+    panel.append(button);
+    await Promise.resolve();
+    button.focus();
+    button.disabled = true;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(panel);
+    button.remove();
+  });
+
+  it('passes focusout events on to the caller', async () => {
+    const onfocusout = vi.fn();
+    const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
+    render(OwnLayout, { props: { onfocusout } });
+    await tick();
+    const link = screen.getByRole('link', { name: 'Home' });
+    link.focus();
+    link.blur();
+    expect(onfocusout).toHaveBeenCalledTimes(1);
+  });
+
   it('creates and destroys its own layout when none is given', async () => {
     const { default: OwnLayout } = await import('./fixtures/OwnLayoutHarness.svelte');
     const { unmount } = render(OwnLayout);

@@ -2,7 +2,7 @@
   import type { ShellLayoutOptions } from '@uifn/shell';
   import { AppShell, Sidebar, SidebarItem, SidebarSection } from '../../src/index.js';
 
-  let { options = {} }: { options?: ShellLayoutOptions } = $props();
+  let { options = {}, onfocusout }: { options?: ShellLayoutOptions; onfocusout?: (event: FocusEvent) => void } = $props();
 </script>
 
 {#snippet sidebar()}
@@ -11,6 +11,6 @@
   </Sidebar>
 {/snippet}
 
-<AppShell options={{ sidebar: { width: 232 }, ...options }} {sidebar}>
+<AppShell options={{ sidebar: { width: 232 }, ...options }} {sidebar} {onfocusout}>
   <p>Content</p>
 </AppShell>

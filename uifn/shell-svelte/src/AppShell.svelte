@@ -24,7 +24,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { focusUIFnElement, getUIFnTabbable } from '@uifn/dom';
+  import { focusUIFnElement, getUIFnTabbable, isUIFnFocusable } from '@uifn/dom';
   import { createShellLayout } from '@uifn/shell';
   import { setShellContext } from './context.js';
   import { deferMatchMedia } from './deferred-media.js';
@@ -41,6 +41,7 @@
     children,
     class: className,
     onkeydown: userKeydown,
+    onfocusout: userFocusOut,
     ...rest
   }: AppShellProps = $props();
 
@@ -103,6 +104,8 @@
   function activeElement(): HTMLElement | null {
     const node = root?.getRootNode();
     let active = node && 'activeElement' in node ? (node.activeElement as HTMLElement | null) : null;
+    // A shadow root reports nothing when focus is outside it, such as in a dialog portalled to the page.
+    if (!active && root?.isConnected && node !== root.ownerDocument) active = root.ownerDocument.activeElement as HTMLElement | null;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement as HTMLElement;
     return active;
   }
@@ -189,8 +192,8 @@
     queueMicrotask(() => {
       const active = activeElement();
       const hidden = active && within(root, active) && inHiddenPart(active);
-      const removed = before && !before.isConnected && lostFocus(active);
-      if (hidden || removed) main?.focus({ preventScroll: true });
+      const gone = before && (!before.isConnected || inHiddenPart(before)) && lostFocus(active);
+      if (hidden || gone) main?.focus({ preventScroll: true });
     });
   });
 
@@ -214,19 +217,36 @@
     return false;
   }
 
+  /** The element, or the shadow host containing it, that sits in the same tree as `reference`. */
+  function hostIn(reference: Node, element: Node): Node {
+    const tree = reference.getRootNode();
+    let current: Node = element;
+    while (current.getRootNode() !== tree && (current.getRootNode() as ShadowRoot).host) current = (current.getRootNode() as ShadowRoot).host;
+    return current;
+  }
+
   /** Keeps Tab inside the open overlay, so focus can't leave it for the page around the shell. */
   function trapTab(event: KeyboardEvent): void {
     const container = overlayTarget ? byId(overlayTarget) : null;
     if (!container) return;
     // Only the tab stops that are rendered count, so one hidden by CSS can't end the cycle early. A frame is one
     // stop: keys pressed inside its document don't reach the shell, as with any dialog in the parent page.
-    const items = getUIFnTabbable(container, { displayCheck: layoutless() ? 'none' : 'full', includeIframes: false })
-      .filter((element) => !unreachable(element));
+    const display = layoutless() ? 'none' : 'full';
+    const frames = Array.from(container.querySelectorAll<HTMLIFrameElement>('iframe'))
+      .filter((frame) => frame.tabIndex >= 0 && isUIFnFocusable(frame, { displayCheck: display }));
+    const items = getUIFnTabbable(container, { displayCheck: display, includeIframes: false });
+    // Frames without a tabindex are tab stops in the browser too; put each before the first stop that follows it.
+    for (const frame of frames) {
+      if (items.includes(frame)) continue;
+      const at = items.findIndex((item) => Boolean(frame.compareDocumentPosition(hostIn(frame, item)) & Node.DOCUMENT_POSITION_FOLLOWING));
+      items.splice(at === -1 ? items.length : at, 0, frame);
+    }
+    const stops = items.filter((element) => !unreachable(element));
     event.preventDefault();
-    const index = items.indexOf(activeElement() as HTMLElement);
+    const index = stops.indexOf(activeElement() as HTMLElement);
     const next = index === -1
-      ? items[event.shiftKey ? items.length - 1 : 0]
-      : items[(index + (event.shiftKey ? -1 : 1) + items.length) % items.length];
+      ? stops[event.shiftKey ? stops.length - 1 : 0]
+      : stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length];
     // Tab may scroll the overlay so the new stop is in view, as native Tab does.
     if (next) next.focus();
     else overlayFocusTarget(overlayTarget!)?.focus({ preventScroll: true });
@@ -236,20 +256,24 @@
   // reach of the shell's Escape and Tab handling, so it goes back to the overlay.
   function recoverOverlayFocus(): void {
     queueMicrotask(() => {
-      if (overlayTarget && lostFocus(activeElement())) overlayFocusTarget(overlayTarget)?.focus({ preventScroll: true });
+      if (!overlayTarget) return;
+      const active = activeElement();
+      const container = byId(overlayTarget);
+      const stranded = lostFocus(active) || (within(container, active) && (unreachable(active) || active!.matches(':disabled')));
+      if (stranded) overlayFocusTarget(overlayTarget)?.focus({ preventScroll: true });
     });
   }
 
-  function handleFocusOut(event: FocusEvent): void {
+  function handleFocusOut(event: FocusEvent & { currentTarget: EventTarget & HTMLDivElement }): void {
+    userFocusOut?.(event);
     if (overlayShown && !event.relatedTarget) recoverOverlayFocus();
   }
 
+  // Watches the whole shell, so a replaced overlay element or a control disabled, hidden or made inert in place counts.
   $effect(() => {
-    const target = overlayTarget;
-    const container = target ? untrack(() => byId(target)) : null;
-    if (!container || typeof MutationObserver === 'undefined') return;
+    if (!overlayTarget || !root || typeof MutationObserver === 'undefined') return;
     const observer = new MutationObserver(recoverOverlayFocus);
-    observer.observe(container, { childList: true, subtree: true });
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] });
     return () => observer.disconnect();
   });
 
