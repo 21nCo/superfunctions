@@ -140,50 +140,45 @@ export function profileAppearance(
   let merged: Record<string, unknown> | undefined;
   const value = () => (merged ??= withPolicyDefaults(saved ?? {}, registry, policy) as unknown as Record<string, unknown>);
   const lazy: Record<string, unknown> = {};
-  for (const key of ['scheme', 'shape', 'typeface', 'size', 'density', 'direction', 'contrast']) {
+  for (const key of ['scheme', ...TOP_LEVEL_CHOICES]) {
     Object.defineProperty(lazy, key, { enumerable: true, get: () => value()[key] });
   }
   return lazy as unknown as AppearanceValue;
 }
 
+const TOP_LEVEL_CHOICES = ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const;
+
 function withPolicyDefaults(saved: SavedAppearance, registry: AppearanceProfileRegistry, policy: AppearancePolicy): AppearanceValue {
-  const defaults = registryDefaults(registry);
-  // The choices made are read once each, as the store reads them, by plain property access (getters included), into a
-  // plain copy the policy then resolves: a choice it allows is kept, one it rejects gives way to its default, as the
-  // screen shows it. A choice never made is filled in only with a default the policy sets, so one left to the
-  // registry defaults stays for the store.
+  // The choices made are read once each, as the store reads them: by plain property access (getters and callable
+  // objects included), the scheme and the other fields first, then the scheme's sides. A scheme the store cannot read
+  // sides from counts as no scheme, as it does for the store and the screen.
+  const savedScheme = read(saved, 'scheme');
   const choices: Record<string, unknown> = {};
-  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
+  for (const key of TOP_LEVEL_CHOICES) {
     const value = read(saved, key);
     if (value !== undefined) choices[key] = value;
   }
-  const savedScheme = read(saved, 'scheme');
-  // A scheme that is not an object goes to the store as it is.
-  const schemeIsObject = savedScheme !== null && typeof savedScheme === 'object';
-  const schemePicks: Record<string, unknown> = {};
-  if (schemeIsObject) {
-    for (const key of ['mode', 'light', 'dark'] as const) {
-      const value = read(savedScheme, key);
-      if (value !== undefined) schemePicks[key] = value;
-    }
-    choices.scheme = schemePicks;
-  }
-  const shown = effectiveAppearance(policy, choices as SavedAppearance, defaults);
-  const result: Record<string, unknown> = {};
-  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
-    if (key in choices || (shown[key] !== undefined && shown[key] !== defaults[key])) result[key] = shown[key];
-  }
   const scheme: Record<string, unknown> = {};
   for (const key of ['mode', 'light', 'dark'] as const) {
-    if (key in schemePicks || shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
+    const value = read(savedScheme, key);
+    if (value !== undefined) scheme[key] = value;
   }
-  if (savedScheme !== undefined && !schemeIsObject) result.scheme = savedScheme;
-  else if (savedScheme !== undefined || Object.keys(scheme).length > 0) result.scheme = scheme;
+  choices.scheme = scheme;
+  // The policy resolves that plain copy as the screen does: a choice it allows is kept, one it rejects and one never
+  // made give way to its defaults. The whole resolved appearance is saved, so a store with other defaults still
+  // records what the screen showed.
+  const shown = effectiveAppearance(policy, choices as SavedAppearance, registryDefaults(registry));
+  const result: Record<string, unknown> = { scheme: { ...shown.scheme } };
+  for (const key of TOP_LEVEL_CHOICES) {
+    if (shown[key] !== undefined) result[key] = shown[key];
+  }
   return result as unknown as AppearanceValue;
 }
 
 function read(source: unknown, key: string): unknown {
-  return source !== null && typeof source === 'object' ? (source as Record<string, unknown>)[key] : undefined;
+  return source !== null && (typeof source === 'object' || typeof source === 'function')
+    ? (source as Record<string, unknown>)[key]
+    : undefined;
 }
 
 export interface ProfileSummaryItem {
@@ -192,8 +187,10 @@ export interface ProfileSummaryItem {
   readonly value: string;
 }
 
-function themeName(families: readonly AppearanceSchemeFamily[], id: string): string {
-  return families.find((family) => family.light === id || family.dark === id)?.label ?? humanize(id);
+// A family that lists the theme on the given side names it first, then one that lists it on either side.
+function themeName(families: readonly AppearanceSchemeFamily[], id: string, side: 'light' | 'dark'): string {
+  return (families.find((family) => family[side] === id) ??
+    families.find((family) => family.light === id || family.dark === id))?.label ?? humanize(id);
 }
 
 /** A profile's scheme, shape, typeface and size, named as the appearance screen names them. */
@@ -219,11 +216,11 @@ export function profileSummary(
   const named = picked.length > 0 ? picked : families ?? derived();
   // A theme the picker does not offer, such as one the policy fixes, is named by its family among every registered
   // theme.
-  const nameOf = (id: string) => named.some((family) => family.light === id || family.dark === id)
-    ? themeName(named, id)
-    : themeName(derived(), id);
-  const lightName = nameOf(light);
-  const darkName = nameOf(dark);
+  const nameOf = (id: string, side: 'light' | 'dark') => named.some((family) => family.light === id || family.dark === id)
+    ? themeName(named, id, side)
+    : themeName(derived(), id, side);
+  const lightName = nameOf(light, 'light');
+  const darkName = nameOf(dark, 'dark');
   // In light or dark mode a family names the scheme only when its theme for that mode is the one shown: a side the
   // picker cannot change, such as one the policy fixes, may differ from the family's. In system mode the picker's
   // family names it, as the screen shows it selected.

@@ -815,6 +815,47 @@ describe('AppearanceProfiles', () => {
     expect(summary('Fixed')['Color scheme']).toBe('System · High contrast / Standard');
   });
 
+  it.each([
+    ['null', null],
+    ['a string', 'light'],
+  ])('saves the policy scheme defaults when the scheme is %s, as the screen shows it', async (_what, scheme) => {
+    const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' }, 'scheme.dark': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    const { store } = setup({ policy, appearance: { shape: 'round', scheme } as unknown as SavedAppearance });
+    await saveProfile('Night');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark', dark: 'uifn-high-contrast-dark' } });
+  });
+
+  it('reads callable choices as the store does and still applies the policy to them', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'soft' }, 'scheme.mode': { mode: 'fixed', value: 'dark' } }, registry);
+    const scheme = Object.assign(() => undefined, { mode: 'light' });
+    const { store } = setup({ policy, appearance: Object.assign(() => undefined, { shape: 'round', scheme }) as unknown as SavedAppearance });
+    await saveProfile('Callable');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
+  it('reads the scheme before the other choices under a policy, as the store does', async () => {
+    const policy = definePolicy({}, registry);
+    let armed = false;
+    let backing = 'square';
+    const { store } = setup({ policy, appearance: {
+      get scheme() { if (armed) backing = 'round'; return { mode: 'dark' }; },
+      get shape() { return backing; },
+    } as unknown as SavedAppearance });
+    armed = true;
+    await saveProfile('Ordered');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
+  it('names a theme by the family that lists it for the mode shown', async () => {
+    const families = [
+      { id: 'alpha', label: 'Alpha', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'beta', label: 'Beta', light: 'uifn-high-contrast-dark', dark: 'uifn-dark' },
+    ];
+    setup({ families, appearance: { scheme: { mode: 'light', light: 'uifn-high-contrast-dark', dark: 'uifn-light' } } });
+    await saveProfile('Odd');
+    expect(summary('Odd')['Color scheme']).toBe('Light · Beta');
+  });
+
   it('names the theme the mode shows when the policy fixes the other side of a paired picker', async () => {
     const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
     setup({ policy, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
