@@ -11,6 +11,6 @@
   </Sidebar>
 {/snippet}
 
-<AppShell options={{ sidebar: { width: 232 }, ...options }} {sidebar} {onfocusout}>
+<AppShell options={{ ...options, sidebar: { width: 232, ...options.sidebar } }} {sidebar} {onfocusout}>
   <p>Content</p>
 </AppShell>
