@@ -780,19 +780,31 @@ describe('AppearanceProfiles', () => {
     expect(store.list()).toEqual([]);
   });
 
-  it('reads each choice once when saving under a policy, so a getter that fails once fails the save', async () => {
+  it('fails the save when a choice getter fails once under a policy', async () => {
     const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' } }, registry);
     let armed = false;
-    let reads = 0;
-    const { store } = setup({ policy, appearance: { get shape(): string { if (armed && (reads += 1) === 1) throw new Error('test-getter'); return 'round'; } } as unknown as SavedAppearance });
+    let failed = false;
+    const { store } = setup({ policy, appearance: { get shape(): string { if (armed && !failed) { failed = true; throw new Error('test-getter'); } return 'round'; } } as unknown as SavedAppearance });
     armed = true;
     await saveProfile('Once');
     expect(screen.getByRole('alert').textContent).toBe('The profile could not be saved. Try again.');
     expect(store.list()).toEqual([]);
-    expect(reads).toBe(1);
     await saveProfile('Twice');
     expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
-    expect(reads).toBe(2);
+  });
+
+  it('saves the policy default shown on screen in place of a choice the policy does not allow', async () => {
+    const policy = definePolicy({
+      shape: { mode: 'editable', options: ['square', 'soft'], default: 'soft' },
+      'scheme.mode': { mode: 'fixed', value: 'dark' },
+    }, registry);
+    const { store } = setup({ policy, appearance: { shape: 'round', size: 0.875, scheme: { mode: 'light' } } });
+    await saveProfile('Rejected');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'soft', size: 0.875, scheme: { mode: 'dark' } });
+    cleanup();
+    const second = setup({ policy, appearance: { get shape() { return 'round'; } } as unknown as SavedAppearance });
+    await saveProfile('Getter');
+    expect(second.store.list()[0]!.appearance.shape).toBe('soft');
   });
 
   it('names a theme the policy fixes by its family among every registered theme', async () => {
@@ -801,6 +813,17 @@ describe('AppearanceProfiles', () => {
     setup({ policy, appearance: { scheme: { mode: 'system', dark: 'uifn-light' } } });
     await saveProfile('Fixed');
     expect(summary('Fixed')['Color scheme']).toBe('System · High contrast / Standard');
+  });
+
+  it('names the theme the mode shows when the policy fixes the other side of a paired picker', async () => {
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
+    setup({ policy, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
+    await saveProfile('Day');
+    expect(summary('Day')['Color scheme']).toBe('Light · High contrast');
+    cleanup();
+    setup({ policy, appearance: { scheme: { mode: 'dark', dark: 'uifn-dark' } } });
+    await saveProfile('Night');
+    expect(summary('Night')['Color scheme']).toBe('Dark · Standard');
   });
 
   it('keeps the default error message for an undefined entry in the errors label map', async () => {

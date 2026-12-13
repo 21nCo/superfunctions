@@ -148,24 +148,36 @@ export function profileAppearance(
 
 function withPolicyDefaults(saved: SavedAppearance, registry: AppearanceProfileRegistry, policy: AppearancePolicy): AppearanceValue {
   const defaults = registryDefaults(registry);
-  const shown = effectiveAppearance(policy, saved, defaults);
-  // The choices made are read as the store reads them, by plain property access. Only a choice that is undefined is
-  // filled in, and only with a default the policy sets, so one left to the registry defaults stays for the store.
-  const result: Record<string, unknown> = {};
+  // The choices made are read once each, as the store reads them, by plain property access (getters included), into a
+  // plain copy the policy then resolves: a choice it allows is kept, one it rejects gives way to its default, as the
+  // screen shows it. A choice never made is filled in only with a default the policy sets, so one left to the
+  // registry defaults stays for the store.
+  const choices: Record<string, unknown> = {};
   for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
     const value = read(saved, key);
-    if (value !== undefined) result[key] = value;
-    else if (shown[key] !== undefined && shown[key] !== defaults[key]) result[key] = shown[key];
+    if (value !== undefined) choices[key] = value;
   }
   const savedScheme = read(saved, 'scheme');
+  // A scheme that is not an object goes to the store as it is.
+  const schemeIsObject = savedScheme !== null && typeof savedScheme === 'object';
+  const schemePicks: Record<string, unknown> = {};
+  if (schemeIsObject) {
+    for (const key of ['mode', 'light', 'dark'] as const) {
+      const value = read(savedScheme, key);
+      if (value !== undefined) schemePicks[key] = value;
+    }
+    choices.scheme = schemePicks;
+  }
+  const shown = effectiveAppearance(policy, choices as SavedAppearance, defaults);
+  const result: Record<string, unknown> = {};
+  for (const key of ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const) {
+    if (key in choices || (shown[key] !== undefined && shown[key] !== defaults[key])) result[key] = shown[key];
+  }
   const scheme: Record<string, unknown> = {};
   for (const key of ['mode', 'light', 'dark'] as const) {
-    const value = read(savedScheme, key);
-    if (value !== undefined) scheme[key] = value;
-    else if (shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
+    if (key in schemePicks || shown.scheme[key] !== defaults.scheme[key]) scheme[key] = shown.scheme[key];
   }
-  // A scheme that is not an object goes to the store as it is.
-  if (savedScheme !== undefined && (savedScheme === null || typeof savedScheme !== 'object')) result.scheme = savedScheme;
+  if (savedScheme !== undefined && !schemeIsObject) result.scheme = savedScheme;
   else if (savedScheme !== undefined || Object.keys(scheme).length > 0) result.scheme = scheme;
   return result as unknown as AppearanceValue;
 }
@@ -212,8 +224,14 @@ export function profileSummary(
     : themeName(derived(), id);
   const lightName = nameOf(light);
   const darkName = nameOf(dark);
+  // In light or dark mode a family names the scheme only when its theme for that mode is the one shown: a side the
+  // picker cannot change, such as one the policy fixes, may differ from the family's. In system mode the picker's
+  // family names it, as the screen shows it selected.
+  const shows = (family: AppearanceSchemeFamily) =>
+    (mode !== 'light' || family.light === light) && (mode !== 'dark' || family.dark === dark);
   // A paired picker names the family it would show selected; otherwise the family that pairs exactly these themes.
-  const pair = (choices?.paired ? selectedFamily(choices, appearance) : undefined) ??
+  const selected = choices?.paired ? selectedFamily(choices, appearance) : undefined;
+  const pair = (selected && shows(selected) ? selected : undefined) ??
     named.find((family) => family.light === light && family.dark === dark);
   const themes = pair?.label ?? (mode === 'light' ? lightName
     : mode === 'dark' ? darkName
