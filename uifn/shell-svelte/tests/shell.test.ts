@@ -779,6 +779,21 @@ describe('AppShell edge cases', () => {
     return document.querySelector<HTMLElement>('aside')!;
   }
 
+  /** Opens the panel sheet with a component in it and focuses the button inside the component's shadow root. */
+  async function focusInShadowComponent() {
+    setup({ narrow: true });
+    await tick();
+    const panel = await openSheet();
+    const host = document.createElement('div');
+    const inner = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    inner.append(button);
+    panel.append(host);
+    await Promise.resolve();
+    button.focus();
+    return { panel, host, inner, button };
+  }
+
   function parts(options: { narrow?: boolean; customSidebar?: boolean; onSidebarToggleClick?: (event: MouseEvent) => void } = {}) {
     const media = viewport(options.narrow ?? false);
     const layout = createShellLayout({ matchMedia: media.matchMedia });
@@ -921,16 +936,7 @@ describe('AppShell edge cases', () => {
   });
 
   it('stops watching a shadow root once its component leaves the open overlay', async () => {
-    setup({ narrow: true });
-    await tick();
-    const panel = await openSheet();
-    const host = document.createElement('div');
-    const inner = host.attachShadow({ mode: 'open' });
-    const button = document.createElement('button');
-    inner.append(button);
-    panel.append(host);
-    await Promise.resolve();
-    button.focus();
+    const { panel, host, inner } = await focusInShadowComponent();
     const removeListener = vi.spyOn(inner, 'removeEventListener');
     host.remove();
     await Promise.resolve();
@@ -940,16 +946,7 @@ describe('AppShell edge cases', () => {
   });
 
   it('ignores changes in a watched shadow root after its component moves out of the shell', async () => {
-    setup({ narrow: true });
-    await tick();
-    const panel = await openSheet();
-    const host = document.createElement('div');
-    const inner = host.attachShadow({ mode: 'open' });
-    const button = document.createElement('button');
-    inner.append(button);
-    panel.append(host);
-    await Promise.resolve();
-    button.focus();
+    const { panel, host, inner } = await focusInShadowComponent();
     const portal = document.createElement('div');
     const outside = document.createElement('button');
     document.body.append(portal, outside);
@@ -967,16 +964,7 @@ describe('AppShell edge cases', () => {
   });
 
   it('ignores a watched component that moved out of the shell through another shadow root', async () => {
-    setup({ narrow: true });
-    await tick();
-    const panel = await openSheet();
-    const host = document.createElement('div');
-    const inner = host.attachShadow({ mode: 'open' });
-    const button = document.createElement('button');
-    inner.append(button);
-    panel.append(host);
-    await Promise.resolve();
-    button.focus();
+    const { panel, host, inner } = await focusInShadowComponent();
     const stopover = document.createElement('div');
     const stopoverRoot = stopover.attachShadow({ mode: 'open' });
     panel.append(stopover);
