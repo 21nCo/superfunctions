@@ -158,6 +158,9 @@ describe('durable queue state', () => {
     [{ ...journal, holds: [null] }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dispatched: 'false' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dispatched: false } }, 'invalid'],
+    [{ ...journal, current: { ...journal.current, dataRemoved: 'false' } }, 'invalid'],
+    [{ ...publishedJournal, current: { ...publishedJournal.current, publication: { published: false } } }, 'invalid'],
+    [{ ...publishedJournal, current: { ...publishedJournal.current, publication: false } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, dataFile: 'g8.bin' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, phase: 'unknown' } }, 'invalid'],
     [{ ...journal, current: { ...journal.current, policy: undefined } }, 'invalid'],
@@ -314,6 +317,36 @@ describe('durable queue state', () => {
       .toMatchObject({ state: 'ok', meta: { lastGeneration: 7, tombstones: [] } });
     expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [tombstone] }, { 'test-entry-key': live }))
       .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('refuses retired, duplicated or still-referenced generations around a pending action', async () => {
+    const tombstone = tombstoneAt(7);
+    const retiredCreate = { ...createAction, entryId: 'test-entry-7', operationId: 'test-operation-7' };
+    for (const kind of ['create', 'abort']) {
+      expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [tombstone], action: { ...retiredCreate, kind } },
+        { [createAction.key]: { state: 'missing' } })).toEqual({ state: 'unrecoverable', reason: 'A pending action names a retired generation' });
+    }
+    const brokenRetirement = { ...tombstone, entry: { ...tombstone.entry, publication: false } };
+    expect(await readMeta({ partitionId, lastGeneration: 7, tombstones: [brokenRetirement] }, { 'test-entry-key': await readJournal(journalAt(7)) }))
+      .toMatchObject({ state: 'unrecoverable' });
+    const live = await readJournal(journal);
+    const cleanup = { ...createAction, kind: 'cleanup' };
+    for (const key of [createAction.key, 'test-retired-path']) {
+      expect(await readMeta({ partitionId, lastGeneration: 7, action: { ...cleanup, key } }, { [createAction.key]: live }))
+        .toMatchObject({ state: 'unrecoverable' });
+    }
+    expect(await readMeta({ partitionId, lastGeneration: 8, action: { ...cleanup, key: 'test-retired-path', generation: 6 } },
+      { [createAction.key]: live })).toMatchObject({ state: 'ok', meta: { lastGeneration: 8 } });
+    const sameEntry = await readJournal({ ...journalAt(8), entryId: journal.entryId });
+    expect(await readMeta({ partitionId, lastGeneration: 8 }, { 'test-entry-key': live, 'other-entry-key': sameEntry }))
+      .toMatchObject({ state: 'unrecoverable' });
+  });
+
+  it('reads a large hold list without exhausting the call stack', async () => {
+    const tombstone = tombstoneAt(7);
+    const holds = Array.from({ length: 150_000 }, (_, index) => ({ holdId: `test-hold-${index}`, generation: 7 }));
+    expect(await readMeta({ partitionId, lastGeneration: 6, tombstones: [{ ...tombstone, entry: { ...tombstone.entry, holds } }] }))
+      .toMatchObject({ state: 'ok', meta: { lastGeneration: 7 } });
   });
 
   it('never lowers the next generation below any surviving evidence across seeded corruptions', async () => {
