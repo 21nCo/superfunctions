@@ -72,6 +72,17 @@
   let sidebarsMounted = $state(0);
   let main: HTMLElement | undefined = $state();
   let returnFocus: HTMLElement | undefined;
+  // The opener of a sidebar overlay whose <Sidebar> unmounted while the layout kept it open, as when one <Sidebar>
+  // replaces another ({#key}, or {#if} between two). A replacement reopening the overlay takes it back.
+  let suspendedReturn: HTMLElement | undefined;
+  // The shell part an opener was, recorded when it is kept: unmounting a component strips its spread attributes.
+  const openerParts = new WeakMap<HTMLElement, string>();
+
+  function keepOpener(opener: HTMLElement | undefined): HTMLElement | undefined {
+    const part = opener?.dataset.uifnShellPart;
+    if (opener && part) openerParts.set(opener, part);
+    return opener;
+  }
 
   const hasSidebar = $derived(Boolean(sidebar));
   const hasPanel = $derived(Boolean(panel));
@@ -89,6 +100,7 @@
     const unsubscribe = layout.subscribe((next) => untrack(() => {
       // One overlay at a time: the sidebar overlay, however it was opened, replaces the panel sheet.
       if (!next.narrow || (next.sidebarOverlayOpen && hasSidebar && sidebarsMounted > 0)) sheetOpen = false;
+      if (!next.sidebarOverlayOpen) suspendedReturn = undefined;
       current = next;
     }));
     media?.connect();
@@ -157,7 +169,17 @@
     return (root?.ownerDocument.documentElement.getClientRects().length ?? 0) === 0;
   }
 
-  function focusOr(target: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
+  /** A shell part that was removed and rendered again, such as a toggle, is found again by its part name. */
+  function remounted(target: HTMLElement | undefined): HTMLElement | undefined {
+    if (!target || target.isConnected) return target;
+    const part = openerParts.get(target);
+    if (!part) return target;
+    const matches = root?.querySelectorAll<HTMLElement>(`[data-uifn-shell-part="${part}"]`);
+    return matches?.length === 1 ? matches[0] : target;
+  }
+
+  function focusOr(candidate: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
+    const target = remounted(candidate);
     if (target && !unreachable(target) && focusUIFnElement(target) && activeElement() === target) return;
     fallback?.focus({ preventScroll: true });
   }
@@ -172,21 +194,31 @@
       const previous = shownOverlay;
       shownOverlay = target;
       if (!root || previous === target) return;
+      const suspended = suspendedReturn;
+      suspendedReturn = undefined;
       const active = activeElement();
       if (previous && !target) {
         const closed = byId(previous);
         // Focus inside the overlay returns to its opener even when the part stays visible, as on a wider screen.
         const lost = lostFocus(active) || within(closed, active);
+        if (previous === sidebarId && sidebarsMounted === 0 && current.sidebarOverlayOpen) {
+          // The <Sidebar> went away under an open overlay. Keep the opener for a replacement that reopens it.
+          suspendedReturn = returnFocus;
+          returnFocus = undefined;
+          if (lost) main?.focus({ preventScroll: true });
+          return;
+        }
         if (lost) restoreFocus();
         else returnFocus = undefined;
         return;
       }
       if (!target) return;
+      if (!returnFocus && target === sidebarId) returnFocus = suspended;
       const container = byId(target);
       // Making the rest of the shell inert can blur the opener before this runs (a layout call from a shortcut rather
       // than a toggle), so the element focused before the update stands in for it.
       const opener = !lostFocus(active) ? active : focusBefore?.isConnected ? focusBefore : null;
-      if (!returnFocus && opener && !within(container, opener)) returnFocus = opener;
+      if (!returnFocus && opener && !within(container, opener)) returnFocus = keepOpener(opener);
       overlayFocusTarget(target)?.focus({ preventScroll: true });
     });
   });
@@ -221,15 +253,16 @@
 
   function rememberTrigger(trigger: HTMLElement | undefined): void {
     if (overlayShown) return;
-    returnFocus = trigger ?? activeElement() ?? undefined;
+    returnFocus = keepOpener(trigger ?? activeElement() ?? undefined);
   }
 
   function restoreFocus(): void {
     const target = returnFocus;
     returnFocus = undefined;
-    // An overlay that opened again in the meantime, such as after a sidebar swap, has already taken focus.
     queueMicrotask(() => {
-      if (!shownOverlay) focusOr(target, main);
+      // An overlay that opened again in the meantime has taken focus; it returns focus here when it closes.
+      if (shownOverlay) returnFocus ??= target;
+      else focusOr(target, main);
     });
   }
 
@@ -402,19 +435,14 @@
       // Called from an effect: reading the count there would make that effect depend on what it writes.
       untrack(() => { sidebarsMounted += 1; });
       return () => untrack(() => {
-        // The last <Sidebar> going away removes the narrow-screen toggle in the update that follows. Focus on a part
-        // removed that way falls to the page, so it moves to main.
+        // The last <Sidebar> going away removes the narrow-screen toggle in the same update, after this runs. Focus
+        // on a part removed that way falls to the page, so it moves to main.
         // Focus in an open overlay is the overlay's to return or recover.
         const active = activeElement();
         const held = active && !shownOverlay && within(root, active) ? active : null;
-        // A <Sidebar> replaced by another in one update ({#key}, or {#if} between two) unregisters before its
-        // replacement registers. Counting it out a microtask later keeps the count above zero in between, so the
-        // overlay, the toggle and the overlay's focus-return target survive the swap.
-        queueMicrotask(() => {
-          sidebarsMounted -= 1;
-          if (held) queueMicrotask(() => {
-            if (!held.isConnected && lostFocus(activeElement())) main?.focus({ preventScroll: true });
-          });
+        sidebarsMounted -= 1;
+        if (held) queueMicrotask(() => {
+          if (!held.isConnected && lostFocus(activeElement())) main?.focus({ preventScroll: true });
         });
       });
     },
