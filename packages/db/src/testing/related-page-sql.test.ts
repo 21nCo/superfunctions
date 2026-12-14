@@ -4,7 +4,7 @@ import { drizzle as nodePostgresDrizzle } from 'drizzle-orm/node-postgres';
 import { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite';
 import { drizzle as postgresJsDrizzle } from 'drizzle-orm/postgres-js';
 import * as pg from 'drizzle-orm/pg-core';
-import { Pool } from 'pg';
+import { Pool, types as pgTypes } from 'pg';
 import postgres from 'postgres';
 import { afterEach, expect, test, vi } from 'vitest';
 import { wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
@@ -272,13 +272,15 @@ test('PostgreSQL decodes payloads only for eligible rows returned by the page', 
 });
 
 test.skipIf(!postgresUrl).each([
-  { type: 'BIGINT', column: pg.bigint },
-  { type: 'BIGSERIAL', column: pg.bigserial },
-])('Drizzle resumes a PostgreSQL $type key decoded to a safe integer', async ({ type, column }) => {
+  { type: 'BIGINT', column: pg.bigint, parser: 'default' },
+  { type: 'BIGSERIAL', column: pg.bigserial, parser: 'default' },
+  { type: 'BIGINT', column: pg.bigint, parser: 'bigint', parseInt4: BigInt },
+  { type: 'BIGINT', column: pg.bigint, parser: 'boolean', parseInt4: value => value === '1' },
+])('Drizzle resumes a PostgreSQL $type key with the $parser int4 parser', async ({ type, column, parseInt4 }) => {
   const engine = openPostgres('node-postgres');
   await engine.run(`CREATE TABLE sf_bigint_page (id TEXT PRIMARY KEY, revision ${type} NOT NULL, UNIQUE (revision, id))`);
   cleanup.push(() => engine.run('DROP TABLE sf_bigint_page'));
-  await engine.run("INSERT INTO sf_bigint_page VALUES ('second', 7), ('first', 5)");
+  await engine.run("INSERT INTO sf_bigint_page VALUES ('excluded', 0), ('second', 7), ('first', 5)");
   const orderBy = [{ field: 'revision', direction: 'asc' }, { field: 'id', direction: 'asc' }];
   const db = engine.drizzle({ schema: { records: pg.pgTable('sf_bigint_page', {
     id: pg.text('id'), revision: column('revision', { mode: 'number' }),
@@ -295,10 +297,17 @@ test.skipIf(!postgresUrl).each([
     model: 'records', orderBy, limit: 1,
     primary: [[{ field: 'revision', operator: 'gt', value: 0 }]],
   };
-  const page = await adapter.findRelatedPage(query);
-  expect(page).toEqual({ rows: [{ id: 'first', revision: 5 }], next: [5, 'first'] });
-  expect(await adapter.findRelatedPage({ ...query, after: page.next }))
-    .toEqual({ rows: [{ id: 'second', revision: 7 }] });
+  const int4 = pgTypes.builtins.INT4;
+  const originalParser = pgTypes.getTypeParser(int4, 'text');
+  if (parseInt4) pgTypes.setTypeParser(int4, 'text', parseInt4);
+  try {
+    const page = await adapter.findRelatedPage(query);
+    expect(page).toEqual({ rows: [{ id: 'first', revision: 5 }], next: [5, 'first'] });
+    expect(await adapter.findRelatedPage({ ...query, after: page.next }))
+      .toEqual({ rows: [{ id: 'second', revision: 7 }] });
+  } finally {
+    if (parseInt4) pgTypes.setTypeParser(int4, 'text', originalParser);
+  }
 });
 
 const unsupportedDialects = [

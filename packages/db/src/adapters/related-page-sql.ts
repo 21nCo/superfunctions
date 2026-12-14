@@ -184,14 +184,15 @@ export function createPostgresRelatedPage(
           throw new OperationNotSupportedError('findRelatedPage requires positional PostgreSQL rows', plan.model);
         }
         const flag = record[primaryFields.length];
-        if (flag !== 0 && flag !== 1 && flag !== '0' && flag !== '1') {
-          throw new OperationNotSupportedError('findRelatedPage requires a PostgreSQL integer eligibility flag', plan.model);
+        const eligible = flag === 1 || flag === 1n || flag === '1' || flag === true;
+        if (!eligible && flag !== 0 && flag !== 0n && flag !== '0' && flag !== false) {
+          throw new OperationNotSupportedError('findRelatedPage received an invalid PostgreSQL eligibility flag', plan.model);
         }
         yield {
           row: () => Object.fromEntries(primaryFields.map((field, position) =>
             [field, decodeField(primary.fields[field], record[position])])) as T,
           key: () => cursorKey(plan, orderPositions.map(position => record[position]), primary),
-          eligible: () => flag === 1 || flag === '1',
+          eligible: () => eligible,
         };
       }
     }
