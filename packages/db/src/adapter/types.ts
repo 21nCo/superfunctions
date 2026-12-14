@@ -3,6 +3,7 @@
  */
 
 import type { AdapterCapabilities } from './capabilities.js';
+import type { FindRelatedPageParams, RelatedPage, RelatedPageIndex, RelatedPageScope } from './related-page.js';
 
 // ============================================================================
 // Adapter Interface
@@ -19,6 +20,9 @@ export interface Adapter {
   create<T = any>(params: CreateParams): Promise<T>;
   findOne<T = any>(params: FindOneParams): Promise<T | null>;
   findMany<T = any>(params: FindManyParams): Promise<T[]>;
+  findRelatedPage?<T = any>(params: FindRelatedPageParams): Promise<RelatedPage<T>>;
+  /** Applies the same exact namespace to both sides of the page query. */
+  findRelatedPageInNamespace?<T = any>(params: FindRelatedPageParams, scope: RelatedPageScope): Promise<RelatedPage<T>>;
   update<T = any>(params: UpdateParams): Promise<T>;
   delete(params: DeleteParams): Promise<void>;
 
@@ -228,6 +232,7 @@ export interface TableSchema {
   fields: Record<string, FieldSchema>;
   indexes?: IndexSchema[];
   constraints?: ConstraintSchema[];
+  relatedPageIndexes?: readonly RelatedPageIndex[];
 }
 
 export type DateFieldValueType = 'date' | 'iso-string' | 'epoch-ms';
@@ -438,7 +443,7 @@ export interface AdapterImplementation extends Pick<Adapter,
   | 'createMany' | 'updateMany' | 'deleteMany' | 'upsert' | 'count'
   | 'transaction' | 'initialize' | 'isHealthy' | 'close'
   | 'getSchemaVersion' | 'setSchemaVersion' | 'validateSchema' | 'createSchema'
-  | 'inspectSqliteModel'
+  | 'inspectSqliteModel' | 'findRelatedPage' | 'findRelatedPageInNamespace'
 > {}
 
 export interface AdapterFactoryOptions {

@@ -1,3 +1,4 @@
+import { OperationNotSupportedError } from './errors.js';
 /**
  * Row-level namespace isolation wrapper for database adapters.
  *
@@ -215,6 +216,19 @@ function createNamespaceWrappedBase(
       });
       return result ? stripColumn(result, col) : null;
     },
+
+    ...(adapter.findRelatedPage && {
+      async findRelatedPage<T>(params: Parameters<NonNullable<Adapter['findRelatedPage']>>[0]) {
+        const namespace = resolveNamespace(params.namespace, mandatory);
+        if (namespace && !adapter.findRelatedPageInNamespace) {
+          throw new OperationNotSupportedError('findRelatedPage with namespace isolation', adapter.id);
+        }
+        const page = namespace
+          ? await adapter.findRelatedPageInNamespace!<T>(params, { field: col, value: namespace })
+          : await adapter.findRelatedPage!<T>(params);
+        return { ...page, rows: page.rows.map(row => stripColumn(row, col)) };
+      },
+    }),
 
     async findMany(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);

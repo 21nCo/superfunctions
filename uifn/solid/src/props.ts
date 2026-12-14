@@ -3,12 +3,13 @@ import {
   normalizeDataAttributes,
   toCssStyleEntries,
   toCssStyleString,
+  toUIFnPartEvent,
+  type UIFnNativePartEvent,
 } from '@uifn/adapter-kit';
-import { mergePartProps, type UIFnPartEvent, type UIFnPartProps, type UIFnPartRef } from '@uifn/core/parts';
+import { mergePartProps, type UIFnPartProps, type UIFnPartRef } from '@uifn/core/parts';
 
 type SolidProps = Record<string, unknown>;
 type SolidEventHandler = (event: Event) => void;
-type NativePartEvent = UIFnPartEvent & { readonly nativeEvent: Event };
 
 const RESERVED = new Set(['children', 'as', 'render', 'value', 'forceMount', 'container', 'environment']);
 function eventNameFromProp(key: string): string | null {
@@ -16,69 +17,6 @@ function eventNameFromProp(key: string): string | null {
   return key.replace(/^on:?/, '').toLowerCase();
 }
 
-function toCoreEvent(type: string, event: Event): NativePartEvent {
-  const currentTarget = event.currentTarget as (EventTarget & {
-    value?: unknown;
-    selectionStart?: number | null;
-    selectionEnd?: number | null;
-  }) | null;
-  const richEvent = event as Event & {
-    key?: unknown;
-    pointerType?: unknown;
-    button?: unknown;
-    clientX?: unknown;
-    clientY?: unknown;
-    altKey?: unknown;
-    ctrlKey?: unknown;
-    metaKey?: unknown;
-    shiftKey?: unknown;
-    relatedTarget?: unknown;
-    data?: unknown;
-    inputType?: unknown;
-    isComposing?: unknown;
-    keyCode?: unknown;
-    clipboardData?: { getData(type: string): string } | null;
-  };
-  let clipboardData: string | undefined;
-  if (type === 'paste' && richEvent.clipboardData) {
-    try {
-      clipboardData = richEvent.clipboardData.getData('text/plain');
-    } catch {
-      clipboardData = undefined;
-    }
-  }
-  return {
-    type,
-    nativeEvent: event,
-    key: typeof richEvent.key === 'string' ? richEvent.key : undefined,
-    pointerType: typeof richEvent.pointerType === 'string' ? richEvent.pointerType : undefined,
-    button: typeof richEvent.button === 'number' ? richEvent.button : undefined,
-    clientX: typeof richEvent.clientX === 'number' ? richEvent.clientX : undefined,
-    clientY: typeof richEvent.clientY === 'number' ? richEvent.clientY : undefined,
-    altKey: typeof richEvent.altKey === 'boolean' ? richEvent.altKey : undefined,
-    ctrlKey: typeof richEvent.ctrlKey === 'boolean' ? richEvent.ctrlKey : undefined,
-    metaKey: typeof richEvent.metaKey === 'boolean' ? richEvent.metaKey : undefined,
-    shiftKey: typeof richEvent.shiftKey === 'boolean' ? richEvent.shiftKey : undefined,
-    relatedTarget: richEvent.relatedTarget,
-    currentTarget,
-    isComposing: typeof richEvent.isComposing === 'boolean' ? richEvent.isComposing : undefined,
-    keyCode: typeof richEvent.keyCode === 'number' ? richEvent.keyCode : undefined,
-    data: clipboardData ?? (typeof richEvent.data === 'string' || richEvent.data === null ? richEvent.data : undefined),
-    inputType: typeof richEvent.inputType === 'string' ? richEvent.inputType : undefined,
-    value: typeof currentTarget?.value === 'string' ? currentTarget.value : undefined,
-    selectionStart: typeof currentTarget?.selectionStart === 'number' || currentTarget?.selectionStart === null
-      ? currentTarget.selectionStart
-      : undefined,
-    selectionEnd: typeof currentTarget?.selectionEnd === 'number' || currentTarget?.selectionEnd === null
-      ? currentTarget.selectionEnd
-      : undefined,
-    get defaultPrevented() {
-      return event.defaultPrevented;
-    },
-    preventDefault: () => event.preventDefault(),
-    stopPropagation: () => event.stopPropagation(),
-  };
-}
 
 export function toSolidUserPartProps(input: SolidProps): UIFnPartProps {
   const attributes: Record<string, string | number | boolean | null | undefined> = {};
@@ -94,7 +32,7 @@ export function toSolidUserPartProps(input: SolidProps): UIFnPartProps {
     const eventName = eventNameFromProp(key);
     if (eventName && typeof value === 'function') {
       on[eventName] = (event) => {
-        const native = (event as NativePartEvent | undefined)?.nativeEvent;
+        const native = (event as UIFnNativePartEvent | undefined)?.nativeEvent;
         (value as SolidEventHandler)(native ?? event as unknown as Event);
       };
     } else if (key === 'on' && value && typeof value === 'object') Object.assign(on, value);
@@ -216,7 +154,7 @@ export function createSolidPartPropsBinding(
     eventCleanups = [];
     Object.entries(partProps.on ?? {}).forEach(([name, handler]) => {
       if (!handler) return;
-      const listener: SolidEventHandler = (event) => handler(toCoreEvent(name, event));
+      const listener: SolidEventHandler = (event) => handler(toUIFnPartEvent(name, event));
       node.addEventListener(name, listener);
       eventCleanups.push(() => node.removeEventListener(name, listener));
     });

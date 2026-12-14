@@ -2,6 +2,7 @@
  * Adapter factory for creating and wrapping adapters
  */
 
+import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js';
 import { mergeCapabilities } from './capabilities.js';
 import { OperationNotSupportedError } from './errors.js';
 import type {
@@ -196,6 +197,19 @@ function wrapAdapter(
       });
       return Promise.all(results.map((r) => context.transformOutput(r, params.model)));
     },
+
+    ...(implementation.findRelatedPage && {
+      async findRelatedPage<T>(params: FindRelatedPageParams) {
+        const result = await implementation.findRelatedPage!<T>(params);
+        return { ...result, rows: await Promise.all(result.rows.map(row => context.transformOutput(row, params.model))) };
+      },
+    }),
+    ...(implementation.findRelatedPageInNamespace && {
+      async findRelatedPageInNamespace<T>(params: FindRelatedPageParams, scope: RelatedPageScope) {
+        const result = await implementation.findRelatedPageInNamespace!<T>(params, scope);
+        return { ...result, rows: await Promise.all(result.rows.map(row => context.transformOutput(row, params.model))) };
+      },
+    }),
 
     async update(params) {
       context.log.debug('update', params);

@@ -185,6 +185,95 @@ await adapter.create({
 // Stored with __ns = 'files'.
 ```
 
+## Related-row keyset pages
+
+`findRelatedPage` reads primary rows that satisfy a primary predicate group or have a
+matching related row. Each group is an AND of predicates. Groups are OR alternatives,
+and several matching groups or related rows still produce one primary row.
+Omitting the related filter selects by existence alone.
+
+```typescript
+if (!adapter.findRelatedPage) throw new Error('This adapter has no related-page method');
+
+const page = await adapter.findRelatedPage({
+  model: 'articles',
+  namespace: 'editorial',
+  primary: [[{ field: 'visibility', operator: 'eq', value: 'public' }]],
+  related: {
+    model: 'subscriptions',
+    field: 'id',
+    foreignField: 'articleId',
+    where: [[{ field: 'readerId', operator: 'eq', value: readerId }]],
+  },
+  orderBy: [
+    { field: 'revision', direction: 'desc' },
+    { field: 'id', direction: 'asc' },
+  ],
+  after: previousPage?.next,
+  limit: 20,
+});
+```
+
+Describe the models at adapter construction with `adapterSchema`. Declare
+`subscriptions.articleId.references` on the column pointing to `articles.id`, and
+declare both tables' indexes with `relatedPageIndexes`:
+
+- The primary index must be unique and match the ordered key's fields and
+  directions. With row-level namespace isolation it starts with the configured
+  discriminator, followed by the key. Use required strings or safe integers
+  for the key, and include a unique tie-breaker.
+- Each related group needs an index with an equality prefix containing the
+  join key, the discriminator when enabled, and all equality predicates.
+  The next column can cover a range on one field. Declare the related prefix
+  and range columns in ascending order.
+- Create the matching physical indexes in PostgreSQL before using the
+  operation. Index collations must match the indexed column comparisons.
+  Namespace columns need exact text collation and a reversible text codec
+  for the indexed plan. The operation enforces exact namespace identity in
+  both tables. Register physical Drizzle tables and their driver codecs.
+  A registered table alias returns an unsupported-operation error.
+
+The page limit is an integer from 1 to 100. Predicates support equality and
+ranges on strings and safe integers. Equality also accepts booleans and
+`null`, which tests for SQL NULL. Strings containing a NUL or unpaired UTF-16
+surrogate are rejected. The request budget counts each predicate before
+compilation, including predicates that need no SQL bind.
+A missing or null key on either side cannot match a relation. A cursor has one
+value per ordered field and resumes strictly past that tuple in the same store
+order, even if the row at that position was deleted. A key codec must encode
+the decoded cursor value back to the exact stored key.
+
+Keep requesting pages until `next` is absent. The adapter examines up to ten
+candidate positions per requested row and may return a short or empty page
+with an advancing cursor. The cursor may contain a key from a rejected
+candidate. Retain it server-side or protect it before giving it to an untrusted
+caller. Use the same namespace, order and predicates when continuing.
+
+Drizzle on PostgreSQL uses one bound statement. Each disjoint index interval reads a
+bounded slice, the merge sorts only those slices, and the related checks seek
+an indexed interval with an existence probe. Memory maintains its indexes
+during writes and seeks into them with binary search. These bounds apply to
+reads with the declared index shape. Index maintenance and index construction
+belong to the store setup and write paths. Check the SQL plan with representative
+data after creating the indexes. PostgreSQL can choose sequential scans for
+small tables whose size makes them cheaper than index probes.
+
+The operation is supported by Memory and Drizzle on PostgreSQL with the
+prerequisites above. Kysely, Prisma, and Drizzle on SQLite, D1, MySQL, or
+CockroachDB return `ADAPTER_OPERATION_NOT_SUPPORTED` before reading. Set
+`relatedPageDialect: 'cockroachdb'` for Drizzle connections to CockroachDB.
+The method is optional on `Adapter`. Its presence signals that it can be
+called, and callers can handle `ADAPTER_OPERATION_NOT_SUPPORTED` to detect a
+provider or request shape that cannot use related paging.
+A row-level namespace wrapper requires the underlying adapter to provide
+`findRelatedPageInNamespace` before it will read within a namespace.
+Standalone KV and indexed-directory stores have their own interfaces.
+
+The package test suite runs Memory and PGlite conformance checks. Point
+`SUPERFUNCTIONS_DB_TEST_POSTGRES_URL` to an empty disposable PostgreSQL
+database to also exercise node-postgres and postgres-js. The fixture creates
+and drops its tables and checks PostgreSQL plans and row visits.
+
 ## Built-in Adapters
 
 ### Memory Adapter
