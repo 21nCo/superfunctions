@@ -197,15 +197,24 @@ describe.each([{ sql: false }, { sql: true }])('account deletion erases OAuth pr
     await consentReached;
     provider.control.release();
     await expect(consent).rejects.toBeInstanceOf(OAuthUserDeletedError);
-    await expect(createGrantWithCode(store, {
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+
+    // The grant is written while the user exists; the code lands after the deletion.
+    const live = await setupProvider({ sql });
+    const codeReached = live.control.arm('oauth_provider_codes');
+    const issued = createGrantWithCode({ database: live.control.database }, {
       clientId: RFC6749_CLIENT.clientId,
-      userId: provider.user.id,
+      userId: live.user.id,
       resource: MEMOTRON,
       scopes: ['memotron:read'],
       redirectUri: RFC6749_CLIENT.redirectUris[0],
       codeChallenge: 'test-challenge',
-      now: provider.now()
-    })).rejects.toBeInstanceOf(OAuthUserDeletedError);
-    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+      now: live.now()
+    });
+    await codeReached;
+    expect((await deleteAccount(live)).status).toBe(200);
+    live.control.release();
+    await expect(issued).rejects.toBeInstanceOf(OAuthUserDeletedError);
+    expect(total(await rowsFor(live, live.user.id))).toBe(0);
   });
 });
