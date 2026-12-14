@@ -90,12 +90,12 @@
     onOpenChange?.(next);
   }
 
-  // An Escape pressed while the palette is open, which the modal dialog dismisses it on wherever focus is. A shortcut
-  // bound to Escape then leaves it alone, so the key closes the palette once instead of closing and reopening it. The
-  // dialog listens on the document its root element is in, which is the document the palette is mounted in, not
-  // its portal target's, so only an Escape that passes through that document is marked; one sent to the window alone
-  // never reaches the dialog and still runs the shortcut. The styled dialog root does not hand out its element, so an
-  // empty marker inside it reads that document.
+  // An Escape pressed while the palette is open, which the modal dialog dismisses it on wherever focus is. The palette's
+  // own shortcut, when it binds Escape, skips it, so the key closes the palette once instead of closing and reopening
+  // it; other shortcuts follow the registry's usual dispatch. The dialog listens on the document its root element is
+  // in, which is the document the palette is mounted in, not its portal target's, so only an Escape that passes
+  // through that document is marked; one sent to the window alone never reaches the dialog and still runs the
+  // shortcut. The styled dialog root does not hand out its element, so an empty marker inside it reads that document.
   let dismissedBy: Event | null = null;
   let mountMarker = $state.raw<HTMLElement | null>(null);
   $effect(() => {
