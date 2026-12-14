@@ -1081,6 +1081,28 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(toggle);
   });
 
+  it('returns focus to the latest opener when two overlay closes are queued before either return runs', async () => {
+    let shell: ShellContext | undefined;
+    const { layout } = parts({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const main = screen.getByRole('main');
+    const [first, second] = ['First', 'Second'].map((label) => Object.assign(document.createElement('button'), { textContent: label }));
+    main.append(first, second);
+    first.focus();
+    shell!.toggleSidebar(first);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    second.focus();
+    shell!.toggleSidebar(second);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(second);
+  });
+
   it('leaves focus on main that content mounted in the same update moved it to, not on the opener', async () => {
     // Content mounted with the <Sidebar>'s removal, such as the next page, moves focus to main before the shell's
     // queued focus return runs. The observer's callback is queued by the DOM change, ahead of the shell's effects.

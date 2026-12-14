@@ -311,6 +311,8 @@
         returnFocus ??= target;
         return;
       }
+      // A newer return queued behind this one, from a later close, is the one that applies.
+      if (pendingReturns > 0) return;
       // Focus the app moved in the meantime, such as to main from a page mounted in the same update, stays there.
       const active = activeElement();
       if (!lostFocus(active) && !within(closed, active) && !unreachable(active)) return;
