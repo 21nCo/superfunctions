@@ -735,14 +735,20 @@ export interface AuthFnPruneExpiredInput {
 }
 
 export interface AuthFnPruneExpiredResult {
-  /** Records deleted by this call. */
+  /**
+   * Records the adapter confirmed deleted by this call. Zero can also mean the
+   * adapter did not report a count.
+   */
   deleted: number;
   /** True when more eligible records were found than `limit`; call again. */
   hasMore: boolean;
 }
 
 export interface AuthFnPruneExpiredAuthRecordsResult {
-  /** Records deleted across all kinds. */
+  /**
+   * Records the adapter confirmed deleted across all kinds. Zero can also mean
+   * the adapter did not report a count.
+   */
   deleted: number;
   /** True when any kind may have more eligible records. */
   hasMore: boolean;
