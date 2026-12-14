@@ -3,7 +3,7 @@ import { constants as osConstants } from "node:os";
 import path from "node:path";
 import { getSystemErrorMap } from "node:util";
 
-import { lstatCurrentEntry, withClose, withDescriptor, type WriteDirectory } from "./no-follow-write.js";
+import { lstatCurrentEntry, withClose, type WriteDirectory } from "./no-follow-write.js";
 import { mkdirAt, openAt, openDirectoryAt } from "./scaffold-at.js";
 
 // Open directories for traversal even when the caller can search them but cannot list their contents.
@@ -67,11 +67,11 @@ function checkNames({ requested, existing, physical }: DirectoryPath): void {
   }
 }
 
-function directoryError(code: "EEXIST" | "ENOTDIR", requested: string): NodeJS.ErrnoException {
+function directoryError(code: "EEXIST" | "ENOTDIR", requested: string, syscall: "mkdir" | "open" = "mkdir"): NodeJS.ErrnoException {
   const errno = -osConstants.errno[code];
   const message = getSystemErrorMap().get(errno)?.[1];
-  return Object.assign(new Error(`${code}: ${message}, mkdir '${requested}'`), {
-    code, errno, path: requested, syscall: "mkdir",
+  return Object.assign(new Error(`${code}: ${message}, ${syscall} '${requested}'`), {
+    code, errno, path: requested, syscall,
   });
 }
 
@@ -114,17 +114,28 @@ export function withScaffoldRoot<T>(
   }
 
   verifyRoot();
-  let rootFd: number;
-  try {
-    rootFd = openSync(physicalRoot, DIRECTORY);
-  } catch (error) {
-    verifyRoot();
-    throw error;
-  }
-  return withDescriptor(rootFd, () => {
-    verifyDescriptor(rootFd, rootIdentity);
-    verifyRoot();
+  if (!rootIdentity.isDirectory()) throw directoryError("ENOTDIR", physicalRoot, "open");
+  let rootFd: number | undefined;
+  return withClose(() => {
+    if (rootFd !== undefined) closeSync(rootFd);
+  }, () => {
     return use({ physical: physicalRoot, verify: verifyRoot, resolveDirectory, withDirectory });
+
+    // Classifying an existing entry only needs metadata. Acquiring a searchable descriptor can require more access.
+    function openRoot(): number {
+      if (rootFd !== undefined) return rootFd;
+
+      verifyRoot();
+      try {
+        rootFd = openSync(physicalRoot, DIRECTORY);
+      } catch (error) {
+        verifyRoot();
+        throw error;
+      }
+      verifyDescriptor(rootFd, rootIdentity);
+      verifyRoot();
+      return rootFd;
+    }
 
     function resolveDirectory(requested: string): DirectoryPath {
       try {
@@ -154,24 +165,25 @@ export function withScaffoldRoot<T>(
       };
 
       let physical = physicalRoot;
-      let fd = rootFd;
+      let fd: number | undefined;
       let boundDepth = 0;
 
       // Existing entries can be classified with Node's filesystem APIs. Load the native addon only for a mutation.
       function mutationParent(): number {
+        const anchor = openRoot();
         for (const ancestor of ancestors.slice(boundDepth)) {
           const previous = fd;
-          fd = openDirectoryAt(previous, ancestor.physical, DIRECTORY, verify);
-          if (previous !== rootFd) closeSync(previous);
+          fd = openDirectoryAt(previous ?? anchor, ancestor.physical, DIRECTORY, verify);
+          if (previous !== undefined) closeSync(previous);
           verifyDescriptor(fd, ancestor.identity);
           verify();
           boundDepth += 1;
         }
-        return fd;
+        return fd ?? anchor;
       }
 
       return withClose(() => {
-        if (fd !== rootFd) closeSync(fd);
+        if (fd !== undefined) closeSync(fd);
       }, () => {
         const relative = path.relative(physicalRoot, target);
         for (const name of relative === "" ? [] : relative.split(path.sep)) {

@@ -213,14 +213,27 @@ describe("createScaffold", () => {
         await mkdir(locked);
       });
 
-      async function whileLocked(check: () => Promise<void>): Promise<void> {
-        await chmod(locked, 0o000);
+      async function whileLocked(check: () => Promise<void>, mode = 0o000): Promise<void> {
+        const originalMode = (await stat(locked)).mode & 0o777;
+        await chmod(locked, mode);
         try {
           await check();
         } finally {
-          await chmod(locked, 0o700);
+          await chmod(locked, originalMode);
         }
       }
+
+      it.each([
+        [{ kind: "mkdir", path: "." }, { written: [], skipped: [] }],
+        [{ kind: "write-file", path: ".", content: "replacement", ifExists: "skip" }, { written: [], skipped: ["root"] }],
+        [{ kind: "write-file", path: ".", content: "replacement", ifExists: "error" }, { code: "CLIFN_SCAFFOLD_EXISTS" }],
+      ] satisfies ReadonlyArray<readonly [ScaffoldOperation, { code: string } | ScaffoldResult]>)(
+        "classifies $kind $path ($ifExists) without search permission on the root",
+        async (operation, outcome) => {
+          locked = root;
+          await whileLocked(() => expectInBothModes(operation, outcome), 0o600);
+        },
+      );
 
       it.each([
         ["mkdir", "a/x", undefined],
