@@ -155,8 +155,10 @@ await client.email({
 import { cloudflareEmailAdapter, createSendFn, type CloudflareSendEmailBinding } from 'sendfn/edge';
 
 export default {
-  async fetch(request: Request, env: { EMAIL: CloudflareSendEmailBinding }): Promise<Response> {
+  async fetch(request: Request, env: { EMAIL: CloudflareSendEmailBinding; SEND_TOKEN: string }): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
+    // Authorize the caller before sending: this Worker spends your sending quota.
+    if (request.headers.get('Authorization') !== `Bearer ${env.SEND_TOKEN}`) return new Response('Unauthorized', { status: 401 });
     const sendfn = createSendFn({
       emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
       email: { from: 'Acme <no-reply@example.com>' },
