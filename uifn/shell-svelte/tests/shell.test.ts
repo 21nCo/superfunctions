@@ -5,6 +5,8 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { createShellLayout, type ShellLayoutOptions } from '@uifn/shell';
 import PartsHarness from './fixtures/PartsHarness.svelte';
 import ShellHarness from './fixtures/ShellHarness.svelte';
+import { createReactiveCounter } from './fixtures/reactive-counter.svelte.js';
+import type { ShellContext } from '../src/context.js';
 
 afterEach(() => cleanup());
 
@@ -26,7 +28,7 @@ function viewport(narrow: boolean) {
   };
 }
 
-function setup(options: { onPanelToggleClick?: (event: MouseEvent) => void; target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
+function setup(options: { oncontext?: (context: ShellContext) => void; onPanelToggleClick?: (event: MouseEvent) => void; target?: HTMLElement | ShadowRoot; narrow?: boolean; layout?: ShellLayoutOptions; rightPanel?: boolean; withPanel?: boolean; withSidebar?: boolean; onItemClick?: (event: MouseEvent) => void; topBarMode?: 'full' | 'minimal' } = {}) {
   const media = viewport(options.narrow ?? false);
   const layout = createShellLayout({ ...(options.rightPanel === false ? {} : { rightPanel: {} }), ...options.layout, matchMedia: media.matchMedia });
   const result = render(ShellHarness, {
@@ -36,7 +38,8 @@ function setup(options: { onPanelToggleClick?: (event: MouseEvent) => void; targ
     withSidebar: options.withSidebar,
     onPanelToggleClick: options.onPanelToggleClick,
     onItemClick: options.onItemClick,
-    topBarMode: options.topBarMode },
+    topBarMode: options.topBarMode,
+    oncontext: options.oncontext },
   });
   return { ...result, layout, media };
 }
@@ -794,10 +797,10 @@ describe('AppShell edge cases', () => {
     return { panel, host, inner, button };
   }
 
-  function parts(options: { narrow?: boolean; customSidebar?: boolean; onSidebarToggleClick?: (event: MouseEvent) => void } = {}) {
+  function parts(options: { narrow?: boolean; customSidebar?: boolean; sidebarKey?: { value: number }; oncontext?: (context: ShellContext) => void; onSidebarToggleClick?: (event: MouseEvent) => void } = {}) {
     const media = viewport(options.narrow ?? false);
     const layout = createShellLayout({ matchMedia: media.matchMedia });
-    const result = render(PartsHarness, { props: { layout, customSidebar: options.customSidebar, onSidebarToggleClick: options.onSidebarToggleClick } });
+    const result = render(PartsHarness, { props: { layout, customSidebar: options.customSidebar, sidebarKey: options.sidebarKey, oncontext: options.oncontext, onSidebarToggleClick: options.onSidebarToggleClick } });
     return { layout, media, rerender: result.rerender };
   }
 
@@ -932,6 +935,176 @@ describe('AppShell edge cases', () => {
     await tick();
     await Promise.resolve();
     expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  async function openOverlayFromToggle(options: Parameters<typeof parts>[0] = {}) {
+    const result = parts({ narrow: true, ...options });
+    await tick();
+    const toggle = sidebarToggle();
+    await fireEvent.click(toggle);
+    await tick();
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    return { ...result, toggle };
+  }
+
+  async function expectEscapeReturnsTo(toggle: HTMLElement) {
+    // The overlay, the toggle and its focus-return target survive the swap.
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    expect(sidebarToggle()).toBe(toggle);
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    nav.focus();
+    await fireEvent.keyDown(nav, { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    expect(document.activeElement).toBe(toggle);
+  }
+
+  it('returns focus to the toggle after the <Sidebar> is re-keyed while the overlay is open', async () => {
+    const key = createReactiveCounter();
+    const { toggle } = await openOverlayFromToggle({ sidebarKey: { get value() { return key.count; } } });
+    const before = sidebarRoot();
+    key.count += 1;
+    await tick();
+    await Promise.resolve();
+    await tick();
+    expect(sidebarRoot()).not.toBe(before);
+    await expectEscapeReturnsTo(toggle);
+  });
+
+  it('returns focus to the toggle when an update lands between a sidebar unregistering and its replacement registering', async () => {
+    // A custom sidebar snippet registered from the test stands in for <Sidebar>, so the swap's two halves can be run
+    // with an update between them, an order the framework may use for some replacements.
+    let shell: ShellContext | undefined;
+    parts({ narrow: true, customSidebar: true, oncontext: (context) => { shell = context; } });
+    let unregister = shell!.registerSidebar();
+    await tick();
+    await fireEvent.click(sidebarToggle());
+    await tick();
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    unregister();
+    flushSync();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    unregister = shell!.registerSidebar();
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    // Without a <Sidebar> the reopened overlay has no navigation to focus, and focus left on the now inert main stays
+    // put; with one, focus is in its navigation. Either way focus inside the overlay returns to the opener.
+    (document.activeElement as HTMLElement).blur();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    // The toggle was rendered again while no sidebar was registered; focus goes to the one now shown.
+    expect(document.activeElement).toBe(sidebarToggle());
+    unregister();
+    flushSync();
+  });
+
+  it('moves focus to main and forgets the opener when the <Sidebar> under the open overlay goes away', async () => {
+    const { rerender, layout } = await openOverlayFromToggle();
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    expect((screen.getByRole('main') as HTMLElement & { inert: boolean }).inert).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    // Closing the layout's overlay drops the kept opener, so a later <Sidebar> opened by the layout doesn't use it.
+    layout.setSidebarOverlayOpen(false);
+    await rerender({ customSidebar: false });
+    await tick();
+    screen.getByRole('main').focus();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('returns focus to an opener in main when the last <Sidebar> under the open overlay goes away', async () => {
+    let shell: ShellContext | undefined;
+    const { rerender } = parts({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const opener = document.createElement('button');
+    screen.getByRole('main').append(opener);
+    opener.focus();
+    shell!.toggleSidebar(opener);
+    await tick();
+    expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('returns focus to a control that brought a removed <Sidebar> back, not to the old opener', async () => {
+    const { rerender } = await openOverlayFromToggle();
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    const restore = document.createElement('button');
+    screen.getByRole('main').append(restore);
+    restore.focus();
+    await rerender({ customSidebar: false });
+    await tick();
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(restore);
+  });
+
+  it('returns focus only to the toggle instance that opened the overlay', async () => {
+    let shell: ShellContext | undefined;
+    parts({ narrow: true, customSidebar: true, oncontext: (context) => { shell = context; } });
+    const unregister = shell!.registerSidebar();
+    await tick();
+    const toggle = sidebarToggle();
+    const token = toggle.dataset.uifnShellOpener!;
+    expect(token).toBeTruthy();
+    const main = screen.getByRole('main');
+    // Neither a toggle that was already there, nor one added later, nor a nested shell's part with the same token is
+    // the opener's new button.
+    const before = Object.assign(document.createElement('button'), { textContent: 'Before' });
+    before.dataset.uifnShellOpener = 'another-toggle';
+    const nested = document.createElement('div');
+    nested.dataset.uifnShell = 'root';
+    nested.innerHTML = `<button data-uifn-shell-opener="${token}">Nested</button>`;
+    main.append(before, nested);
+    toggle.focus();
+    await fireEvent.click(toggle);
+    await tick();
+    toggle.remove();
+    const after = Object.assign(document.createElement('button'), { textContent: 'After' });
+    after.dataset.uifnShellOpener = 'added-toggle';
+    main.append(after);
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(main);
+    unregister();
+    flushSync();
+  });
+
+  it('does not stand in for a removed opener that belonged to a nested shell', async () => {
+    const { layout } = parts({ narrow: true });
+    await tick();
+    const nested = document.createElement('div');
+    nested.dataset.uifnShell = 'root';
+    // The nested shell's toggle carries the same token as this shell's toggle, as separate apps' ids can.
+    nested.innerHTML = `<button data-uifn-shell-opener="${sidebarToggle().dataset.uifnShellOpener}">Nested</button>`;
+    screen.getByRole('main').append(nested);
+    nested.querySelector('button')!.focus();
+    layout.setSidebarOverlayOpen(true);
+    await tick();
+    nested.remove();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
     expect(document.activeElement).toBe(screen.getByRole('main'));
   });
 
@@ -1136,5 +1309,50 @@ describe('AppShell edge cases', () => {
     render(OwnLayout, { props: { options: { sidebar: { minWidth: 200 } } } });
     await tick();
     expect(shellRoot().style.getPropertyValue('--uifn-shell-sidebar-width')).toBe('232px');
+  });
+});
+
+describe('AppShell pending focus returns', () => {
+  it('carries a pending sidebar opener into a panel sheet opened without a trigger', async () => {
+    let shell: ShellContext | undefined;
+    const { layout } = setup({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    shell!.toggleSidebar(outside);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    (document.activeElement as HTMLElement | null)?.blur();
+    shell!.togglePanel();
+    flushSync();
+    await Promise.resolve();
+    expect(document.querySelector('aside')!.hasAttribute('data-sheet')).toBe(true);
+    await fireEvent.keyDown(document.querySelector('aside')!, { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it('returns a pending focus to its opener when the shell unmounts with an overlay reopened', async () => {
+    let shell: ShellContext | undefined;
+    const { layout, unmount } = setup({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    shell!.toggleSidebar(outside);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    layout.setSidebarOverlayOpen(true);
+    flushSync();
+    unmount();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
   });
 });
