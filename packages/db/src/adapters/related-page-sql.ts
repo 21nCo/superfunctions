@@ -7,7 +7,7 @@ interface Binding {
   column: string;
   integerStorage?: boolean;
   integerDriverText?: boolean;
-  encode?(value: Exclude<RelatedPagePredicate['value'], null>): RawSqlValue | boolean;
+  encode?(value: Exclude<RelatedPagePredicate['value'], null>): unknown;
   decode?(value: unknown): unknown;
 }
 
