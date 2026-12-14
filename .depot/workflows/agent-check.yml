@@ -521,8 +521,10 @@ jobs:
             if (actual !== tree) fail(`the source the check would run on (tree ${actual}) is not the screened commit (tree ${tree}): the upload was not applied as sent, or another checkout replaced it`);
             console.log(`agent-check source: tree ${actual}, as screened`);
             // The index of the copy is the screened tree (every file of the copy, which is exactly that tree), so git ls-files
-            // and git diff see the files the upload added; HEAD stays the checked-out commit.
-            const indexed = runAsUser(["sh", "-c", "git read-tree HEAD && git add --all --force -- . && git write-tree"], "building the index of the copy").trim();
+            // and git diff see the files the upload added; HEAD stays the checked-out commit. While the index is built, an
+            // info/attributes file (which outranks every .gitattributes) turns off every conversion, so no line-ending rule or
+            // filter the upload adds changes the verified bytes on their way in; it is removed again afterwards, with its folder.
+            const indexed = runAsUser(["sh", "-c", "a=$(git rev-parse --git-path info/attributes) && mkdir -p \"${a%/*}\" && printf \"* -text -eol -filter -ident -working-tree-encoding\\n\" > \"$a\" && git read-tree HEAD && git add --all --force -- . && rm -f \"$a\" && rmdir \"${a%/*}\" && git write-tree"], "building the index of the copy").trim();
             if (indexed !== tree) fail(`the index of the copy (tree ${indexed}) is not the screened tree (tree ${tree})`);
 
             // What the isolated user can reach, found in two parts. As root, a lister walks the whole file system (the kernel views

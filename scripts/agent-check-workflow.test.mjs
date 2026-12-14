@@ -244,7 +244,7 @@ console.log('CHECK_RESULT ' + JSON.stringify({
 `;
 
 /** A checkout as Depot leaves it: the base commit checked out, the patch to the screened commit applied, the command file. */
-function fixture({ persist = false, settings = {}, gitExtras = false } = {}) {
+function fixture({ persist = false, settings = {}, gitExtras = false, crlf = false } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'agent-check-workflow-'));
   const workspace = path.join(root, 'workspace');
   const runnerTemp = path.join(root, 'temp');
@@ -258,12 +258,17 @@ function fixture({ persist = false, settings = {}, gitExtras = false } = {}) {
   writeFileSync(path.join(workspace, 'package-lock.json'), `${JSON.stringify({ name: 'fixture', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'fixture', version: '1.0.0' } } }, null, 2)}\n`);
   writeFileSync(path.join(workspace, '.gitignore'), '.depot/agent-check.command\nnode_modules/\n');
   writeFileSync(path.join(workspace, 'tracked.txt'), 'base\n');
+  // Committed with CRLF line endings, before any attribute applies to it.
+  if (crlf) writeFileSync(path.join(workspace, 'crlf.txt'), 'one\r\ntwo\r\n');
   git(workspace, 'add', '.');
   git(workspace, 'commit', '-qm', 'base');
   const base = git(workspace, 'rev-parse', 'HEAD');
   writeFileSync(path.join(workspace, 'tracked.txt'), 'screened\n');
+  // The upload adds a line-ending rule without renormalizing the CRLF file, which keeps its committed bytes.
+  if (crlf) writeFileSync(path.join(workspace, '.gitattributes'), '* text eol=lf\n');
   writeFileSync(path.join(workspace, 'check.mjs'), CHECK);
-  git(workspace, 'add', '.');
+  // Named paths only, so git does not re-read the CRLF file under the new rule.
+  git(workspace, 'add', '--', 'tracked.txt', 'check.mjs', ...(crlf ? ['.gitattributes'] : []));
   git(workspace, 'commit', '-qm', 'screened');
   const tree = git(workspace, 'rev-parse', 'HEAD^{tree}');
   const patch = git(workspace, 'diff', '--binary', base, 'HEAD');
@@ -402,6 +407,16 @@ liveTest('the isolated command sees only the repository data git needs, and no g
   assert.ok(['HEAD', 'config', 'objects', 'refs'].every((name) => reached.gitEntries.includes(name)), reached.gitEntries.join(', '));
   assert.equal(reached.gitMarker, false, 'a file of the checkout .git reached the isolated user');
   assert.equal(reached.gitHead, head, 'git works in the copy');
+});
+
+liveTest('an upload that adds a line-ending rule over committed CRLF bytes still runs', () => {
+  const f = fixture({ crlf: true });
+  // The screened commit keeps the CRLF bytes.
+  assert.ok(spawnSync('git', ['cat-file', 'blob', `${f.tree}:crlf.txt`], { cwd: f.workspace, encoding: 'utf8' }).stdout.includes('\r\n'));
+  const result = runExact(f);
+  assert.equal(result.status, 0, result.text);
+  const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
+  assert.equal(reached.gitListsAdded, true);
 });
 
 liveTest('a credential the isolated user can read stops the step before the command', () => {
