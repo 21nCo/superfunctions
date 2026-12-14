@@ -524,7 +524,9 @@ jobs:
             // and git diff see the files the upload added; HEAD stays the checked-out commit. While the index is built, an
             // info/attributes file (which outranks every .gitattributes) turns off every conversion, so no line-ending rule or
             // filter the upload adds changes the verified bytes on their way in; it is removed again afterwards, with its folder.
-            const indexed = runAsUser(["sh", "-c", "a=$(git rev-parse --git-path info/attributes) && mkdir -p \"${a%/*}\" && printf \"* -text -eol -filter -ident -working-tree-encoding\\n\" > \"$a\" && git read-tree HEAD && git add --all --force -- . && rm -f \"$a\" && rmdir \"${a%/*}\" && git write-tree"], "building the index of the copy").trim();
+            // This runs before the probe, so git reads no system or global config here and runs no hook or fsmonitor: a hook
+            // path in the config of the runner could otherwise point into the upload.
+            const indexed = runAsUser(["sh", "-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null && g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; } && a=$(g rev-parse --git-path info/attributes) && mkdir -p \"${a%/*}\" && printf \"* -text -eol -filter -ident -working-tree-encoding\\n\" > \"$a\" && g read-tree HEAD && g add --all --force -- . && rm -f \"$a\" && rmdir \"${a%/*}\" && g write-tree"], "building the index of the copy").trim();
             if (indexed !== tree) fail(`the index of the copy (tree ${indexed}) is not the screened tree (tree ${tree})`);
 
             // What the isolated user can reach, found in two parts. As root, a lister walks the whole file system (the kernel views

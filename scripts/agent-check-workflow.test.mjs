@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -203,7 +203,7 @@ const git = (cwd, ...args) => {
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
 // The check the fixture runs: what can it reach? It knows the credentials only by their SHA-256 hashes.
-const CHECK = `import { readFileSync, readdirSync, statSync } from 'node:fs';
+const CHECK = `import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 const hashes = JSON.parse(process.argv[2]);
@@ -237,6 +237,8 @@ console.log('CHECK_RESULT ' + JSON.stringify({
   gitHead: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),
   // check.mjs is new in the screened commit: the upload added it.
   gitListsAdded: spawnSync('git', ['ls-files', '--error-unmatch', 'check.mjs'], { stdio: 'ignore' }).status === 0,
+  // Left by the hook the upload can add (fixture({ hook: true })) if it ran as the isolated user.
+  hookRan: existsSync(process.env.HOME + '/hook-ran'),
   sudo: spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).status === 0,
   cargo: cargo.status === 0,
   content: readFileSync('tracked.txt', 'utf8'),
@@ -244,7 +246,7 @@ console.log('CHECK_RESULT ' + JSON.stringify({
 `;
 
 /** A checkout as Depot leaves it: the base commit checked out, the patch to the screened commit applied, the command file. */
-function fixture({ persist = false, settings = {}, gitExtras = false, crlf = false } = {}) {
+function fixture({ persist = false, settings = {}, gitExtras = false, crlf = false, hook = false } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'agent-check-workflow-'));
   const workspace = path.join(root, 'workspace');
   const runnerTemp = path.join(root, 'temp');
@@ -267,8 +269,13 @@ function fixture({ persist = false, settings = {}, gitExtras = false, crlf = fal
   // The upload adds a line-ending rule without renormalizing the CRLF file, which keeps its committed bytes.
   if (crlf) writeFileSync(path.join(workspace, '.gitattributes'), '* text eol=lf\n');
   writeFileSync(path.join(workspace, 'check.mjs'), CHECK);
+  // The upload adds an executable hook that leaves a file in the home of the isolated user, if it runs as that user.
+  if (hook) {
+    mkdirSync(path.join(workspace, '.hooks'));
+    writeFileSync(path.join(workspace, '.hooks', 'post-index-change'), '#!/bin/sh\ncase $(id -un) in agent-check-*) : > "$HOME/hook-ran";; esac\n', { mode: 0o755 });
+  }
   // Named paths only, so git does not re-read the CRLF file under the new rule.
-  git(workspace, 'add', '--', 'tracked.txt', 'check.mjs', ...(crlf ? ['.gitattributes'] : []));
+  git(workspace, 'add', '--', 'tracked.txt', 'check.mjs', ...(crlf ? ['.gitattributes'] : []), ...(hook ? ['.hooks'] : []));
   git(workspace, 'commit', '-qm', 'screened');
   const tree = git(workspace, 'rev-parse', 'HEAD^{tree}');
   const patch = git(workspace, 'diff', '--binary', base, 'HEAD');
@@ -417,6 +424,22 @@ liveTest('an upload that adds a line-ending rule over committed CRLF bytes still
   assert.equal(result.status, 0, result.text);
   const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
   assert.equal(reached.gitListsAdded, true);
+});
+
+liveTest('a hook the system git config points into the upload does not run as the isolated user', () => {
+  const f = fixture({ hook: true });
+  // A relative core.hooksPath resolves in the working tree, here the copy, where the upload put the hook.
+  const saved = spawnSync('git', ['config', '--system', '--get', 'core.hooksPath'], { encoding: 'utf8' });
+  const set = spawnSync('sudo', ['-n', 'git', 'config', '--system', 'core.hooksPath', '.hooks'], { encoding: 'utf8' });
+  assert.equal(set.status, 0, set.stderr);
+  try {
+    const result = runExact(f);
+    assert.equal(result.status, 0, result.text);
+    const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
+    assert.equal(reached.hookRan, false, 'the uploaded hook ran as the isolated user');
+  } finally {
+    spawnSync('sudo', ['-n', 'git', 'config', '--system', ...(saved.status === 0 ? ['core.hooksPath', saved.stdout.trim()] : ['--unset', 'core.hooksPath'])], { stdio: 'ignore' });
+  }
 });
 
 liveTest('a credential the isolated user can read stops the step before the command', () => {
