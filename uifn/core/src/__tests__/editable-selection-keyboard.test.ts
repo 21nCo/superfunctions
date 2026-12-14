@@ -372,8 +372,8 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
   });
 
   it('matches nothing more once a subscriber destroys the controller as a composition ends', () => {
-    // A locale the collator rejects, so a fallback match after teardown would throw.
-    const controller = create({ items, locale: 'en_US', filter: () => true, defaultOpen: true });
+    // No filter and a locale the collator rejects, so a built-in match after teardown would throw.
+    const controller = create({ items, locale: 'en_US', defaultOpen: true });
     controller.actions.compositionStart();
     let destroyed = false;
     controller.subscribe((state) => {
