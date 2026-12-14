@@ -167,7 +167,7 @@ type RelatedPageMethods = Pick<Adapter, 'findRelatedPage' | 'findRelatedPageInNa
 
 function relatedPageCodec(adapter: RelatedPageMethods, schema: TableSchemaMap): RelatedPageMethods {
   function checkFilter(model: string, filter: RelatedPageFilter | undefined) {
-    const fields = Object.hasOwn(schema, model) ? schema[model].fields : undefined;
+    const fields = Object.prototype.hasOwnProperty.call(schema, model) ? schema[model].fields : undefined;
     if (filter?.some(group => group.some(({ field, value }) =>
       typeof value === 'boolean' && fields?.[field]?.booleanStorageType === 'integer'))) {
       throw new OperationNotSupportedError('findRelatedPage requires the integer boolean codec at adapter construction', model);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { accessSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
-import { fixture, key, malformed, request, schema, scope, verifyRelatedPages } from './related-page-fixture.mjs';
+import { fixture, key, malformed, malformedPageError, request, schema, scope, verifyRelatedPages } from './related-page-fixture.mjs';
 
 // The package's ESM source uses JS specifiers for its emitted files.
 registerHooks({
@@ -66,7 +66,7 @@ test('Memory reads bounded indexed pages across direct and related matches', asy
     }, scale ? [20, 100] : [1, 20, 100]);
     for (const invalid of malformed) {
       const before = work.length;
-      await assert.rejects(adapter.findRelatedPage({ ...request, ...invalid }));
+      await assert.rejects(adapter.findRelatedPage({ ...request, ...invalid }), malformedPageError);
       assert.equal(work.length, before);
     }
     if (scale) {

@@ -11,7 +11,7 @@ import { wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { prismaAdapter } from '../adapters/prisma/index.js';
-import { fixture, malformed, request, schema, scope, verifyRelatedPages } from './related-page-fixture.mjs';
+import { fixture, malformed, malformedPageError, request, schema, scope, verifyRelatedPages } from './related-page-fixture.mjs';
 
 const cleanup = [];
 afterEach(async () => {
@@ -150,7 +150,7 @@ async function checkAdapter(adapter, engine, captured) {
   }, limits);
   for (const invalid of malformed) {
     captured.length = 0;
-    await expect(adapter.findRelatedPage({ ...request, ...invalid })).rejects.toThrow();
+    await expect(adapter.findRelatedPage({ ...request, ...invalid })).rejects.toThrow(malformedPageError);
     expect(captured).toHaveLength(0);
   }
 

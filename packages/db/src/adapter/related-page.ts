@@ -82,14 +82,14 @@ function fail(message: string): never {
 }
 
 function fieldOf(table: TableSchema, field: string): FieldSchema {
-  if (typeof field !== 'string' || !Object.hasOwn(table.fields, field)) {
+  if (typeof field !== 'string' || !Object.prototype.hasOwnProperty.call(table.fields, field)) {
     fail(`unknown field in ${table.modelName}`);
   }
   return table.fields[field];
 }
 
 function tableOf(schema: TableSchemaMap, model: string): TableSchema {
-  if (typeof model !== 'string' || !Object.hasOwn(schema, model)) {
+  if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(schema, model)) {
     fail('unknown model');
   }
   return schema[model];

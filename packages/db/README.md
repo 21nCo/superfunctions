@@ -193,9 +193,9 @@ and several matching groups or related rows still produce one primary row.
 Omitting the related filter selects by existence alone.
 
 ```typescript
-if (!db.findRelatedPage) throw new Error('The database does not support related pages');
+if (!adapter.findRelatedPage) throw new Error('This adapter has no related-page method');
 
-const page = await db.findRelatedPage({
+const page = await adapter.findRelatedPage({
   model: 'articles',
   namespace: 'editorial',
   primary: [[{ field: 'visibility', operator: 'eq', value: 'public' }]],
@@ -233,8 +233,11 @@ declare both tables' indexes with `relatedPageIndexes`:
   both tables. Register physical Drizzle tables and their driver codecs.
   A registered table alias returns an unsupported-operation error.
 
-The page limit is an integer from 1 to 100. Predicates support scalar equality
-and ranges on strings and safe integers. Equality with `null` means IS NULL.
+The page limit is an integer from 1 to 100. Predicates support equality and
+ranges on strings and safe integers. Equality also accepts booleans and
+`null`, which tests for SQL NULL. Strings containing a NUL or unpaired UTF-16
+surrogate are rejected. The request budget counts each predicate before
+compilation, including predicates that need no SQL bind.
 A missing or null key on either side cannot match a relation. A cursor has one
 value per ordered field and resumes strictly past that tuple in the same store
 order, even if the row at that position was deleted. A key codec must encode
@@ -259,7 +262,9 @@ The operation is supported by Memory and Drizzle on PostgreSQL with the
 prerequisites above. Kysely, Prisma, and Drizzle on SQLite, D1, MySQL, or
 CockroachDB return `ADAPTER_OPERATION_NOT_SUPPORTED` before reading. Set
 `relatedPageDialect: 'cockroachdb'` for Drizzle connections to CockroachDB.
-The method is optional on `Adapter` for third-party implementations.
+The method is optional on `Adapter`. Its presence signals that it can be
+called, and callers can handle `ADAPTER_OPERATION_NOT_SUPPORTED` to detect a
+provider or request shape that cannot use related paging.
 A row-level namespace wrapper requires the underlying adapter to provide
 `findRelatedPageInNamespace` before it will read within a namespace.
 Standalone KV and indexed-directory stores have their own interfaces.

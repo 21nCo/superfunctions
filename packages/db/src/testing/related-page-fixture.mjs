@@ -152,6 +152,8 @@ export async function verifyRelatedPages(adapter, data, checkWork = () => {}, li
   assert.deepEqual(empty, { rows: [] });
 }
 
+export const malformedPageError = /^(?:findRelatedPage: |findRelatedPage would exceed |Operation 'findRelatedPage without |Row-level namespace is enabled but no namespace was provided)/;
+
 export const malformed = [
   { limit: 0 },
   { limit: 101 },
