@@ -155,6 +155,34 @@ describe("createScaffold", () => {
     }
 
     it.each([
+      { kind: "write-file", path: "..notes", content: "notes", ifExists: "error" },
+      { kind: "write-file", path: "..notes", content: "notes", ifExists: "skip" },
+      { kind: "write-file", path: "..notes", content: "notes", ifExists: "overwrite" },
+      { kind: "mkdir", path: "..dir" },
+    ] satisfies ScaffoldOperation[])("rejects root-level $kind at $path ($ifExists)", async (operation) => {
+      await expectInBothModes(operation, { code: "CLIFN_SCAFFOLD_INVALID_PATH" });
+      await expect(stat(path.join(root, operation.path))).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("accepts a nested ..-prefixed file in both modes", async () => {
+      const target = path.join("sub", "..notes");
+      await expectInBothModes(operationAt("write-file", target), { written: [target], skipped: [] });
+      await expect(readFile(path.join(root, target), "utf8")).resolves.toBe("replacement");
+    });
+
+    it("classifies a root-level ..-prefixed link that resolves inside the root", async () => {
+      const target = path.join(root, "file");
+      const leaf = path.join(root, "..notes");
+      await writeFile(target, "original");
+      await symlink(target, leaf);
+      await expectInBothModes(
+        { kind: "write-file", path: "..notes", content: "replacement", ifExists: "skip" },
+        { written: [], skipped: ["..notes"] },
+      );
+      await expectLeafPreserved(leaf, target, target);
+    });
+
+    it.each([
       ["canonical path from an aliased cwd", "alias", "root", ""],
       ["ancestor alias from a physical cwd", "root", "prefix/root", ""],
       ["absolute root alias", "root", "alias", ""],
