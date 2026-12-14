@@ -558,6 +558,14 @@ export interface AuthFnPlugin<
   hooks?: Partial<AuthFnHooks>;
   hookFailurePolicy?: Partial<Record<keyof AuthFnHooks, AuthFnHookFailurePolicy>>;
   validateConfig?: (config: AuthFnRuntimeConfig) => void;
+  /**
+   * Deletes up to `input.limit` of this plugin's expired records that were
+   * created before `input.createdBefore`, for `pruneExpiredAuthRecords`.
+   */
+  pruneExpired?: (
+    ctx: AuthFnPluginRuntimeContext,
+    input: AuthFnPruneExpiredInput
+  ) => Promise<AuthFnPruneExpiredResult>;
 }
 
 export type AuthFnAnyPlugin = AuthFnPlugin<string, object, boolean>;
@@ -706,6 +714,49 @@ export interface AuthFnRuntimeConfig extends Omit<AuthFnConfig<AuthFnPluginList>
 
 export type AuthFnPluginRuntimeConfigMap = Record<string, unknown>;
 
+/** Input of `server.pruneExpiredAuthRecords`. */
+export interface AuthFnPruneExpiredAuthRecordsInput {
+  /**
+   * Retention cutoff: only records created strictly before this time are
+   * deleted, and only once they have also expired.
+   */
+  createdBefore: Date;
+  /** Time used for the expiry check; defaults to the current time and is never later than it. */
+  now?: Date;
+  /** Most records deleted per kind of record in one call, 1 to 1000; defaults to 100. */
+  limit?: number;
+}
+
+/** Normalized input handed to a plugin's `pruneExpired`. */
+export interface AuthFnPruneExpiredInput {
+  createdBefore: Date;
+  now: Date;
+  limit: number;
+}
+
+export interface AuthFnPruneExpiredResult {
+  /**
+   * Records the adapter confirmed deleted by this call. Zero can also mean the
+   * adapter did not report a count.
+   */
+  deleted: number;
+  /** True when more eligible records were found than `limit`; call again. */
+  hasMore: boolean;
+}
+
+export interface AuthFnPruneExpiredAuthRecordsResult {
+  /**
+   * Records the adapter confirmed deleted across all kinds. Zero can also mean
+   * the adapter did not report a count.
+   */
+  deleted: number;
+  /** True when any kind may have more eligible records. */
+  hasMore: boolean;
+  sessions: AuthFnPruneExpiredResult;
+  /** One entry per enabled plugin that stores expiring records, keyed by plugin name. */
+  plugins: Partial<Record<string, AuthFnPruneExpiredResult>>;
+}
+
 export interface AuthFnServer {
   router: Router;
   provider: AuthProvider<AuthFnSession>;
@@ -722,6 +773,14 @@ export interface AuthFnServer {
     sessionCookieName: string;
     csrfCookieName: string;
   }>;
+  /**
+   * Deletes one bounded batch of expired browser sessions and expired records
+   * of enabled plugins (Email OTP challenges), for an app-run cleanup job.
+   * See `AuthFnPruneExpiredAuthRecordsInput` for the retention contract.
+   */
+  pruneExpiredAuthRecords(
+    input: AuthFnPruneExpiredAuthRecordsInput
+  ): Promise<AuthFnPruneExpiredAuthRecordsResult>;
   getSchema(): AuthFnSchemaDefinition;
   openApi?(): Record<string, unknown>;
 }
