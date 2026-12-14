@@ -104,7 +104,10 @@ describe('authfn pruneExpiredAuthRecords', () => {
     });
     await addSession(database, 'other-ns', old, 'other');
     await addChallenge(database, 'expired-old', old);
-    await addChallenge(database, 'active-old', { ...old, expiresAt: new Date(NOW.getTime() + DAY_MS) });
+    await addChallenge(database, 'active-old', {
+      createdAt: new Date(old.createdAt.getTime() + DAY_MS),
+      expiresAt: new Date(NOW.getTime() + DAY_MS)
+    });
     await addChallenge(database, 'expired-recent', {
       createdAt: new Date('2026-05-20T00:00:00.000Z'),
       expiresAt: new Date('2026-05-21T00:00:00.000Z')
@@ -312,6 +315,25 @@ describe('authfn pruneExpiredAuthRecords', () => {
     await server.pruneExpiredAuthRecords({ createdBefore: NOW, now: NOW });
 
     expect(await ids(database, 'otp_challenges')).toEqual([]);
+  });
+
+  it('keeps a newer expired challenge while an older one is still live', async () => {
+    const database = createDatabase();
+    const server = createServer(database);
+    const longAgo = new Date(NOW.getTime() - 5 * 3_600_000);
+    // A 24-hour code, then a newer 10-minute code that has already expired.
+    await addChallenge(database, 'a-older-live', {
+      createdAt: longAgo,
+      expiresAt: new Date(longAgo.getTime() + 24 * 3_600_000)
+    });
+    await addChallenge(database, 'b-newer-expired', {
+      createdAt: new Date(longAgo.getTime() + 600_000),
+      expiresAt: new Date(longAgo.getTime() + 1_200_000)
+    });
+
+    await server.pruneExpiredAuthRecords({ createdBefore: NOW, now: NOW });
+
+    expect(await ids(database, 'otp_challenges')).toEqual(['a-older-live', 'b-newer-expired']);
   });
 
   it('prunes only sessions when no plugin stores expiring records', async () => {

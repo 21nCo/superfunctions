@@ -554,7 +554,7 @@ export function describeAuthFnSqliteConformance(
         for (let index = 0; index < 3; index += 1) {
           statements.push(rows(table, `old-expired-${index}`, now - 90 * day, now - 80 * day + index));
         }
-        statements.push(rows(table, 'old-active', now - 90 * day, now + day));
+        statements.push(rows(table, 'old-active', now - 89 * day, now + day));
         statements.push(rows(table, 'recent-expired', now - 5 * day, now - 4 * day));
       }
       await harness.exec(statements);

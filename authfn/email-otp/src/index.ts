@@ -40,14 +40,30 @@ export function authFnEmailOtpPlugin(
     routes: (ctx) => createOtpRoutes(ctx),
     pruneExpired: async (ctx, input) => {
       // A challenge keeps counting toward the per-email limits until its
-      // window ends, and a newer expired challenge hides older codes only
-      // while they are expired too, which holds once the cutoff is older than
-      // the longest challenge lifetime. Keep both.
+      // window ends, so the cutoff stays inside that window and lifetime.
       const { windowMs, longestTtlMs } = resolveOtpEmailBudget(ctx.config, {});
-      const windowStart = new Date(input.now.getTime() - Math.max(windowMs, longestTtlMs));
+      let cutoff = Math.min(
+        input.createdBefore.getTime(),
+        input.now.getTime() - Math.max(windowMs, longestTtlMs)
+      );
+      // The verifier picks an email's newest challenge, so deleting a newer
+      // expired one could bring back an older code that is still live (for
+      // example after the lifetime was shortened). Never prune anything
+      // created after the oldest challenge that has not expired.
+      const [oldestLive] = await ctx.config.database.findMany<{ createdAt: Date }>({
+        model: 'otp_challenges',
+        where: [{ field: 'expiresAt', operator: 'gt', value: input.now }],
+        orderBy: [{ field: 'createdAt', direction: 'asc' }],
+        limit: 1,
+        select: ['createdAt'],
+        namespace: ctx.namespace
+      });
+      if (oldestLive) {
+        cutoff = Math.min(cutoff, new Date(oldestLive.createdAt).getTime());
+      }
       return pruneExpiredRows(ctx.config, 'otp_challenges', {
         ...input,
-        createdBefore: input.createdBefore < windowStart ? input.createdBefore : windowStart
+        createdBefore: new Date(cutoff)
       });
     }
   };
