@@ -875,6 +875,50 @@ describe('AppearanceProfiles', () => {
     expect(summary('Fixed')['Color scheme']).toBe('Light · High contrast');
   });
 
+  it('does not name a light theme the policy fixes by a family that lists it only on its dark side when no family is selected', async () => {
+    const families = [{ id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }];
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
+    await saveProfile('Unselected');
+    expect(summary('Unselected')['Color scheme']).toBe('Light · High contrast');
+  });
+
+  it('does not name a light theme the policy fixes by a family that lists it only on its dark side when another family is selected', async () => {
+    const families = [
+      { id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'plain', label: 'Plain', light: 'uifn-light', dark: 'uifn-dark' },
+    ];
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
+    await saveProfile('Other');
+    expect(summary('Other')['Color scheme']).toBe('Light · High contrast');
+  });
+
+  it('does not name a light theme by a family that lists it only on its dark side when the policy fixes both sides', async () => {
+    const families = [{ id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }];
+    for (const dark of ['uifn-dark', 'uifn-high-contrast-dark']) {
+      const policy = definePolicy({
+        'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' },
+        'scheme.dark': { mode: 'fixed', value: dark },
+      }, registry);
+      setup({ policy, families, appearance: { scheme: { mode: 'light' } } });
+      await saveProfile('Both');
+      expect(summary('Both')['Color scheme']).toBe('Light · High contrast');
+      cleanup();
+    }
+  });
+
+  it('still names a theme by a family that lists it only on its other side when users can pick that side', async () => {
+    const families = [
+      { id: 'alpha', label: 'Alpha', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'beta', label: 'Beta', light: 'uifn-high-contrast-light', dark: 'uifn-dark' },
+    ];
+    const policy = definePolicy({ 'scheme.mode': { mode: 'fixed', value: 'light' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', light: 'uifn-high-contrast-dark', dark: 'uifn-light' } } });
+    await saveProfile('Open');
+    expect(summary('Open')['Color scheme']).toBe('Light · Alpha');
+  });
+
   it('keeps the default error message for an undefined entry in the errors label map', async () => {
     setup({ labels: { errors: { 'empty-name': undefined } } });
     await fireEvent.submit(nameField().closest('form')!);
