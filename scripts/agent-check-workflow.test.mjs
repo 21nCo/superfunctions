@@ -213,10 +213,11 @@ const environments = readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name)
 });
 let config = 'unreadable';
 try { config = readFileSync(process.argv[3], 'utf8'); } catch {}
-// Every file of the copied .git but its objects, searched for the marker the fixture can plant in the checkout's .git.
+// Every file of the copied .git but its object files and packs (objects/info included), searched for the marker the
+// fixture can plant in the checkout's .git.
 const gitFiles = (dir) => readdirSync(dir).flatMap((name) => {
   const file = dir + '/' + name;
-  if (file === '.git/objects') return [];
+  if (/^\\.git\\/objects\\/([0-9a-f]{2}|pack)$/.test(file)) return [];
   return statSync(file).isDirectory() ? gitFiles(file) : [file];
 });
 // As a Turbo task runs it, without the Rust homes in its environment.
@@ -269,14 +270,16 @@ function fixture({ persist = false, settings = {}, gitExtras = false } = {}) {
   assert.equal(applied.status, 0, String(applied.stderr));
   for (const [key, value] of Object.entries(settings)) git(workspace, 'config', key, value);
   if (gitExtras) {
-    // Settings the checks above do not look for, in the per-worktree config and in a form without a URL scheme, a hook
-    // and a log, all holding a marker that must not reach the isolated user.
+    // Settings the checks above do not look for, in the per-worktree config and in a form without a URL scheme, a hook,
+    // a log and an alternate object store, all holding a marker that must not reach the isolated user.
     git(workspace, 'config', 'extensions.worktreeConfig', 'true');
     writeFileSync(path.join(workspace, '.git', 'config.worktree'), '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic test-git-marker\n');
     git(workspace, 'config', 'http.proxy', 'proxy-user:test-git-marker@proxy.example.com:3128');
     for (const dir of ['hooks', 'logs']) mkdirSync(path.join(workspace, '.git', dir), { recursive: true });
     writeFileSync(path.join(workspace, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\n# test-git-marker\n');
     writeFileSync(path.join(workspace, '.git', 'logs', 'marker'), 'test-git-marker\n');
+    mkdirSync(path.join(workspace, '.git', 'objects', 'info'), { recursive: true });
+    writeFileSync(path.join(workspace, '.git', 'objects', 'info', 'http-alternates'), `${['https://test-git-marker', 'example.com/objects'].join('@')}\n`);
   }
   if (persist) git(workspace, 'config', 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${persist}`).toString('base64')}`);
   const credentials = {

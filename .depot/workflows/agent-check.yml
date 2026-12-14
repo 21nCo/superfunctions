@@ -424,17 +424,42 @@ jobs:
             sudo(["chmod", "0700", checkoutGit], "closing .git in the checkout");
 
             // The private copy the check runs in: the checkout as Depot patched it, without the command file and without .git.
-            // Of .git only what git needs to read the repository is copied (objects, refs, HEAD, the index), and its config is a
-            // minimal one written here: no setting, hook, log or other file of the checkout reaches the isolated user.
             const copy = (from, to, args, what) => system("bash", ["-c",
               "set -o pipefail; from=$1 user=$2 to=$3; shift 3; tar -C \"$from\" --anchored -cf - \"$@\" | sudo -n -u \"$user\" -- env -i PATH=/usr/bin:/bin tar -C \"$to\" -xf -",
               "copy", from, user, to, ...args], what);
             copy(workspace, src, ["--exclude=./.depot/agent-check.command", "--exclude=./.git", "--", "."], "copying the source");
-            const gitMembers = ["HEAD", "objects", "refs", "packed-refs", "index", "shallow"].filter((name) => fs.lstatSync(path.join(checkoutGit, name), { throwIfNoEntry: false }));
-            copy(workspace, src, ["--", ...gitMembers.map((name) => `./.git/${name}`)], "copying the repository");
+            // Of .git, only what git needs to read the repository, each file chosen by its name and, for the text ones, checked
+            // for what git writes there: HEAD, refs and packed-refs naming objects, shallow, and object files and pack data. The
+            // rest stays out: the config (a minimal one is written below), objects/info (which can name other object stores),
+            // hooks, logs, the index (rebuilt below) and any other file.
+            const oid = "(?:[0-9a-f]{40}|[0-9a-f]{64})", refName = "refs/[A-Za-z0-9._/-]+";
+            const refContent = new RegExp(`^(?:${oid}|ref: ${refName})\\n?$`);
+            const gitFiles = [
+              [/^HEAD$/, refContent],
+              [new RegExp(`^${refName}$`), refContent],
+              [/^packed-refs$/, new RegExp(`^(?:(?:# pack-refs with:[^\\n]*|\\^${oid}|${oid} ${refName})\\n)*$`)],
+              [/^shallow$/, new RegExp(`^(?:${oid}\\n)*$`)],
+              [new RegExp(`^objects/(?:[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})|pack/pack-${oid}\\.(?:pack|idx|rev))$`)],
+            ];
+            const gitMembers = ["", "/objects", "/refs"].map((dir) => `./.git${dir}`);
+            const pickGit = (dir) => {
+              for (const entry of fs.readdirSync(path.join(checkoutGit, dir), { withFileTypes: true })) {
+                const name = dir ? `${dir}/${entry.name}` : entry.name;
+                if (entry.isDirectory() && /^(objects|refs)(\/|$)/.test(name)) pickGit(name);
+                const rule = entry.isFile() && gitFiles.find(([pattern]) => pattern.test(name));
+                if (!rule) continue;
+                if (rule[1] && !rule[1].test(fs.readFileSync(path.join(checkoutGit, name), "latin1"))) fail("the checkout .git holds a HEAD, ref, packed-refs or shallow file unlike what git writes");
+                gitMembers.push(`./.git/${name}`);
+              }
+            };
+            pickGit("");
+            const gitList = path.join(process.env.RUNNER_TEMP, "agent-check-git-files");
+            fs.writeFileSync(gitList, gitMembers.map((name) => `${name}\0`).join(""), { flag: "wx" });
+            copy(workspace, src, ["--null", "--no-recursion", "-T", gitList], "copying the repository");
             const repositoryConfig = path.join(process.env.RUNNER_TEMP, "agent-check-git-config");
             fs.writeFileSync(repositoryConfig, `[core]\n\trepositoryformatversion = ${format === "sha256" ? 1 : 0}\n\tfilemode = true\n\tbare = false\n${format === "sha256" ? "[extensions]\n\tobjectformat = sha256\n" : ""}`, { flag: "wx" });
             sudo(["install", "-m", "0444", "-o", "root", "-g", "root", repositoryConfig, `${src}/.git/config`], "writing the repository config");
+            runAsUser(["git", "read-tree", "HEAD"], "building the index of the copy");
             if (fs.existsSync(path.join(process.env.HOME, ".npm"))) copy(path.join(process.env.HOME, ".npm"), `${home}/.npm`, ["--exclude=./_logs", "--", "."], "copying the npm download cache");
 
             // The copy must be exactly the screened commit: a skipped patch, a partial one or another checkout gives another tree.
