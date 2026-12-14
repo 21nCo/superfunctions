@@ -235,6 +235,8 @@ console.log('CHECK_RESULT ' + JSON.stringify({
   gitEntries: readdirSync('.git').sort(),
   gitMarker: gitFiles(Buffer.from('.git')).some((file) => readFileSync(file, 'latin1').includes('test-git-marker')),
   gitHead: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),
+  // check.mjs is new in the screened commit: the upload added it.
+  gitListsAdded: spawnSync('git', ['ls-files', '--error-unmatch', 'check.mjs'], { stdio: 'ignore' }).status === 0,
   sudo: spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).status === 0,
   cargo: cargo.status === 0,
   content: readFileSync('tracked.txt', 'utf8'),
@@ -384,6 +386,7 @@ liveTest('the exact command runs as the isolated user, on the screened tree, wit
   assert.equal(reached.gitConfigHoldsCredentials, false);
   assert.equal(reached.sudo, false);
   assert.equal(reached.content, 'screened\n');
+  assert.equal(reached.gitListsAdded, true, 'git ls-files misses a file the upload added');
   const cargo = path.join(process.env.CARGO_HOME || path.join(process.env.HOME, '.cargo'), 'bin', 'cargo');
   if (spawnSync(cargo, ['--version'], { stdio: 'ignore' }).status === 0) assert.equal(reached.cargo, true, 'the read-only Rust toolchain runs without RUSTUP_HOME');
 });

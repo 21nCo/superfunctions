@@ -477,7 +477,6 @@ jobs:
             const repositoryConfig = path.join(process.env.RUNNER_TEMP, "agent-check-git-config");
             fs.writeFileSync(repositoryConfig, `[core]\n\trepositoryformatversion = ${format === "sha256" ? 1 : 0}\n\tfilemode = true\n\tbare = false\n${format === "sha256" ? "[extensions]\n\tobjectformat = sha256\n" : ""}`, { flag: "wx" });
             sudo(["install", "-m", "0444", "-o", "root", "-g", "root", repositoryConfig, `${src}/.git/config`], "writing the repository config");
-            runAsUser(["git", "read-tree", "HEAD"], "building the index of the copy");
             if (fs.existsSync(path.join(process.env.HOME, ".npm"))) copy(path.join(process.env.HOME, ".npm"), `${home}/.npm`, ["--exclude=./_logs", "--", "."], "copying the npm download cache");
 
             // The copy must be exactly the screened commit: a skipped patch, a partial one or another checkout gives another tree.
@@ -521,6 +520,10 @@ jobs:
             const actual = runAsUser(["node", "-e", `(${hashTree})(...JSON.parse(process.argv[1]))`, JSON.stringify([src, format])], "hashing the source").trim();
             if (actual !== tree) fail(`the source the check would run on (tree ${actual}) is not the screened commit (tree ${tree}): the upload was not applied as sent, or another checkout replaced it`);
             console.log(`agent-check source: tree ${actual}, as screened`);
+            // The index of the copy is the screened tree (every file of the copy, which is exactly that tree), so git ls-files
+            // and git diff see the files the upload added; HEAD stays the checked-out commit.
+            const indexed = runAsUser(["sh", "-c", "git read-tree HEAD && git add --all --force -- . && git write-tree"], "building the index of the copy").trim();
+            if (indexed !== tree) fail(`the index of the copy (tree ${indexed}) is not the screened tree (tree ${tree})`);
 
             // What the isolated user can reach, found in two parts. As root, a lister walks the whole file system (the kernel views
             // aside) and sends every path back here, where its name is searched; regular files go on to the probe, which runs as
