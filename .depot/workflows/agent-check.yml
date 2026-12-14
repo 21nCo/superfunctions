@@ -278,7 +278,10 @@ jobs:
             # asks whether node is still there; nothing is sent to it.
             running() { [ -n "${launcher-}" ] && kill -0 "$launcher" 2>/dev/null; }
             # From here on nothing new starts as the isolated user: each such process checks for this marker first.
-            "${clean[@]}" sudo -n touch "/var/lib/$AGENT_CHECK_USER.stop" || status=1
+            # It is this run's own (named by the digest of its command), so it never stops a later run.
+            if [[ "${DIGEST-}" =~ ^[0-9a-f]{64}$ ]]; then
+              "${clean[@]}" sudo -n touch "/var/lib/$AGENT_CHECK_USER.stop-$DIGEST" || status=1
+            fi
             for attempt in $(seq 1200); do
               running || break
               sweep
@@ -338,6 +341,8 @@ jobs:
               fs.closeSync(fd);
             }
             if (crypto.createHash("sha256").update(payload).digest("hex") !== process.env.DIGEST) fail("the validated command changed before it ran");
+            // The stop marker of this run only (see asUser): one left by another run on the machine changes nothing here.
+            const stop = `${base}.stop-${process.env.DIGEST}`;
             const { nonce, tree, argv } = JSON.parse(payload.toString("utf8"));
 
             // The credentials to keep out: every value of eight or more characters in the environment of this step whose name looks
@@ -366,7 +371,7 @@ jobs:
             // A user that exists only for this run, with no sudo rights and no groups but its own.
             if (spawnSync("id", ["-u", user], { cwd: "/", env: SYSTEM, stdio: "ignore" }).status === 0) fail(`the user ${user} already exists, so it could hold files from before this run`);
             if (fs.existsSync(base)) fail(`${base} already exists`);
-            if (fs.existsSync(`${base}.stop`)) fail(`${base}.stop already exists`);
+            if (fs.existsSync(stop)) fail(`${stop} already exists`);
             sudo(["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user], "creating the isolated user");
             // The step shell stops the processes of this user only once this run has created it.
             fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "agent-check-user-created"), user, { flag: "wx" });
@@ -401,7 +406,7 @@ jobs:
             // Every process started as the isolated user first checks for the stop marker that the step shell writes as root, next
             // to the user directory, when the step ends: once it is there, nothing new can start as that user.
             const asUser = (args) => ["sudo", "-n", "-u", user, "--", "env", "-i", `--chdir=${src}`, ...Object.entries(env).map(([name, value]) => `${name}=${value}`),
-              "/bin/sh", "-c", "test ! -e \"$0\" || exit 125; exec \"$@\"", `/var/lib/${user}.stop`, ...args];
+              "/bin/sh", "-c", "test ! -e \"$0\" || exit 125; exec \"$@\"", stop, ...args];
             const runAsUser = (args, what) => {
               const [command, ...rest] = asUser(args);
               return system(command, rest, what);
@@ -435,7 +440,7 @@ jobs:
             // The extracting tar runs as the isolated user, so it checks the stop marker first, as every such process does.
             const copy = (from, to, args, what) => system("bash", ["-c",
               "set -o pipefail; from=$1 user=$2 to=$3 stop=$4; shift 4; tar -C \"$from\" --anchored -cf - \"$@\" | sudo -n -u \"$user\" -- env -i PATH=/usr/bin:/bin /bin/sh -c \"test ! -e \\\"\\$0\\\" || exit 125; exec tar -C \\\"\\$1\\\" -xf -\" \"$stop\" \"$to\"",
-              "copy", from, user, to, `/var/lib/${user}.stop`, ...args], what);
+              "copy", from, user, to, stop, ...args], what);
             copy(workspace, src, ["--exclude=./.depot/agent-check.command", "--exclude=./.git", "--", "."], "copying the source");
             // Of .git, only what git needs to read the repository, each file chosen by its name and, for the text ones, checked
             // for what git writes there: HEAD, refs and packed-refs naming objects, shallow, and object files and pack data. The

@@ -342,7 +342,8 @@ function removeFixture(f) {
   spawnSync('sudo', ['-n', 'pkill', '-KILL', '-u', f.user], { stdio: 'ignore' });
   for (const mount of ['tools/node', 'tools/rustup', 'tools/cargo-bin']) spawnSync('sudo', ['-n', 'umount', `${base}/${mount}`], { stdio: 'ignore' });
   spawnSync('sudo', ['-n', 'userdel', f.user], { stdio: 'ignore' });
-  spawnSync('sudo', ['-n', 'rm', '-rf', '--one-file-system', base, `${base}.stop`], { stdio: 'ignore' });
+  spawnSync('sudo', ['-n', 'rm', '-rf', '--one-file-system', base], { stdio: 'ignore' });
+  spawnSync('sudo', ['-n', 'sh', '-c', 'rm -f -- "$0".stop-*', base], { stdio: 'ignore' });
   rmSync(f.root, { recursive: true, force: true });
 }
 
@@ -666,6 +667,21 @@ liveTest('without DEPOT_TOKEN to look for, the step does not run the command', (
   assert.equal(result.status, 1, result.text);
   assert.match(result.stdout, /::error::DEPOT_TOKEN is not in the environment of this step/);
   assert.doesNotMatch(result.stdout, confirmation);
+});
+
+liveTest('a step that fails before it creates the user does not stop a later run', () => {
+  const early = fixture();
+  try {
+    const failed = runStep(ISOLATED, early, readExact(early, { CHECKOUT_TOKEN: early.credentials.CHECKOUT_TOKEN }));
+    assert.equal(failed.status, 1, failed.text);
+    // The next run on the same machine, with the same user name.
+    const f = fixture();
+    f.user = early.user;
+    const result = runExact(f);
+    assert.equal(result.status, 0, result.text);
+  } finally {
+    removeFixture(early);
+  }
 });
 
 liveTest('a skipped upload leaves no command file, so no exact command runs', () => {
