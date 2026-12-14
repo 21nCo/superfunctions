@@ -1,4 +1,5 @@
 export * from './merge-props';
+export * from './events';
 export * from './refs';
 export * from './lifecycle';
 export * from './ssr';

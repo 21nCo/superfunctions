@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
 ## 0.0.32
 
 - Release alongside @uifn/core 0.0.32 and @uifn/components 0.0.23 so the uifn front door and the catalog match them.

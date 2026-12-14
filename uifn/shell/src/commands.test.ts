@@ -605,16 +605,102 @@ describe('createCommands', () => {
     const session = registry.createSearch();
     await session.search('open', undefined);
     let searched = false;
+    let nested: Promise<CommandSnapshot<void>> | undefined;
     registry.register(command('logs', 'Open logs', {
       when: () => {
         if (!searched) {
           searched = true;
-          void session.search('open', undefined);
+          nested = session.search('open', undefined);
           throw new Error('test-stale-when');
         }
         return true;
       },
     }));
     expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'test-stale-when' }), expect.anything());
+    expect(nested).toBeDefined();
+    expect(resultIds(await nested!)).toEqual(['docs', 'logs']);
+    expect(resultIds(session.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('includes a command registered from a when during a search in that search', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let registered = false;
+    registry.register(command('docs', 'Open docs', {
+      when: () => {
+        if (!registered) {
+          registered = true;
+          registry.register(command('logs', 'Open logs'));
+        }
+        return true;
+      },
+    }));
+    expect(resultIds(await session.search('open', undefined))).toEqual(['docs', 'logs']);
+    expect(resultIds(await registry.search('open', undefined))).toEqual(['docs', 'logs']);
+  });
+
+  it('finishes a search whose when replaces its command under a fresh id each time', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let dispose = () => {};
+    let generation = 0;
+    const register = () => {
+      const id = `docs-${generation}`;
+      generation += 1;
+      dispose = registry.register(command(id, 'Open docs', {
+        when: () => {
+          if (generation > 50) throw new Error('test-unbounded-when');
+          dispose();
+          register();
+          return true;
+        },
+      }));
+    };
+    register();
+    await session.search('open', undefined);
+    // The first command and its replacement were evaluated; the replacement's own replacement waits.
+    expect(generation).toBe(3);
+  });
+
+  it('finishes a search whose when disposes and re-registers its own command', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let dispose = () => {};
+    let evaluations = 0;
+    const register = () => {
+      dispose = registry.register(command('docs', 'Open docs', {
+        when: () => {
+          evaluations += 1;
+          if (evaluations > 50) throw new Error('test-unbounded-when');
+          dispose();
+          register();
+          return true;
+        },
+      }));
+    };
+    register();
+    await session.search('open', undefined);
+    // The command and its first replacement are evaluated; the replacement's own replacement waits.
+    expect(evaluations).toBe(2);
+  });
+
+  it('keeps a command another when re-registers under an id already checked', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let disposeDocs = registry.register(command('docs', 'Open docs'));
+    let replaced = false;
+    registry.register(command('logs', 'Open logs', {
+      when: () => {
+        if (!replaced) {
+          replaced = true;
+          disposeDocs();
+          disposeDocs = registry.register(command('docs', 'Open documentation'));
+        }
+        return true;
+      },
+    }));
+    const snapshot = await session.search('open', undefined);
+    expect(resultIds(snapshot)).toEqual(['docs', 'logs']);
+    expect(snapshot.results.find((result) => result.item.id === 'docs')?.item.label).toBe('Open documentation');
   });
 });
