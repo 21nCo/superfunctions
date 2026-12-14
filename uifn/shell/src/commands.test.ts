@@ -639,6 +639,29 @@ describe('createCommands', () => {
     expect(resultIds(await registry.search('open', undefined))).toEqual(['docs', 'logs']);
   });
 
+  it('finishes a search whose when replaces its command under a fresh id each time', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let dispose = () => {};
+    let generation = 0;
+    const register = () => {
+      const id = `docs-${generation}`;
+      generation += 1;
+      dispose = registry.register(command(id, 'Open docs', {
+        when: () => {
+          if (generation > 50) throw new Error('test-unbounded-when');
+          dispose();
+          register();
+          return true;
+        },
+      }));
+    };
+    register();
+    await session.search('open', undefined);
+    // The first command and its replacement were evaluated; the replacement's own replacement waits.
+    expect(generation).toBe(3);
+  });
+
   it('finishes a search whose when disposes and re-registers its own command', async () => {
     const registry = createCommands();
     const session = registry.createSearch();

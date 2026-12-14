@@ -150,11 +150,13 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
   function matchCommands(query: string, context: Context, isCurrent: () => boolean): RankedCommand<Context>[] {
     const ranked: RankedCommand<Context>[] = [];
     // A command registered while matching (from another command's `when`) joins this search, since the session has
-    // no last search to add it to yet. Each id is evaluated once per search, so a `when` that disposes and
-    // re-registers commands (its own included) cannot keep the search from finishing.
+    // no last search to add it to yet. Matching takes two passes at most: the commands registered when it starts,
+    // then those their `when` registered. Each id is evaluated once, and commands registered during the second pass
+    // wait for the next search, so a `when` that keeps disposing and re-registering commands (under its own id or
+    // fresh ones) cannot keep the search from finishing.
     const evaluated = new Set<string>();
     let pending = [...commands.values()];
-    while (pending.length > 0) {
+    for (let pass = 0; pass < 2 && pending.length > 0; pass += 1) {
       for (const registration of pending) {
         if (!isCurrent()) return [];
         const { command } = registration;
