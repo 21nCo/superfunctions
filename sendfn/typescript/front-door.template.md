@@ -158,7 +158,11 @@ export default {
   async fetch(request: Request, env: { EMAIL: CloudflareSendEmailBinding; SEND_TOKEN: string }): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
     // Authorize the caller before sending: this Worker spends your sending quota.
-    if (request.headers.get('Authorization') !== `Bearer ${env.SEND_TOKEN}`) return new Response('Unauthorized', { status: 401 });
+    // Set the secret with `wrangler secret put SEND_TOKEN`; without it every request is refused.
+    const token = request.headers.get('Authorization')?.replace(/^Bearer /i, '');
+    if (!env.SEND_TOKEN || token !== env.SEND_TOKEN) {
+      return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } });
+    }
     const sendfn = createSendFn({
       emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
       email: { from: 'Acme <no-reply@example.com>' },
