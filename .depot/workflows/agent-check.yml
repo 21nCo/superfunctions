@@ -432,7 +432,8 @@ jobs:
             // for what git writes there: HEAD, refs and packed-refs naming objects, shallow, and object files and pack data. The
             // rest stays out: the config (a minimal one is written below), objects/info (which can name other object stores),
             // hooks, logs, the index (rebuilt below) and any other file.
-            const oid = "(?:[0-9a-f]{40}|[0-9a-f]{64})", refName = "refs/[A-Za-z0-9._/-]+";
+            // A ref name as git allows it: no control character, space, ~, ^, :, ?, *, [ or backslash.
+            const oid = "(?:[0-9a-f]{40}|[0-9a-f]{64})", refName = "refs/[^\\x00-\\x20\\x7f~^:?*[\\\\]+";
             const refContent = new RegExp(`^(?:${oid}|ref: ${refName})\\n?$`);
             const gitFiles = [
               [/^HEAD$/, refContent],

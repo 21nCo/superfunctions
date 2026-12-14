@@ -279,6 +279,11 @@ function fixture({ persist = false, settings = {}, gitExtras = false } = {}) {
     writeFileSync(path.join(workspace, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\n# test-git-marker\n');
     writeFileSync(path.join(workspace, '.git', 'logs', 'marker'), 'test-git-marker\n');
     mkdirSync(path.join(workspace, '.git', 'objects', 'info'), { recursive: true });
+    // Branch names git allows beyond ASCII letters and digits, one packed and one loose, with HEAD on the loose one.
+    git(workspace, 'branch', 'review-café');
+    git(workspace, 'pack-refs', '--all');
+    git(workspace, 'branch', 'review+docs');
+    git(workspace, 'symbolic-ref', 'HEAD', 'refs/heads/review+docs');
     writeFileSync(path.join(workspace, '.git', 'objects', 'info', 'http-alternates'), `${['https://test-git-marker', 'example.com/objects'].join('@')}\n`);
   }
   if (persist) git(workspace, 'config', 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${persist}`).toString('base64')}`);
