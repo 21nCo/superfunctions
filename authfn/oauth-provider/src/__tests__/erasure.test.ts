@@ -3,6 +3,7 @@ import { createUser } from 'authfn/core/users';
 import { claimDecision, createDeviceCode } from '../device/store.js';
 import {
   eraseOAuthUserData,
+  disconnectOAuthClient,
   OAuthUserDeletedError,
   verifyOAuthAccessToken
 } from '../index.js';
@@ -13,8 +14,7 @@ import {
   readGeneration,
   recordConsent,
   stageTokens,
-  findGrant,
-  disconnectOAuthClient
+  findGrant
 } from '../store.js';
 import { MEMOTRON, RFC6749_CLIENT, setupProvider } from './harness.js';
 
@@ -135,18 +135,41 @@ describe.each([{ sql: false }, { sql: true }])('account deletion erases OAuth pr
     await enrollEverything(provider);
     provider.control.failNext('oauth_provider_codes', () => true, 'deleteMany');
 
-    // The failure aborts the deletion: the account stays and so does the rest of its data.
-    const failed = await deleteAccount(provider);
-    expect(failed.status).toBeGreaterThanOrEqual(400);
-    expect(await provider.database.findOne({
-      model: 'users', where: [{ field: 'id', operator: 'eq', value: provider.user.id }], namespace: 'authfn'
-    })).not.toBeNull();
-
+    // A failed sweep does not fail the deletion; it leaves rows that are already dead.
     expect((await deleteAccount(provider)).status).toBe(200);
+    expect(total(await rowsFor(provider, provider.user.id))).toBeGreaterThan(0);
+
     const store = { database: provider.database };
     await eraseOAuthUserData(store, provider.user.id);
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
     await eraseOAuthUserData(store, provider.user.id);
     expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+  });
+
+  it('undoes a disconnect record or a rejected token write that lands after the deletion', async () => {
+    const provider = await setupProvider({ sql });
+    const store = { database: provider.control.database };
+    const reached = provider.control.arm('oauth_provider_disconnects');
+    const disconnect = disconnectOAuthClient(store, {
+      userId: provider.user.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON, now: provider.now
+    });
+    await reached;
+    expect((await deleteAccount(provider)).status).toBe(200);
+    provider.control.release();
+    await expect(disconnect).rejects.toBeInstanceOf(OAuthUserDeletedError);
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+
+    // The access token row commits, then the refresh token write is rejected.
+    const other = await setupProvider({ sql });
+    const code = (await other.authorize()).searchParams.get('code')!;
+    const staging = other.control.arm('oauth_provider_tokens');
+    other.control.failNext('oauth_provider_tokens', (params) => params.data?.kind === 'refresh');
+    const exchange = other.exchange(code);
+    await staging;
+    expect((await deleteAccount(other)).status).toBe(200);
+    other.control.release();
+    expect((await exchange).status).toBe(400);
+    expect(total(await rowsFor(other, other.user.id))).toBe(0);
   });
 
   it('undoes a token, consent or code write that lands after the deletion', async () => {

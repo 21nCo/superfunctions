@@ -78,21 +78,19 @@ export function authFnOAuthProviderPlugin(
       ...[...createRegistrationSchema(), ...createDeviceSchema()]
         .filter((table) => !config.schema!.some((own) => own.modelName === table.modelName))
     ] : createOAuthProviderSchema(),
-    // Account deletion erases the user's provider data twice. Before the
-    // user row goes, a failure aborts the deletion, so nothing is left half
-    // done. After it, the sweep catches rows that in-flight authorizations
-    // wrote meanwhile; the user is gone then, so their credentials are
-    // already dead and every later write undoes itself (`fenceDeletedUser`).
-    // A failed sweep fails the deletion call; `eraseOAuthUserData` retries it.
+    // Account deletion erases the user's provider data once the user row is
+    // gone, so a hook that vetoes the deletion (the app's own, or another
+    // plugin's) never costs the user their connected apps. By then the
+    // user's credentials are already dead (validity reads the user), and a
+    // request still running undoes its own writes (`fenceDeletedUser`). The
+    // default `observe` policy keeps a failed sweep from stopping other
+    // plugins' after-deletion hooks; it is reported as `authfn.plugin.failed`,
+    // and calling `eraseOAuthUserData` again finishes it.
     hooks: {
-      beforeAccountDelete: async (ctx, input) => {
-        await eraseOAuthUserData(hookStore(ctx.config), String(input.userId));
-      },
       afterAccountDelete: async (ctx, result) => {
         await eraseOAuthUserData(hookStore(ctx.config), result.userId);
       }
     },
-    hookFailurePolicy: { afterAccountDelete: 'fail' },
     validateConfig: (runtimeConfig) => {
       const runtime = readOAuthProviderRuntimeConfig(runtimeConfig);
       validateRegistrationConfig(runtime.registration);

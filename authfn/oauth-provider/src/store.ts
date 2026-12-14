@@ -361,8 +361,15 @@ export async function stageTokens(
     scopes: grant.scopes,
     expiresAt: addSeconds(now, OAUTH_REFRESH_TOKEN_TTL_SECONDS)
   };
-  await insert(store, MODELS.tokens, access);
-  await insert(store, MODELS.tokens, refresh);
+  try {
+    await insert(store, MODELS.tokens, access);
+    await insert(store, MODELS.tokens, refresh);
+  } catch (error) {
+    // A rejected write may still have committed; if the user is gone, erase
+    // what was left and report that instead.
+    await fenceDeletedUser(store, grant.userId);
+    throw error;
+  }
   await fenceDeletedUser(store, grant.userId);
   return { tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes }, claimId };
 }
@@ -567,6 +574,7 @@ async function writeNewGeneration(store: OAuthStore, triple: OAuthTriple, now: D
   if ((await findDisconnects(store, triple)).length === 0) {
     const id = createIdentifier('odc');
     await insert(store, MODELS.disconnects, { ...triple, id, generation: createIdentifier('ogn'), createdAt: now, updatedAt: now });
+    await fenceDeletedUser(store, triple.userId);
   }
   await store.database.updateMany({
     model: MODELS.disconnects,
