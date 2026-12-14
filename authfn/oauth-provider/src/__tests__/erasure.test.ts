@@ -159,11 +159,11 @@ describe.each([{ sql: false }, { sql: true }])('account deletion erases OAuth pr
     await expect(disconnect).rejects.toBeInstanceOf(OAuthUserDeletedError);
     expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
 
-    // The access token row commits, then the refresh token write is rejected.
+    // The access token row commits after the deletion, then its write reports an error.
     const other = await setupProvider({ sql });
     const code = (await other.authorize()).searchParams.get('code')!;
     const staging = other.control.arm('oauth_provider_tokens');
-    other.control.failNext('oauth_provider_tokens', (params) => params.data?.kind === 'refresh');
+    other.control.failNext('oauth_provider_tokens', (params) => params.data?.kind === 'access', 'createCommitted');
     const exchange = other.exchange(code);
     await staging;
     expect((await deleteAccount(other)).status).toBe(200);
