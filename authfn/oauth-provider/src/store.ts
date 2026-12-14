@@ -659,7 +659,7 @@ export class OAuthUserDeletedError extends OAuthError {
  * retry; repeating the call changes nothing more.
  *
  * It retires no credential placements: current dev writes no OAuth bearer
- * placements, and AUTH-48's integration pass retires them on account deletion.
+ * placements; the credential placement maintenance is where they are retired on account deletion.
  */
 export async function eraseOAuthUserData(store: OAuthStore, userId: string): Promise<void> {
   // Grants first: a grant is what makes a code or token valid. Built here, not

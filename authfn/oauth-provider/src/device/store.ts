@@ -366,7 +366,9 @@ export async function admitPoll(store: DeviceStore, record: DeviceCodeRecord, no
 
 /**
  * Records the user's decision once; false when the code was already decided.
- * An approval stores the user and the grant created for it.
+ * An approval stores the user and the grant created for it. Throws
+ * `OAuthUserDeletedError` (after erasing what the write left) when the user
+ * was deleted, including when the claim itself throws after committing.
  */
 export async function claimDecision(
   store: DeviceStore,

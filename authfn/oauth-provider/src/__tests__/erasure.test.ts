@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createUser } from 'authfn/core/users';
+import { hashSecret } from 'authfn/core/sessions';
 import { claimDecision, createDeviceCode } from '../device/store.js';
 import {
   eraseOAuthUserData,
@@ -89,6 +90,16 @@ async function enrollEverything(provider: Provider) {
     model: 'oauth_provider_device_codes', where: [], namespace: 'authfn'
   });
   await claimDecision(store, record!.id, { decision: 'approved', userId: provider.user.id, now: provider.now() });
+  // A device code the user denied is theirs too.
+  const denied = await createDeviceCode(store, {
+    clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON, scopes: ['memotron:read'], now: provider.now()
+  });
+  const deniedRow = await provider.database.findOne<{ id: string }>({
+    model: 'oauth_provider_device_codes',
+    where: [{ field: 'deviceCodeHash', operator: 'eq', value: hashSecret(denied.deviceCode) }],
+    namespace: 'authfn'
+  });
+  await claimDecision(store, deniedRow!.id, { decision: 'denied', userId: provider.user.id, now: provider.now() });
   const unowned = await createDeviceCode(store, {
     clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON, scopes: ['memotron:read'], now: provider.now()
   });
@@ -216,5 +227,18 @@ describe.each([{ sql: false }, { sql: true }])('account deletion erases OAuth pr
     live.control.release();
     await expect(issued).rejects.toBeInstanceOf(OAuthUserDeletedError);
     expect(total(await rowsFor(live, live.user.id))).toBe(0);
+
+    // An approval whose grant lands after the deletion redirects with access_denied.
+    const approving = await setupProvider({ sql });
+    await approving.getAuthorize(approving.authorizeQuery());
+    const prompt = approving.consents[approving.consents.length - 1];
+    const grantReached = approving.control.arm('oauth_provider_grants');
+    const decided = approving.decide({ ...prompt.params }, 'approve');
+    await grantReached;
+    expect((await deleteAccount(approving)).status).toBe(200);
+    approving.control.release();
+    const body = await (await decided).json() as { data: { redirectTo: string } };
+    expect(new URL(body.data.redirectTo).searchParams.get('error')).toBe('access_denied');
+    expect(total(await rowsFor(approving, approving.user.id))).toBe(0);
   });
 });
