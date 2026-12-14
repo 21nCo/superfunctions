@@ -72,6 +72,19 @@
   let sidebarsMounted = $state(0);
   let main: HTMLElement | undefined = $state();
   let returnFocus: HTMLElement | undefined;
+  // The opener of a sidebar overlay whose <Sidebar> unmounted while the layout kept it open, as when one <Sidebar>
+  // replaces another ({#key}, or {#if} between two). A replacement reopening the overlay takes it back.
+  let suspendedReturn: HTMLElement | undefined;
+  // The instance token of an opener of this shell, such as a toggle, recorded when it is kept: the toggle renders its
+  // button again when the sidebar goes away and comes back, and unmounting strips the old button's attributes.
+  const openerTokens = new WeakMap<HTMLElement, string>();
+
+  function keepOpener(opener: HTMLElement | undefined): HTMLElement | undefined {
+    const token = opener?.dataset.uifnShellOpener;
+    // Only this shell's own toggles; a nested shell's toggle has no stand-in here.
+    if (opener && token && opener.closest('[data-uifn-shell="root"]') === root) openerTokens.set(opener, token);
+    return opener;
+  }
 
   const hasSidebar = $derived(Boolean(sidebar));
   const hasPanel = $derived(Boolean(panel));
@@ -89,6 +102,7 @@
     const unsubscribe = layout.subscribe((next) => untrack(() => {
       // One overlay at a time: the sidebar overlay, however it was opened, replaces the panel sheet.
       if (!next.narrow || (next.sidebarOverlayOpen && hasSidebar && sidebarsMounted > 0)) sheetOpen = false;
+      if (!next.sidebarOverlayOpen) suspendedReturn = undefined;
       current = next;
     }));
     media?.connect();
@@ -157,7 +171,19 @@
     return (root?.ownerDocument.documentElement.getClientRects().length ?? 0) === 0;
   }
 
-  function focusOr(target: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
+  /** A toggle that rendered its button again stands in for the old button: the same instance, found by its token. */
+  function remounted(target: HTMLElement | undefined): HTMLElement | undefined {
+    if (!target || target.isConnected || !root) return target;
+    const token = openerTokens.get(target);
+    if (!token) return target;
+    const matches = [...root.querySelectorAll<HTMLElement>('[data-uifn-shell-opener]')].filter(
+      (element) => element.dataset.uifnShellOpener === token && element.closest('[data-uifn-shell="root"]') === root,
+    );
+    return matches.length === 1 ? matches[0] : target;
+  }
+
+  function focusOr(candidate: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
+    const target = remounted(candidate);
     if (target && !unreachable(target) && focusUIFnElement(target) && activeElement() === target) return;
     fallback?.focus({ preventScroll: true });
   }
@@ -166,17 +192,30 @@
   // however it was opened or closed (toggle, Escape, scrim, navigation, a wider viewport or the layout itself).
   const overlayTarget = $derived(sidebarOverlayOpen ? sidebarId : sheetShown ? panelId : undefined);
   let shownOverlay: string | undefined;
+  // A focus return still queued when the shell goes away goes to its opener, not to an overlay that is gone.
+  $effect(() => () => {
+    shownOverlay = undefined;
+  });
   $effect(() => {
     const target = overlayTarget;
     untrack(() => {
       const previous = shownOverlay;
       shownOverlay = target;
       if (!root || previous === target) return;
+      const suspended = suspendedReturn;
+      suspendedReturn = undefined;
       const active = activeElement();
       if (previous && !target) {
         const closed = byId(previous);
         // Focus inside the overlay returns to its opener even when the part stays visible, as on a wider screen.
         const lost = lostFocus(active) || within(closed, active);
+        if (previous === sidebarId && sidebarsMounted === 0 && current.sidebarOverlayOpen) {
+          // The <Sidebar> went away under an open overlay. Keep the opener for a replacement that reopens it.
+          suspendedReturn = returnFocus;
+          if (lost) restoreFocus();
+          else returnFocus = undefined;
+          return;
+        }
         if (lost) restoreFocus();
         else returnFocus = undefined;
         return;
@@ -186,7 +225,10 @@
       // Making the rest of the shell inert can blur the opener before this runs (a layout call from a shortcut rather
       // than a toggle), so the element focused before the update stands in for it.
       const opener = !lostFocus(active) ? active : focusBefore?.isConnected ? focusBefore : null;
-      if (!returnFocus && opener && !within(container, opener)) returnFocus = opener;
+      // A replacement <Sidebar> takes back the opener kept while it was gone, unless focus has since moved from main,
+      // where the gap left it, to a control that brought the sidebar back.
+      if (!returnFocus && target === sidebarId && suspended && (!opener || opener === main)) returnFocus = suspended;
+      if (!returnFocus && opener && !within(container, opener)) returnFocus = keepOpener(opener);
       overlayFocusTarget(target)?.focus({ preventScroll: true });
     });
   });
@@ -221,13 +263,19 @@
 
   function rememberTrigger(trigger: HTMLElement | undefined): void {
     if (overlayShown) return;
-    returnFocus = trigger ?? activeElement() ?? undefined;
+    const active = activeElement();
+    // Focus on the page itself is no opener, so a focus return still pending can carry its own forward.
+    returnFocus = keepOpener(trigger ?? (lostFocus(active) ? undefined : active ?? undefined));
   }
 
   function restoreFocus(): void {
     const target = returnFocus;
     returnFocus = undefined;
-    queueMicrotask(() => focusOr(target, main));
+    queueMicrotask(() => {
+      // An overlay that opened again in the meantime has taken focus; it returns focus here when it closes.
+      if (shownOverlay) returnFocus ??= target;
+      else focusOr(target, main);
+    });
   }
 
   function closeOverlays(): boolean {

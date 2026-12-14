@@ -44,7 +44,7 @@
   import { Input } from '@uifn/components-svelte/input';
   import { mergeLabels, withChoices } from './appearance.js';
   import { AppearanceProfileError } from '@uifn/theme';
-  import { mergeProfileLabels, nameErrorMessage, profileSummary } from './profiles.js';
+  import { mergeProfileLabels, nameErrorMessage, profileAppearance, profileSummary } from './profiles.js';
 
   let {
     store,
@@ -83,7 +83,9 @@
   let root: HTMLElement | undefined = $state();
   let newName = $state('');
   let newNameError: string | undefined = $state();
-  let renaming: string | undefined = $state();
+  // Raw, as `deleting` is: the profile being renamed, compared by identity with the store's current one, so a profile
+  // that replaced it under the same id never takes over the open draft.
+  let renaming: AppearanceProfile | undefined = $state.raw();
   let renameValue = $state('');
   let renameError: string | undefined = $state();
   // Raw: the confirmed profile is compared by identity with the store's current one.
@@ -96,6 +98,8 @@
   // the applied ones even if they came back, does not mark them unsaved.
   let applies = 0;
   let appliedKey: string | undefined;
+  // Focus moves requested and not yet made: a rename field that a refresh closes gives way to them.
+  let focusRequests = 0;
   // The store a rename or delete was begun on: a store that replaced it never receives it.
   let actionStore: AppearanceProfileStore | undefined;
 
@@ -122,7 +126,7 @@
     void store;
     untrack(() => {
       // A rename field that had focus goes away: the name field for a new profile takes focus.
-      const active = root?.getRootNode() instanceof Node ? (root.getRootNode() as Document | ShadowRoot).activeElement : null;
+      const active = activeElement();
       const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
       // So does an open delete confirmation, whose delete button may be gone.
       if ((active && form?.contains(active)) || confirmOpen) void focusAfterUpdate(() => field('profile-new'));
@@ -134,19 +138,33 @@
     });
   });
 
+  // A list read again without the profile being renamed (removed, replaced or renamed elsewhere) closes its field;
+  // focus inside it moves to the row's Rename button, or to the name field when the row is gone.
+  $effect.pre(() => {
+    const list = profiles;
+    untrack(() => {
+      const profile = renaming;
+      if (profile === undefined || list.includes(profile)) return;
+      const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
+      if (focusRequests === 0 && form?.contains(activeElement())) void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
+      renaming = undefined;
+      renameError = undefined;
+    });
+  });
+
   // Escape while renaming cancels the rename only. It is caught before overlays see it, because a containing dialog
   // listens on the document in the capture phase; overlays leave a prevented Escape alone.
   $effect(() => {
-    const id = renaming;
+    const profile = renaming;
     const view = root?.ownerDocument.defaultView;
-    if (id === undefined || !view) return;
+    if (profile === undefined || !view) return;
     const onKeydown = (event: KeyboardEvent) => {
       // During IME composition Escape dismisses the candidate list and keeps the draft.
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
       const form = root?.querySelector('[data-uifn-settings-part="profile-rename-form"]');
       if (!form || !event.composedPath().includes(form)) return;
       event.preventDefault();
-      endRename(id);
+      endRename(profile);
     };
     view.addEventListener('keydown', onKeydown, true);
     return () => view.removeEventListener('keydown', onKeydown, true);
@@ -162,6 +180,11 @@
 
   function choicesKey(value: SavedAppearance | undefined): string {
     return JSON.stringify(withChoices(value, {}));
+  }
+
+  function activeElement(): Element | null {
+    // Read from the root node itself: a document or shadow root from another window (an iframe) fails instanceof.
+    return (root?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null;
   }
 
   function changed(): void {
@@ -180,15 +203,21 @@
   }
 
   async function focusAfterUpdate(target: () => HTMLElement | null | undefined): Promise<void> {
-    await tick();
+    focusRequests += 1;
+    try {
+      await tick();
+    } finally {
+      focusRequests -= 1;
+    }
     target()?.focus();
   }
 
   function save(event: SubmitEvent): void {
     event.preventDefault();
     try {
-      // The store fills choices that were never made from the registry defaults.
-      const profile = store.save(newName, (appearance ?? {}) as AppearanceValue);
+      // Choices never made are filled in as the screen shows them: from the policy's defaults when one is given, and
+      // otherwise by the store, from the registry defaults.
+      const profile = store.save(newName, profileAppearance(appearance, registry, policy));
       store.select(profile.id);
       newName = '';
       newNameError = undefined;
@@ -212,13 +241,15 @@
   }
 
   function apply(profile: AppearanceProfile): void {
-    if (!isCurrent(profile)) return;
+    // A stale row's button may go away with it: focus moves to the row's Apply button, or to the name field.
+    const stale = () => void focusAfterUpdate(() => rowPart(profile.id, 'profile-apply') ?? field('profile-new'));
+    if (!isCurrent(profile)) return stale();
     try {
       store.select(profile.id);
     } catch {
       // Removed elsewhere: show the store as it is now.
       revision += 1;
-      return;
+      return stale();
     }
     const value = profile.appearance;
     const next = { ...value, scheme: { ...value.scheme } };
@@ -245,8 +276,13 @@
   }
 
   function startRename(profile: AppearanceProfile): void {
+    // A row removed or replaced elsewhere refreshes instead of opening on its old name.
+    if (!isCurrent(profile)) {
+      void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
+      return;
+    }
     actionStore = store;
-    renaming = profile.id;
+    renaming = profile;
     renameValue = profile.name;
     renameError = undefined;
     void focusAfterUpdate(() => {
@@ -256,14 +292,19 @@
     });
   }
 
-  function endRename(id: string): void {
+  // Cancel or Escape. A profile changed elsewhere meanwhile refreshes the list; with no row left for it, the name
+  // field takes focus.
+  function endRename(profile: AppearanceProfile): void {
     renaming = undefined;
     renameError = undefined;
-    void focusAfterUpdate(() => rowPart(id, 'profile-rename'));
+    isCurrent(profile);
+    void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
   }
 
-  function rename(event: SubmitEvent, profile: AppearanceProfile): void {
+  function rename(event: SubmitEvent): void {
     event.preventDefault();
+    const profile = renaming;
+    if (profile === undefined) return;
     if (actionStore !== store) {
       renaming = undefined;
       return;
@@ -280,17 +321,25 @@
         // Removed elsewhere: close the field and show the store as it is now.
         renaming = undefined;
         revision += 1;
+        void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename') ?? field('profile-new'));
         return;
       }
       renameError = nameErrorMessage(error, labels) ?? labels.saveFailed;
       void focusAfterUpdate(() => field('profile-rename-form'));
       return;
     }
+    renaming = undefined;
+    renameError = undefined;
     changed();
-    endRename(profile.id);
+    void focusAfterUpdate(() => rowPart(profile.id, 'profile-rename'));
   }
 
   function askDelete(profile: AppearanceProfile): void {
+    // A row removed or replaced elsewhere refreshes instead of asking with its old name and wording.
+    if (!isCurrent(profile)) {
+      void focusAfterUpdate(() => rowPart(profile.id, 'profile-delete') ?? field('profile-new'));
+      return;
+    }
     actionStore = store;
     deleting = profile;
     confirmOpen = true;
@@ -305,17 +354,19 @@
       void focusAfterUpdate(() => rowPart(profile.id, 'profile-delete') ?? field('profile-new'));
       return;
     }
-    const index = profiles.findIndex((item) => item.id === profile.id);
+    // The index in the store, not the shown list: rows above it may have been removed elsewhere.
+    const index = store.list().findIndex((item) => item.id === profile.id);
     // Deleting the active profile leaves the current appearance as it is, unsaved.
     store.remove(profile.id);
     deleting = undefined;
-    if (renaming === profile.id) renaming = undefined;
+    if (renaming?.id === profile.id) renaming = undefined;
     changed();
-    const next = profiles[index] ?? profiles[index - 1];
+    const remaining = store.list();
+    const next = remaining[index] ?? remaining[index - 1];
     // The dialog returns focus to the delete button, which is gone: the next profile (the previous one after the last
     // is deleted), its rename field while it is being renamed, or the name field takes it.
     void focusAfterUpdate(() => (next === undefined ? undefined
-      : next.id === renaming ? field('profile-rename-form') : rowPart(next.id, 'profile-apply')) ?? field('profile-new'));
+      : next.id === renaming?.id ? field('profile-rename-form') : rowPart(next.id, 'profile-apply')) ?? field('profile-new'));
   }
 
   function openChange(open: boolean): void {
@@ -363,8 +414,8 @@
       {#each profiles as profile (profile.id)}
         {@const isActive = profile.id === activeId}
         <li data-uifn-settings-part="profile" data-profile-id={profile.id} data-active={isActive ? '' : undefined} aria-current={isActive ? 'true' : undefined}>
-          {#if renaming === profile.id}
-            <form data-uifn-settings-part="profile-rename-form" novalidate onsubmit={(event) => rename(event, profile)}>
+          {#if renaming === profile}
+            <form data-uifn-settings-part="profile-rename-form" novalidate onsubmit={rename}>
               <label data-uifn-settings-part="profile-field-label" for={ids.rename}>{labels.renameField(profile.name)}</label>
               <div data-uifn-settings-part="profile-field-row">
                 <Input
@@ -378,7 +429,7 @@
                   data-uifn-settings-part="profile-name"
                 />
                 <Button type="submit" data-uifn-settings-part="profile-rename-save">{labels.renameSave}</Button>
-                <Button type="button" variant="outline" data-uifn-settings-part="profile-rename-cancel" onclick={() => endRename(profile.id)}>{labels.renameCancel}</Button>
+                <Button type="button" variant="outline" data-uifn-settings-part="profile-rename-cancel" onclick={() => endRename(profile)}>{labels.renameCancel}</Button>
               </div>
               {#if renameError}
                 <p id={ids.renameError} data-uifn-settings-part="profile-error" role="alert">{renameError}</p>
@@ -400,7 +451,7 @@
               </div>
             {/each}
           </dl>
-          {#if renaming !== profile.id}
+          {#if renaming !== profile}
             <div data-uifn-settings-part="profile-actions">
               <Button type="button" data-uifn-settings-part="profile-apply" data-profile-id={profile.id} aria-label={labels.applyProfile(profile.name)} onclick={() => apply(profile)}>{labels.apply}</Button>
               <Button type="button" variant="outline" data-uifn-settings-part="profile-rename" data-profile-id={profile.id} aria-label={labels.renameProfile(profile.name)} onclick={() => startRename(profile)}>{labels.rename}</Button>
