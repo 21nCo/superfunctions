@@ -235,15 +235,26 @@ describe('authfn pruneExpiredAuthRecords', () => {
   it('keeps a row whose expiry was extended after it was selected', async () => {
     const database = createDatabase();
     await addChallenge(database, 'extended', old);
+    let selections = 0;
+    let deletes = 0;
     const racing = new Proxy(database, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
+        if (property === 'deleteMany' && typeof value === 'function') {
+          return async (params: unknown) => {
+            deletes += 1;
+            return value.call(target, params);
+          };
+        }
         if (property !== 'findMany' || typeof value !== 'function') {
           return typeof value === 'function' ? value.bind(target) : value;
         }
-        return async (params: { model: string }) => {
+        return async (params: { model: string; limit?: number }) => {
           const rows = await value.call(target, params);
-          if (params.model === 'otp_challenges') {
+          // The first read finds the oldest live challenge; extend the row
+          // right after the second one selects it for deletion.
+          if (params.model === 'otp_challenges') selections += 1;
+          if (params.model === 'otp_challenges' && selections === 2) {
             await target.update({
               model: 'otp_challenges',
               namespace: 'authfn',
@@ -259,6 +270,8 @@ describe('authfn pruneExpiredAuthRecords', () => {
 
     const result = await server.pruneExpiredAuthRecords({ createdBefore: CUTOFF, now: NOW });
 
+    expect(selections).toBe(2);
+    expect(deletes).toBe(1);
     expect(result.plugins.emailOtp?.deleted).toBe(0);
     expect(await ids(database, 'otp_challenges')).toEqual(['extended']);
   });
