@@ -406,16 +406,16 @@ jobs:
             // of setting are printed: a key can hold a URL with a credential in it.
             const gitConfig = path.join(workspace, ".git", "config");
             if (!fs.lstatSync(path.join(workspace, ".git"), { throwIfNoEntry: false })?.isDirectory()) fail("the checkout has no .git directory");
-            const persisted = spawnSync("git", ["config", "--file", gitConfig, "--name-only", "--get-regexp", "^(include|includeif)\\.|^credential\\.|^http\\..*extraheader$|^url\\..*\\.insteadof$"], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "pipe"] });
-            const kinds = (keys) => [...new Set(keys.split("\n").filter(Boolean).map((key) => key.startsWith("http.") ? "http.<url>.extraheader" : key.startsWith("url.") ? "url.<base>.insteadof" : key.split(".")[0]))];
+            const persisted = spawnSync("git", ["config", "--file", gitConfig, "--name-only", "--get-regexp", "^(include|includeif)\\.|^credential\\.|^http\\..*extraheader$|^url\\..*\\.(push)?insteadof$"], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "pipe"] });
+            const kinds = (keys) => [...new Set(keys.split("\n").filter(Boolean).map((key) => key.startsWith("http.") ? "http.<url>.extraheader" : key.startsWith("url.") ? `url.<base>.${key.split(".").at(-1)}` : key.split(".")[0]))];
             if (persisted.status === 0) fail(`the checkout persisted credentials in .git/config (${kinds(persisted.stdout.toString()).join(", ")})`);
             if (persisted.status !== 1) fail(`cannot read .git/config in the checkout: ${lastLine(persisted.stderr) || `exit ${persisted.status}`}`);
-            // Nor a URL with user info in it in any setting (a remote or push URL, also in the remote helper syntax, a proxy): a
-            // token can be the user name or the password.
+            // Nor a URL with user info in any setting, in its name or its value (a remote or push URL, also in the remote helper
+            // syntax, a proxy, a URL-scoped setting): a token can be the user name or the password.
             const settings = spawnSync("git", ["config", "--file", gitConfig, "--null", "--list"], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "pipe"] });
             if (settings.status !== 0) fail(`cannot read .git/config in the checkout: ${lastLine(settings.stderr) || `exit ${settings.status}`}`);
             const userInfo = settings.stdout.toString().split("\0").filter(Boolean).map((entry) => entry.split("\n"))
-              .filter(([, ...value]) => /:\/\/[^/?#\s]*@/.test(value.join("\n")))
+              .filter((entry) => /:\/\/[^/?#\s]*@/.test(entry.join("\n")))
               .map(([key]) => key.split(".").length > 2 ? `${key.split(".")[0]}.<name>.${key.split(".").at(-1)}` : key);
             if (userInfo.length) fail(`the checkout persisted credentials in .git/config (${[...new Set(userInfo)].join(", ")})`);
 

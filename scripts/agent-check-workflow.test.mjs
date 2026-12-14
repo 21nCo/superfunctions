@@ -502,12 +502,22 @@ liveTest('persisted checkout credentials stop the step', () => {
 
 liveTest('a URL with credentials in it in any git setting stops the step', () => {
   const secret = ['test', 'remote', 'token'].join('-');
-  // A remote in the remote helper syntax, and a proxy.
-  const f = fixture({ settings: { 'remote.origin.url': `https::https://x-access-token:${secret}@github.com/example/fixture.git`, 'http.proxy': `http://proxy-user:${secret}@proxy.example.com:3128` } });
+  // A remote in the remote helper syntax, a proxy, and a URL in the name of a setting.
+  const f = fixture({ settings: { 'remote.origin.url': `https::https://x-access-token:${secret}@github.com/example/fixture.git`, 'http.proxy': `http://proxy-user:${secret}@proxy.example.com:3128`, [`http.https://x-access-token:${secret}@github.com/.sslVerify`]: 'true' } });
   const result = runExact(f);
   assert.equal(result.status, 1, result.text);
-  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(remote\.<name>\.url, http\.proxy\)/);
+  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(remote\.<name>\.url, http\.proxy, http\.<name>\.sslverify\)/);
   assert.ok(!result.text.includes('test-remote-token'), 'the remote URL was printed');
+  assert.doesNotMatch(result.stdout, confirmation);
+});
+
+liveTest('a push URL rewrite with credentials in its name stops the step', () => {
+  const secret = ['test', 'push', 'token'].join('-');
+  const f = fixture({ settings: { [`url.https://x-access-token:${secret}@github.com/.pushInsteadOf`]: 'https://github.com/' } });
+  const result = runExact(f);
+  assert.equal(result.status, 1, result.text);
+  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(url\.<base>\.pushinsteadof\)/);
+  assert.ok(!result.text.includes(secret), 'the rewrite was printed');
   assert.doesNotMatch(result.stdout, confirmation);
 });
 
