@@ -19,6 +19,8 @@
   let { label = 'Toggle details panel', children, class: className, onclick: userClick, ...rest }: PanelToggleProps = $props();
 
   const shell = getShellContext();
+  // Stays the same when the button renders again, so the shell can return focus to this toggle's new button.
+  const opener = $props.id();
 </script>
 
 {#if shell.hasPanel}
@@ -31,6 +33,7 @@
     aria-expanded={shell.panelOpen}
     aria-controls={shell.panelId}
     data-uifn-shell-part="panel-toggle"
+    data-uifn-shell-opener={opener}
     onclick={(event: MouseEvent) => {
       userClick?.(event);
       if (!event.defaultPrevented) shell.togglePanel(event.currentTarget as HTMLElement);

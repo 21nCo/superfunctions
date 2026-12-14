@@ -163,6 +163,24 @@ The `authfn_sessions` table has the following canonical columns (the exact colum
 
 Index on `userId`, `tokenHash`, `expiresAt`. Your migrations from `auth.getSchema()` will set this up — see [Adapters → Database](../adapters/database).
 
+## Cleaning up expired sessions
+
+Expired sessions stay in `authfn_sessions` until your app deletes them. Run `auth.pruneExpiredAuthRecords()` from a job you own (a cron trigger, a queue consumer or an admin route) to apply a retention window:
+
+```ts
+const result = await auth.pruneExpiredAuthRecords({
+  createdBefore: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000), // keep 30 days
+  limit: 500 // per kind of record; defaults to 100, at most 1000
+});
+// { deleted, hasMore, sessions: { deleted, hasMore }, plugins: { emailOtp: { deleted, hasMore } } }
+```
+
+- A record is deleted only when it was created **before** `createdBefore` and has also **expired** at or before `now` (defaults to the current time and is never later than the server clock). Active, revoked-but-unexpired and recent rows are kept. Choose a retention window that fits your own policy; AuthFn does not pick one.
+- The call works through AuthFn's configured adapter, namespace and enabled plugins. It needs no product tables and no extra secrets. With the Email OTP plugin it also removes expired `authfn_otp_challenges`; challenges still counted by the per-email limits (younger than `emailAttemptWindowSeconds`) are kept whatever `createdBefore` says, as are challenges younger than a day (or than the longest challenge lifetime or per-email window, if longer) and any challenge created after the oldest challenge that has not yet expired (so a newer expired code never brings back an older live one). This guard is namespace-wide: while one long-lived challenge is still live (for example a direct `sendOtpChallenge` call with a long `challengeTtlSeconds`), challenges created after it are kept until every live challenge created at or before their creation time has expired, so a run can report `deleted: 0` for challenges even though expired rows remain. Later runs delete a row once every live challenge created at or before its creation time has expired and the other retention checks pass. If your code calls `sendOtpChallenge` directly with a longer `emailAttemptWindowSeconds`, pick a `createdBefore` older than that window. OAuth Provider artifacts are not covered.
+- `limit` bounds the work per kind of record. `hasMore: true` means more eligible rows were found than `limit`; call again until it is `false`. Repeating a call never deletes a row that is not eligible, so it is safe to retry after a storage error, including on D1 where a worker invocation may stop part-way: nothing is lost, the next run picks up the remaining rows.
+- Each batch selects row ids, then deletes them in chunks with the same two checks, so a row whose expiry was extended in between is kept.
+- Invalid `createdBefore`, `now` or `limit` fail with `AUTHFN_VALIDATION_ERROR` before anything is deleted.
+
 ## API key sessions
 
 When a request authenticates via `Authorization: Bearer ak_…` (with the API keys plugin enabled), authfn issues a synthetic session: `type: 'api-key'`, `methods: ['api-key']`. In the TypeScript `authfn` package (0.5.0 and later), the session also carries `credential: { type: 'api-key', id }`, a user-owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID), and a key whose owner was deleted or is disabled fails authentication (401) and no session is issued. In `authfn` 0.7.0 and later, `AuthFnSession` is the union `AuthFnUserSession | AuthFnApiKeySession`, so checking `session.type === 'api-key'` narrows `session.credential` to a required value and `session.type === 'session'` narrows it to `undefined`. An unowned service key keeps `actorType: 'api-key'` with the key ID as `actorId`. The Python SDK (0.2.0 and later) applies the same actor, `credential` and owner rules, without typed scopes; see [SDKs → Python](../sdk/python#api-key-sessions). In the TypeScript `authfn` package (0.6.0 and later), every session carries `scopes`: interactive cookie and bearer sessions get `['*']` and API-key sessions get the key's stored scopes that the registry can grant; call `requireScopes(session, needed)` to enforce them (see [Plugins → API keys → Scopes](../plugins/api-keys#scopes)). API key sessions are not persisted in `authfn_sessions`; the API key record itself is the source of truth. Revoking the key invalidates all of its sessions immediately.

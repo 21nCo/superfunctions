@@ -23,6 +23,7 @@ import type {
 } from './types.js';
 import { AuthFnConfigError, AuthFnUnauthenticatedError } from './types.js';
 import { assertValidScopeRegistry } from './core/scopes.js';
+import { pruneExpiredAuthRecords } from './core/pruning.js';
 
 const superfunctionsAppMetadata = Symbol.for('superfunctions.app');
 
@@ -42,6 +43,10 @@ export type {
   AuthFnPlugin,
   AuthFnPluginList,
   AuthFnPluginRuntimeConfigFor,
+  AuthFnPruneExpiredAuthRecordsInput,
+  AuthFnPruneExpiredInput,
+  AuthFnPruneExpiredResult,
+  AuthFnPruneExpiredAuthRecordsResult,
   AuthFnSchemaDefinition,
   AuthFnSession,
   AuthFnSessionRecord,
@@ -225,6 +230,7 @@ function createServer(
     revokeSession: async (sessionId, options) => {
       await revokeSessionById(resolvedConfig, sessionId, options);
     },
+    pruneExpiredAuthRecords: async (input) => pruneExpiredAuthRecords(resolvedConfig, input),
     cookieNamesForRequest: async (request) => cookieNamesForRequest(resolvedConfig, request),
     getSchema: () => schema
   };

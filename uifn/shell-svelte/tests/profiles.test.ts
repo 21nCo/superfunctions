@@ -24,7 +24,7 @@ const registry: AppearanceProfileRegistry = {
   ],
 };
 
-function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown; registry?: AppearanceProfileRegistry; policy?: AppearancePolicy } = {}) {
+function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProfileStorage; labels?: Record<string, unknown>; appearanceLabels?: Record<string, unknown>; createId?: () => string; families?: AppearanceSchemeFamily[]; inContainer?: boolean; saveAppearance?: (appearance: SavedAppearance) => unknown; registry?: AppearanceProfileRegistry; policy?: AppearancePolicy } = {}) {
   let next = 0;
   const reg = options.registry ?? registry;
   const store = createProfileStore(options.storage ?? createMemoryProfileStorage(), {
@@ -35,7 +35,7 @@ function setup(options: { appearance?: SavedAppearance; storage?: AppearanceProf
   const onchange = vi.fn();
   const saveAppearance = vi.fn(options.saveAppearance);
   const result = render(ProfilesHarness, {
-    props: { store, registry: reg, appearance: options.appearance, labels: options.labels, families: options.families, policy: options.policy, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
+    props: { store, registry: reg, appearance: options.appearance, labels: options.labels, appearanceLabels: options.appearanceLabels, families: options.families, policy: options.policy, inContainer: options.inContainer, appearanceStore: { save: saveAppearance }, onapply, onchange },
   });
   return { ...result, store, onapply, onchange, saveAppearance };
 }
@@ -575,5 +575,360 @@ describe('AppearanceProfiles', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
     await settle();
     expect(screen.getByText('Use 60 or fewer characters for the profile name.')).toBeTruthy();
+  });
+
+  describe('when the store changes elsewhere while the screen is open', () => {
+    const ids = (...list: string[]) => () => list.shift() ?? 'test-extra-id';
+
+    it('closes an open rename draft once a refresh no longer holds its profile, without renaming the replacement', async () => {
+      const { store } = setup({ createId: ids('home', 'work', 'home') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      await fireEvent.input(screen.getByRole('textbox', { name: 'New name for Home' }), { target: { value: 'Draft' } });
+      store.remove('home');
+      store.save('Office', store.list()[0]!.appearance);
+      await fireEvent.click(screen.getByRole('button', { name: 'Apply Work' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Save name' })).toBeNull();
+      expect(rowNames()).toEqual(['Work', 'Office']);
+      expect(store.list().map((profile) => profile.name)).toEqual(['Work', 'Office']);
+    });
+
+    it('closes the rename draft of a removed profile, and reusing its id does not reopen it', async () => {
+      const { store } = setup({ createId: ids('home', 'work', 'home') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      const removed = vi.spyOn(window, 'removeEventListener');
+      store.remove('home');
+      await fireEvent.click(screen.getByRole('button', { name: 'Apply Work' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      // The Escape listener goes with the draft.
+      expect(removed.mock.calls.some(([type, , capture]) => type === 'keydown' && capture === true)).toBe(true);
+      removed.mockRestore();
+      store.save('Office', store.list()[0]!.appearance);
+      await saveProfile('Desk');
+      expect(rowNames()).toEqual(['Work', 'Office', 'Desk']);
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+    });
+
+    it('moves focus from a rename field that a refresh closes', async () => {
+      const { store } = setup({ createId: ids('home', 'work') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'New name for Home' }));
+      store.rename('home', 'Den');
+      // A click that does not take focus (as a pointer press on another row may not) reads the list again while the
+      // field still has focus.
+      await fireEvent.click(screen.getByRole('button', { name: 'Apply Work' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      expect(store.list().map((profile) => profile.name)).toEqual(['Den', 'Work']);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename Den' }));
+    });
+
+    it('gives focus a row action asks for priority over a rename field that the same refresh closes', async () => {
+      const { store } = setup({ createId: ids('home', 'work') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      store.rename('home', 'Den');
+      store.rename('work', 'Office');
+      await fireEvent.click(screen.getByRole('button', { name: 'Apply Work' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Apply Office' }));
+    });
+
+    it('refreshes a stale row instead of opening its rename field', async () => {
+      const { store } = setup({ createId: ids('home', 'work') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      store.rename('home', 'Den');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      expect(rowNames()).toEqual(['Den', 'Work']);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename Den' }));
+      store.remove('home');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Den' }));
+      await settle();
+      expect(screen.queryByRole('textbox', { name: /New name for/ })).toBeNull();
+      expect(rowNames()).toEqual(['Work']);
+      expect(document.activeElement).toBe(nameField());
+    });
+
+    it('refreshes a stale row instead of asking to delete it', async () => {
+      const { store } = setup({ createId: ids('home', 'work') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      store.rename('home', 'Den');
+      await fireEvent.click(screen.getByRole('button', { name: 'Delete Home' }));
+      await settle();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(rowNames()).toEqual(['Den', 'Work']);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete Den' }));
+      store.remove('home');
+      await fireEvent.click(screen.getByRole('button', { name: 'Delete Den' }));
+      await settle();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(store.list().map((profile) => profile.name)).toEqual(['Work']);
+      expect(document.activeElement).toBe(nameField());
+    });
+
+    it('moves focus to the name field when Apply is pressed on a removed row', async () => {
+      const { store, onapply } = setup({ createId: ids('home') });
+      await saveProfile('Home');
+      store.remove('home');
+      await fireEvent.click(screen.getByRole('button', { name: 'Apply Home' }));
+      await settle();
+      expect(onapply).not.toHaveBeenCalled();
+      expect(screen.queryByRole('list', { name: 'Saved profiles' })).toBeNull();
+      expect(document.activeElement).toBe(nameField());
+    });
+
+    it.each([
+      ['Cancel', (field: HTMLElement) => fireEvent.click(within(field.closest('form')!).getByRole('button', { name: 'Cancel' }))],
+      ['Escape', (field: HTMLElement) => fireEvent.keyDown(field, { key: 'Escape' })],
+    ])('refreshes the list when a rename of a row changed elsewhere ends with %s', async (_how, end) => {
+      const { store } = setup({ createId: ids('home', 'work') });
+      await saveProfile('Home');
+      await saveProfile('Work');
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Home' }));
+      await settle();
+      store.rename('home', 'Den');
+      await end(screen.getByRole('textbox', { name: 'New name for Home' }));
+      await settle();
+      expect(rowNames()).toEqual(['Den', 'Work']);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename Den' }));
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Rename Work' }));
+      await settle();
+      store.remove('work');
+      await end(screen.getByRole('textbox', { name: 'New name for Work' }));
+      await settle();
+      expect(rowNames()).toEqual(['Den']);
+      expect(document.activeElement).toBe(nameField());
+    });
+
+    it('after a delete, focuses the next remaining profile even when rows above it were removed elsewhere', async () => {
+      const { store } = setup({ createId: ids('one', 'two', 'three', 'four') });
+      for (const name of ['One', 'Two', 'Three', 'Four']) await saveProfile(name);
+      store.remove('one');
+      store.remove('two');
+      await fireEvent.click(screen.getByRole('button', { name: 'Delete Three' }));
+      await settle();
+      await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+      await settle();
+      expect(rowNames()).toEqual(['Four']);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Apply Four' }));
+    });
+  });
+
+  it('saves the policy defaults shown on screen for choices never made, and keeps the choices made', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'round' }, size: { mode: 'editable', default: 1.125 } }, registry);
+    const { store } = setup({ policy, appearance: { size: 0.875 } });
+    await saveProfile('Policy');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', size: 0.875 });
+    expect(summary('Policy')).toMatchObject({ Shape: 'Round', 'Interface size': '88%' });
+    cleanup();
+    const second = setup({ policy, appearance: { shape: 'square' } });
+    await saveProfile('Chosen');
+    expect(second.store.list()[0]!.appearance).toMatchObject({ shape: 'square', size: 1.125 });
+  });
+
+  it('saves the choices as given when there is no policy, getters included', async () => {
+    const { store } = setup({ appearance: { get shape() { return 'round'; } } as SavedAppearance });
+    await saveProfile('Getter');
+    expect(store.list()[0]!.appearance.shape).toBe('round');
+  });
+
+  it('keeps getter-backed choices when saving under a policy', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'square' } }, registry);
+    const scheme = { get mode() { return 'dark'; } };
+    const { store } = setup({ policy, appearance: { get shape() { return 'round'; }, get scheme() { return scheme; } } as unknown as SavedAppearance });
+    await saveProfile('Getter');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
+  it('saves the policy scheme defaults when the appearance has no scheme', async () => {
+    const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' }, 'scheme.dark': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    const { store } = setup({ policy, appearance: { shape: 'round' } });
+    await saveProfile('Night');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark', dark: 'uifn-high-contrast-dark' } });
+  });
+
+  it('shows the name error first when a choice getter throws under a policy', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'square' } }, registry);
+    // Armed after the first render: the harness prints the appearance.
+    let armed = false;
+    const { store } = setup({ policy, appearance: { get shape(): string { if (armed) throw new Error('test-getter'); return 'round'; } } as unknown as SavedAppearance });
+    armed = true;
+    await fireEvent.submit(nameField().closest('form')!);
+    await settle();
+    expect(screen.getByRole('alert').textContent).toBe('Enter a profile name.');
+    await saveProfile('Named');
+    expect(screen.getByRole('alert').textContent).toBe('The profile could not be saved. Try again.');
+    expect(store.list()).toEqual([]);
+  });
+
+  it('fails the save when a choice getter fails once under a policy', async () => {
+    const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' } }, registry);
+    let armed = false;
+    let failed = false;
+    const { store } = setup({ policy, appearance: { get shape(): string { if (armed && !failed) { failed = true; throw new Error('test-getter'); } return 'round'; } } as unknown as SavedAppearance });
+    armed = true;
+    await saveProfile('Once');
+    expect(screen.getByRole('alert').textContent).toBe('The profile could not be saved. Try again.');
+    expect(store.list()).toEqual([]);
+    await saveProfile('Twice');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
+  it('saves the policy default shown on screen in place of a choice the policy does not allow', async () => {
+    const policy = definePolicy({
+      shape: { mode: 'editable', options: ['square', 'soft'], default: 'soft' },
+      'scheme.mode': { mode: 'fixed', value: 'dark' },
+    }, registry);
+    const { store } = setup({ policy, appearance: { shape: 'round', size: 0.875, scheme: { mode: 'light' } } });
+    await saveProfile('Rejected');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'soft', size: 0.875, scheme: { mode: 'dark' } });
+    cleanup();
+    const second = setup({ policy, appearance: { get shape() { return 'round'; } } as unknown as SavedAppearance });
+    await saveProfile('Getter');
+    expect(second.store.list()[0]!.appearance.shape).toBe('soft');
+  });
+
+  it('names a theme the policy fixes by its family among every registered theme', async () => {
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
+    // A light theme in the dark slot is allowed but not offered by the dark picker, so no family is shown selected.
+    setup({ policy, appearance: { scheme: { mode: 'system', dark: 'uifn-light' } } });
+    await saveProfile('Fixed');
+    expect(summary('Fixed')['Color scheme']).toBe('System · High contrast / Standard');
+  });
+
+  it.each([
+    ['null', null],
+    ['a string', 'light'],
+  ])('saves the policy scheme defaults when the scheme is %s, as the screen shows it', async (_what, scheme) => {
+    const policy = definePolicy({ 'scheme.mode': { mode: 'editable', default: 'dark' }, 'scheme.dark': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    const { store } = setup({ policy, appearance: { shape: 'round', scheme } as unknown as SavedAppearance });
+    await saveProfile('Night');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark', dark: 'uifn-high-contrast-dark' } });
+  });
+
+  it('reads callable choices as the store does and still applies the policy to them', async () => {
+    const policy = definePolicy({ shape: { mode: 'editable', default: 'soft' }, 'scheme.mode': { mode: 'fixed', value: 'dark' } }, registry);
+    const scheme = Object.assign(() => undefined, { mode: 'light' });
+    const { store } = setup({ policy, appearance: Object.assign(() => undefined, { shape: 'round', scheme }) as unknown as SavedAppearance });
+    await saveProfile('Callable');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
+  it('reads the scheme before the other choices under a policy, as the store does', async () => {
+    const policy = definePolicy({}, registry);
+    let armed = false;
+    let backing = 'square';
+    const { store } = setup({ policy, appearance: {
+      get scheme() { if (armed) backing = 'round'; return { mode: 'dark' }; },
+      get shape() { return backing; },
+    } as unknown as SavedAppearance });
+    armed = true;
+    await saveProfile('Ordered');
+    expect(store.list()[0]!.appearance).toMatchObject({ shape: 'round', scheme: { mode: 'dark' } });
+  });
+
+  it('names a theme by the family that lists it for the mode shown', async () => {
+    const families = [
+      { id: 'alpha', label: 'Alpha', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'beta', label: 'Beta', light: 'uifn-high-contrast-dark', dark: 'uifn-dark' },
+    ];
+    setup({ families, appearance: { scheme: { mode: 'light', light: 'uifn-high-contrast-dark', dark: 'uifn-light' } } });
+    await saveProfile('Odd');
+    expect(summary('Odd')['Color scheme']).toBe('Light · Beta');
+  });
+
+  it('names the theme the mode shows when the policy fixes the other side of a paired picker', async () => {
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-light' } }, registry);
+    setup({ policy, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
+    await saveProfile('Day');
+    expect(summary('Day')['Color scheme']).toBe('Light · High contrast');
+    cleanup();
+    setup({ policy, appearance: { scheme: { mode: 'dark', dark: 'uifn-dark' } } });
+    await saveProfile('Night');
+    expect(summary('Night')['Color scheme']).toBe('Dark · Standard');
+  });
+
+  it('does not name the theme a light mode shows by a selected family that lists it only on its dark side', async () => {
+    const families = [{ id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }];
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', dark: 'uifn-high-contrast-dark' } } });
+    await saveProfile('Fixed');
+    expect(summary('Fixed')['Color scheme']).toBe('Light · High contrast');
+  });
+
+  it('does not name a light theme the policy fixes by a family that lists it only on its dark side when no family is selected', async () => {
+    const families = [{ id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }];
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
+    await saveProfile('Unselected');
+    expect(summary('Unselected')['Color scheme']).toBe('Light · High contrast');
+  });
+
+  it('does not name a light theme the policy fixes by a family that lists it only on its dark side when another family is selected', async () => {
+    const families = [
+      { id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'plain', label: 'Plain', light: 'uifn-light', dark: 'uifn-dark' },
+    ];
+    const policy = definePolicy({ 'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', dark: 'uifn-dark' } } });
+    await saveProfile('Other');
+    expect(summary('Other')['Color scheme']).toBe('Light · High contrast');
+  });
+
+  it('does not name a light theme by a family that lists it only on its dark side when the policy fixes both sides', async () => {
+    const families = [{ id: 'night', label: 'Night Work', light: 'uifn-light', dark: 'uifn-high-contrast-dark' }];
+    for (const dark of ['uifn-dark', 'uifn-high-contrast-dark']) {
+      const policy = definePolicy({
+        'scheme.light': { mode: 'fixed', value: 'uifn-high-contrast-dark' },
+        'scheme.dark': { mode: 'fixed', value: dark },
+      }, registry);
+      setup({ policy, families, appearance: { scheme: { mode: 'light' } } });
+      await saveProfile('Both');
+      expect(summary('Both')['Color scheme']).toBe('Light · High contrast');
+      cleanup();
+    }
+  });
+
+  it('still names a theme by a family that lists it only on its other side when users can pick that side', async () => {
+    const families = [
+      { id: 'alpha', label: 'Alpha', light: 'uifn-light', dark: 'uifn-high-contrast-dark' },
+      { id: 'beta', label: 'Beta', light: 'uifn-high-contrast-light', dark: 'uifn-dark' },
+    ];
+    const policy = definePolicy({ 'scheme.mode': { mode: 'fixed', value: 'light' } }, registry);
+    setup({ policy, families, appearance: { scheme: { mode: 'light', light: 'uifn-high-contrast-dark', dark: 'uifn-light' } } });
+    await saveProfile('Open');
+    expect(summary('Open')['Color scheme']).toBe('Light · Alpha');
+  });
+
+  it('keeps the default error message for an undefined entry in the errors label map', async () => {
+    setup({ labels: { errors: { 'empty-name': undefined } } });
+    await fireEvent.submit(nameField().closest('form')!);
+    await settle();
+    expect(screen.getByRole('alert').textContent).toBe('Enter a profile name.');
+  });
+
+  it('names summary values with appearanceLabels', async () => {
+    setup({ appearance: { scheme: { mode: 'dark' }, shape: 'round' }, appearanceLabels: { modes: { dark: 'Sombre' }, shapes: { round: 'Arrondi' }, families: { uifn: 'Classique' } } });
+    await saveProfile('Nuit');
+    expect(summary('Nuit')).toMatchObject({ 'Color scheme': 'Sombre · Classique', Shape: 'Arrondi' });
   });
 });

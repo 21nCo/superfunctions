@@ -8,7 +8,13 @@ import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { issueSession } from 'authfn/core/sessions';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
-import { assertOtpEmailBudgetConfig, sendOtpChallenge, verifyOtpChallenge } from 'authfn/core/verifications';
+import {
+  assertOtpEmailBudgetConfig,
+  resolveOtpEmailBudget,
+  sendOtpChallenge,
+  verifyOtpChallenge
+} from 'authfn/core/verifications';
+import { pruneExpiredRows } from 'authfn/core/pruning';
 import { resolveEnvironment } from 'authfn/core/environment';
 import { emitAccountLinkedEvent } from 'authfn/core/account-linking';
 import { buildSessionResponse, type AuthFnSessionResponseMode } from 'authfn/core/session-responses';
@@ -24,6 +30,13 @@ export type {
   EmailOtpPluginRuntimeConfig
 } from 'authfn/plugin-types';
 
+/**
+ * Challenges younger than this are never pruned, so a code issued under an
+ * earlier, longer lifetime (a rolling deployment) cannot outlive a newer one
+ * that cleanup removed.
+ */
+const MIN_CHALLENGE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
 export function authFnEmailOtpPlugin(
   config: EmailOtpPluginConfig = {}
 ): AuthFnPlugin<'emailOtp', EmailOtpPluginRuntimeConfig, true> {
@@ -31,7 +44,35 @@ export function authFnEmailOtpPlugin(
     name: 'emailOtp',
     schema: () => config.schema ?? createOtpSchema(),
     validateConfig: (runtime) => assertOtpEmailBudgetConfig(runtime),
-    routes: (ctx) => createOtpRoutes(ctx)
+    routes: (ctx) => createOtpRoutes(ctx),
+    pruneExpired: async (ctx, input) => {
+      // A challenge keeps counting toward the per-email limits until its
+      // window ends, so the cutoff stays inside that window and lifetime.
+      const { windowMs, longestTtlMs } = resolveOtpEmailBudget(ctx.config, {});
+      let cutoff = Math.min(
+        input.createdBefore.getTime(),
+        input.now.getTime() - Math.max(windowMs, longestTtlMs, MIN_CHALLENGE_RETENTION_MS)
+      );
+      // The verifier picks an email's newest challenge, so deleting a newer
+      // expired one could bring back an older code that is still live (for
+      // example after the lifetime was shortened). Never prune anything
+      // created after the oldest challenge that has not expired.
+      const [oldestLive] = await ctx.config.database.findMany<{ createdAt: Date }>({
+        model: 'otp_challenges',
+        where: [{ field: 'expiresAt', operator: 'gt', value: input.now }],
+        orderBy: [{ field: 'createdAt', direction: 'asc' }],
+        limit: 1,
+        select: ['createdAt'],
+        namespace: ctx.namespace
+      });
+      if (oldestLive) {
+        cutoff = Math.min(cutoff, new Date(oldestLive.createdAt).getTime());
+      }
+      return pruneExpiredRows(ctx.config, 'otp_challenges', {
+        ...input,
+        createdBefore: new Date(cutoff)
+      });
+    }
   };
 }
 

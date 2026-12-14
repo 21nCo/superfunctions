@@ -57,9 +57,10 @@ describe('React Combobox IME keys', () => {
       </Combobox>,
     );
     const input = screen.getByRole('combobox', { name: 'Fruit' });
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    // fireEvent returns false when a handler cancelled the event; the IME's Enter is left uncancelled.
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
     expect(onValueChange).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
     expect(onValueChange).toHaveBeenCalledTimes(1);
   });
 });

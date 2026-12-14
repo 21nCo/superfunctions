@@ -149,13 +149,25 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
 
   function matchCommands(query: string, context: Context, isCurrent: () => boolean): RankedCommand<Context>[] {
     const ranked: RankedCommand<Context>[] = [];
-    for (const registration of [...commands.values()]) {
-      if (!isCurrent()) return [];
-      const { command } = registration;
-      if (commands.get(command.id) !== registration) continue;
-      if (!canRun(command, context, isCurrent) || commands.get(command.id) !== registration) continue;
-      const rank = commandRank(command, query, matcher, words);
-      if (rank !== undefined) ranked.push({ registration, rank });
+    // A command registered while matching (from another command's `when`) joins this search, since the session has
+    // no last search to add it to yet. Matching takes two passes at most: the commands registered when it starts,
+    // then those their `when` registered (a command re-registered under an id already checked included). Each
+    // registration is evaluated once, and commands registered during the second pass wait for the next search, so a
+    // `when` that keeps disposing and re-registering commands (under its own id or fresh ones) cannot keep the search
+    // from finishing.
+    const evaluated = new Set<CommandRegistration<Context>>();
+    let pending = [...commands.values()];
+    for (let pass = 0; pass < 2 && pending.length > 0; pass += 1) {
+      for (const registration of pending) {
+        if (!isCurrent()) return [];
+        const { command } = registration;
+        if (commands.get(command.id) !== registration || evaluated.has(registration)) continue;
+        evaluated.add(registration);
+        if (!canRun(command, context, isCurrent) || commands.get(command.id) !== registration) continue;
+        const rank = commandRank(command, query, matcher, words);
+        if (rank !== undefined) ranked.push({ registration, rank });
+      }
+      pending = [...commands.values()].filter((registration) => !evaluated.has(registration));
     }
     return ranked;
   }

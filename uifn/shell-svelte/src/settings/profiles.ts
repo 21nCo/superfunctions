@@ -4,6 +4,7 @@ import {
   type AppearancePolicy,
   type AppearanceProfileRegistry,
   type AppearanceValue,
+  type SavedAppearance,
 } from '@uifn/theme';
 import {
   deriveSchemeFamilies,
@@ -123,14 +124,73 @@ export function nameErrorMessage(error: unknown, labels: AppearanceProfilesLabel
   return undefined;
 }
 
+/**
+ * The appearance a new profile saves: the choices made, with choices never made filled in from the policy's defaults,
+ * as the screen shows them. Without a policy the store fills them in from the registry defaults.
+ */
+export function profileAppearance(
+  saved: SavedAppearance | undefined,
+  registry: AppearanceProfileRegistry,
+  policy?: AppearancePolicy,
+): AppearanceValue {
+  // Without a policy the choices go to the store as they are, which reads them as it reads any saved appearance.
+  if (!policy) return (saved ?? {}) as AppearanceValue;
+  // Read only when the store reads the appearance, after it has checked the name: each choice is read once, and a
+  // getter that throws fails the save there.
+  let merged: Record<string, unknown> | undefined;
+  const value = () => (merged ??= withPolicyDefaults(saved ?? {}, registry, policy) as unknown as Record<string, unknown>);
+  const lazy: Record<string, unknown> = {};
+  for (const key of ['scheme', ...TOP_LEVEL_CHOICES]) {
+    Object.defineProperty(lazy, key, { enumerable: true, get: () => value()[key] });
+  }
+  return lazy as unknown as AppearanceValue;
+}
+
+const TOP_LEVEL_CHOICES = ['shape', 'typeface', 'size', 'density', 'direction', 'contrast'] as const;
+
+function withPolicyDefaults(saved: SavedAppearance, registry: AppearanceProfileRegistry, policy: AppearancePolicy): AppearanceValue {
+  // The choices made are read once each, as the store reads them: by plain property access (getters and callable
+  // objects included), the scheme and the other fields first, then the scheme's sides. A scheme the store cannot read
+  // sides from counts as no scheme, as it does for the store and the screen.
+  const savedScheme = read(saved, 'scheme');
+  const choices: Record<string, unknown> = {};
+  for (const key of TOP_LEVEL_CHOICES) {
+    const value = read(saved, key);
+    if (value !== undefined) choices[key] = value;
+  }
+  const scheme: Record<string, unknown> = {};
+  for (const key of ['mode', 'light', 'dark'] as const) {
+    const value = read(savedScheme, key);
+    if (value !== undefined) scheme[key] = value;
+  }
+  choices.scheme = scheme;
+  // The policy resolves that plain copy as the screen does: a choice it allows is kept, one it rejects and one never
+  // made give way to its defaults. The whole resolved appearance is saved, so a store with other defaults still
+  // records what the screen showed.
+  const shown = effectiveAppearance(policy, choices as SavedAppearance, registryDefaults(registry));
+  const result: Record<string, unknown> = { scheme: { ...shown.scheme } };
+  for (const key of TOP_LEVEL_CHOICES) {
+    if (shown[key] !== undefined) result[key] = shown[key];
+  }
+  return result as unknown as AppearanceValue;
+}
+
+function read(source: unknown, key: string): unknown {
+  return source !== null && (typeof source === 'object' || typeof source === 'function')
+    ? (source as Record<string, unknown>)[key]
+    : undefined;
+}
+
 export interface ProfileSummaryItem {
   readonly part: 'scheme' | 'shape' | 'typeface' | 'size';
   readonly label: string;
   readonly value: string;
 }
 
-function themeName(families: readonly AppearanceSchemeFamily[], id: string): string {
-  return families.find((family) => family.light === id || family.dark === id)?.label ?? humanize(id);
+// A family that lists the theme on the given side names it first, then one that lists it on either side.
+function themeName(families: readonly AppearanceSchemeFamily[], id: string, side: 'light' | 'dark'): string {
+  return (families.find((family) => family[side] === id) ??
+    families.find((family) => family.light === id || family.dark === id))?.label ?? humanize(id);
 }
 
 /** A profile's scheme, shape, typeface and size, named as the appearance screen names them. */
@@ -150,14 +210,31 @@ export function profileSummary(
   // them, so a theme with a family of its own keeps it.
   const choices = policy ? schemeChoices(policy, registry, families, appearanceLabels.families) : undefined;
   const picked = choices?.all ?? [];
-  const named = picked.length > 0 ? picked : families ?? deriveSchemeFamilies(registry, [
+  const derived = () => deriveSchemeFamilies(registry, [
     ...Object.keys(FIRST_PARTY_THEMES), ...Object.keys(registry.themes ?? {}), light, dark,
   ], appearanceLabels.families);
-  const lightName = themeName(named, light);
-  const darkName = themeName(named, dark);
-  // A family that pairs exactly these themes names them in every mode, as the paired picker does.
+  const named = picked.length > 0 ? picked : families ?? derived();
+  // In light or dark mode a family names the scheme only when its theme for that mode is the one shown: a side the
+  // picker cannot change, such as one the policy fixes, may differ from the family's. In system mode the picker's
+  // family names it, as the screen shows it selected.
+  const shows = (family: AppearanceSchemeFamily) =>
+    (mode !== 'light' || family.light === light) && (mode !== 'dark' || family.dark === dark);
+  const selected = choices?.paired ? selectedFamily(choices, appearance) : undefined;
+  // A selected family that does not show the mode's theme names no theme either, not even by its other side.
+  const naming = selected && !shows(selected) ? named.filter((family) => family !== selected) : named;
+  // A family that lists the theme on the mode's side names it. One that lists it only on its other side names it only
+  // when users can pick that side, so the name does not follow an unused theme. Otherwise, as for a theme the picker
+  // does not offer, such as one the policy fixes, its family among every registered theme names it.
+  const editable = (side: 'light' | 'dark') => !policy || policy.axes[`scheme.${side}`].mode === 'editable';
+  const nameOf = (id: string, side: 'light' | 'dark') =>
+    naming.find((family) => family[side] === id)?.label ??
+    (editable(side) && naming.some((family) => family.light === id || family.dark === id)
+      ? themeName(naming, id, side)
+      : themeName(derived(), id, side));
+  const lightName = nameOf(light, 'light');
+  const darkName = nameOf(dark, 'dark');
   // A paired picker names the family it would show selected; otherwise the family that pairs exactly these themes.
-  const pair = (choices?.paired ? selectedFamily(choices, appearance) : undefined) ??
+  const pair = (selected && shows(selected) ? selected : undefined) ??
     named.find((family) => family.light === light && family.dark === dark);
   const themes = pair?.label ?? (mode === 'light' ? lightName
     : mode === 'dark' ? darkName

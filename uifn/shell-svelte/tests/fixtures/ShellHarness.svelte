@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { ShellLayout, TopBarMode } from '@uifn/shell';
   import { AppShell, PanelToggle, Sidebar, SidebarItem, SidebarSection, TopBar } from '../../src/index.js';
+  import type { ShellContext } from '../../src/context.js';
+  import ContextProbe from './ContextProbe.svelte';
 
   let {
     layout,
@@ -10,6 +12,7 @@
     onPanelToggleClick,
     topBarMode,
     onItemClick,
+    oncontext,
   }: {
     layout: ShellLayout;
     withPanel?: boolean;
@@ -18,6 +21,8 @@
     onPanelToggleClick?: (event: MouseEvent) => void;
     topBarMode?: TopBarMode;
     onItemClick?: (event: MouseEvent) => void;
+    /** Receives the shell context, for calling it without a trigger. */
+    oncontext?: (context: ShellContext) => void;
   } = $props();
 </script>
 
@@ -46,4 +51,5 @@
 
 <AppShell {layout} sidebar={withSidebar ? sidebar : undefined} {topbar} panel={withPanel ? details : undefined} panelLabel="Details" mainLabel="Inbox">
   <h1>Inbox</h1>
+  {#if oncontext}<ContextProbe {oncontext} />{/if}
 </AppShell>

@@ -219,6 +219,184 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(() => controller.update({ value: 'banana', filter: (item) => item.id === 'banana' })).not.toThrow();
   });
 
+  it('leaves Enter to the form when a non-nullable multi-select cannot remove its last option', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, multiple: true, nullable: false, defaultValue: ['apple'], open: true, onValueChange });
+    expect(controller.getState().highlightedItem).toBe('apple');
+    const last = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(last);
+    expect(controller.getState().value).toEqual(['apple']);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(last.preventDefault).not.toHaveBeenCalled();
+    // Adding another option still chooses it and cancels the key, and the first can then be toggled off.
+    controller.actions.focusItem('banana');
+    const add = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(add);
+    expect(controller.getState().value).toEqual(['apple', 'banana']);
+    expect(add.preventDefault).toHaveBeenCalledOnce();
+    controller.actions.focusItem('apple');
+    const remove = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(remove);
+    expect(controller.getState().value).toEqual(['banana']);
+    expect(remove.preventDefault).toHaveBeenCalledOnce();
+    controller.destroy();
+  });
+
+  it('runs no filter for the focus repair once a subscriber destroys the controller during an update', () => {
+    const controller = create({ items, value: null, defaultInputValue: 'a', defaultOpen: true });
+    let armed = false;
+    let destroyed = false;
+    controller.subscribe(() => { if (armed && !destroyed) { destroyed = true; controller.destroy(); } });
+    armed = true;
+    // The value sync filters the list before it publishes; only calls after the subscriber's teardown are counted.
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => { if (destroyed) callsAfterTeardown += 1; return true; });
+    expect(() => controller.update({ value: 'banana', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+  });
+
+  it('stops an update whose filter destroys the controller during the focus repair', () => {
+    const controller = create({ items, defaultInputValue: 'a', defaultOpen: true });
+    let destroyed = false;
+    const filter = vi.fn(() => {
+      if (!destroyed) { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    expect(() => controller.update({ locale: 'fr', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+  });
+
+  it('stops an update that changes items and value once a subscriber destroys the controller on the items', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, value: null, defaultInputValue: 'a', defaultOpen: true, onValueChange });
+    let armed = false;
+    let destroyed = false;
+    controller.subscribe(() => { if (armed && !destroyed) { destroyed = true; controller.destroy(); } });
+    armed = true;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => { if (destroyed) callsAfterTeardown += 1; return true; });
+    const cherry = [...items, { value: 'cherry', label: 'Cherry' }];
+    // The new items publish first; the value sync and the focus repair after them must not run on the destroyed controller.
+    expect(() => controller.update({ items: cherry, value: 'banana', inputValue: 'b', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+    expect(onValueChange).not.toHaveBeenCalled();
+    // A call made after the teardown is still refused.
+    expect(() => controller.update({ value: 'apple' })).toThrow(/destroyed/);
+  });
+
+  it('calls the filter no more once it destroys the controller during the focus repair', () => {
+    const controller = create({ items, defaultInputValue: 'a', defaultOpen: true });
+    let destroyed = false;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => {
+      if (destroyed) callsAfterTeardown += 1;
+      else { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    expect(() => controller.update({ locale: 'fr', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+  });
+
+  it('reports no selection once the filter destroys the controller while the chosen label is matched', () => {
+    const onValueChange = vi.fn();
+    const onInputValueChange = vi.fn();
+    let armed = false;
+    let destroyed = false;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => {
+      if (destroyed) callsAfterTeardown += 1;
+      else if (armed) { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    const controller = create({ items, open: true, filter, onValueChange, onInputValueChange });
+    armed = true;
+    expect(() => controller.actions.select('banana')).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+
+  it('publishes no typed query once the filter destroys the controller while matching it', () => {
+    const onInputValueChange = vi.fn();
+    let armed = false;
+    let destroyed = false;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => {
+      if (destroyed) callsAfterTeardown += 1;
+      else if (armed) { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    const controller = create({ items, open: true, filter, onInputValueChange });
+    armed = true;
+    expect(() => controller.actions.setInputValue('b')).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+    expect(onInputValueChange).not.toHaveBeenCalled();
+    expect(() => controller.actions.setInputValue('c')).toThrow(/destroyed/);
+  });
+
+  it('reports no opening once a subscriber destroys the controller as it opens', () => {
+    const onOpenChange = vi.fn();
+    const controller = create({ items, defaultOpen: false, onOpenChange });
+    expect(controller.getState().open).toBe(false);
+    let destroyedOpen = false;
+    controller.subscribe((state) => {
+      if (state.open && !destroyedOpen) { destroyedOpen = true; controller.destroy(); }
+    }, { emitInitial: false });
+    expect(() => controller.actions.setInputValue('b')).not.toThrow();
+    expect(destroyedOpen).toBe(true);
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it('reports nothing more once onValueChange destroys the controller', () => {
+    const onAnnouncement = vi.fn();
+    const onInputValueChange = vi.fn();
+    const controller = create({ items, open: true, onAnnouncement, onInputValueChange, onValueChange: () => controller.destroy() });
+    expect(() => controller.actions.select('banana')).not.toThrow();
+    expect(onAnnouncement).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+
+  it('requests no reset value once a subscriber destroys the controller on the reset', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, value: 'banana', defaultValue: 'apple', onValueChange });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.actions.reset()).not.toThrow();
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
+  it('matches nothing more once a subscriber destroys the controller as a composition ends', () => {
+    // No filter and a locale the collator rejects, so a built-in match after teardown would throw.
+    const controller = create({ items, locale: 'en_US', defaultOpen: true });
+    controller.actions.compositionStart();
+    let destroyed = false;
+    controller.subscribe((state) => {
+      if (!state.composing && !destroyed) { destroyed = true; controller.destroy(); }
+    }, { emitInitial: false });
+    expect(() => controller.actions.compositionEnd('b')).not.toThrow();
+    expect(destroyed).toBe(true);
+  });
+
+  it('reports no selection once a subscriber destroys the controller on its update', () => {
+    const onValueChange = vi.fn();
+    const onAnnouncement = vi.fn();
+    const onInputValueChange = vi.fn();
+    const controller = create({ items, open: true, onValueChange, onAnnouncement, onInputValueChange });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.actions.select('banana')).not.toThrow();
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(onAnnouncement).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+
   it('moves focus to the next shown option when the focused one is removed', () => {
     const fruit = ['pear', 'plum', 'apple-one', 'apple-two', 'apple-three'].map((value) => ({ value, label: value }));
     const controller = create({ items: fruit, defaultInputValue: 'apple', defaultOpen: true });
@@ -318,5 +496,53 @@ describe('TagsInput chips', () => {
     const keys = tags.getState().items.map((item) => item.id);
     expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
     tags.destroy();
+  });
+});
+
+// A Combobox reads its inputs live (a Command copies them when it is created).
+describe('Combobox live inputs', () => {
+  it('reads no filter once a locale getter destroys the controller during an update', () => {
+    let destroyed = false;
+    let readsAfterTeardown = 0;
+    const filter = () => true;
+    // Adapters pass live inputs, so the filter is read again on each recompute.
+    const inputs = {
+      items,
+      defaultInputValue: 'a',
+      defaultOpen: true,
+      get filter() { if (destroyed) readsAfterTeardown += 1; return filter; },
+    };
+    const controller = createComboboxController(inputs);
+    const next = {
+      get locale() {
+        if (!destroyed) { destroyed = true; controller.destroy(); }
+        return 'fr';
+      },
+    };
+    expect(() => controller.update(next)).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(readsAfterTeardown).toBe(0);
+  });
+
+  it('reads no default input once its filter destroys the controller during a reset', () => {
+    let destroyed = false;
+    let armed = false;
+    let readsAfterTeardown = 0;
+    const inputs = {
+      items,
+      defaultValue: 'apple',
+      defaultOpen: true,
+      get defaultInputValue() { if (destroyed) readsAfterTeardown += 1; return ''; },
+      filter: () => {
+        if (armed && !destroyed) { destroyed = true; controller.destroy(); }
+        return true;
+      },
+    };
+    const controller = createComboboxController(inputs);
+    controller.actions.setInputValue('a');
+    armed = true;
+    expect(() => controller.actions.reset()).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(readsAfterTeardown).toBe(0);
   });
 });
