@@ -341,11 +341,14 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
 
   it('reports no opening once a subscriber destroys the controller as it opens', () => {
     const onOpenChange = vi.fn();
-    const controller = create({ items, onOpenChange });
-    let armed = false;
-    controller.subscribe((state) => { if (armed && state.open) controller.destroy(); }, (state) => state);
-    armed = true;
+    const controller = create({ items, defaultOpen: false, onOpenChange });
+    expect(controller.getState().open).toBe(false);
+    let destroyedOpen = false;
+    controller.subscribe((state) => {
+      if (state.open && !destroyedOpen) { destroyedOpen = true; controller.destroy(); }
+    }, { emitInitial: false });
     expect(() => controller.actions.setInputValue('b')).not.toThrow();
+    expect(destroyedOpen).toBe(true);
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
@@ -366,6 +369,29 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     armed = true;
     expect(() => controller.actions.reset()).not.toThrow();
     expect(onValueChange).not.toHaveBeenCalled();
+  });
+
+  it('reads no filter once a locale getter destroys the controller during an update', () => {
+    let destroyed = false;
+    let readsAfterTeardown = 0;
+    const filter = () => true;
+    // Adapters pass live inputs, so the filter is read again on each recompute.
+    const inputs = {
+      items,
+      defaultInputValue: 'a',
+      defaultOpen: true,
+      get filter() { if (destroyed) readsAfterTeardown += 1; return filter; },
+    };
+    const controller = create(inputs);
+    const next = {
+      get locale() {
+        if (!destroyed) { destroyed = true; controller.destroy(); }
+        return 'fr';
+      },
+    };
+    expect(() => controller.update(next)).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(readsAfterTeardown).toBe(0);
   });
 
   it('reports no selection once a subscriber destroys the controller on its update', () => {

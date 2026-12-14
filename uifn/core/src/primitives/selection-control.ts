@@ -384,6 +384,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // controller itself.
   let torndown = false;
   const currentFilter = (): UIFnSelectionFilter | undefined => {
+    if (torndown) return undefined;
     const filter = filterOverride ? filterOverride.filter : inputs.filter;
     return filter && ((item, query) => !torndown && filter(item, query));
   };
@@ -1316,6 +1317,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
+      // Reading this update's inputs can itself destroy the controller (a getter that disposes its owner).
+      if (torndown) return;
       // A new filter or locale can hide the focused option; focus moves to one the list still shows, in the same update.
       const moved = filterChanged || next.locale !== undefined
         ? repairedFocus(store.getQueuedState().inputValue, { ...store.getQueuedState(), ...patchable })
