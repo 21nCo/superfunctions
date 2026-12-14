@@ -30,6 +30,13 @@ export type {
   EmailOtpPluginRuntimeConfig
 } from 'authfn/plugin-types';
 
+/**
+ * Challenges younger than this are never pruned, so a code issued under an
+ * earlier, longer lifetime (a rolling deployment) cannot outlive a newer one
+ * that cleanup removed.
+ */
+const MIN_CHALLENGE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
 export function authFnEmailOtpPlugin(
   config: EmailOtpPluginConfig = {}
 ): AuthFnPlugin<'emailOtp', EmailOtpPluginRuntimeConfig, true> {
@@ -44,7 +51,7 @@ export function authFnEmailOtpPlugin(
       const { windowMs, longestTtlMs } = resolveOtpEmailBudget(ctx.config, {});
       let cutoff = Math.min(
         input.createdBefore.getTime(),
-        input.now.getTime() - Math.max(windowMs, longestTtlMs)
+        input.now.getTime() - Math.max(windowMs, longestTtlMs, MIN_CHALLENGE_RETENTION_MS)
       );
       // The verifier picks an email's newest challenge, so deleting a newer
       // expired one could bring back an older code that is still live (for

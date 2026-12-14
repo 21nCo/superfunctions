@@ -314,20 +314,18 @@ describe('authfn pruneExpiredAuthRecords', () => {
     expect(await ids(database, 'sessions')).toEqual(['still-active']);
   });
 
-  it('keeps a challenge younger than the longest challenge lifetime', async () => {
+  it('keeps a challenge younger than a day and prunes older ones', async () => {
     const database = createDatabase();
     const server = createServer(database);
-    // Default lifetime is shorter than the window, so use a clearly old row
-    // just inside the one-hour window plus a row beyond it.
-    const outside = new Date(NOW.getTime() - 2 * 3_600_000);
-    await addChallenge(database, 'outside-window', {
-      createdAt: outside,
-      expiresAt: new Date(outside.getTime() + 600_000)
-    });
+    const young = new Date(NOW.getTime() - 2 * 3_600_000);
+    const older = new Date(NOW.getTime() - 2 * DAY_MS);
+    for (const [id, createdAt] of [['young', young], ['older', older]] as const) {
+      await addChallenge(database, id, { createdAt, expiresAt: new Date(createdAt.getTime() + 600_000) });
+    }
 
     await server.pruneExpiredAuthRecords({ createdBefore: NOW, now: NOW });
 
-    expect(await ids(database, 'otp_challenges')).toEqual([]);
+    expect(await ids(database, 'otp_challenges')).toEqual(['young']);
   });
 
   it('keeps a newer expired challenge while an older one is still live', async () => {
