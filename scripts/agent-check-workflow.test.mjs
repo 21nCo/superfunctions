@@ -7,9 +7,10 @@
 // missing DEPOT_TOKEN each stop the step before anything from the checkout runs. The CI job installs no npm packages,
 // so the workflow is read by a small reader for its block-style steps that fails on anything it does not expect.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -171,7 +172,9 @@ test('the steps that run for an exact command hold no code from the checkout', (
       assert.equal(step.run, undefined, name);
     }
   }
-  assert.match(stepNamed('Install Rust WASM target').run, /^cd "\$RUNNER_TEMP"\n/);
+  // Runs as the runner with the job's credentials, so nothing may be added to it.
+  const { line, ...rust } = stepNamed('Install Rust WASM target');
+  assert.deepEqual(rust, { name: 'Install Rust WASM target', env: {}, with: {}, run: 'cd "$RUNNER_TEMP"\nrustup target add wasm32-unknown-unknown\n' }, `${FILE}:${line}`);
   assert.equal(stepNamed(ISOLATED).if, "steps.exact.outputs.present == 'true'");
 });
 
@@ -228,7 +231,7 @@ console.log('CHECK_RESULT ' + JSON.stringify({
 `;
 
 /** A checkout as Depot leaves it: the base commit checked out, the patch to the screened commit applied, the command file. */
-function fixture({ persist = false } = {}) {
+function fixture({ persist = false, remote } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'agent-check-workflow-'));
   const workspace = path.join(root, 'workspace');
   const runnerTemp = path.join(root, 'temp');
@@ -254,6 +257,7 @@ function fixture({ persist = false } = {}) {
   git(workspace, 'checkout', '-q', base);
   const applied = spawnSync('git', ['apply'], { cwd: workspace, input: `${patch}\n` });
   assert.equal(applied.status, 0, String(applied.stderr));
+  if (remote) git(workspace, 'config', 'remote.origin.url', remote);
   if (persist) git(workspace, 'config', 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${persist}`).toString('base64')}`);
   const credentials = {
     DEPOT_TOKEN: ['test', 'depot', 'token', randomUUID()].join('-'),
@@ -266,51 +270,63 @@ function fixture({ persist = false } = {}) {
   return { root, workspace, runnerTemp, tree, credentials, argv, user };
 }
 
+/** The environment a step script gets from the runner, plus `env`. */
+function stepEnv(f, env) {
+  const output = path.join(f.runnerTemp, 'output');
+  writeFileSync(output, '');
+  return {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    ...Object.fromEntries(['RUSTUP_HOME', 'CARGO_HOME'].filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
+    RUNNER_TEMP: f.runnerTemp,
+    GITHUB_WORKSPACE: f.workspace,
+    GITHUB_OUTPUT: output,
+    ...env,
+  };
+}
+
 /** Runs a step script as the runner would, in a controlled environment. */
 function runStep(name, f, env) {
   const output = path.join(f.runnerTemp, 'output');
-  writeFileSync(output, '');
-  const result = spawnSync('bash', ['-e', '-c', stepNamed(name).run], {
-    cwd: f.workspace,
-    encoding: 'utf8',
-    timeout: 15 * 60_000,
-    env: {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      ...Object.fromEntries(['RUSTUP_HOME', 'CARGO_HOME'].filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
-      RUNNER_TEMP: f.runnerTemp,
-      GITHUB_WORKSPACE: f.workspace,
-      GITHUB_OUTPUT: output,
-      ...env,
-    },
-  });
+  const result = spawnSync('bash', ['-e', '-c', stepNamed(name).run], { cwd: f.workspace, encoding: 'utf8', timeout: 15 * 60_000, env: stepEnv(f, env) });
   const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').filter(Boolean).map((line) => line.split(/=(.*)/s).slice(0, 2)));
   return { ...result, outputs, text: `${result.stdout}\n${result.stderr}` };
 }
 
-/** The read step, then the isolated step with the credentials (or `override` for them). */
-function runExact(f, override) {
+/** Runs the read step and returns the environment of the isolated step, with the credentials (or `override`). */
+function readExact(f, override) {
   const read = runStep(READ, f, {});
   assert.equal(read.status, 0, read.text);
   assert.equal(read.outputs.present, 'true');
-  const sent = JSON.parse(readFileSync(path.join(f.runnerTemp, 'agent-check-command.json'), 'utf8'));
+  return {
+    DIGEST: read.outputs.digest,
+    AGENT_CHECK_USER: f.user,
+    AGENT_CHECK_SETUP: '[["npm","ci","--ignore-scripts"]]',
+    ...(override ?? f.credentials),
+  };
+}
+
+/** Removes the isolated user, its directories and mounts, and the fixture. */
+function removeFixture(f) {
+  const base = `/var/lib/${f.user}`;
+  spawnSync('sudo', ['-n', 'pkill', '-KILL', '-u', f.user], { stdio: 'ignore' });
+  for (const mount of ['tools/node', 'tools/rustup', 'tools/cargo-bin']) spawnSync('sudo', ['-n', 'umount', `${base}/${mount}`], { stdio: 'ignore' });
+  spawnSync('sudo', ['-n', 'userdel', f.user], { stdio: 'ignore' });
+  spawnSync('sudo', ['-n', 'rm', '-rf', '--one-file-system', base], { stdio: 'ignore' });
+  rmSync(f.root, { recursive: true, force: true });
+}
+
+/** The read step, then the isolated step with the credentials (or `override` for them). */
+function runExact(f, override) {
   try {
-    const result = runStep(ISOLATED, f, {
-      DIGEST: read.outputs.digest,
-      AGENT_CHECK_USER: f.user,
-      AGENT_CHECK_SETUP: '[["npm","ci","--ignore-scripts"]]',
-      ...(override ?? f.credentials),
-    });
+    const env = readExact(f, override);
+    const sent = JSON.parse(readFileSync(path.join(f.runnerTemp, 'agent-check-command.json'), 'utf8'));
+    const result = runStep(ISOLATED, f, env);
     // Whether the step left a process of the isolated user running.
     const left = spawnSync('pgrep', ['-u', f.user], { stdio: 'ignore' }).status !== 1;
     return { ...result, sent, left };
   } finally {
-    const base = `/var/lib/${f.user}`;
-    spawnSync('sudo', ['-n', 'pkill', '-KILL', '-u', f.user], { stdio: 'ignore' });
-    for (const mount of ['tools/node', 'tools/rustup', 'tools/cargo-bin']) spawnSync('sudo', ['-n', 'umount', `${base}/${mount}`], { stdio: 'ignore' });
-    spawnSync('sudo', ['-n', 'userdel', f.user], { stdio: 'ignore' });
-    spawnSync('sudo', ['-n', 'rm', '-rf', '--one-file-system', base], { stdio: 'ignore' });
-    rmSync(f.root, { recursive: true, force: true });
+    removeFixture(f);
   }
 }
 
@@ -482,6 +498,44 @@ liveTest('persisted checkout credentials stop the step', () => {
   assert.equal(result.status, 1, result.text);
   assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(http\.<url>\.extraheader\)/);
   assert.doesNotMatch(result.stdout, confirmation);
+});
+
+liveTest('a remote URL with credentials in it stops the step', () => {
+  const f = fixture({ remote: `https://x-access-token:${['test', 'remote', 'token'].join('-')}@github.com/example/fixture.git` });
+  const result = runExact(f);
+  assert.equal(result.status, 1, result.text);
+  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(remote\.<name>\.url\)/);
+  assert.ok(!result.text.includes('test-remote-token'), 'the remote URL was printed');
+  assert.doesNotMatch(result.stdout, confirmation);
+});
+
+liveTest('a cancelled step leaves no process of the isolated user', async () => {
+  const f = fixture();
+  // A check that starts a process of its own and keeps running until the step is cancelled.
+  const argv = ['node', '-e', 'require("node:child_process").spawn("sleep", ["600"], { detached: true, stdio: "ignore" }).unref(); setInterval(() => {}, 1000);'];
+  writeFileSync(path.join(f.workspace, '.depot', 'agent-check.command'), `${JSON.stringify({ nonce: randomUUID(), tree: f.tree, argv })}\n`);
+  try {
+    const step = spawn('bash', ['-e', '-c', stepNamed(ISOLATED).run], { cwd: f.workspace, env: stepEnv(f, readExact(f)), stdio: ['ignore', 'pipe', 'inherit'] });
+    const exited = once(step, 'exit');
+    let stdout = '';
+    step.stdout.on('data', (data) => {
+      stdout += data;
+    });
+    let running = false;
+    for (let attempt = 0; attempt < 600 && !running && step.exitCode === null; attempt += 1) {
+      running = confirmation.test(stdout) && spawnSync('pgrep', ['-u', f.user, '-x', 'sleep'], { stdio: 'ignore' }).status === 0;
+      if (!running) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert.ok(running, stdout);
+    neverPrinted(f, { text: stdout });
+    // Cancelled as a runner cancels a step: the step's shell is sent SIGTERM.
+    step.kill('SIGTERM');
+    const [code] = await exited;
+    assert.equal(code, 143, stdout);
+    assert.equal(spawnSync('pgrep', ['-u', f.user], { stdio: 'ignore' }).status, 1, 'a process of the isolated user is still running');
+  } finally {
+    removeFixture(f);
+  }
 });
 
 liveTest('a source that is not the screened commit stops the step', () => {

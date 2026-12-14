@@ -256,6 +256,31 @@ jobs:
           # Only so the probe can look for it: the step fails if the isolated user can read it anywhere.
           CHECKOUT_TOKEN: ${{ github.token }}
         run: |
+          # However the step ends (the check finishing, a failure or a cancellation), no process of the isolated user
+          # outlives it. node runs in the background so a signal to this shell runs its trap at once.
+          stop_isolated_user() {
+            status=$?
+            trap - EXIT INT TERM
+            if id -u -- "$AGENT_CHECK_USER" >/dev/null 2>&1; then
+              clean=(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin)
+              left() { "${clean[@]}" pgrep -u "$AGENT_CHECK_USER" >/dev/null || "${clean[@]}" pgrep -U "$AGENT_CHECK_USER" >/dev/null; }
+              for attempt in $(seq 20); do
+                left || break
+                "${clean[@]}" sudo -n -u "$AGENT_CHECK_USER" -- kill -KILL -1 2>/dev/null || true
+                "${clean[@]}" sudo -n pkill -KILL -u "$AGENT_CHECK_USER" || true
+                "${clean[@]}" sudo -n pkill -KILL -U "$AGENT_CHECK_USER" || true
+                sleep 0.1
+              done
+              if left; then
+                echo "::error::a process of the isolated user is still running after the step"
+                status=1
+              fi
+            fi
+            exit "$status"
+          }
+          trap stop_isolated_user EXIT
+          trap "exit 130" INT
+          trap "exit 143" TERM
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
@@ -370,6 +395,13 @@ jobs:
             const kinds = (keys) => [...new Set(keys.split("\n").filter(Boolean).map((key) => key.startsWith("http.") ? "http.<url>.extraheader" : key.startsWith("url.") ? "url.<base>.insteadof" : key.split(".")[0]))];
             if (persisted.status === 0) fail(`the checkout persisted credentials in .git/config (${kinds(persisted.stdout.toString()).join(", ")})`);
             if (persisted.status !== 1) fail(`cannot read .git/config in the checkout: ${lastLine(persisted.stderr) || `exit ${persisted.status}`}`);
+            // Nor a remote URL with user info in it (a token can be the user name or the password).
+            const remotes = spawnSync("git", ["config", "--file", gitConfig, "--null", "--get-regexp", "^remote\\..*\\.(url|pushurl)$"], { cwd: "/", env: SYSTEM, stdio: ["ignore", "pipe", "pipe"] });
+            if (remotes.status !== 0 && remotes.status !== 1) fail(`cannot read .git/config in the checkout: ${lastLine(remotes.stderr) || `exit ${remotes.status}`}`);
+            const userInfo = remotes.stdout.toString().split("\0").filter(Boolean).map((entry) => entry.split("\n"))
+              .filter(([, ...value]) => /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value.join("\n")))
+              .map(([key]) => key.endsWith(".pushurl") ? "remote.<name>.pushurl" : "remote.<name>.url");
+            if (userInfo.length) fail(`the checkout persisted credentials in .git/config (${[...new Set(userInfo)].join(", ")})`);
 
             // The private copy the check runs in: the checkout as Depot patched it, without the command file.
             const copy = (from, to, exclude, what) => system("bash", ["-c",
@@ -729,7 +761,8 @@ jobs:
                 process.exitCode = result.error ? 127 : result.status ?? 1;
               });
             }
-          '
+          ' &
+          wait "$!"
 
       # Turbo runs nothing, and passes, for a filter that matches no package or only packages without a build, typecheck
       # or test script: require at least one of those tasks, with a command, in a selected package itself.
