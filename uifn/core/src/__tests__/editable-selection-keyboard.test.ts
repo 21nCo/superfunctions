@@ -267,6 +267,78 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(destroyed).toBe(true);
   });
 
+  it('stops an update that changes items and value once a subscriber destroys the controller on the items', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, value: null, defaultInputValue: 'a', defaultOpen: true, onValueChange });
+    let armed = false;
+    let destroyed = false;
+    controller.subscribe(() => { if (armed && !destroyed) { destroyed = true; controller.destroy(); } });
+    armed = true;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => { if (destroyed) callsAfterTeardown += 1; return true; });
+    const cherry = [...items, { value: 'cherry', label: 'Cherry' }];
+    // The new items publish first; the value sync and the focus repair after them must not run on the destroyed controller.
+    expect(() => controller.update({ items: cherry, value: 'banana', inputValue: 'b', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+    expect(onValueChange).not.toHaveBeenCalled();
+    // A call made after the teardown is still refused.
+    expect(() => controller.update({ value: 'apple' })).toThrow(/destroyed/);
+  });
+
+  it('calls the filter no more once it destroys the controller during the focus repair', () => {
+    const controller = create({ items, defaultInputValue: 'a', defaultOpen: true });
+    let destroyed = false;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => {
+      if (destroyed) callsAfterTeardown += 1;
+      else { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    expect(() => controller.update({ locale: 'fr', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+  });
+
+  it('reports no selection once the filter destroys the controller while the chosen label is matched', () => {
+    const onValueChange = vi.fn();
+    const onInputValueChange = vi.fn();
+    let armed = false;
+    let destroyed = false;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => {
+      if (destroyed) callsAfterTeardown += 1;
+      else if (armed) { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    const controller = create({ items, open: true, filter, onValueChange, onInputValueChange });
+    armed = true;
+    expect(() => controller.actions.select('banana')).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+
+  it('publishes no typed query once the filter destroys the controller while matching it', () => {
+    const onInputValueChange = vi.fn();
+    let armed = false;
+    let destroyed = false;
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => {
+      if (destroyed) callsAfterTeardown += 1;
+      else if (armed) { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    const controller = create({ items, open: true, filter, onInputValueChange });
+    armed = true;
+    expect(() => controller.actions.setInputValue('b')).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+    expect(onInputValueChange).not.toHaveBeenCalled();
+    expect(() => controller.actions.setInputValue('c')).toThrow(/destroyed/);
+  });
+
   it('reports no selection once a subscriber destroys the controller on its update', () => {
     const onValueChange = vi.fn();
     const onAnnouncement = vi.fn();
