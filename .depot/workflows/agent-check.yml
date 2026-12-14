@@ -260,7 +260,9 @@ jobs:
           # outlives it. node runs in the background so a signal to this shell runs its trap at once.
           stop_isolated_user() {
             status=$?
-            trap - EXIT INT TERM
+            # A later cancel signal (a runner may send INT, then TERM) must not cut the cleanup short.
+            trap - EXIT
+            trap "" INT TERM
             clean=(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin)
             # Only a user this run created: node records it once useradd has succeeded.
             created() { [ -e "$RUNNER_TEMP/agent-check-user-created" ]; }
@@ -280,6 +282,16 @@ jobs:
               sweep
               sleep 0.1
             done
+            # node still running after that (busy with work as root): stop it, so it cannot start anything as the
+            # isolated user once the step has ended. It is this shell's own child, just seen to be running.
+            if running; then
+              kill -TERM "$launcher" 2>/dev/null || true
+              for attempt in $(seq 50); do
+                running || break
+                sleep 0.1
+              done
+              if running; then kill -KILL "$launcher" 2>/dev/null || true; fi
+            fi
             for attempt in $(seq 20); do
               left || break
               sweep

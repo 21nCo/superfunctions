@@ -593,7 +593,7 @@ liveTest('a cancelled step leaves no process of the isolated user', async () => 
   }
 });
 
-liveTest('a step cancelled before the command starts never starts it', async () => {
+liveTest('a step cancelled before the command starts never starts it, however many signals it gets', async () => {
   const f = fixture();
   try {
     const step = spawn('bash', ['-e', '-c', stepNamed(ISOLATED).run], { cwd: f.workspace, env: stepEnv(f, readExact(f)), stdio: ['ignore', 'pipe', 'inherit'] });
@@ -608,9 +608,13 @@ liveTest('a step cancelled before the command starts never starts it', async () 
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.ok(stdout.includes('agent-check source: tree'), stdout);
+    // Cancelled in stages, as a runner may cancel: SIGINT, then SIGTERM while the cleanup is still running.
+    step.kill('SIGINT');
+    await new Promise((resolve) => setTimeout(resolve, 50));
     step.kill('SIGTERM');
-    const [code] = await exited;
-    assert.equal(code, 143, stdout);
+    const [code, signal] = await exited;
+    assert.equal(signal, null, `the cleanup was killed by ${signal}`);
+    assert.ok([130, 143].includes(code), `${code}\n${stdout}`);
     await closed;
     assert.doesNotMatch(stdout, confirmation);
     assert.equal(spawnSync('pgrep', ['-u', f.user], { stdio: 'ignore' }).status, 1, 'a process of the isolated user is still running');
