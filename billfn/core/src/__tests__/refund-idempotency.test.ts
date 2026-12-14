@@ -5220,18 +5220,59 @@ describe('queued refund events that meet a conflict', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a failed history retry on its message until the dead-letter marker clear lands', async () => {
+    const fixture = await startContendedHistory();
+    const { env, queue, worker, advance, track } = fixture;
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    env.hooks.afterFindOne = undefined;
+    advance(settlementDelay);
+    const [job] = await deferredRetries(env);
+    const jobId = job!.id;
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    const failRefundWrite = (args: Parameters<NonNullable<typeof env.hooks.beforeUpdateMany>>[0]) => {
+      if (args.model === 'refunds') throw runError;
+    };
+    rejectJobWrite(env, rejectsMarkerWrite(null));
+    const rejectClear = env.hooks.beforeUpdateMany;
+    env.hooks.beforeUpdateMany = (args) => {
+      failRefundWrite(args);
+      return rejectClear?.(args);
+    };
+    const fail = vi.spyOn(queue, 'fail');
+    const deadLettered = () => fail.mock.calls.filter(([, options]) => 'deadLetter' in options);
+
+    await expect(worker.runNext()).rejects.toBe(runError);
+    expectRetryCleanupFailure(track, jobId);
+    expect(deadLettered()).toEqual([]);
+    const [held] = await queue.peek(queueName, 40);
+    expect(held).toMatchObject({ state: 'pending', payload: { jobId } });
+
+    // The store recovers before the held message comes back. The rerun fails the same way and its marker clear lands.
+    env.hooks.beforeUpdateMany = failRefundWrite;
+    advance(jobLease);
+    await expect(worker.runNext()).rejects.toBe(runError);
+    expect(deadLettered()).toEqual([[held!.id, expect.objectContaining({ deadLetter: true })]]);
+    const failed = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find(({ id }) => id === jobId);
+    expect(failed).toMatchObject({ status: 'failed' });
+    expect(failed?.deferredHistoryRetry ?? null).toBeNull();
+
+    env.hooks.beforeUpdateMany = undefined;
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, []);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { source: 'history', failure: 'domain conflict', atCap: false },
     { source: 'contended delivery', failure: 'domain conflict', atCap: false },
     { source: 'ordinary delivery', failure: 'lease extension rejected', atCap: false },
     { source: 'history', failure: 'missing receipt', atCap: false },
-    { source: 'history', failure: 'marker clear rejected', atCap: false },
     { source: 'ordinary delivery', failure: 'lease extension rejected', atCap: true },
     { source: 'history', failure: 'domain conflict', atCap: true },
     { source: 'history', failure: 'missing receipt', atCap: true }
   ] as const)('dead-letters a webhook job from $source after $failure (at cap: $atCap)', async ({ source, failure, atCap }) => {
     const fixture = await (source === 'history' ? startContendedHistory() : queuedSettledPartial());
-    const { env, event, queue, worker, advance, track } = fixture;
+    const { env, event, queue, worker, advance } = fixture;
     if (source === 'history') {
       await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
     } else if (source === 'contended delivery') {
@@ -5258,8 +5299,6 @@ describe('queued refund events that meet a conflict', () => {
       ? new Error('test lease extension unavailable')
       : createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
     if (leaseFailure) vi.spyOn(queue, 'extendLease').mockRejectedValueOnce(runError);
-    const rejectClear = failure === 'marker clear rejected';
-    if (rejectClear) rejectJobWrite(env, rejectsMarkerWrite(null));
     const beforeUpdate = env.hooks.beforeUpdateMany;
     const markerWrite = vi.fn();
     env.hooks.beforeUpdateMany = (args) => {
@@ -5279,12 +5318,7 @@ describe('queued refund events that meet a conflict', () => {
     if (leaseFailure) expect(markerWrite).not.toHaveBeenCalled();
     const failed = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find(({ id }) => id === jobId);
     expect(failed).toMatchObject({ status: 'failed' });
-    expect(failed?.deferredHistoryRetry ?? null).toBe(missingReceipt ? 'exhausted' : rejectClear ? 'queued' : null);
-    if (rejectClear) {
-      expectRetryCleanupFailure(track, jobId);
-      expect(env.refundCharge).toHaveBeenCalledTimes(1);
-      return;
-    }
+    expect(failed?.deferredHistoryRetry ?? null).toBe(missingReceipt ? 'exhausted' : null);
     advance(2 * jobLease + 1);
     await expectBackfillQueues(fixture, []);
     if (missingReceipt) {

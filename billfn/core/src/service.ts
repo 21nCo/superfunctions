@@ -1078,6 +1078,18 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return webhookRetryCanLeaveQueue(await getReconciliationJobRecord(deps, jobId));
   }
 
+  /**
+   * A dead letter can end a webhook job's message once no backfill will redispatch the job: its queued history marker
+   * is cleared or spent, or it never had one. A failed clear or an unrecorded failure keeps the message.
+   */
+  async function finishWebhookDeadLetter(jobId: string, error: unknown, failure?: RecordedReconciliationFailure) {
+    if (failure && await recordWebhookRetryDisposition(jobId, error, 'dead-letter', failure)) {
+      return true;
+    }
+    const job = await getReconciliationJobRecord(deps, jobId);
+    return job?.status === 'succeeded' || job?.deferredHistoryRetry !== 'queued';
+  }
+
   function webhookRetryCanLeaveQueue(job: BillFnReconciliationJob | null) {
     return job?.status === 'succeeded' || job?.deferredHistoryRetry === 'exhausted' || job?.deferredHistoryRetry === 'unqueued';
   }
@@ -2231,6 +2243,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     recordWebhookRetryDisposition,
     exhaustedWebhookRetry,
     finishWebhookDeliveryCap,
+    finishWebhookDeadLetter,
     retainContendedWebhookRetry
   };
 }
@@ -2329,7 +2342,7 @@ function isQueueLeaseLost(error: unknown): boolean {
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
   const {
     enqueueReconciliationJob, now, metrics, runReconciliationJob, recordWebhookRetryDisposition, exhaustedWebhookRetry,
-    finishWebhookDeliveryCap, retainContendedWebhookRetry
+    finishWebhookDeliveryCap, finishWebhookDeadLetter, retainContendedWebhookRetry
   } = createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
@@ -2456,12 +2469,14 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               ...fence
             });
           } else {
-            if (webhookJobId && failure) {
-              await recordWebhookRetryDisposition(webhookJobId, error, 'dead-letter', failure).catch(() =>
-                trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId)
-              );
+            const canDeadLetter = !webhookJobId || await finishWebhookDeadLetter(webhookJobId, error, failure).catch(() => false);
+            if (canDeadLetter) {
+              await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
+            } else {
+              // A backfill redispatches a stale queued retry, so this message keeps the job until its marker moves.
+              trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId);
+              await retryMessage(reason, RECONCILIATION_JOB_CLAIM_LEASE_MS);
             }
-            await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
           }
         } catch (queueError) {
           // A lost lease means another worker owns the message; report the run's own error.
