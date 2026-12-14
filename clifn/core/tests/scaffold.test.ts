@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat,
 import os from "node:os";
 import path from "node:path";
 
-import { createScaffold, type ScaffoldOperation } from "../src/scaffold.js";
+import { createScaffold, type ScaffoldOperation, type ScaffoldResult } from "../src/scaffold.js";
 
 const posix = process.platform === "linux" || process.platform === "darwin";
 
@@ -140,6 +140,20 @@ describe("createScaffold", () => {
       return kind === "mkdir" ? { kind, path: target } : { kind, path: target, content: "replacement" };
     }
 
+    async function expectInBothModes(
+      operation: ScaffoldOperation,
+      outcome: { code: string } | ScaffoldResult,
+    ): Promise<void> {
+      for (const dryRun of [true, false]) {
+        const result = scaffold.apply([operation], { cwd: root, dryRun });
+        if ("code" in outcome) {
+          await expect(result).rejects.toMatchObject(outcome);
+        } else {
+          await expect(result).resolves.toEqual(outcome);
+        }
+      }
+    }
+
     it.each([
       ["canonical path from an aliased cwd", "alias", "root", ""],
       ["ancestor alias from a physical cwd", "root", "prefix/root", ""],
@@ -217,12 +231,7 @@ describe("createScaffold", () => {
       ] as const)("rejects %s %s through a parent link to an inaccessible outside directory (%s)", async (kind, target, ifExists) => {
         await symlink(locked, path.join(root, "a"), "dir");
         const operation = { ...operationAt(kind, target), ...(ifExists ? { ifExists } : {}) } as ScaffoldOperation;
-        await whileLocked(async () => {
-          for (const dryRun of [true, false]) {
-            await expect(scaffold.apply([operation], { cwd: root, dryRun }))
-              .rejects.toMatchObject({ code: "CLIFN_SCAFFOLD_INVALID_PATH" });
-          }
-        });
+        await whileLocked(() => expectInBothModes(operation, { code: "CLIFN_SCAFFOLD_INVALID_PATH" }));
         await expect(readdir(locked)).resolves.toEqual([]);
       });
 
@@ -240,10 +249,7 @@ describe("createScaffold", () => {
       await mkdir(outside);
       await symlink(outside, alias, "dir");
       const operation = operationAt(kind, path.join(alias, "output"));
-      for (const dryRun of [true, false]) {
-        await expect(scaffold.apply([operation], { cwd: root, dryRun }))
-          .rejects.toMatchObject({ code: "CLIFN_SCAFFOLD_INVALID_PATH" });
-      }
+      await expectInBothModes(operation, { code: "CLIFN_SCAFFOLD_INVALID_PATH" });
       await expect(stat(path.join(outside, "output"))).rejects.toMatchObject({ code: "ENOENT" });
     });
 
@@ -275,11 +281,7 @@ describe("createScaffold", () => {
       await symlink(target, leaf);
       const operation = { kind: "write-file", path: "bridge/leaf", content: "replacement", ifExists } as const;
 
-      for (const dryRun of [true, false]) {
-        const result = scaffold.apply([operation], { cwd: root, dryRun });
-        if (code) await expect(result).rejects.toMatchObject({ code });
-        else await expect(result).resolves.toEqual({ written: [], skipped: ["bridge/leaf"] });
-      }
+      await expectInBothModes(operation, code ? { code } : { written: [], skipped: ["bridge/leaf"] });
       await expect(readlink(leaf)).resolves.toBe(target);
       if (destination === "dangling") await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
       else await expect(readFile(target, "utf8")).resolves.toBe("original");
