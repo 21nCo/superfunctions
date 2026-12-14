@@ -80,9 +80,22 @@
   // moved, or that was already elsewhere, belongs to whatever brought the sidebar back.
   let gapFocus: HTMLElement | undefined;
 
-  /** Records where focus is after the shell moved it, while an opener is kept for a replacement <Sidebar>. */
-  function noteShellFocus(): void {
-    if (suspendedReturn) gapFocus = activeElement() ?? undefined;
+  /**
+   * Moves focus as the shell, recording the element while an opener is kept for a replacement <Sidebar>. The record is
+   * set before the move, so a focus handler that brings a <Sidebar> back at once sees it, and kept afterwards only when
+   * focus is on that element: a handler that sent focus elsewhere made that the app's choice.
+   */
+  function shellFocus(element: HTMLElement, move: () => boolean): boolean {
+    const kept = suspendedReturn;
+    if (kept) gapFocus = element;
+    const moved = move();
+    if (kept && suspendedReturn === kept) gapFocus = activeElement() === element ? element : undefined;
+    return moved;
+  }
+
+  function focusMain(): void {
+    const target = main;
+    if (target) shellFocus(target, () => { target.focus({ preventScroll: true }); return activeElement() === target; });
   }
 
   function dropSuspended(): void {
@@ -196,10 +209,10 @@
     return matches.length === 1 ? matches[0] : target;
   }
 
-  function focusOr(candidate: HTMLElement | undefined, fallback: HTMLElement | undefined): void {
+  function focusOrMain(candidate: HTMLElement | undefined): void {
     const target = remounted(candidate);
-    if (target && !unreachable(target) && focusUIFnElement(target) && activeElement() === target) return;
-    fallback?.focus({ preventScroll: true });
+    if (target && !unreachable(target) && shellFocus(target, () => focusUIFnElement(target) && activeElement() === target)) return;
+    focusMain();
   }
 
   // Moves focus into an overlay when it opens, and back to what opened it when it closes,
@@ -272,10 +285,7 @@
       const active = activeElement();
       const hidden = active && within(root, active) && inHiddenPart(active);
       const gone = before && (!before.isConnected || inHiddenPart(before)) && lostFocus(active);
-      if (hidden || gone) {
-        main?.focus({ preventScroll: true });
-        noteShellFocus();
-      }
+      if (hidden || gone) focusMain();
     });
   });
 
@@ -292,10 +302,7 @@
     queueMicrotask(() => {
       // An overlay that opened again in the meantime has taken focus; it returns focus here when it closes.
       if (shownOverlay) returnFocus ??= target;
-      else {
-        focusOr(target, main);
-        noteShellFocus();
-      }
+      else focusOrMain(target);
     });
   }
 
@@ -475,10 +482,7 @@
         const held = active && !shownOverlay && within(root, active) ? active : null;
         sidebarsMounted -= 1;
         if (held) queueMicrotask(() => {
-          if (!held.isConnected && lostFocus(activeElement())) {
-            main?.focus({ preventScroll: true });
-            noteShellFocus();
-          }
+          if (!held.isConnected && lostFocus(activeElement())) focusMain();
         });
       });
     },
