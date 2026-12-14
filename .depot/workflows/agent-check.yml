@@ -442,20 +442,23 @@ jobs:
               [/^shallow$/, new RegExp(`^(?:${oid}\\n)*$`)],
               [new RegExp(`^objects/(?:[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})|pack/pack-${oid}\\.(?:pack|idx|rev))$`)],
             ];
-            const gitMembers = ["", "/objects", "/refs"].map((dir) => `./.git${dir}`);
+            // Names stay bytes throughout (a ref name need not be UTF-8); patterns see them as Latin-1, one character per byte.
+            const bytes = (...parts) => Buffer.concat(parts.map((part) => typeof part === "string" ? Buffer.from(part) : part));
+            const gitMembers = ["", "/objects", "/refs"].map((dir) => bytes(`./.git${dir}`));
             const pickGit = (dir) => {
-              for (const entry of fs.readdirSync(path.join(checkoutGit, dir), { withFileTypes: true })) {
-                const name = dir ? `${dir}/${entry.name}` : entry.name;
-                if (entry.isDirectory() && /^(objects|refs)(\/|$)/.test(name)) pickGit(name);
-                const rule = entry.isFile() && gitFiles.find(([pattern]) => pattern.test(name));
+              for (const entry of fs.readdirSync(bytes(checkoutGit, "/", dir), { encoding: "buffer", withFileTypes: true })) {
+                const name = dir.length ? bytes(dir, "/", entry.name) : entry.name;
+                const text = name.toString("latin1");
+                if (entry.isDirectory() && /^(objects|refs)(\/|$)/.test(text)) pickGit(name);
+                const rule = entry.isFile() && gitFiles.find(([pattern]) => pattern.test(text));
                 if (!rule) continue;
-                if (rule[1] && !rule[1].test(fs.readFileSync(path.join(checkoutGit, name), "latin1"))) fail("the checkout .git holds a HEAD, ref, packed-refs or shallow file unlike what git writes");
-                gitMembers.push(`./.git/${name}`);
+                if (rule[1] && !rule[1].test(fs.readFileSync(bytes(checkoutGit, "/", name), "latin1"))) fail("the checkout .git holds a HEAD, ref, packed-refs or shallow file unlike what git writes");
+                gitMembers.push(bytes("./.git/", name));
               }
             };
-            pickGit("");
+            pickGit(Buffer.alloc(0));
             const gitList = path.join(process.env.RUNNER_TEMP, "agent-check-git-files");
-            fs.writeFileSync(gitList, gitMembers.map((name) => `${name}\0`).join(""), { flag: "wx" });
+            fs.writeFileSync(gitList, bytes(...gitMembers.flatMap((name) => [name, "\0"])), { flag: "wx" });
             copy(workspace, src, ["--null", "--no-recursion", "-T", gitList], "copying the repository");
             const repositoryConfig = path.join(process.env.RUNNER_TEMP, "agent-check-git-config");
             fs.writeFileSync(repositoryConfig, `[core]\n\trepositoryformatversion = ${format === "sha256" ? 1 : 0}\n\tfilemode = true\n\tbare = false\n${format === "sha256" ? "[extensions]\n\tobjectformat = sha256\n" : ""}`, { flag: "wx" });
