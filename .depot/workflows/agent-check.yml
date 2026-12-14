@@ -432,9 +432,10 @@ jobs:
             sudo(["chmod", "0700", checkoutGit], "closing .git in the checkout");
 
             // The private copy the check runs in: the checkout as Depot patched it, without the command file and without .git.
+            // The extracting tar runs as the isolated user, so it checks the stop marker first, as every such process does.
             const copy = (from, to, args, what) => system("bash", ["-c",
-              "set -o pipefail; from=$1 user=$2 to=$3; shift 3; tar -C \"$from\" --anchored -cf - \"$@\" | sudo -n -u \"$user\" -- env -i PATH=/usr/bin:/bin tar -C \"$to\" -xf -",
-              "copy", from, user, to, ...args], what);
+              "set -o pipefail; from=$1 user=$2 to=$3 stop=$4; shift 4; tar -C \"$from\" --anchored -cf - \"$@\" | sudo -n -u \"$user\" -- env -i PATH=/usr/bin:/bin /bin/sh -c \"test ! -e \\\"\\$0\\\" || exit 125; exec tar -C \\\"\\$1\\\" -xf -\" \"$stop\" \"$to\"",
+              "copy", from, user, to, `/var/lib/${user}.stop`, ...args], what);
             copy(workspace, src, ["--exclude=./.depot/agent-check.command", "--exclude=./.git", "--", "."], "copying the source");
             // Of .git, only what git needs to read the repository, each file chosen by its name and, for the text ones, checked
             // for what git writes there: HEAD, refs and packed-refs naming objects, shallow, and object files and pack data. The
