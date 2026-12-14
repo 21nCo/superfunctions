@@ -88,11 +88,9 @@ function toCloudflareAddress(value: string): string | CloudflareEmailAddress {
   }
   let name = trimmed.slice(0, open).trim();
   if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) {
-    name = name.slice(1, -1);
+    name = name.slice(1, -1).replace(/\\(.)/g, '$1');
   }
-  // The edge client strips the outer quotes before the provider sees the sender, so
-  // decode quoted pairs whether or not the quotes are still there.
-  name = name.replace(/\\(.)/g, '$1').trim();
+  name = name.trim();
   const email = trimmed.slice(open + 1, -1).trim();
   if (!isBareEmail(email)) {
     return trimmed;

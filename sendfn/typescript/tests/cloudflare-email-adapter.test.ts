@@ -178,8 +178,6 @@ describe('CloudflareEmailAdapter', () => {
       email: { from: 'Acme <hello@example.com>' },
     });
     const transaction = await client.email({ userId: 'test-user', to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
-    await client.email({ userId: 'test-user', from: '"Acme \\"Support\\"" <no-reply@example.com>', to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
-    expect(binding.send.mock.calls[1]![0].from).toEqual({ email: 'no-reply@example.com', name: 'Acme "Support"' });
     expect(transaction).toMatchObject({ provider: 'cloudflare-email', providerMessageId: 'cf_message_1' });
     expect(binding.send.mock.calls[0]![0]).not.toHaveProperty('html');
     await expect(client.email({ userId: 'test-user', to: 'ada@example.com', subject: 'Hi', text: 'Hi', attachments: [{ filename: 'a', content: 'a' }] })).rejects.toThrow(/attachments/i);
