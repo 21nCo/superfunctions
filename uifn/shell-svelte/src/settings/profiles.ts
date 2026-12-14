@@ -222,11 +222,15 @@ export function profileSummary(
   const selected = choices?.paired ? selectedFamily(choices, appearance) : undefined;
   // A selected family that does not show the mode's theme names no theme either, not even by its other side.
   const naming = selected && !shows(selected) ? named.filter((family) => family !== selected) : named;
-  // A theme the picker does not offer, such as one the policy fixes, is named by its family among every registered
-  // theme.
-  const nameOf = (id: string, side: 'light' | 'dark') => naming.some((family) => family.light === id || family.dark === id)
-    ? themeName(naming, id, side)
-    : themeName(derived(), id, side);
+  // A family that lists the theme on the mode's side names it. One that lists it only on its other side names it only
+  // when users can pick that side, so the name does not follow an unused theme. Otherwise, as for a theme the picker
+  // does not offer, such as one the policy fixes, its family among every registered theme names it.
+  const editable = (side: 'light' | 'dark') => !policy || policy.axes[`scheme.${side}`].mode === 'editable';
+  const nameOf = (id: string, side: 'light' | 'dark') =>
+    naming.find((family) => family[side] === id)?.label ??
+    (editable(side) && naming.some((family) => family.light === id || family.dark === id)
+      ? themeName(naming, id, side)
+      : themeName(derived(), id, side));
   const lightName = nameOf(light, 'light');
   const darkName = nameOf(dark, 'dark');
   // A paired picker names the family it would show selected; otherwise the family that pairs exactly these themes.
