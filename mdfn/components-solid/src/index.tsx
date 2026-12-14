@@ -123,4 +123,4 @@ export const MdfnAuthoringChrome: Component<MdfnAuthoringChromeProps> = (props) 
 };
 
 export { MdfnEditor } from "@mdfn/solid";
-export const MDFN_COMPONENTS_SOLID_VERSION = "0.1.2" as const;
+export const MDFN_COMPONENTS_SOLID_VERSION = "0.1.3" as const;

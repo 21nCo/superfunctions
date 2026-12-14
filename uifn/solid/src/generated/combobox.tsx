@@ -20,7 +20,7 @@ export const ComboboxDefinition: SolidPrimitiveDefinition<ComboboxProps> = {
   inputNames: ["value","defaultValue","inputValue","items","multiple","name","disabled","readOnly","required"],
   context: ComboboxContext,
   createController: createComboboxController as never,
-  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","reference":["control","input","trigger"],"matchReferenceWidth":true,"highlight":{"stateKey":"highlightedItem","part":"item"}})],
+  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","fallbackTrigger":"input","reference":["control","input","trigger"],"insideParts":["label","input","clear"],"matchReferenceWidth":true,"highlight":{"stateKey":"highlightedItem","part":"item"}})],
 };
 
 function ComboboxRootElement(props: JSX.IntrinsicElements['div']): JSX.Element {

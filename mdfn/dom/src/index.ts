@@ -8,7 +8,7 @@ import { EditorState as PmEditorState, Plugin as PmPlugin, TextSelection as PmTe
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, tableEditing } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { markdownInputRules, undoInputRule } from "./input-rules";
-import { blockToMdfnNode, documentToProseMirror, mdfnSchema } from "./schema";
+import { blockToMdfnNode, documentToProseMirror, mdfnSchema, quotedBlocks } from "./schema";
 import { buildSpanTable, fallbackPlan, inlineSignature, planSpans, projectionSpanTable, sameShapeAsProjection, type SpanPlan, type SpanTable } from "./spans";
 
 export type DomCommand =
@@ -135,14 +135,22 @@ function positionSegments(pmDocument: import("prosemirror-model").Node, document
       }
       return;
     }
-    // A container whose children do not pair with the source's (a view-only empty paragraph inside a quote) maps as one piece.
-    const unpaired = !root && pmNode.childCount !== (mdfnNode.content?.length ?? 0);
+    // Children with Markdown: a view-only empty paragraph in a quote has none, so it takes no source block.
+    const sourced = pmNode.type === mdfnSchema.nodes.blockquote && !root ? quotedBlocks(pmNode) : undefined;
+    // A container whose children do not pair with the source's (a view-only empty paragraph inside a list item) maps as one piece.
+    const unpaired = !root && (sourced ? sourced.length : pmNode.childCount) !== (mdfnNode.content?.length ?? 0);
     if (pmNode.isAtom || pmNode.childCount === 0 || unpaired) {
       if (mdfnNode.source) segments.push({ pmFrom: before, pmTo: before + pmNode.nodeSize, sourceFrom: mdfnNode.source.from, sourceTo: mdfnNode.source.to });
       return;
     }
+    let pairedIndex = 0;
     pmNode.forEach((child, offset, index) => {
-      const mapped = root && documentIndex ? documentIndex[index] : index;
+      let mapped = root && documentIndex ? documentIndex[index] : index;
+      if (sourced) {
+        if (!sourced.includes(child)) return;
+        mapped = pairedIndex;
+        pairedIndex += 1;
+      }
       if (mapped < 0) return;
       walk(child, mdfnNode.content?.[mapped], root ? offset : before + 1 + offset);
     });
@@ -420,6 +428,34 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
     syncing = false;
   });
 
+  // The caret is in the view-only empty paragraph of a top-level quote: the Markdown becomes a new quoted paragraph.
+  const quoteInsertion = (markdown: string, current: ReturnType<EditorController["getState"]>): { at: number; text: string; caret: number } | undefined => {
+    const caret = view.state.selection.$from;
+    if (!view.state.selection.empty || caret.depth !== 2 || caret.parent.type !== mdfnSchema.nodes.paragraph || caret.parent.content.size > 0 || caret.node(1).type !== mdfnSchema.nodes.blockquote || !spanTable) return undefined;
+    const quote = caret.node(1);
+    const kept = quotedBlocks(quote);
+    if (kept.includes(caret.parent) || markdown.length === 0) return undefined;
+    const documentIndex = spanTable.documentIndex[caret.index(0)];
+    const children = documentIndex >= 0 ? current.document.content[documentIndex]?.content : undefined;
+    const slot = caret.index(1);
+    let paired = 0;
+    quote.forEach((child, _offset, index) => { if (index < slot && kept.includes(child)) paired += 1; });
+    const before = paired > 0 ? children?.[paired - 1]?.source : undefined;
+    const after = children?.[paired]?.source;
+    const anchor = before ?? after;
+    if (!anchor || children?.length !== kept.length) return undefined;
+    const source = current.markdown;
+    const lineBreak = /\r\n/.test(source) ? "\r\n" : /\r/.test(source) && !/\n/.test(source) ? "\r" : "\n";
+    const lineStart = Math.max(source.lastIndexOf("\n", anchor.from - 1), source.lastIndexOf("\r", anchor.from - 1)) + 1;
+    const prefix = /^[ \t]*(?:>[ \t]?)+/.exec(source.slice(lineStart, anchor.from))?.[0];
+    if (!prefix) return undefined;
+    const quotedText = markdown.split(/\r\n|\r|\n/).join(`${lineBreak}${prefix}`);
+    const blank = `${lineBreak}${prefix.trimEnd()}${lineBreak}${prefix}`;
+    return before
+      ? { at: before.to, text: `${blank}${quotedText}`, caret: before.to + blank.length + quotedText.length }
+      : { at: after!.from, text: `${quotedText}${blank}`, caret: after!.from + quotedText.length };
+  };
+
   const insertMarkdownAt = (markdown: string): boolean => {
     if (readOnly) return false;
     const caret = view.state.selection.$from;
@@ -439,7 +475,17 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
         .withSource("visual:selection"));
       view.updateState(controllerStateToPmState(options.controller.getState()));
     }
+    // A selection that starts in a view-only quoted paragraph has no source start: delete it in the view first, which also writes the edit to the source.
+    const start = view.state.selection.$from;
+    if (!view.state.selection.empty && start.depth >= 2 && start.parent.type === mdfnSchema.nodes.paragraph && start.parent.content.size === 0 && start.node(1).type === mdfnSchema.nodes.blockquote) {
+      view.dispatch(view.state.tr.deleteSelection());
+    }
     const state = options.controller.getState();
+    const quoted = quoteInsertion(markdown, state);
+    if (quoted) {
+      options.controller.dispatch(new MdfnTransaction().replaceSource(quoted.at, quoted.at, quoted.text).setSelection({ kind: "text", anchor: quoted.caret, head: quoted.caret }).withSource("command:insert-markdown"));
+      return true;
+    }
     if (markdown.length === 0 && (state.selection?.kind !== "text" || state.selection.anchor === state.selection.head)) return true;
     const selection = state.selection?.kind === "text" ? state.selection : { anchor: state.markdown.length, head: state.markdown.length };
     const from = Math.min(selection.anchor, selection.head);
@@ -497,4 +543,4 @@ export function createDomEditor(options: DomEditorOptions): DomEditor {
 }
 
 export { mdfnSchema, documentToProseMirror, proseMirrorToDocument } from "./schema";
-export const MDFN_DOM_VERSION = "0.1.2" as const;
+export const MDFN_DOM_VERSION = "0.1.3" as const;

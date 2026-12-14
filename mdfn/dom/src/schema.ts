@@ -171,11 +171,21 @@ function inlineFromPm(node: PmNode): MdfnNode[] {
   return output;
 }
 
+/**
+ * The children of a block quote that have Markdown: an empty paragraph from Enter stays in the
+ * view only until text is typed into it, because `>` lines alone parse back to nothing.
+ */
+export function quotedBlocks(quote: PmNode): readonly PmNode[] {
+  const isEmpty = (child: PmNode): boolean => child.type === mdfnSchema.nodes.paragraph && child.content.size === 0;
+  const kept = quote.content.content.filter((child) => !isEmpty(child));
+  return kept.length > 0 ? kept : quote.content.content;
+}
+
 function pmToBlock(node: PmNode, dirty: boolean, topLevelSource?: SourceSpan): MdfnNode {
   const source = topLevelSource ?? sourceFromAttrs(node, dirty);
   if (node.type === mdfnSchema.nodes.paragraph) return { type: "paragraph", source, content: inlineFromPm(node) };
   if (node.type === mdfnSchema.nodes.heading) return { type: "heading", source, attrs: { level: node.attrs.level }, content: inlineFromPm(node) };
-  if (node.type === mdfnSchema.nodes.blockquote) return { type: "blockquote", source, content: node.content.content.map((child) => pmToBlock(child, dirty)) };
+  if (node.type === mdfnSchema.nodes.blockquote) return { type: "blockquote", source, content: quotedBlocks(node).map((child) => pmToBlock(child, dirty)) };
   if (node.type === mdfnSchema.nodes.horizontal_rule) return { type: "thematicBreak", source };
   if (node.type === mdfnSchema.nodes.code_block) return { type: "codeBlock", source, text: node.textContent, attrs: { language: node.attrs.language, meta: node.attrs.meta } };
   if (node.type === mdfnSchema.nodes.bullet_list || node.type === mdfnSchema.nodes.ordered_list) return { type: "list", source, attrs: { ordered: node.type === mdfnSchema.nodes.ordered_list, start: node.attrs.order ?? 1, spread: node.attrs.spread === true }, content: node.content.content.map((child) => pmToBlock(child, dirty)) };

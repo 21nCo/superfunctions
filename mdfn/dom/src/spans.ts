@@ -1,6 +1,6 @@
 import type { MdfnDocument, SourceSpan } from "@mdfn/core";
 import type { Node as PmNode } from "prosemirror-model";
-import { mdfnSchema } from "./schema";
+import { mdfnSchema, quotedBlocks } from "./schema";
 
 /**
  * Source spans for the top-level blocks of the live ProseMirror document.
@@ -84,6 +84,38 @@ export function fallbackPlan(after: PmNode, hadSource: boolean): SpanPlan {
   return { spans, clearsSource: hadSource && spans.every((span) => !span) };
 }
 
+/** The spans of the blocks before and after the changed region, which keep their source untouched. */
+function untouchedSpans(table: SpanTable, newCount: number, prefix: number, suffix: number, oldEnd: number, newEnd: number): (SourceSpan | undefined)[] {
+  const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
+  const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
+  for (let index = 0; index < prefix; index += 1) {
+    const span = table.spans[index];
+    if (span) spans[index] = keep(span);
+  }
+  for (let offset = 0; offset < suffix; offset += 1) {
+    const span = table.spans[oldEnd + offset];
+    if (span) spans[newEnd + offset] = keep(span);
+  }
+  return spans;
+}
+
+/**
+ * Where blocks new to a changed region start in the source: right after the block before the
+ * region, or else right before the block after it. Undefined when the document has no other
+ * block with source.
+ */
+function insertionPoint(table: SpanTable, prefix: number, oldEnd: number): number | undefined {
+  for (let index = prefix - 1; index >= 0; index -= 1) {
+    const span = table.spans[index];
+    if (span) return span.to;
+  }
+  for (let index = oldEnd; index < table.spans.length; index += 1) {
+    const span = table.spans[index];
+    if (span) return span.from;
+  }
+  return undefined;
+}
+
 /**
  * Works out the source span of every top-level block after an edit, but only when the mapping
  * is exact: one changed region (a common prefix and suffix of equal blocks are untouched) whose
@@ -112,18 +144,16 @@ export function planSpans(before: PmNode, after: PmNode, table: SpanTable): Span
   else if (oldCount === newCount && Array.from({ length: oldEnd - prefix }, (_unused, offset) => prefix + offset).every((index) => table.spans[index] || isUnsourcedBlock(after.child(index)))) {
     // Same number of blocks, as before source spans: a block that became an empty paragraph is still that block.
     pairs = oldSourced.map((oldIndex) => [oldIndex, oldIndex]);
+  } else if (oldSourced.length === 0 && newSourced.length > 0 && insertionPoint(table, prefix, oldEnd) !== undefined) {
+    // Only view-only blocks (or none) were replaced by blocks with text: they are new in the source.
+    const point = insertionPoint(table, prefix, oldEnd)!;
+    const spans = untouchedSpans(table, newCount, prefix, suffix, oldEnd, newEnd);
+    for (const index of newSourced) spans[index] = { from: point, to: point, preservation: "semantic", dirty: true, syntax: { retyped: true } };
+    return { spans, clearsSource: false };
   } else return fallbackPlan(after, hadSource);
 
-  const spans: (SourceSpan | undefined)[] = new Array(newCount).fill(undefined);
+  const spans = untouchedSpans(table, newCount, prefix, suffix, oldEnd, newEnd);
   const keep = (span: SourceSpan): SourceSpan => ({ ...span, dirty: false });
-  for (let index = 0; index < prefix; index += 1) {
-    const span = table.spans[index];
-    if (span) spans[index] = keep(span);
-  }
-  for (let offset = 0; offset < suffix; offset += 1) {
-    const span = table.spans[oldEnd + offset];
-    if (span) spans[newEnd + offset] = keep(span);
-  }
   for (const [oldIndex, newIndex] of pairs) {
     const span = table.spans[oldIndex]!;
     const { raw: _raw, ...rest } = span;
@@ -162,14 +192,16 @@ export function inlineSignature(doc: PmNode): string {
 function shapeOf(node: PmNode): string {
   if (node.isTextblock || node.isLeaf) return node.type.name;
   const parts: string[] = [];
-  node.forEach((child) => parts.push(shapeOf(child)));
+  const children = node.type === mdfnSchema.nodes.blockquote ? quotedBlocks(node) : node.content.content;
+  for (const child of children) parts.push(shapeOf(child));
   return `${node.type.name}(${parts.join(",")})`;
 }
 
 /**
  * Whether the edited view still has the structure the source parses to, apart from view-only
- * top-level empty paragraphs. An empty paragraph inside a quote or list item has no Markdown,
- * so keeping it would pair the quote's other children with the wrong source blocks.
+ * top-level empty paragraphs and the empty paragraphs of a block quote that has other content
+ * (both stay in the view until text is typed into them). An empty paragraph inside a list item
+ * has no Markdown, so keeping it would pair the item's other children with the wrong source blocks.
  */
 export function sameShapeAsProjection(view: PmNode, projected: PmNode): boolean {
   const shapes = (doc: PmNode): string[] => {

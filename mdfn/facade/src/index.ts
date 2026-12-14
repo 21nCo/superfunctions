@@ -21,4 +21,4 @@ export function createMdfn(
   });
 }
 
-export const MDFN_VERSION = "0.1.2" as const;
+export const MDFN_VERSION = "0.1.3" as const;

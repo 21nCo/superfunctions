@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.31
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+- Part events pass the key's `keyCode` on to core, so the Enter that confirms a WebKit IME composition (key code 229) is left to the IME.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.29
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.28
+
+- Bind the Combobox popup to its input when the trigger is omitted.
+
+## 0.0.27
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
+
 ## 0.0.26
 
 - Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.

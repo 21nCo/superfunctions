@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/InputGroup",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"input-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"5eff213921ee926faa2b5b916c3984248091d7db9dc61e7ce85ff44fc222f937","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"input-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"20ddfdc5304021459ab0e523bc35f256c78ecafdca3e6f9e3f33cf164fd4b156","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

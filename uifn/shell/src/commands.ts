@@ -37,14 +37,34 @@ export interface CommandOptions {
   readonly onError?: (error: unknown, info: { readonly id: string; readonly kind: 'command' | 'source' }) => unknown;
 }
 
-export interface CommandRegistry<Context> {
-  register(command: Command<Context>): () => void;
-  registerSource(source: CommandSource<Context>): () => void;
+/** One consumer's searches: a newer search cancels only this session's earlier one. */
+export interface CommandSearch<Context> {
   search(query: string, context: Context): Promise<CommandSnapshot<Context>>;
   getSnapshot(): CommandSnapshot<Context>;
   subscribe(listener: (snapshot: CommandSnapshot<Context>) => unknown): () => void;
+  /** Cancels the pending search and drops the subscribers. */
+  destroy(): void;
+}
+
+export interface CommandRegistry<Context> {
+  register(command: Command<Context>): () => void;
+  registerSource(source: CommandSource<Context>): () => void;
+  /** Searches the registry's default session, shared by every caller of `search`. */
+  search(query: string, context: Context): Promise<CommandSnapshot<Context>>;
+  getSnapshot(): CommandSnapshot<Context>;
+  subscribe(listener: (snapshot: CommandSnapshot<Context>) => unknown): () => void;
+  /** A search session of its own, so another consumer's searches neither replace its results nor cancel it. */
+  createSearch(): CommandSearch<Context>;
   run(command: string | CommandResult<Context>, context: Context): Promise<boolean>;
   destroy(): void;
+}
+
+interface SearchSession<Context> extends CommandSearch<Context> {
+  removePublished(registration: CommandRegistration<Context> | SourceRegistration<Context>): void;
+  /** Adds a newly registered command to the published results when it matches the session's last search. */
+  addPublished(registration: CommandRegistration<Context>): void;
+  /** Closes the session at once and returns what notifies its subscribers and aborts its pending search. */
+  shut(): () => void;
 }
 
 interface SourceRegistration<Context> {
@@ -98,13 +118,9 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
   const sources = new Map<string, SourceRegistration<Context>>();
   const resultSources = new WeakMap<CommandResult<Context>, SourceRegistration<Context>>();
   const recent = new Map<string, number>();
-  const listeners = new Set<(snapshot: CommandSnapshot<Context>) => unknown>();
+  const sessions = new Set<SearchSession<Context>>();
   let sequence = 0;
-  let active: AbortController | null = null;
   let destroyed = false;
-  let snapshot: CommandSnapshot<Context> = Object.freeze({
-    query: '', commandsOnly: false, loading: false, results: Object.freeze([]),
-  });
 
   function reportError(error: unknown, id: string, kind: 'command' | 'source'): void {
     notifyCallback(() => options.onError?.(error, { id, kind }), 'UIfn command error handler failed.');
@@ -114,21 +130,12 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
     notifyCallback(() => listener(value), 'UIfn command subscriber failed.');
   }
 
-  function publish(query: string, commandsOnly: boolean, loading: boolean, results: CommandResult<Context>[]): void {
-    const next = Object.freeze({ query, commandsOnly, loading, results: Object.freeze(results) });
-    snapshot = next;
-    for (const listener of [...listeners]) {
-      if (snapshot !== next) break;
-      if (listeners.has(listener)) notify(listener, next);
-    }
+  function removePublished(registration: CommandRegistration<Context> | SourceRegistration<Context>): void {
+    for (const session of [...sessions]) session.removePublished(registration);
   }
 
-  function removePublished(registration: CommandRegistration<Context> | SourceRegistration<Context>): void {
-    const { query, commandsOnly, loading, results } = snapshot;
-    const remaining = results.filter((result) => (
-      result.kind === 'command' ? resultCommands.get(result) : resultSources.get(result)
-    ) !== registration);
-    if (remaining.length !== results.length) publish(query, commandsOnly, loading, remaining);
+  function addPublished(registration: CommandRegistration<Context>): void {
+    for (const session of [...sessions]) session.addPublished(registration);
   }
 
   function canRun(command: Command<Context>, context: Context, isCurrent = () => true): boolean {
@@ -170,6 +177,177 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
     });
   }
 
+  const empty: CommandSnapshot<Context> = Object.freeze({
+    query: '', commandsOnly: false, loading: false, results: Object.freeze([]),
+  });
+
+  function createSession(): SearchSession<Context> {
+    const listeners = new Set<(snapshot: CommandSnapshot<Context>) => unknown>();
+    let active: AbortController | null = null;
+    let closed = false;
+    let snapshot = empty;
+    // The last search's query, context and matched commands. A source that answers later orders the same list, so a
+    // command registered meanwhile stays in the results.
+    let last: { readonly query: string; readonly context: Context; readonly matches: RankedCommand<Context>[] } | null = null;
+
+    function publish(query: string, commandsOnly: boolean, loading: boolean, results: CommandResult<Context>[]): void {
+      const next = Object.freeze({ query, commandsOnly, loading, results: Object.freeze(results) });
+      snapshot = next;
+      for (const listener of [...listeners]) {
+        if (snapshot !== next) break;
+        if (listeners.has(listener)) notify(listener, next);
+      }
+    }
+
+    const session: SearchSession<Context> = {
+      async search(rawQuery, context) {
+        if (destroyed || closed) return snapshot;
+        const previous = active;
+        const request = new AbortController();
+        const { signal } = request;
+        active = request;
+        const isCurrent = () => active === request && !signal.aborted;
+        // The last search no longer stands for this session's results; this one does once its commands are matched.
+        last = null;
+        previous?.abort();
+        if (!isCurrent()) return snapshot;
+        const input = rawQuery.trim();
+        const commandsOnly = input.startsWith('>');
+        const query = commandsOnly ? input.slice(1).trim() : input;
+        const providers = commandsOnly ? [] : [...sources.values()];
+        const matches = matchCommands(query, context, isCurrent);
+        if (!isCurrent()) return snapshot;
+        // A command disposed while matching (from another command's `when`) is not kept.
+        for (let index = matches.length - 1; index >= 0; index -= 1) {
+          const { registration } = matches[index]!;
+          if (commands.get(registration.command.id) !== registration) matches.splice(index, 1);
+        }
+        last = { query, context, matches };
+        if (!providers.length) active = null;
+        publish(query, commandsOnly, providers.length > 0, orderCommands(matches));
+        if (!providers.length || !isCurrent()) return snapshot;
+
+        const batches = new Map<SourceRegistration<Context>, CommandResult<Context>[]>();
+        let remaining = providers.length;
+        async function load(registration: SourceRegistration<Context>): Promise<void> {
+          const { source } = registration;
+          const sourceRequest = new AbortController();
+          const { signal: removal } = registration.removal;
+          let cancel = () => {};
+          const cancelled = new Promise<undefined>((resolve) => {
+            cancel = () => {
+              sourceRequest.abort();
+              resolve(undefined);
+            };
+          });
+          signal.addEventListener('abort', cancel, { once: true });
+          removal.addEventListener('abort', cancel, { once: true });
+          try {
+            if (!isCurrent() || sources.get(source.id) !== registration) return;
+            const items = await Promise.race([source.search(query, context, sourceRequest.signal), cancelled]);
+            if (items && isCurrent() && sources.get(source.id) === registration) {
+              const sourceResults: CommandResult<Context>[] = [];
+              for (const item of items) {
+                const result = Object.freeze({ kind: 'source', source: source.id, item } as const);
+                resultSources.set(result, registration);
+                sourceResults.push(result);
+              }
+              batches.set(registration, sourceResults);
+            }
+          } catch (error) {
+            if (isCurrent() && sources.get(source.id) === registration) reportError(error, source.id, 'source');
+          } finally {
+            signal.removeEventListener('abort', cancel);
+            removal.removeEventListener('abort', cancel);
+            remaining--;
+            if (isCurrent()) {
+              const results = orderCommands(matches);
+              for (const provider of providers) {
+                if (sources.get(provider.source.id) !== provider) continue;
+                for (const result of batches.get(provider) ?? []) results.push(result);
+              }
+              if (remaining === 0) active = null;
+              publish(query, commandsOnly, remaining > 0, results);
+            }
+          }
+        }
+
+        const pending: Promise<void>[] = [];
+        for (const provider of providers) {
+          if (!isCurrent()) break;
+          pending.push(load(provider));
+        }
+        await Promise.all(pending);
+        return snapshot;
+      },
+      getSnapshot: () => snapshot,
+      subscribe(listener) {
+        if (destroyed || closed) return () => undefined;
+        const subscription = (value: CommandSnapshot<Context>) => listener(value);
+        listeners.add(subscription);
+        notify(subscription, snapshot);
+        return () => { listeners.delete(subscription); };
+      },
+      removePublished(registration) {
+        // A disposed command leaves the cached matches too, so a long-lived session keeps no disposed callbacks.
+        if (last) {
+          const index = last.matches.findIndex((match) => match.registration === registration);
+          if (index !== -1) last.matches.splice(index, 1);
+        }
+        const { query, commandsOnly, loading, results } = snapshot;
+        const remaining = results.filter((result) => (
+          result.kind === 'command' ? resultCommands.get(result) : resultSources.get(result)
+        ) !== registration);
+        if (remaining.length !== results.length) publish(query, commandsOnly, loading, remaining);
+      },
+      addPublished(registration) {
+        const search = last;
+        if (closed || !search) return;
+        const { command } = registration;
+        if (search.matches.some((match) => match.registration === registration)) return;
+        // A `when` that searches again and then throws reports nothing: its search is no longer current.
+        if (!canRun(command, search.context, () => last === search) || commands.get(command.id) !== registration) return;
+        const rank = commandRank(command, search.query, matcher, words);
+        // A callback may have searched again or matched this registration meanwhile.
+        if (rank === undefined || last !== search || search.matches.some((match) => match.registration === registration)) return;
+        search.matches.push({ registration, rank });
+        const { query, commandsOnly, loading, results } = snapshot;
+        publish(query, commandsOnly, loading, [
+          ...orderCommands(search.matches),
+          ...results.filter((result) => result.kind === 'source'),
+        ]);
+      },
+      shut() {
+        if (closed) return () => undefined;
+        // Closed and emptied before any callback runs, so a subscriber or abort handler that searches again is
+        // refused and reads no old results. Subscribers then hear the empty snapshot once.
+        closed = true;
+        sessions.delete(session);
+        const request = active;
+        active = null;
+        last = null;
+        const subscribers = [...listeners];
+        snapshot = empty;
+        return () => {
+          // A subscriber that unsubscribed meanwhile (from another shutdown callback) hears nothing.
+          for (const listener of subscribers) {
+            if (!listeners.delete(listener)) continue;
+            notify(listener, empty);
+          }
+          request?.abort();
+        };
+      },
+      destroy() {
+        if (session === shared) return;
+        session.shut()();
+      },
+    };
+    if (!destroyed) sessions.add(session);
+    return session;
+  }
+
+  const shared = createSession();
+
   return {
     register(command) {
       if (destroyed || !command.id.trim() || !command.label.trim() || commands.has(command.id)) {
@@ -177,6 +355,7 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
       }
       const registration = { command };
       commands.set(command.id, registration);
+      addPublished(registration);
       return () => {
         if (commands.get(command.id) !== registration) return;
         commands.delete(command.id);
@@ -194,78 +373,6 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         removePublished(registration);
         registration.removal.abort();
       };
-    },
-    async search(rawQuery, context) {
-      if (destroyed) return snapshot;
-      const previous = active;
-      const request = new AbortController();
-      const { signal } = request;
-      active = request;
-      const isCurrent = () => active === request && !signal.aborted;
-      previous?.abort();
-      if (!isCurrent()) return snapshot;
-      const input = rawQuery.trim();
-      const commandsOnly = input.startsWith('>');
-      const query = commandsOnly ? input.slice(1).trim() : input;
-      const providers = commandsOnly ? [] : [...sources.values()];
-      const matches = matchCommands(query, context, isCurrent);
-      if (!isCurrent()) return snapshot;
-      if (!providers.length) active = null;
-      publish(query, commandsOnly, providers.length > 0, orderCommands(matches));
-      if (!providers.length || !isCurrent()) return snapshot;
-
-      const batches = new Map<SourceRegistration<Context>, CommandResult<Context>[]>();
-      let remaining = providers.length;
-      async function load(registration: SourceRegistration<Context>): Promise<void> {
-        const { source } = registration;
-        const sourceRequest = new AbortController();
-        const { signal: removal } = registration.removal;
-        let cancel = () => {};
-        const cancelled = new Promise<undefined>((resolve) => {
-          cancel = () => {
-            sourceRequest.abort();
-            resolve(undefined);
-          };
-        });
-        signal.addEventListener('abort', cancel, { once: true });
-        removal.addEventListener('abort', cancel, { once: true });
-        try {
-          if (!isCurrent() || sources.get(source.id) !== registration) return;
-          const items = await Promise.race([source.search(query, context, sourceRequest.signal), cancelled]);
-          if (items && isCurrent() && sources.get(source.id) === registration) {
-            const sourceResults: CommandResult<Context>[] = [];
-            for (const item of items) {
-              const result = Object.freeze({ kind: 'source', source: source.id, item } as const);
-              resultSources.set(result, registration);
-              sourceResults.push(result);
-            }
-            batches.set(registration, sourceResults);
-          }
-        } catch (error) {
-          if (isCurrent() && sources.get(source.id) === registration) reportError(error, source.id, 'source');
-        } finally {
-          signal.removeEventListener('abort', cancel);
-          removal.removeEventListener('abort', cancel);
-          remaining--;
-          if (isCurrent()) {
-            const results = orderCommands(matches);
-            for (const provider of providers) {
-              if (sources.get(provider.source.id) !== provider) continue;
-              for (const result of batches.get(provider) ?? []) results.push(result);
-            }
-            if (remaining === 0) active = null;
-            publish(query, commandsOnly, remaining > 0, results);
-          }
-        }
-      }
-
-      const pending: Promise<void>[] = [];
-      for (const provider of providers) {
-        if (!isCurrent()) break;
-        pending.push(load(provider));
-      }
-      await Promise.all(pending);
-      return snapshot;
     },
     async run(result, context) {
       if (destroyed) return false;
@@ -295,24 +402,19 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
         return false;
       }
     },
-    getSnapshot: () => snapshot,
-    subscribe(listener) {
-      if (destroyed) return () => undefined;
-      const subscription = (value: CommandSnapshot<Context>) => listener(value);
-      listeners.add(subscription);
-      notify(subscription, snapshot);
-      return () => { listeners.delete(subscription); };
-    },
+    search: (query, context) => shared.search(query, context),
+    getSnapshot: () => shared.getSnapshot(),
+    subscribe: (listener) => shared.subscribe(listener),
+    createSearch: () => createSession(),
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      active?.abort();
-      active = null;
-      listeners.clear();
       commands.clear();
       sources.clear();
       recent.clear();
-      publish('', false, false, []);
+      // Every session is closed before any of their subscribers or abort handlers run.
+      const finish = [...sessions].map((session) => session.shut());
+      for (const notifyAndAbort of finish) notifyAndAbort();
     },
   };
 }

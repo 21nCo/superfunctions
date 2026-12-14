@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.0-experimental.8
+
+- Add `createSearch()` to the command registry: a search session of its own, whose searches, snapshot and subscribers are independent of other sessions and of the registry's shared one.
+- Add `hasRightPanel`, which says whether the layout was created with the `rightPanel` option.
+- Command search matches accented labels and keywords from an unaccented query (`reg` finds `Réglages`) through @uifn/core 0.0.31.
+- A command registered after a search joins that session's results at once when it matches the last query and context, including while search sources are still loading.
+- A command search session's shutdown and a destroyed shortcut registry no longer notify a subscriber that unsubscribed meanwhile; a destroyed shortcut registry tells its remaining subscribers once, so a `ShortcutHint` that outlives it stops showing its label.
+
+## 0.1.0-experimental.7
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.1.0-experimental.6
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.1.0-experimental.5
+
+- Use the current UIfn core.
+
 ## 0.1.0-experimental.4
 
 - Use the current UIfn core.

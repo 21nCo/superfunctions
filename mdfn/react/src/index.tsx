@@ -165,4 +165,4 @@ function SourceFallback({ controller, ariaLabel, readOnly, error }: { controller
   );
 }
 
-export const MDFN_REACT_VERSION = "0.1.2" as const;
+export const MDFN_REACT_VERSION = "0.1.3" as const;

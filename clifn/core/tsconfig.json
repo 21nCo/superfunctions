@@ -6,10 +6,11 @@
     "declaration": true,
     "outDir": "dist",
     "rootDir": "src",
+    "allowJs": true,
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "src/windows-file.mjs"],
   "exclude": ["dist", "node_modules"]
 }

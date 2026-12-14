@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+- Part events pass the key's `keyCode` on to core, so the Enter that confirms a WebKit IME composition (key code 229) is left to the IME.
+
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Keep React-portalled popup size and density in sync with committed ancestor attributes.
+
+## 0.0.29
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
+
 ## 0.0.28
 
 - Combobox honours its `filter` prop through @uifn/core 0.0.27, and re-filters when only `filter` changes (an inline filter that gives the same result re-renders nothing); the unimplemented `virtualization` prop is removed.

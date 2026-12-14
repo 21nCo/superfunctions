@@ -37,9 +37,11 @@ export type {
   DatafnComposableRoute,
   DatafnPluginRoutePlacement,
   DatafnPluginRoutePlacementResult,
+  DatafnAuthorizationResult,
   DatafnServerConfig,
   DatafnServer,
 } from "./server.js";
+export type { DatafnKvKeyAllowlist } from "./kv-key-access.js";
 export type { RateLimitConfig } from "./core-types.js";
 export type { DatafnRevisionsConfig } from "./execution/revisions.js";
 export type {

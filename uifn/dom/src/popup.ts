@@ -25,6 +25,8 @@ export interface UIFnPopupDomBindingOptions {
   readonly content: ResolveElement;
   readonly positioner?: ResolveElement;
   readonly reference?: ResolveElement;
+  /** Interactive elements that belong to the popup but may sit outside its reference and content. */
+  readonly insideElements?: () => readonly (HTMLElement | null)[];
   readonly placement?: UIFnPlacement;
   readonly strategy?: UIFnPositionStrategy;
   readonly sideOffset?: number;
@@ -121,32 +123,19 @@ export function createUIFnPopupDomBinding(
   const layer = platform.layers.register({
     id: `${options.id}-layer`,
     element: content,
+    insideElements: () => [trigger(), reference(), floating(), ...(options.insideElements?.() ?? [])],
     enabled: false,
     dismissOnPointerOutside: options.closeOnPointerOutside ?? true,
     dismissOnFocusOutside: options.closeOnFocusOutside ?? true,
     dismissOnEscape: options.closeOnEscape ?? true,
     onDismiss: () => options.setOpen(false),
   });
-  let triggerBranch: HTMLElement | null = null;
-  let releaseTriggerBranch: () => void = () => undefined;
-  const syncTriggerBranch = () => {
-    const nextTrigger = trigger();
-    if (nextTrigger === triggerBranch) return;
-    releaseTriggerBranch();
-    triggerBranch = nextTrigger;
-    releaseTriggerBranch = nextTrigger
-      ? layer.addBranch(nextTrigger)
-      : () => undefined;
-  };
-  syncTriggerBranch();
-
   const portalNode = options.portalNode ?? floatingElement;
-  if (portalNode && !options.portalManagedExternally) {
+  if (!options.portalDisabled && !options.portalManagedExternally) {
     portal = createUIFnPortal(scope, {
       id: `${options.id}-portal`,
       node: portalNode,
       target: options.portalTarget,
-      disabled: options.portalDisabled,
       registerBranch(element) {
         return layer.addBranch(element);
       },
@@ -234,11 +223,6 @@ export function createUIFnPopupDomBinding(
 
   const sync = () => {
     if (destroyed) return;
-    // Compound adapters may replace part nodes while publishing controller
-    // state. Keep the trigger branch and layer resolvers attached to the
-    // currently committed elements so an in-popup pointer event is never
-    // misclassified as outside after a value update.
-    syncTriggerBranch();
     const nextOpen = options.getOpen(controller.getState());
     layer.update({
       enabled: nextOpen,
@@ -283,7 +267,6 @@ export function createUIFnPopupDomBinding(
   } catch (error) {
     unsubscribe();
     releaseKeyDown();
-    releaseTriggerBranch();
     positioner?.destroy();
     portal?.destroy();
     layer.destroy();
@@ -305,7 +288,6 @@ export function createUIFnPopupDomBinding(
       unsubscribe();
       releaseKeyDown();
       closeResources();
-      releaseTriggerBranch();
       positioner?.destroy();
       portal?.destroy();
       layer.destroy();
