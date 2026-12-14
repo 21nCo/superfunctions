@@ -31,13 +31,13 @@ export function resolvePruneInput(
     throw new AuthFnValidationError('createdBefore must be a valid Date', { field: 'createdBefore' });
   }
   const wallClock = fallbackNow();
-  const suppliedNow = input.now ?? wallClock;
+  const suppliedNow = input.now === undefined ? wallClock : input.now;
   if (!(suppliedNow instanceof Date) || Number.isNaN(suppliedNow.getTime())) {
     throw new AuthFnValidationError('now must be a valid Date', { field: 'now' });
   }
   // A clock ahead of the server's would make live records look expired.
   const now = new Date(Math.min(suppliedNow.getTime(), wallClock.getTime()));
-  const limit = input.limit ?? AUTHFN_PRUNE_DEFAULT_LIMIT;
+  const limit = input.limit === undefined ? AUTHFN_PRUNE_DEFAULT_LIMIT : input.limit;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > AUTHFN_PRUNE_MAX_LIMIT) {
     throw new AuthFnValidationError(
       `limit must be a whole number from 1 to ${AUTHFN_PRUNE_MAX_LIMIT}`,

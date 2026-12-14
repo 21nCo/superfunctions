@@ -748,7 +748,7 @@ export interface AuthFnPruneExpiredAuthRecordsResult {
   hasMore: boolean;
   sessions: AuthFnPruneExpiredResult;
   /** One entry per enabled plugin that stores expiring records, keyed by plugin name. */
-  plugins: Record<string, AuthFnPruneExpiredResult>;
+  plugins: Partial<Record<string, AuthFnPruneExpiredResult>>;
 }
 
 export interface AuthFnServer {

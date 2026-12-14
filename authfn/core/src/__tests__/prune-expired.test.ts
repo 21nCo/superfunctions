@@ -256,7 +256,7 @@ describe('authfn pruneExpiredAuthRecords', () => {
 
     const result = await server.pruneExpiredAuthRecords({ createdBefore: CUTOFF, now: NOW });
 
-    expect(result.plugins.emailOtp.deleted).toBe(0);
+    expect(result.plugins.emailOtp?.deleted).toBe(0);
     expect(await ids(database, 'otp_challenges')).toEqual(['extended']);
   });
 
@@ -338,7 +338,9 @@ describe('authfn pruneExpiredAuthRecords', () => {
       { createdBefore: CUTOFF, limit: 0 },
       { createdBefore: CUTOFF, limit: 1.5 },
       { createdBefore: CUTOFF, limit: 1001 },
-      { createdBefore: CUTOFF, now: new Date('invalid') }
+      { createdBefore: CUTOFF, now: new Date('invalid') },
+      { createdBefore: CUTOFF, now: null as unknown as Date },
+      { createdBefore: CUTOFF, limit: null as unknown as number }
     ]) {
       await expect(server.pruneExpiredAuthRecords(input)).rejects.toMatchObject({
         code: 'AUTHFN_VALIDATION_ERROR'
