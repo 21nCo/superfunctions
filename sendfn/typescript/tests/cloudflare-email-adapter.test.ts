@@ -121,6 +121,25 @@ describe('CloudflareEmailAdapter', () => {
     expect(result).toMatchObject({ success: false, error: { code, message: `message for ${code}`, retryable } });
   });
 
+  it('covers exactly the error codes in the Cloudflare Workers API error table', () => {
+    // https://developers.cloudflare.com/email-service/api/send-emails/workers-api/
+    expect(Object.keys(CLOUDFLARE_EMAIL_ERROR_CODES).sort()).toEqual([
+      'E_ACCOUNT_SUSPENDED', 'E_CONTENT_TOO_LARGE', 'E_DAILY_LIMIT_EXCEEDED', 'E_DELIVERY_FAILED',
+      'E_EMAIL_SENDING_NOT_READY', 'E_FIELD_MISSING', 'E_HEADERS_TOO_LARGE', 'E_HEADERS_TOO_MANY',
+      'E_HEADER_NAME_INVALID', 'E_HEADER_NOT_ALLOWED', 'E_HEADER_USE_API_FIELD', 'E_HEADER_VALUE_INVALID',
+      'E_HEADER_VALUE_TOO_LONG', 'E_INTERNAL_SERVER_ERROR', 'E_RATE_LIMIT_EXCEEDED', 'E_RECIPIENT_NOT_ALLOWED',
+      'E_RECIPIENT_PLAN_RESTRICTED', 'E_RECIPIENT_SUPPRESSED', 'E_SENDER_DOMAIN_NOT_AVAILABLE',
+      'E_SENDER_DOMAIN_NOT_CONFIGURED', 'E_SENDER_NOT_VERIFIED', 'E_TOO_MANY_ATTACHMENTS',
+      'E_TOO_MANY_RECIPIENTS', 'E_VALIDATION_ERROR',
+    ]);
+  });
+
+  it('keeps the message of non-Error rejections', async () => {
+    const binding = { send: vi.fn(async () => { throw { code: 'E_RATE_LIMIT_EXCEEDED', message: 'slow down' }; }) };
+    const result = await cloudflareEmailAdapter({ binding }).sendEmail(request);
+    expect(result).toMatchObject({ success: false, error: { code: 'E_RATE_LIMIT_EXCEEDED', message: 'slow down', retryable: true } });
+  });
+
   it('marks only the documented transient and rate-limit codes retryable', () => {
     const retryable = Object.entries(CLOUDFLARE_EMAIL_ERROR_CODES).filter(([, value]) => value).map(([code]) => code);
     expect(retryable.sort()).toEqual(['E_EMAIL_SENDING_NOT_READY', 'E_INTERNAL_SERVER_ERROR', 'E_RATE_LIMIT_EXCEEDED']);

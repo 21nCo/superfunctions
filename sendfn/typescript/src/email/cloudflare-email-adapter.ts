@@ -180,7 +180,8 @@ export class CloudflareEmailAdapter implements EmailProvider {
       return { success: true, messageId, providerMessageId: messageId, timestamp };
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
-      const message = error instanceof Error ? error.message : 'Cloudflare email send failed';
+      const rawMessage = (error as { message?: unknown } | null)?.message;
+      const message = typeof rawMessage === 'string' && rawMessage ? rawMessage : 'Cloudflare email send failed';
       if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(CLOUDFLARE_EMAIL_ERROR_CODES, code)) {
         return failure(timestamp, code, message, CLOUDFLARE_EMAIL_ERROR_CODES[code]!);
       }

@@ -168,7 +168,7 @@ export default {
 };
 ```
 
-The same factory is available as `sendfn/adapters/cloudflare-email`. Supported fields are `from`, `to`, `cc`, `bcc`, `replyTo`, `subject`, `html`, `text` and custom `headers`. Attachments, templates, scheduling and idempotency keys are not supported: a request with attachments fails with the non-retryable `ATTACHMENTS_UNSUPPORTED` error before the binding is called. `tags` and `metadata` are not sent to Cloudflare. The binding's `E_*` error codes become `SendEmailResponse.error.code` unchanged; `E_RATE_LIMIT_EXCEEDED`, `E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY` are retryable, and every other code is not. `isHealthy()` reports whether a binding is configured and never sends mail.
+The same factory is available as `sendfn/adapters/cloudflare-email`. Supported fields are `from`, `to`, `cc`, `bcc`, `replyTo`, `subject`, `html`, `text` and custom `headers`. Attachments, templates, scheduling and idempotency keys are not supported: a request with attachments fails with the non-retryable `ATTACHMENTS_UNSUPPORTED` error before the binding is called. `tags` and `metadata` are not sent to Cloudflare. The binding's documented `E_*` error codes become `SendEmailResponse.error.code` unchanged (any other failure is reported as the non-retryable `CLOUDFLARE_EMAIL_ERROR`); `E_RATE_LIMIT_EXCEEDED`, `E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY` are retryable, and every other code is not. `isHealthy()` reports whether a binding is configured and never sends mail.
 
 ### Sending SMS
 

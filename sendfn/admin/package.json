@@ -1,6 +1,6 @@
 {
   "name": "@sendfn/admin",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Function-owned Super Console administration capability for SendFn",
   "type": "module",
   "main": "./dist/index.js",
