@@ -40,9 +40,11 @@ export function authFnEmailOtpPlugin(
     routes: (ctx) => createOtpRoutes(ctx),
     pruneExpired: async (ctx, input) => {
       // A challenge keeps counting toward the per-email limits until its
-      // window ends, so a cutoff inside the window would loosen them.
-      const { windowMs } = resolveOtpEmailBudget(ctx.config, {});
-      const windowStart = new Date(input.now.getTime() - windowMs);
+      // window ends, and a newer expired challenge hides older codes only
+      // while they are expired too, which holds once the cutoff is older than
+      // the longest challenge lifetime. Keep both.
+      const { windowMs, longestTtlMs } = resolveOtpEmailBudget(ctx.config, {});
+      const windowStart = new Date(input.now.getTime() - Math.max(windowMs, longestTtlMs));
       return pruneExpiredRows(ctx.config, 'otp_challenges', {
         ...input,
         createdBefore: input.createdBefore < windowStart ? input.createdBefore : windowStart

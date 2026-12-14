@@ -30,10 +30,13 @@ export function resolvePruneInput(
   if (!(createdBefore instanceof Date) || Number.isNaN(createdBefore.getTime())) {
     throw new AuthFnValidationError('createdBefore must be a valid Date', { field: 'createdBefore' });
   }
-  const now = input.now ?? fallbackNow();
-  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+  const wallClock = fallbackNow();
+  const suppliedNow = input.now ?? wallClock;
+  if (!(suppliedNow instanceof Date) || Number.isNaN(suppliedNow.getTime())) {
     throw new AuthFnValidationError('now must be a valid Date', { field: 'now' });
   }
+  // A clock ahead of the server's would make live records look expired.
+  const now = new Date(Math.min(suppliedNow.getTime(), wallClock.getTime()));
   const limit = input.limit ?? AUTHFN_PRUNE_DEFAULT_LIMIT;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > AUTHFN_PRUNE_MAX_LIMIT) {
     throw new AuthFnValidationError(
@@ -41,7 +44,7 @@ export function resolvePruneInput(
       { field: 'limit' }
     );
   }
-  return { createdBefore, now, limit };
+  return { createdBefore: new Date(createdBefore.getTime()), now, limit };
 }
 
 /**
@@ -103,12 +106,16 @@ export async function pruneExpiredAuthRecords(
   const input = resolvePruneInput(rawInput);
   const context: AuthFnPluginRuntimeContext = createPluginRuntimeContext(config);
   const sessions = await pruneExpiredRows(config, 'sessions', input);
-  const plugins: Record<string, AuthFnPruneExpiredResult> = {};
+  const plugins: Record<string, AuthFnPruneExpiredResult> = Object.create(null);
   for (const plugin of config.plugins) {
     if (!plugin.pruneExpired) {
       continue;
     }
-    const result = await plugin.pruneExpired(context, input);
+    const result = await plugin.pruneExpired(context, {
+      createdBefore: new Date(input.createdBefore.getTime()),
+      now: new Date(input.now.getTime()),
+      limit: input.limit
+    });
     const previous = plugins[plugin.name];
     plugins[plugin.name] = previous
       ? { deleted: previous.deleted + result.deleted, hasMore: previous.hasMore || result.hasMore }

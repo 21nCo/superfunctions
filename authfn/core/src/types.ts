@@ -721,7 +721,7 @@ export interface AuthFnPruneExpiredAuthRecordsInput {
    * deleted, and only once they have also expired.
    */
   createdBefore: Date;
-  /** Time used for the expiry check; defaults to the current time. */
+  /** Time used for the expiry check; defaults to the current time and is never later than it. */
   now?: Date;
   /** Most records deleted per kind of record in one call, 1 to 1000; defaults to 100. */
   limit?: number;

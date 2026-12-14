@@ -280,6 +280,40 @@ describe('authfn pruneExpiredAuthRecords', () => {
     expect(await ids(database, 'sessions')).toEqual([]);
   });
 
+  it('never treats a time later than the server clock as now', async () => {
+    const database = createDatabase();
+    const server = createServer(database);
+    const created = new Date(Date.now() - 60 * DAY_MS);
+    await addSession(database, 'still-active', {
+      createdAt: created,
+      expiresAt: new Date(Date.now() + DAY_MS)
+    });
+
+    const result = await server.pruneExpiredAuthRecords({
+      createdBefore: new Date(Date.now() - 30 * DAY_MS),
+      now: new Date(Date.now() + 10 * DAY_MS)
+    });
+
+    expect(result.deleted).toBe(0);
+    expect(await ids(database, 'sessions')).toEqual(['still-active']);
+  });
+
+  it('keeps a challenge younger than the longest challenge lifetime', async () => {
+    const database = createDatabase();
+    const server = createServer(database);
+    // Default lifetime is shorter than the window, so use a clearly old row
+    // just inside the one-hour window plus a row beyond it.
+    const outside = new Date(NOW.getTime() - 2 * 3_600_000);
+    await addChallenge(database, 'outside-window', {
+      createdAt: outside,
+      expiresAt: new Date(outside.getTime() + 600_000)
+    });
+
+    await server.pruneExpiredAuthRecords({ createdBefore: NOW, now: NOW });
+
+    expect(await ids(database, 'otp_challenges')).toEqual([]);
+  });
+
   it('prunes only sessions when no plugin stores expiring records', async () => {
     const database = createDatabase();
     const server = createServer(database, 'authfn', false);

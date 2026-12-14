@@ -44,6 +44,8 @@ export type {
   AuthFnPluginList,
   AuthFnPluginRuntimeConfigFor,
   AuthFnPruneExpiredAuthRecordsInput,
+  AuthFnPruneExpiredInput,
+  AuthFnPruneExpiredResult,
   AuthFnPruneExpiredAuthRecordsResult,
   AuthFnSchemaDefinition,
   AuthFnSession,
