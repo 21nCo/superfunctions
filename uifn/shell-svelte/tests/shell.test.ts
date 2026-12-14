@@ -1064,6 +1064,23 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('returns focus to the toggle when the shell\'s own fallback to main is queued before the overlay closes', async () => {
+    const { layout, toggle } = await openOverlayFromToggle();
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    nav.focus();
+    // One update leaves focus in a hidden part, which queues the shell's fallback to main; a second one closes the
+    // overlay before that fallback runs.
+    sidebarRoot().hidden = true;
+    layout.setTopBarMode('minimal');
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    sidebarRoot().hidden = false;
+    expect(document.activeElement).toBe(toggle);
+  });
+
   it('leaves focus on main that content mounted in the same update moved it to, not on the opener', async () => {
     // Content mounted with the <Sidebar>'s removal, such as the next page, moves focus to main before the shell's
     // queued focus return runs. The observer's callback is queued by the DOM change, ahead of the shell's effects.

@@ -265,6 +265,9 @@
   // handle when the screen narrows. Once any overlay focus return has run, focus that was in the shell and is now
   // hidden or gone moves to main.
   let focusBefore: HTMLElement | null = null;
+  // Overlay focus returns queued and not yet run. The shell's own fallbacks to main wait for them, so a return can
+  // tell focus the app moved from focus the shell moved.
+  let pendingReturns = 0;
   $effect.pre(() => {
     void current;
     void panelOpen;
@@ -285,7 +288,7 @@
       const active = activeElement();
       const hidden = active && within(root, active) && inHiddenPart(active);
       const gone = before && (!before.isConnected || inHiddenPart(before)) && lostFocus(active);
-      if (hidden || gone) focusMain();
+      if ((hidden || gone) && pendingReturns === 0) focusMain();
     });
   });
 
@@ -300,7 +303,9 @@
   function restoreFocus(closed: HTMLElement | null): void {
     const target = returnFocus;
     returnFocus = undefined;
+    pendingReturns += 1;
     queueMicrotask(() => {
+      pendingReturns -= 1;
       // An overlay that opened again in the meantime has taken focus; it returns focus here when it closes.
       if (shownOverlay) {
         returnFocus ??= target;
@@ -489,7 +494,7 @@
         const held = active && !shownOverlay && within(root, active) ? active : null;
         sidebarsMounted -= 1;
         if (held) queueMicrotask(() => {
-          if (!held.isConnected && lostFocus(activeElement())) focusMain();
+          if (!held.isConnected && lostFocus(activeElement()) && pendingReturns === 0) focusMain();
         });
       });
     },
