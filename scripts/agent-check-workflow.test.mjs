@@ -342,7 +342,7 @@ function removeFixture(f) {
   spawnSync('sudo', ['-n', 'pkill', '-KILL', '-u', f.user], { stdio: 'ignore' });
   for (const mount of ['tools/node', 'tools/rustup', 'tools/cargo-bin']) spawnSync('sudo', ['-n', 'umount', `${base}/${mount}`], { stdio: 'ignore' });
   spawnSync('sudo', ['-n', 'userdel', f.user], { stdio: 'ignore' });
-  spawnSync('sudo', ['-n', 'rm', '-rf', '--one-file-system', base], { stdio: 'ignore' });
+  spawnSync('sudo', ['-n', 'rm', '-rf', '--one-file-system', base, `${base}.stop`], { stdio: 'ignore' });
   rmSync(f.root, { recursive: true, force: true });
 }
 

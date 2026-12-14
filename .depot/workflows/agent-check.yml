@@ -277,27 +277,19 @@ jobs:
             # exited, so nothing it starts later survives (each of its steps as that user then fails). kill -0 only
             # asks whether node is still there; nothing is sent to it.
             running() { [ -n "${launcher-}" ] && kill -0 "$launcher" 2>/dev/null; }
+            # From here on nothing new starts as the isolated user: each such process checks for this marker first.
+            "${clean[@]}" sudo -n touch "/var/lib/$AGENT_CHECK_USER.stop" || status=1
             for attempt in $(seq 1200); do
               running || break
               sweep
               sleep 0.1
             done
-            # node still running after that (busy with work as root): stop it, so it cannot start anything as the
-            # isolated user once the step has ended. It is this shell's own child, just seen to be running.
-            if running; then
-              kill -TERM "$launcher" 2>/dev/null || true
-              for attempt in $(seq 50); do
-                running || break
-                sleep 0.1
-              done
-              if running; then kill -KILL "$launcher" 2>/dev/null || true; fi
-            fi
             for attempt in $(seq 20); do
               left || break
               sweep
               sleep 0.1
             done
-            if running || left; then
+            if left; then
               echo "::error::a process of the isolated user is still running after the step"
               status=1
             fi
@@ -374,6 +366,7 @@ jobs:
             // A user that exists only for this run, with no sudo rights and no groups but its own.
             if (spawnSync("id", ["-u", user], { cwd: "/", env: SYSTEM, stdio: "ignore" }).status === 0) fail(`the user ${user} already exists, so it could hold files from before this run`);
             if (fs.existsSync(base)) fail(`${base} already exists`);
+            if (fs.existsSync(`${base}.stop`)) fail(`${base}.stop already exists`);
             sudo(["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user], "creating the isolated user");
             // The step shell stops the processes of this user only once this run has created it.
             fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "agent-check-user-created"), user, { flag: "wx" });
@@ -405,7 +398,10 @@ jobs:
               ...(rust ? { RUSTUP_HOME: `${tools}/rustup`, CARGO_HOME: `${home}/.cargo` } : {}),
               ...Object.fromEntries(["TURBO_CACHE", "RUSTUP_TOOLCHAIN"].filter((name) => process.env[name]).map((name) => [name, process.env[name]])),
             };
-            const asUser = (args) => ["sudo", "-n", "-u", user, "--", "env", "-i", `--chdir=${src}`, ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...args];
+            // Every process started as the isolated user first checks for the stop marker that the step shell writes as root, next
+            // to the user directory, when the step ends: once it is there, nothing new can start as that user.
+            const asUser = (args) => ["sudo", "-n", "-u", user, "--", "env", "-i", `--chdir=${src}`, ...Object.entries(env).map(([name, value]) => `${name}=${value}`),
+              "/bin/sh", "-c", "test ! -e \"$0\" || exit 125; exec \"$@\"", `/var/lib/${user}.stop`, ...args];
             const runAsUser = (args, what) => {
               const [command, ...rest] = asUser(args);
               return system(command, rest, what);
