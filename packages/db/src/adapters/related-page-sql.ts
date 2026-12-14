@@ -1,10 +1,11 @@
 import { OperationNotSupportedError } from '../adapter/errors.js';
 import { maxPageBinds, pageFromCandidates, pageKey, prepareRelatedPage, relatedPageMethods } from '../adapter/related-page.js';
 import type { FindRelatedPageParams, Plan, RelatedPagePredicate, RelatedPageScope } from '../adapter/related-page.js';
-import type { RawSqlExecutor, RawSqlValue, TableSchema, TableSchemaMap } from '../adapter/types.js';
+import type { RawSqlValue, TableSchema, TableSchemaMap } from '../adapter/types.js';
 
 interface Binding {
   column: string;
+  integerStorage?: boolean;
   integerDriverText?: boolean;
   encode?(value: Exclude<RelatedPagePredicate['value'], null>): RawSqlValue | boolean;
   decode?(value: unknown): unknown;
@@ -47,7 +48,7 @@ function compileRelatedPage(plan: Plan, resolve: Resolver) {
   const col = (table: RelatedPageSqlModel, field: string, source: string) =>
     `${source}.${quote(table.fields[field].column)}`;
   const alias = (field: string) => aliases.get(field)!;
-  const bind = (field: string, encoded: unknown) => {
+  const bind = (field: string, encoded: unknown, integerStorage = false) => {
     if (typeof encoded === 'boolean') return encoded ? 'TRUE' : 'FALSE';
     if (typeof encoded !== 'number' && typeof encoded !== 'string') {
       throw new TypeError(`findRelatedPage cannot bind the storage value for ${field}`);
@@ -56,14 +57,16 @@ function compileRelatedPage(plan: Plan, resolve: Resolver) {
       throw new TypeError(`findRelatedPage cannot bind malformed storage text for ${field}`);
     }
     params.push(encoded);
-    return '?';
+    // PostgreSQL's integer operator family can seek with a bigint parameter.
+    // A narrow inferred parameter would throw for a valid wider bound.
+    return integerStorage ? 'CAST(? AS bigint)' : '?';
   };
   const compare = (table: RelatedPageSqlModel, field: string, source: string, operator: keyof typeof operators, value: RelatedPagePredicate['value'], projected = false) => {
     const column = projected ? `w.${alias(field)}` : col(table, field, source);
     if (value === null) return `${column} IS NULL`;
     const encoding = table.fields[field];
     const encoded = encoding.encode ? encoding.encode(value) : value;
-    return `${column} ${operators[operator]} ${bind(field, encoded)}`;
+    return `${column} ${operators[operator]} ${bind(field, encoded, encoding.integerStorage)}`;
   };
   const scoped = (table: RelatedPageSqlModel, source: string, scope: RelatedPageScope) => {
     const column = col(table, scope.field, source);
@@ -130,18 +133,23 @@ function compileRelatedPage(plan: Plan, resolve: Resolver) {
   params.push(...windowParams);
   if (params.length > maxPageBinds) throw new RangeError('findRelatedPage would exceed the 100-parameter limit');
 
-  return { statement, params, aliases, primary };
+  return { statement, params, primaryFields, primary };
 }
 
 function validStorageText(value: string): boolean {
   return !/[\u0000\uD800-\uDFFF]/u.test(value);
 }
 
-function cursorKey(plan: Plan, row: Record<string, unknown>, record: Record<string, unknown>, aliases: Map<string, string>, primary: RelatedPageSqlModel) {
-  const tuple = pageKey(plan, row);
+function decodeField(binding: Binding, value: unknown) {
+  return value != null && binding.decode ? binding.decode(value) : value;
+}
+
+function cursorKey(plan: Plan, storedKey: unknown[], primary: RelatedPageSqlModel) {
+  const fields = plan.order.map(({ field }, index) => [field, decodeField(primary.fields[field], storedKey[index])]);
+  const tuple = pageKey(plan, Object.fromEntries(fields));
   for (const [index, { field }] of plan.order.entries()) {
     const { encode, integerDriverText } = primary.fields[field];
-    const stored = record[aliases.get(field)!];
+    const stored = storedKey[index];
     const encoded = encode ? encode(tuple[index]) : tuple[index];
     // Some BIGINT drivers return numbers as text or bigint. Only normalize
     // canonical safe-integer encodings for bindings that identify that type.
@@ -161,25 +169,32 @@ function relatedFields(table: TableSchema, joinField: string, predicates: readon
 }
 
 export function createPostgresRelatedPage(
-  query: RawSqlExecutor['query'],
+  query: (sql: string, params: readonly RawSqlValue[]) => Promise<unknown[][]>,
   schema: TableSchemaMap,
   resolve: Resolver,
 ) {
   return relatedPageMethods(async function read<T>(input: FindRelatedPageParams, scope?: RelatedPageScope) {
     const plan = prepareRelatedPage(schema, input, scope);
-    const { statement, params, aliases, primary } = compileRelatedPage(plan, resolve);
+    const { statement, params, primaryFields, primary } = compileRelatedPage(plan, resolve);
+    const orderPositions = plan.order.map(({ field }) => primaryFields.indexOf(field));
     const result = await query(statement, params);
-    return pageFromCandidates(plan, result.map(record => {
-      const row = Object.fromEntries(Array.from(aliases, ([field, alias]) => {
-        const value = record[alias];
-        const { decode } = primary.fields[field];
-        return [field, value != null && decode ? decode(value) : value];
-      }));
-      return {
-        row: row as T,
-        key: () => cursorKey(plan, row, record, aliases, primary),
-        eligible: () => Number(record.sfeligible) === 1,
-      };
-    }));
+    function* candidates() {
+      for (const record of result) {
+        if (!Array.isArray(record) || record.length !== primaryFields.length + 1) {
+          throw new OperationNotSupportedError('findRelatedPage requires positional PostgreSQL rows', plan.model);
+        }
+        const flag = record[primaryFields.length];
+        if (flag !== 0 && flag !== 1 && flag !== '0' && flag !== '1') {
+          throw new OperationNotSupportedError('findRelatedPage requires a PostgreSQL integer eligibility flag', plan.model);
+        }
+        yield {
+          row: () => Object.fromEntries(primaryFields.map((field, position) =>
+            [field, decodeField(primary.fields[field], record[position])])) as T,
+          key: () => cursorKey(plan, orderPositions.map(position => record[position]), primary),
+          eligible: () => flag === 1 || flag === '1',
+        };
+      }
+    }
+    return pageFromCandidates(plan, candidates());
   });
 }

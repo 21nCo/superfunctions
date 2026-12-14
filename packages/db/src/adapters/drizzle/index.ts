@@ -34,7 +34,7 @@ import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/rel
 import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
+import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
@@ -203,8 +203,11 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     };
 
     const pageDialect = config.relatedPageDialect ?? dialect;
-    const relatedPage = pageDialect === 'postgres' && !db.$primary
-      ? hasRelatedPageIndexes(ctx.schema) && createPostgresRelatedPage(rawSql.query, ctx.schema, (model, fields) => {
+    const canPagePostgres = pageDialect === 'postgres' && !db.$primary
+      && typeof db.session?.prepareQuery === 'function' && typeof db.dialect?.sqlToQuery === 'function';
+    const relatedPage = canPagePostgres
+      ? hasRelatedPageIndexes(ctx.schema) && createPostgresRelatedPage(
+        createDrizzlePostgresTupleReader(db, drizzleOps.sql), ctx.schema, (model, fields) => {
           const table = resolveTable(model);
           if (!drizzleOps.is(table, PgTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
             throw new OperationNotSupportedError('findRelatedPage requires a physical PostgreSQL table mapping', 'drizzle');
@@ -216,15 +219,19 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
             fields: Object.fromEntries(fields.map(field => {
               if (!Object.hasOwn(columns, field)) throw new TypeError(`No Drizzle column for field "${field}"`);
               const column = columns[field];
+              const integerBoolean = ctx.schema[model].fields[field].booleanStorageType === 'integer';
               return [field, {
                 column: db.dialect?.casing?.getColumnCasing(column) ?? column.name,
+                integerStorage: /^(smallint|integer|bigint|smallserial|serial|bigserial)$/.test(column.getSQLType()),
                 integerDriverText: ['PgBigInt53', 'PgBigSerial53'].includes(column.columnType),
-                encode: column.mapToDriverValue.bind(column),
+                encode: (value: string | number | boolean) =>
+                  column.mapToDriverValue(integerBoolean && typeof value === 'boolean' ? Number(value) : value),
                 decode: column.mapFromDriverValue.bind(column),
               }];
             })),
           };
-        })
+        },
+      )
       : unsupportedRelatedPage(`drizzle/${pageDialect}`);
 
     return {

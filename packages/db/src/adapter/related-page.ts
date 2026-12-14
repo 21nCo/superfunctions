@@ -209,14 +209,14 @@ export function pageKey(plan: Plan, row: Record<string, unknown>): readonly Key[
   });
 }
 
-export function pageFromCandidates<T>(plan: Plan, candidates: Iterable<{ row: T; key: () => readonly Key[]; eligible: () => boolean }>): RelatedPage<T> {
+export function pageFromCandidates<T>(plan: Plan, candidates: Iterable<{ row: () => T; key: () => readonly Key[]; eligible: () => boolean }>): RelatedPage<T> {
   const rows: T[] = [];
   let last: (() => readonly Key[]) | undefined;
   let examined = 0;
   for (const candidate of candidates) {
     if (rows.length === plan.limit || examined === plan.scan) return { rows, next: last!() };
     examined++;
-    if (candidate.eligible()) rows.push(candidate.row);
+    if (candidate.eligible()) rows.push(candidate.row());
     last = candidate.key;
   }
   return { rows };

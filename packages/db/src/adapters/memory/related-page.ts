@@ -139,7 +139,7 @@ export function createMemoryRelatedPages(
         if (scope && !matches(row, scope)) break;
         work.candidates++;
         yield {
-          row: { ...row } as T,
+          row: () => ({ ...row } as T),
           key: () => pageKey(plan, row),
           eligible: () => primary.some(group => group.every(p => matches(row, p))) || hasRelated(row),
         };

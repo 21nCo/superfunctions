@@ -36,18 +36,20 @@ const valueSql = value => value == null ? 'NULL' : typeof value === 'boolean'
   ? (value ? 'TRUE' : 'FALSE')
   : typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
 
-async function createTables(db) {
-  for (const [model, definition] of Object.entries(schema)) {
+async function createTables(db, adapterSchema = schema) {
+  for (const [model, definition] of Object.entries(adapterSchema)) {
     const table = tables[model];
     const columns = Object.entries(definition.fields).map(([field, metadata]) => {
-      const type = { boolean: 'BOOLEAN', number: 'INTEGER', string: 'TEXT COLLATE "C"' }[metadata.type];
+      const type = metadata.booleanStorageType === 'integer'
+        ? 'INTEGER' : { boolean: 'BOOLEAN', number: 'INTEGER', string: 'TEXT COLLATE "C"' }[metadata.type];
       return `${physical(field)} ${type}${field === 'id' ? ' PRIMARY KEY' : metadata.required ? ' NOT NULL' : ''}`;
     });
     await db.run(`CREATE TABLE ${table} (${columns.join(', ')})`);
     cleanup.push(() => db.run(`DROP TABLE ${table}`));
-    for (const index of definition.relatedPageIndexes) {
+    for (const [position, index] of definition.relatedPageIndexes.entries()) {
       const columns = index.fields.map(({ field, direction }) => `${physical(field)} ${direction}`);
-      await db.run(`CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${table}_page ON ${table} (${columns.join(', ')})`);
+      const indexName = position === 0 ? `${table}_page` : `${table}_page_${position + 1}`;
+      await db.run(`CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${indexName} ON ${table} (${columns.join(', ')})`);
     }
   }
 }
@@ -80,7 +82,10 @@ function openPostgres(driver) {
   cleanup.push(() => pool.end());
   let drizzle = options => nodePostgresDrizzle(pool, options);
   if (driver === 'postgres-js') {
-    const client = postgres(postgresUrl, { max: 1, prepare: false, connect_timeout: 5 });
+    const client = postgres(postgresUrl, {
+      max: 1, prepare: false, connect_timeout: 5,
+      transform: { column: { from: name => name.toUpperCase() } },
+    });
     cleanup.push(() => client.end({ timeout: 1 }));
     drizzle = options => postgresJsDrizzle(client, options);
   }
@@ -91,11 +96,11 @@ function openPostgres(driver) {
   };
 }
 
-function pagingAdapter(engine, mappedSchema, captured = []) {
+function pagingAdapter(engine, mappedSchema, captured = [], adapterSchema = schema) {
   const db = engine.drizzle({
     schema: mappedSchema, logger: { logQuery(sql, params) { captured.push({ sql, params }); } },
   });
-  return wrapWithRowLevelNamespace(drizzleAdapter({ db, dialect: 'postgres', adapterSchema: schema }), scope);
+  return wrapWithRowLevelNamespace(drizzleAdapter({ db, dialect: 'postgres', adapterSchema }), scope);
 }
 
 function postgresScans(node) {
@@ -121,7 +126,6 @@ async function checkPlan(engine, { sql, params }, budget, large) {
 }
 
 async function checkAdapter(adapter, engine, captured) {
-  const wrapped = wrapWithRowLevelNamespace(adapter, scope);
   const small = fixture();
   const large = fixture(10_000);
   const limits = [1, 20, 100];
@@ -132,7 +136,7 @@ async function checkAdapter(adapter, engine, captured) {
     for (const limit of limits) {
       for (const after of [undefined, [7, 'A']]) {
         captured.length = 0;
-        await wrapped.findRelatedPage({ ...request, limit, after });
+        await adapter.findRelatedPage({ ...request, limit, after });
         expect(captured).toHaveLength(1);
         expect(captured[0].params.length).toBeLessThanOrEqual(100);
         await checkPlan(engine, captured[0], limit * 10 + 1, data === large);
@@ -140,21 +144,21 @@ async function checkAdapter(adapter, engine, captured) {
     }
   }
   captured.length = 0;
-  await verifyRelatedPages(wrapped, large, () => {
+  await verifyRelatedPages(adapter, large, () => {
     expect(captured, captured.map(({ sql }) => sql.slice(0, 80)).join('\n')).toHaveLength(1);
     expect(captured.pop().params.length).toBeLessThanOrEqual(100);
   }, limits);
   for (const invalid of malformed) {
     captured.length = 0;
-    await expect(wrapped.findRelatedPage({ ...request, ...invalid })).rejects.toThrow();
+    await expect(adapter.findRelatedPage({ ...request, ...invalid })).rejects.toThrow();
     expect(captured).toHaveLength(0);
   }
 
-  const anchor = await wrapped.findRelatedPage({ ...request, limit: 1 });
+  const anchor = await adapter.findRelatedPage({ ...request, limit: 1 });
   const { id } = anchor.rows[0];
   await engine.run(`DELETE FROM sf_records WHERE id = ${valueSql(id)}`);
   await engine.run("DELETE FROM sf_permissions WHERE target = 'last'");
-  const resumed = await wrapped.findRelatedPage({ ...request, limit: 100, after: anchor.next });
+  const resumed = await adapter.findRelatedPage({ ...request, limit: 100, after: anchor.next });
   expect(resumed.rows[0].id).toBe('B');
   expect(resumed.rows.map(row => row.id)).not.toContain('last');
 }
@@ -212,6 +216,59 @@ test('A lossy Drizzle order decoder cannot emit a repeating cursor', async () =>
   const adapter = pagingAdapter(engine, drizzleSchema({ sortKey: trimKey }));
   await expect(adapter.findRelatedPage({ ...request, related: undefined, limit: 1 }))
     .rejects.toMatchObject({ code: 'ADAPTER_OPERATION_NOT_SUPPORTED' });
+});
+
+test('PostgreSQL applies integer boolean codecs and accepts bounds beyond int4', async () => {
+  const engine = openPglite();
+  const integerBoolean = { type: 'boolean', booleanStorageType: 'integer' };
+  const storageSchema = {
+    records: { ...schema.records, fields: { ...schema.records.fields, audience: integerBoolean } },
+    permissions: { ...schema.permissions, fields: { ...schema.permissions.fields, visible: integerBoolean } },
+  };
+  await createTables(engine, storageSchema);
+  await engine.run(`
+    INSERT INTO sf_records VALUES
+      ('direct', 'test-scope', 7, 'direct', 'direct', 1),
+      ('related', 'test-scope', 7, 'related', 'related', 0);
+    INSERT INTO sf_permissions VALUES ('test-grant', 'test-scope', 'related', 'test-reader', 1, NULL);
+  `);
+  const adapter = pagingAdapter(engine, drizzleSchema({ audience: pg.integer, visible: pg.integer }), [], storageSchema);
+  const beyondInt4 = 2147483648;
+  const page = await adapter.findRelatedPage({
+    ...request,
+    after: [beyondInt4, 'before-records'],
+    primary: [[{ field: 'audience', operator: 'eq', value: true },
+      { field: 'revision', operator: 'lt', value: beyondInt4 }]],
+  });
+  expect(page.rows.map(({ id, audience }) => [id, audience])).toEqual([
+    ['direct', true], ['related', false],
+  ]);
+});
+
+test('PostgreSQL decodes payloads only for eligible rows returned by the page', async () => {
+  const engine = openPglite();
+  await createTables(engine);
+  await engine.run(`
+    INSERT INTO sf_records VALUES ('first', 'test-scope', 1, 'first', 'first', 'visible');
+    INSERT INTO sf_records
+      SELECT 'test-row-' || i, 'test-scope', 1, 'test-row-' || i, NULL, 'old-format'
+      FROM generate_series(10, 20) AS i;
+  `);
+  const audience = pg.customType({
+    dataType: () => 'text',
+    fromDriver: value => {
+      if (value === 'old-format') throw new Error('Unexpected payload decode');
+      return value;
+    },
+  });
+  const adapter = pagingAdapter(engine, drizzleSchema({ audience }));
+  const params = { ...request, related: undefined, limit: 1 };
+  const first = await adapter.findRelatedPage(params);
+  expect(first.rows.map(row => row.id)).toEqual(['first']);
+  expect(first.next).toEqual([1, 'first']);
+  expect(await adapter.findRelatedPage({ ...params, after: first.next })).toEqual({
+    rows: [], next: [1, 'test-row-19'],
+  });
 });
 
 test.skipIf(!postgresUrl).each([
