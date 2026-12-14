@@ -19,10 +19,10 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/components-svelte": "0.0.31",
-    "@uifn/dom": "0.0.31",
+    "@uifn/components-svelte": "0.0.32",
+    "@uifn/dom": "0.0.32",
     "@uifn/shell": "0.1.0-experimental.8",
-    "@uifn/svelte": "0.0.33",
+    "@uifn/svelte": "0.0.34",
     "@uifn/theme": "0.0.14"
   },
   "peerDependencies": { "svelte": ">=5.20.0 <6" },

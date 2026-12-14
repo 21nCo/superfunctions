@@ -6,6 +6,7 @@
 - Add `hasRightPanel`, which says whether the layout was created with the `rightPanel` option.
 - Command search matches accented labels and keywords from an unaccented query (`reg` finds `Réglages`) through @uifn/core 0.0.31.
 - A command registered after a search joins that session's results at once when it matches the last query and context, including while search sources are still loading.
+- A command registered from another command's `when` while a search is matching joins that search's results.
 - A command search session's shutdown and a destroyed shortcut registry no longer notify a subscriber that unsubscribed meanwhile; a destroyed shortcut registry tells its remaining subscribers once, so a `ShortcutHint` that outlives it stops showing its label.
 
 ## 0.1.0-experimental.7
