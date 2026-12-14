@@ -140,6 +140,12 @@ describe('CloudflareEmailAdapter', () => {
     expect(result).toMatchObject({ success: false, error: { code: 'E_RATE_LIMIT_EXCEEDED', message: 'slow down', retryable: true } });
   });
 
+  it('keeps string rejection reasons as the message', async () => {
+    const binding = { send: vi.fn(async () => { throw 'binding is unavailable'; }) };
+    const result = await cloudflareEmailAdapter({ binding }).sendEmail(request);
+    expect(result).toMatchObject({ success: false, error: { code: 'CLOUDFLARE_EMAIL_ERROR', message: 'binding is unavailable', retryable: false } });
+  });
+
   it('marks only the documented transient and rate-limit codes retryable', () => {
     const retryable = Object.entries(CLOUDFLARE_EMAIL_ERROR_CODES).filter(([, value]) => value).map(([code]) => code);
     expect(retryable.sort()).toEqual(['E_EMAIL_SENDING_NOT_READY', 'E_INTERNAL_SERVER_ERROR', 'E_RATE_LIMIT_EXCEEDED']);
