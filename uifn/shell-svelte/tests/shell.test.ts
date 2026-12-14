@@ -973,6 +973,16 @@ describe('AppShell edge cases', () => {
     await expectEscapeReturnsTo(toggle);
   });
 
+  /** Blurs the focused element, presses Escape on the open overlay and returns where focus went once it closed. */
+  async function blurAndEscape() {
+    (document.activeElement as HTMLElement).blur();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    return document.activeElement;
+  }
+
   it('returns focus to the toggle when an update lands between a sidebar unregistering and its replacement registering', async () => {
     // A custom sidebar snippet registered from the test stands in for <Sidebar>, so the swap's two halves can be run
     // with an update between them, an order the framework may use for some replacements.
@@ -992,13 +1002,8 @@ describe('AppShell edge cases', () => {
     expect(shellRoot().dataset.sidebarOverlay).toBe('open');
     // Without a <Sidebar> the reopened overlay has no navigation to focus, and focus left on the now inert main stays
     // put; with one, focus is in its navigation. Either way focus inside the overlay returns to the opener.
-    (document.activeElement as HTMLElement).blur();
-    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
-    await tick();
-    await Promise.resolve();
-    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
     // The toggle was rendered again while no sidebar was registered; focus goes to the one now shown.
-    expect(document.activeElement).toBe(sidebarToggle());
+    expect(await blurAndEscape()).toBe(sidebarToggle());
     unregister();
     flushSync();
   });
@@ -1024,7 +1029,8 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(screen.getByRole('main'));
   });
 
-  it('returns focus to an opener in main when the last <Sidebar> under the open overlay goes away', async () => {
+  /** Opens the overlay from a button in main that stays mounted, then removes the last <Sidebar>. */
+  async function removeSidebarUnderOpenerInMain(beforeRemove: () => void = () => {}) {
     let shell: ShellContext | undefined;
     const { rerender } = parts({ narrow: true, oncontext: (context) => { shell = context; } });
     await tick();
@@ -1034,10 +1040,169 @@ describe('AppShell edge cases', () => {
     shell!.toggleSidebar(opener);
     await tick();
     expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+    beforeRemove();
     await rerender({ customSidebar: true });
     await tick();
     await Promise.resolve();
+    return { rerender, opener };
+  }
+
+  /** Brings the <Sidebar> back, presses Escape on the reopened overlay and returns where focus went. */
+  async function reopenAndEscape(rerender: (props: { customSidebar: boolean }) => Promise<void>) {
+    await rerender({ customSidebar: false });
+    await tick();
+    expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    return document.activeElement;
+  }
+
+  it('returns focus to an opener in main when the last <Sidebar> under the open overlay goes away', async () => {
+    const { opener } = await removeSidebarUnderOpenerInMain();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('returns focus to the toggle when the shell\'s own fallback to main is queued before the overlay closes', async () => {
+    const { layout, toggle } = await openOverlayFromToggle();
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    nav.focus();
+    // One update leaves focus in a hidden part, which queues the shell's fallback to main; a second one closes the
+    // overlay before that fallback runs.
+    sidebarRoot().hidden = true;
+    layout.setTopBarMode('minimal');
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    sidebarRoot().hidden = false;
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it('returns focus to the latest opener when two overlay closes are queued before either return runs', async () => {
+    let shell: ShellContext | undefined;
+    const { layout } = parts({ narrow: true, oncontext: (context) => { shell = context; } });
+    await tick();
+    const main = screen.getByRole('main');
+    const [first, second] = ['First', 'Second'].map((label) => Object.assign(document.createElement('button'), { textContent: label }));
+    main.append(first, second);
+    first.focus();
+    shell!.toggleSidebar(first);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    second.focus();
+    shell!.toggleSidebar(second);
+    flushSync();
+    layout.setSidebarOverlayOpen(false);
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(second);
+  });
+
+  it('leaves focus on main that content mounted in the same update moved it to, not on the opener', async () => {
+    // Content mounted with the <Sidebar>'s removal, such as the next page, moves focus to main before the shell's
+    // queued focus return runs. The observer's callback is queued by the DOM change, ahead of the shell's effects.
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      screen.getByRole('main').focus();
+    });
+    const { rerender } = await removeSidebarUnderOpenerInMain(() => {
+      observer.observe(shellRoot(), { childList: true, subtree: true });
+    });
+    observer.disconnect();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(await reopenAndEscape(rerender)).toBe(screen.getByRole('main'));
+  });
+
+  it('leaves focus on main the app moved it to while the <Sidebar> was gone, not on the kept opener', async () => {
+    const { rerender, opener } = await removeSidebarUnderOpenerInMain();
+    expect(document.activeElement).toBe(opener);
+    // The app moves focus to main on purpose, as on navigation, and the next page has a <Sidebar> again.
+    screen.getByRole('main').focus();
+    expect(await reopenAndEscape(rerender)).toBe(screen.getByRole('main'));
+  });
+
+  it('returns focus to the kept opener while focus is still where the shell left it during the gap', async () => {
+    const { rerender, opener } = await removeSidebarUnderOpenerInMain();
+    expect(document.activeElement).toBe(opener);
+    expect(await reopenAndEscape(rerender)).toBe(opener);
+  });
+
+  it('returns focus to the re-rendered toggle when focus is still on main where the shell left it', async () => {
+    const { rerender } = await openOverlayFromToggle();
+    await rerender({ customSidebar: true });
+    await tick();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(await reopenAndEscape(rerender)).toBe(sidebarToggle());
+  });
+
+  it('returns focus to a control outside the shell that was focused before the <Sidebar> went away and brought it back', async () => {
+    const { rerender } = await openOverlayFromToggle();
+    const outside = Object.assign(document.createElement('button'), { textContent: 'Outside' });
+    document.body.append(outside);
+    try {
+      outside.focus();
+      await rerender({ customSidebar: true });
+      await tick();
+      await Promise.resolve();
+      // The shell didn't move focus: it was not in the overlay.
+      expect(document.activeElement).toBe(outside);
+      expect(await reopenAndEscape(rerender)).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it('does not count focus a handler on main sent elsewhere as where the shell left it', async () => {
+    const { rerender } = await openOverlayFromToggle();
+    const outside = Object.assign(document.createElement('button'), { textContent: 'Outside' });
+    document.body.append(outside);
+    const redirect = () => outside.focus();
+    screen.getByRole('main').addEventListener('focus', redirect, { once: true });
+    try {
+      // The toggle goes with the <Sidebar>, so the shell falls back to main, whose handler moves focus on.
+      await rerender({ customSidebar: true });
+      await tick();
+      await Promise.resolve();
+      expect(document.activeElement).toBe(outside);
+      expect(await reopenAndEscape(rerender)).toBe(outside);
+    } finally {
+      screen.getByRole('main').removeEventListener('focus', redirect);
+      outside.remove();
+    }
+  });
+
+  it('returns focus to the kept opener when a handler on main brings a <Sidebar> back during the shell\'s focus move', async () => {
+    let shell: ShellContext | undefined;
+    parts({ narrow: true, customSidebar: true, oncontext: (context) => { shell = context; } });
+    let unregister = shell!.registerSidebar();
+    await tick();
+    await fireEvent.click(sidebarToggle());
+    await tick();
+    const main = screen.getByRole('main');
+    const remount = () => {
+      unregister = shell!.registerSidebar();
+      flushSync();
+    };
+    main.addEventListener('focus', remount, { once: true });
+    try {
+      // The toggle goes with the sidebar, so the shell falls back to main, whose handler registers one again at once.
+      unregister();
+      flushSync();
+      await tick();
+      await Promise.resolve();
+      expect(shellRoot().dataset.sidebarOverlay).toBe('open');
+      expect(await blurAndEscape()).toBe(sidebarToggle());
+    } finally {
+      main.removeEventListener('focus', remount);
+      unregister();
+      flushSync();
+    }
   });
 
   it('returns focus to a control that brought a removed <Sidebar> back, not to the old opener', async () => {
