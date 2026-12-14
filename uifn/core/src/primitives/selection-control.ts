@@ -324,6 +324,9 @@ function createIds(
   });
 }
 
+// The filter a torn-down controller matches with.
+const matchNothing: UIFnSelectionFilter = () => false;
+
 function visibleKeys(
   items: readonly UIFnNormalizedSelectionItem[],
   query: string,
@@ -384,7 +387,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // controller itself.
   let torndown = false;
   const currentFilter = (): UIFnSelectionFilter | undefined => {
-    if (torndown) return undefined;
+    // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
+    if (torndown) return matchNothing;
     const filter = filterOverride ? filterOverride.filter : inputs.filter;
     return filter && ((item, query) => !torndown && filter(item, query));
   };

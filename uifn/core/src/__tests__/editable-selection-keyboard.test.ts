@@ -371,27 +371,16 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(onValueChange).not.toHaveBeenCalled();
   });
 
-  it('reads no filter once a locale getter destroys the controller during an update', () => {
+  it('matches nothing more once a subscriber destroys the controller as a composition ends', () => {
+    // A locale the collator rejects, so a fallback match after teardown would throw.
+    const controller = create({ items, locale: 'en_US', filter: () => true, defaultOpen: true });
+    controller.actions.compositionStart();
     let destroyed = false;
-    let readsAfterTeardown = 0;
-    const filter = () => true;
-    // Adapters pass live inputs, so the filter is read again on each recompute.
-    const inputs = {
-      items,
-      defaultInputValue: 'a',
-      defaultOpen: true,
-      get filter() { if (destroyed) readsAfterTeardown += 1; return filter; },
-    };
-    const controller = create(inputs);
-    const next = {
-      get locale() {
-        if (!destroyed) { destroyed = true; controller.destroy(); }
-        return 'fr';
-      },
-    };
-    expect(() => controller.update(next)).not.toThrow();
+    controller.subscribe((state) => {
+      if (!state.composing && !destroyed) { destroyed = true; controller.destroy(); }
+    }, { emitInitial: false });
+    expect(() => controller.actions.compositionEnd('b')).not.toThrow();
     expect(destroyed).toBe(true);
-    expect(readsAfterTeardown).toBe(0);
   });
 
   it('reports no selection once a subscriber destroys the controller on its update', () => {
@@ -507,5 +496,31 @@ describe('TagsInput chips', () => {
     const keys = tags.getState().items.map((item) => item.id);
     expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
     tags.destroy();
+  });
+});
+
+// A Combobox reads its inputs live (a Command copies them when it is created).
+describe('Combobox live inputs', () => {
+  it('reads no filter once a locale getter destroys the controller during an update', () => {
+    let destroyed = false;
+    let readsAfterTeardown = 0;
+    const filter = () => true;
+    // Adapters pass live inputs, so the filter is read again on each recompute.
+    const inputs = {
+      items,
+      defaultInputValue: 'a',
+      defaultOpen: true,
+      get filter() { if (destroyed) readsAfterTeardown += 1; return filter; },
+    };
+    const controller = createComboboxController(inputs);
+    const next = {
+      get locale() {
+        if (!destroyed) { destroyed = true; controller.destroy(); }
+        return 'fr';
+      },
+    };
+    expect(() => controller.update(next)).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(readsAfterTeardown).toBe(0);
   });
 });
