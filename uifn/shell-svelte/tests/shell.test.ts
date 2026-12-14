@@ -973,6 +973,16 @@ describe('AppShell edge cases', () => {
     await expectEscapeReturnsTo(toggle);
   });
 
+  /** Blurs the focused element, presses Escape on the open overlay and returns where focus went once it closed. */
+  async function blurAndEscape() {
+    (document.activeElement as HTMLElement).blur();
+    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
+    await tick();
+    await Promise.resolve();
+    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
+    return document.activeElement;
+  }
+
   it('returns focus to the toggle when an update lands between a sidebar unregistering and its replacement registering', async () => {
     // A custom sidebar snippet registered from the test stands in for <Sidebar>, so the swap's two halves can be run
     // with an update between them, an order the framework may use for some replacements.
@@ -992,13 +1002,8 @@ describe('AppShell edge cases', () => {
     expect(shellRoot().dataset.sidebarOverlay).toBe('open');
     // Without a <Sidebar> the reopened overlay has no navigation to focus, and focus left on the now inert main stays
     // put; with one, focus is in its navigation. Either way focus inside the overlay returns to the opener.
-    (document.activeElement as HTMLElement).blur();
-    await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
-    await tick();
-    await Promise.resolve();
-    expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
     // The toggle was rendered again while no sidebar was registered; focus goes to the one now shown.
-    expect(document.activeElement).toBe(sidebarToggle());
+    expect(await blurAndEscape()).toBe(sidebarToggle());
     unregister();
     flushSync();
   });
@@ -1135,12 +1140,7 @@ describe('AppShell edge cases', () => {
       await tick();
       await Promise.resolve();
       expect(shellRoot().dataset.sidebarOverlay).toBe('open');
-      (document.activeElement as HTMLElement).blur();
-      await fireEvent.keyDown(shellRoot(), { key: 'Escape' });
-      await tick();
-      await Promise.resolve();
-      expect(shellRoot().hasAttribute('data-sidebar-overlay')).toBe(false);
-      expect(document.activeElement).toBe(sidebarToggle());
+      expect(await blurAndEscape()).toBe(sidebarToggle());
     } finally {
       main.removeEventListener('focus', remount);
       unregister();
