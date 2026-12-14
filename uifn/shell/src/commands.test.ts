@@ -28,6 +28,17 @@ describe('createCommands', () => {
     expect(resultIds(await registry.search('cafe', undefined))).toEqual(['accent']);
   });
 
+  it('matches accented labels from an unaccented prefix in the registry locale', async () => {
+    const registry = createCommands({ locale: 'fr' });
+    registry.register(command('settings', 'Réglages'));
+    registry.register(command('open-settings', 'Ouvrir les réglages'));
+    registry.register(command('caffeine', 'Caféine', { keywords: ['décaféiné'] }));
+    registry.register(command('other', 'Rechercher'));
+    expect(resultIds(await registry.search('reg', undefined))).toEqual(['settings', 'open-settings']);
+    expect(resultIds(await registry.search('cafei', undefined))).toEqual(['caffeine']);
+    expect(resultIds(await registry.search('feine', undefined))).toEqual(['caffeine']);
+  });
+
   it('filters and runs commands using the current context', async () => {
     const registry = createCommands<{ admin: boolean }>();
     const run = vi.fn();
@@ -413,5 +424,283 @@ describe('createCommands', () => {
     second();
     await registry.search('second', undefined);
     expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('keeps each search session independent of the others and of the shared one', async () => {
+    const registry = createCommands<{ user: string }>();
+    registry.register(command('docs', 'Open docs'));
+    let release: (items: CommandSearchItem<{ user: string }>[]) => void = () => undefined;
+    const seen: AbortSignal[] = [];
+    registry.registerSource({
+      id: 'people',
+      search: (query, _context, signal) => {
+        seen.push(signal);
+        return query === 'doc' ? new Promise((resolve) => { release = resolve; }) : [];
+      },
+    });
+    const palette = registry.createSearch();
+    const listener = vi.fn();
+    palette.subscribe(listener);
+    listener.mockClear();
+    const pending = palette.search(' doc ', { user: 'test-user' });
+    expect(palette.getSnapshot()).toMatchObject({ query: 'doc', loading: true });
+
+    await registry.search('other', { user: 'other-user' });
+    await registry.createSearch().search('> doc', { user: 'other-user' });
+    expect(seen[0]?.aborted).toBe(false);
+    expect(palette.getSnapshot()).toMatchObject({ query: 'doc', loading: true });
+    expect(registry.getSnapshot().query).toBe('other');
+
+    release([{ id: 'p1', label: 'Doc Person', run() {} }]);
+    expect(resultIds(await pending)).toEqual(['docs', 'p1']);
+    expect(palette.getSnapshot().loading).toBe(false);
+    expect(listener.mock.calls.every(([snapshot]) => (snapshot as CommandSnapshot<unknown>).query === 'doc')).toBe(true);
+  });
+
+  it('removes unregistered rows from every session and stops a destroyed one', async () => {
+    const registry = createCommands();
+    const unregister = registry.register(command('docs', 'Open docs'));
+    const first = registry.createSearch();
+    const second = registry.createSearch();
+    await first.search('doc', undefined);
+    await second.search('> doc', undefined);
+    unregister();
+    expect(resultIds(first.getSnapshot())).toEqual([]);
+    expect(resultIds(second.getSnapshot())).toEqual([]);
+
+    registry.register(command('docs', 'Open docs'));
+    const listener = vi.fn();
+    second.subscribe(listener);
+    listener.mockClear();
+    second.destroy();
+    expect(listener).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ query: '', loading: false, results: [] }));
+    expect(resultIds(await second.search('doc', undefined))).toEqual([]);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(resultIds(await first.search('doc', undefined))).toEqual(['docs']);
+  });
+
+  it('closes every session when the registry is destroyed', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('doc', undefined);
+    const listener = vi.fn();
+    session.subscribe(listener);
+    listener.mockClear();
+    registry.destroy();
+    expect(listener).toHaveBeenCalledOnce();
+    expect(resultIds(session.getSnapshot())).toEqual([]);
+    expect(resultIds(await session.search('doc', undefined))).toEqual([]);
+    expect(resultIds(await registry.createSearch().search('doc', undefined))).toEqual([]);
+  });
+
+  it('refuses a search started by an abort handler while a session closes', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let retried: Promise<CommandSnapshot<void>> | undefined;
+    const retry = vi.fn();
+    registry.registerSource({
+      id: 'slow',
+      search: (query, _context, signal) => {
+        if (query === 'first') signal.addEventListener('abort', () => { retry(); retried = session.search('retry', undefined); });
+        return new Promise(() => undefined);
+      },
+    });
+    void session.search('first', undefined);
+    session.destroy();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(resultIds(await retried!)).toEqual([]);
+    expect(session.getSnapshot()).toMatchObject({ query: '', loading: false });
+  });
+
+  it('closes every session before any subscriber hears the shutdown', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const first = registry.createSearch();
+    const second = registry.createSearch();
+    await first.search('doc', undefined);
+    await second.search('doc', undefined);
+    let during: CommandSnapshot<void> | undefined;
+    first.subscribe((snapshot) => {
+      if (snapshot.query === '' && !during) void second.search('doc', undefined).then((value) => { during = value; });
+    });
+    registry.destroy();
+    await Promise.resolve();
+    expect(resultIds(second.getSnapshot())).toEqual([]);
+    expect(during && resultIds(during)).toEqual([]);
+  });
+
+  it('publishes a command registered after a search when it matches that search', async () => {
+    const registry = createCommands<{ readonly admin: boolean }>();
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('open', { admin: false });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    listener.mockClear();
+    registry.register(command('other', 'Go home'));
+    registry.register(command('hidden', 'Open admin', { when: ({ admin }) => admin }));
+    expect(listener).not.toHaveBeenCalled();
+    registry.register(command('logs', 'Open logs'));
+    expect(listener).toHaveBeenCalledOnce();
+    expect(resultIds(session.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('keeps a command registered while sources load once they answer', async () => {
+    const registry = createCommands();
+    let answer: (items: readonly CommandSearchItem<void>[]) => void = () => {};
+    registry.registerSource({ id: 'files', search: () => new Promise((resolve) => { answer = resolve; }) });
+    const session = registry.createSearch();
+    const searching = session.search('open', undefined);
+    registry.register(command('docs', 'Open docs'));
+    expect(session.getSnapshot()).toMatchObject({ loading: true });
+    expect(resultIds(session.getSnapshot())).toEqual(['docs']);
+    answer([{ id: 'readme', label: 'Open README', run() {} }]);
+    expect(resultIds(await searching)).toEqual(['docs', 'readme']);
+  });
+
+  it('publishes nothing on registration before a session has searched', () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    const listener = vi.fn();
+    session.subscribe(listener);
+    listener.mockClear();
+    registry.register(command('docs', 'Open docs'));
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('does not deliver the shutdown to a subscriber another shutdown callback unsubscribed', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('doc', undefined);
+    const late = vi.fn();
+    let unsubscribeLate = () => {};
+    session.subscribe((snapshot) => { if (snapshot.query === '') unsubscribeLate(); });
+    unsubscribeLate = session.subscribe(late);
+    late.mockClear();
+    registry.destroy();
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it('adds a registration once even when a subscriber searches another session during registration', async () => {
+    const registry = createCommands();
+    registry.register(command('docs', 'Open docs'));
+    const first = registry.createSearch();
+    const second = registry.createSearch();
+    await first.search('open', undefined);
+    await second.search('open', undefined);
+    first.subscribe((snapshot) => {
+      if (resultIds(snapshot).includes('logs')) void second.search('open', undefined);
+    });
+    registry.register(command('logs', 'Open logs'));
+    expect(resultIds(second.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('reports no error from a live registration whose when searched again before throwing', async () => {
+    const onError = vi.fn();
+    const registry = createCommands({ onError });
+    registry.register(command('docs', 'Open docs'));
+    const session = registry.createSearch();
+    await session.search('open', undefined);
+    let searched = false;
+    let nested: Promise<CommandSnapshot<void>> | undefined;
+    registry.register(command('logs', 'Open logs', {
+      when: () => {
+        if (!searched) {
+          searched = true;
+          nested = session.search('open', undefined);
+          throw new Error('test-stale-when');
+        }
+        return true;
+      },
+    }));
+    expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'test-stale-when' }), expect.anything());
+    expect(nested).toBeDefined();
+    expect(resultIds(await nested!)).toEqual(['docs', 'logs']);
+    expect(resultIds(session.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('includes a command registered from a when during a search in that search', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let registered = false;
+    registry.register(command('docs', 'Open docs', {
+      when: () => {
+        if (!registered) {
+          registered = true;
+          registry.register(command('logs', 'Open logs'));
+        }
+        return true;
+      },
+    }));
+    expect(resultIds(await session.search('open', undefined))).toEqual(['docs', 'logs']);
+    expect(resultIds(await registry.search('open', undefined))).toEqual(['docs', 'logs']);
+  });
+
+  it('finishes a search whose when replaces its command under a fresh id each time', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let dispose = () => {};
+    let generation = 0;
+    const register = () => {
+      const id = `docs-${generation}`;
+      generation += 1;
+      dispose = registry.register(command(id, 'Open docs', {
+        when: () => {
+          if (generation > 50) throw new Error('test-unbounded-when');
+          dispose();
+          register();
+          return true;
+        },
+      }));
+    };
+    register();
+    await session.search('open', undefined);
+    // The first command and its replacement were evaluated; the replacement's own replacement waits.
+    expect(generation).toBe(3);
+  });
+
+  it('finishes a search whose when disposes and re-registers its own command', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let dispose = () => {};
+    let evaluations = 0;
+    const register = () => {
+      dispose = registry.register(command('docs', 'Open docs', {
+        when: () => {
+          evaluations += 1;
+          if (evaluations > 50) throw new Error('test-unbounded-when');
+          dispose();
+          register();
+          return true;
+        },
+      }));
+    };
+    register();
+    await session.search('open', undefined);
+    // The command and its first replacement are evaluated; the replacement's own replacement waits.
+    expect(evaluations).toBe(2);
+  });
+
+  it('keeps a command another when re-registers under an id already checked', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let disposeDocs = registry.register(command('docs', 'Open docs'));
+    let replaced = false;
+    registry.register(command('logs', 'Open logs', {
+      when: () => {
+        if (!replaced) {
+          replaced = true;
+          disposeDocs();
+          disposeDocs = registry.register(command('docs', 'Open documentation'));
+        }
+        return true;
+      },
+    }));
+    const snapshot = await session.search('open', undefined);
+    expect(resultIds(snapshot)).toEqual(['docs', 'logs']);
+    expect(snapshot.results.find((result) => result.item.id === 'docs')?.item.label).toBe('Open documentation');
   });
 });

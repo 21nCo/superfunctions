@@ -363,11 +363,16 @@ export function createShortcuts(target: EventTarget, options: ShortcutOptions = 
       destroyed = true;
       target.removeEventListener('keydown', handleKeyDown);
       clearPending();
-      listeners.clear();
       shortcuts.clear();
       scopes.splice(1);
       conflicts = findConflicts(shortcuts.values());
       snapshot = makeSnapshot();
+      // Subscribers hear the emptied registry once, so a hint that outlives it stops showing its label. One that
+      // unsubscribed meanwhile (from an earlier subscriber) hears nothing.
+      const final = snapshot;
+      for (const listener of [...listeners]) {
+        if (listeners.delete(listener)) notifyListener(listener, final);
+      }
     },
   };
 }

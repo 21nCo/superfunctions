@@ -1,4 +1,4 @@
-# probefn
+# @probefn/cli
 
 ProbeFn is local-first browser evidence for coding agents and for people who need to:
 
@@ -16,19 +16,19 @@ live in your project folder.
 ProbeFn needs Node.js 22.13.0 or newer. Run it without installing:
 
 ```sh
-npx probefn --help
+npx @probefn/cli --help
 ```
 
-Or add it to a project:
+Or add it to a project, which puts the `probefn` command in its `node_modules/.bin`:
 
 ```sh
-npm install --save-dev probefn
+npm install --save-dev @probefn/cli
 ```
 
 Browsers are not downloaded when you install the package. Install the Chromium that Playwright drives once:
 
 ```sh
-npx probefn browsers install
+npx @probefn/cli browsers install
 ```
 
 ## Use it from the command line
@@ -37,15 +37,15 @@ Commands run in the current folder: config and artifacts default to that folder,
 
 ```sh
 # Start a session for the app described in probefn.config.ts, then capture and audit it
-npx probefn session start --config probefn.config.ts --mode mixed --browser chromium --json
-npx probefn page find --session SESSION_ID --query "Save button" --json
-npx probefn checkpoint create --session SESSION_ID --name landing --include-trace --include-styles --json
-npx probefn audit design --session SESSION_ID --checkpoint chk_landing --json
-npx probefn report export --session SESSION_ID --format json
+npx @probefn/cli session start --config probefn.config.ts --mode mixed --browser chromium --json
+npx @probefn/cli page find --session SESSION_ID --query "Save button" --json
+npx @probefn/cli checkpoint create --session SESSION_ID --name landing --include-trace --include-styles --json
+npx @probefn/cli audit design --session SESSION_ID --checkpoint chk_landing --json
+npx @probefn/cli report export --session SESSION_ID --format json
 
 # Run a flow file, and keep a reusable login
-npx probefn run flow --session SESSION_ID --file flows/checkout.yaml --json
-npx probefn auth profile save --session SESSION_ID --profile customer-admin --json
+npx @probefn/cli run flow --session SESSION_ID --file flows/checkout.yaml --json
+npx @probefn/cli auth profile save --session SESSION_ID --profile customer-admin --json
 ```
 
 Commands: `session`, `page`, `checkpoint`, `audit`, `baseline`, `report`, `auth`, `run` and `mcp`. Pass `--json` for the
@@ -60,7 +60,7 @@ canonical JSON envelope, and `--help` for the list.
 ```json
 {
   "mcpServers": {
-    "probefn": { "command": "npx", "args": ["probefn", "mcp", "serve", "--stdio"] }
+    "probefn": { "command": "npx", "args": ["-y", "@probefn/cli", "mcp", "serve", "--stdio"] }
   }
 }
 ```
@@ -116,6 +116,6 @@ checkpoint.
 
 ## Packages
 
-`probefn` is the one published ProbeFn package: the CLI and the MCP server. The runtime workspaces it is built from
+`@probefn/cli` is the one published ProbeFn package: the CLI and the MCP server. The runtime workspaces it is built from
 (`@probefn/contracts`, `core`, `storage`, `browser-runner`, `dev-server`, `analyzers`, `session-reporter`,
-`visual-baselines`, `mcp-server` and `cli`) are private and bundled into it, so they are not on npm.
+`visual-baselines`, `mcp-server` and `cli-app`) are private and bundled into it, so they are not on npm.

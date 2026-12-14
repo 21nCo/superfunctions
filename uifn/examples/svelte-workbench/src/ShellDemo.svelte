@@ -2,12 +2,16 @@
   import { Button, ButtonLabel } from "@uifn/components-svelte/button";
   import {
     AppShell,
+    CommandPalette,
     PanelToggle,
+    ShortcutHint,
     Sidebar,
     SidebarItem,
     SidebarSection,
     TopBar,
+    createCommands,
     createShellLayout,
+    useShortcuts,
     type ShellLayoutOptions,
   } from "@uifn/shell-svelte";
   import { catalogThemeStyle } from "@uifn/examples-shared";
@@ -41,6 +45,44 @@
   ];
   let selected = $state("m1");
   const selectedMessage = $derived(messages.find((message) => message.id === selected) ?? messages[0]);
+
+  // Mod+K opens the command palette; the other shortcuts show as hints in it.
+  const shortcuts = useShortcuts();
+  let paletteOpen = $state(false);
+  const go = (hash: string) => () => { window.location.hash = hash; };
+  const commands = createCommands({ groupOrder: ["Go to", "Create", "View"] });
+  for (const command of [
+    { id: "go-home", label: "Home", group: "Go to", icon: "home", keys: "G then H", run: go("home") },
+    { id: "go-inbox", label: "Inbox", group: "Go to", icon: "inbox", keys: "G then I", run: go("inbox") },
+    { id: "go-tasks", label: "My tasks", group: "Go to", icon: "tasks", run: go("tasks") },
+    { id: "new-message", label: "New message", group: "Create", icon: "compose", keys: "C", run: () => undefined },
+    { id: "toggle-sidebar", label: "Toggle sidebar", group: "View", icon: "sidebar", keys: "Mod+B", keywords: ["navigation"], run: () => layout.toggleSidebar() },
+    { id: "toggle-details", label: "Toggle details panel", group: "View", icon: "panel", keys: "Mod+.", run: () => layout.setRightPanelOpen(!layout.state.rightPanelOpen) },
+  ]) {
+    const { keys, ...definition } = command;
+    if (keys) shortcuts.register({ id: command.id, keys, run: command.run });
+    commands.register({ ...definition, ...(keys ? { shortcut: command.id } : {}) });
+  }
+  // App search results come from a source; here the inbox messages.
+  commands.registerSource({
+    id: "Messages",
+    search: (text) => text
+      ? messages
+          .filter((message) => message.subject.toLowerCase().includes(text.toLowerCase()))
+          .map((message) => ({ id: message.id, label: message.subject, icon: "message", run: () => { selected = message.id; } }))
+      : [],
+  });
+  $effect(() => () => commands.destroy());
+
+  const icons: Record<string, string> = {
+    home: "M2.5 7.5 8 3l5.5 4.5V13h-11z",
+    inbox: "M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5 4 3.5h8l1.5 6v3h-11z",
+    tasks: "m3 8 2.5 2.5L13 3M3 13h10",
+    compose: "M3 13h2.5L13 5.5 10.5 3 3 10.5zM9.5 4l2.5 2.5",
+    sidebar: "M2.5 3h11v10h-11zM6 3v10",
+    panel: "M2.5 3h11v10h-11zM10 3v10",
+    message: "M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z",
+  };
 </script>
 
 {#snippet glyph(path: string)}
@@ -74,6 +116,11 @@
   <TopBar title="Inbox">
     <span class="shell-demo-crumb">3 unread</span>
     {#snippet actions()}
+      <button type="button" class="shell-demo-search" aria-label="Search" onclick={() => (paletteOpen = true)}>
+        {@render glyph("M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM10.5 10.5 14 14")}
+        <span>Search</span>
+        <ShortcutHint id="command-palette" />
+      </button>
       <Button variant="primary" size="sm"><ButtonLabel>New message</ButtonLabel></Button>
       <PanelToggle />
     {/snippet}
@@ -106,7 +153,7 @@
           <button
             type="button"
             class="shell-demo-message"
-            aria-pressed={selected === message.id}
+            aria-current={selected === message.id ? "true" : undefined}
             onclick={() => (selected = message.id)}
           >
             <span class="shell-demo-from">{message.from}</span>
@@ -117,6 +164,9 @@
       {/each}
     </ul>
   </AppShell>
+  <CommandPalette {commands} bind:open={paletteOpen}>
+    {#snippet icon(name)}{@render glyph(icons[name] ?? icons.message)}{/snippet}
+  </CommandPalette>
 </div>
 
 <style>
@@ -150,6 +200,44 @@
 
   :global([data-uifn-shell-part="sidebar"][data-state="collapsed"]) .shell-demo-workspace strong {
     display: none;
+  }
+
+  .shell-demo-search {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uifn-space-2, .5rem);
+    min-block-size: 2rem;
+    padding: 0 var(--uifn-space-2, .5rem);
+    border: 1px solid var(--uifn-color-border-default);
+    border-radius: var(--uifn-shape-control-radius, .375rem);
+    background: var(--uifn-color-surface-raised);
+    color: var(--uifn-color-text-secondary);
+    font: inherit;
+    font-size: var(--uifn-typography-size-sm, .8125rem);
+    cursor: pointer;
+  }
+
+  .shell-demo-search :global(svg) {
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+
+  .shell-demo-search:focus-visible {
+    outline: 2px solid var(--uifn-color-focus-ring, var(--uifn-color-accent-solid, Highlight));
+    outline-offset: 2px;
+  }
+
+  @media (width < 768px) {
+    .shell-demo-search > span,
+    .shell-demo-search > :global(kbd) {
+      display: none;
+    }
+
+    .shell-demo-search {
+      padding: 0;
+      inline-size: 2rem;
+      justify-content: center;
+    }
   }
 
   .shell-demo-crumb {
@@ -190,7 +278,7 @@
     cursor: pointer;
   }
 
-  .shell-demo-message[aria-pressed="true"] {
+  .shell-demo-message[aria-current="true"] {
     border-color: var(--uifn-color-border-default);
     background: var(--uifn-color-surface-sunken);
   }

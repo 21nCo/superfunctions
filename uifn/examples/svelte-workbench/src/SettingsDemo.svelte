@@ -1,0 +1,157 @@
+<script lang="ts">
+  import {
+    AppShell,
+    AppearanceSettings,
+    SettingsLayout,
+    Sidebar,
+    SidebarItem,
+    SidebarSection,
+    TopBar,
+    createShellLayout,
+  } from "@uifn/shell-svelte";
+  import {
+    applyAppearance,
+    createAppearance,
+    definePolicy,
+    parseAppearance,
+    resolveAppearance,
+    type AppearanceProfileRegistry,
+    type SavedAppearance,
+  } from "@uifn/theme";
+  import { catalogThemeStyle } from "@uifn/examples-shared";
+
+  // `scheme` shows a policy where only the colour scheme is editable; otherwise every axis is.
+  let { theme, shape, policyName }: { theme: string; shape?: string; policyName: "all" | "scheme" } = $props();
+
+  const registry: AppearanceProfileRegistry = {
+    typefaces: [
+      { id: "system", label: "System", family: "system-ui, sans-serif" },
+      { id: "serif", label: "Serif", family: "ui-serif, Georgia, serif" },
+      { id: "mono", label: "Monospace", family: "ui-monospace, monospace" },
+    ],
+    defaults: { typeface: "system" },
+  };
+  const policy = $derived(policyName === "scheme"
+    ? definePolicy({
+        shape: { mode: "fixed", value: shape ?? "soft" },
+        typeface: { mode: "fixed", value: "system" },
+        size: { mode: "fixed", value: 1 },
+        density: { mode: "fixed", value: "comfortable" },
+      }, registry)
+    : definePolicy({}, registry));
+  const defaults = parseAppearance("{}", registry).appearance;
+
+  // Starts from the page's theme and shape, then follows every choice live.
+  const highContrast = theme.startsWith("high-contrast");
+  let appearance = $state<SavedAppearance>({
+    scheme: {
+      mode: theme.endsWith("dark") ? "dark" : "light",
+      ...(highContrast ? { light: "uifn-high-contrast-light", dark: "uifn-high-contrast-dark" } : {}),
+    },
+    ...(shape ? { shape } : {}),
+  });
+  const effective = $derived(resolveAppearance(policy, appearance, defaults).value);
+
+  let preview: HTMLElement | undefined = $state();
+  $effect(() => {
+    const target = preview;
+    if (!target) return;
+    const controller = createAppearance({ ...registry, ...effective, environment: window });
+    let restore = applyAppearance(target, controller.getSnapshot());
+    // The system mode follows the device's light or dark preference.
+    const stop = controller.subscribe((snapshot) => {
+      restore();
+      restore = applyAppearance(target, snapshot);
+    });
+    return () => {
+      stop();
+      restore();
+      controller.destroy();
+    };
+  });
+
+  const layout = createShellLayout({ sidebar: { width: 232 } });
+  $effect(() => () => layout.destroy());
+  let current = $state<string | undefined>("appearance");
+
+  const themeStyle = $derived(
+    Object.entries(catalogThemeStyle(theme)).map(([property, value]) => `${property}: ${value}`).join("; "),
+  );
+</script>
+
+{#snippet glyph(path: string)}
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d={path} /></svg>
+{/snippet}
+
+{#snippet sidebar()}
+  <Sidebar label="Primary">
+    <SidebarSection>
+      <SidebarItem label="Home" href="#home">{#snippet icon()}{@render glyph("M2.5 7.5 8 3l5.5 4.5V13h-11z")}{/snippet}</SidebarItem>
+      <SidebarItem label="Inbox" href="#inbox">{#snippet icon()}{@render glyph("M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5 4 3.5h8l1.5 6v3h-11z")}{/snippet}</SidebarItem>
+    </SidebarSection>
+    {#snippet footer()}
+      <SidebarSection>
+        <SidebarItem label="Settings" href="#settings" current>{#snippet icon()}{@render glyph("M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM8 1.5v2m0 9v2M1.5 8h2m9 0h2")}{/snippet}</SidebarItem>
+      </SidebarSection>
+    {/snippet}
+  </Sidebar>
+{/snippet}
+
+{#snippet topbar()}
+  <TopBar title="Settings" />
+{/snippet}
+
+{#snippet profile()}
+  <p class="settings-demo-note">Name, photo and contact details.</p>
+{/snippet}
+
+{#snippet appearanceSection()}
+  <AppearanceSettings bind:appearance {policy} {registry} />
+{/snippet}
+
+{#snippet notifications()}
+  <p class="settings-demo-note">Email and in-app notifications.</p>
+{/snippet}
+
+<div class="settings-demo" style={themeStyle}>
+  <!-- The appearance (data-uifn-shape included) is applied here, inside the page's theme, so the page's own style
+       never overwrites it. -->
+  <div
+    bind:this={preview}
+    class="settings-demo-preview"
+    data-uifn-workbench="svelte"
+    data-uifn-loaded="true"
+    data-uifn-settings-demo={policyName}
+  >
+  <AppShell {layout} {sidebar} {topbar} mainLabel="Settings">
+    <SettingsLayout
+      bind:current
+      headingLevel={1}
+      sections={[
+        { id: "profile", label: "Profile", content: profile },
+        {
+          id: "appearance",
+          label: "Appearance",
+          description: policyName === "scheme" ? "Your organization sets the shape, typeface, size and density." : "Choose how the app looks on this device.",
+          content: appearanceSection,
+        },
+        { id: "notifications", label: "Notifications", content: notifications },
+      ]}
+    />
+  </AppShell>
+  </div>
+</div>
+
+<style>
+  .settings-demo,
+  .settings-demo-preview {
+    min-block-size: 100dvh;
+    background: var(--uifn-color-surface-canvas);
+    color: var(--uifn-color-text-primary);
+  }
+
+  .settings-demo-note {
+    margin: 0;
+    color: var(--uifn-color-text-secondary);
+  }
+</style>

@@ -1,5 +1,7 @@
-import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+
+import { type ExistingEntryAction, type FinalEntry, inspectFinalEntry, writeFileNoFollow } from "./no-follow-write.js";
 
 export type FileExistsBehavior = "error" | "skip" | "overwrite";
 export type ScaffoldErrorCode = "CLIFN_SCAFFOLD_EXISTS" | "CLIFN_SCAFFOLD_INVALID_PATH";
@@ -40,13 +42,27 @@ function isWithinRoot(root: string, target: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    await stat(filePath);
-    return true;
-  } catch {
-    return false;
+/**
+ * Any existing entry, including a final symbolic link (dangling or not), counts as existing: `error` throws and `skip`
+ * leaves it alone. `overwrite` replaces only a regular file; it never writes through or replaces a link or another
+ * kind of entry.
+ */
+function decideExisting(
+  entry: Exclude<FinalEntry, { kind: "missing" }>,
+  ifExists: FileExistsBehavior,
+  relativePath: string,
+): ExistingEntryAction {
+  if (ifExists === "skip") return "skip";
+  if (ifExists === "error") {
+    throw new ScaffoldError("CLIFN_SCAFFOLD_EXISTS", `Scaffold target already exists: ${relativePath}`);
   }
+  if (entry.kind === "symlink") {
+    throw new ScaffoldError("CLIFN_SCAFFOLD_INVALID_PATH", `Scaffold target is a symbolic link and will not be overwritten: ${relativePath}`);
+  }
+  if (entry.kind !== "file") {
+    throw new ScaffoldError("CLIFN_SCAFFOLD_INVALID_PATH", `Scaffold target is not a regular file and will not be overwritten: ${relativePath}`);
+  }
+  return "replace";
 }
 
 async function findNearestExistingPath(target: string): Promise<string> {
@@ -107,23 +123,18 @@ export function createScaffold(): ScaffoldService {
         }
 
         const ifExists = operation.ifExists ?? "error";
-        const exists = await fileExists(resolvedPath);
+        const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) => decideExisting(entry, ifExists, relativePath);
+        let outcome: "written" | "skipped";
 
-        if (exists && ifExists === "skip") {
-          skipped.push(relativePath);
-          continue;
-        }
-
-        if (exists && ifExists === "error") {
-          throw new ScaffoldError("CLIFN_SCAFFOLD_EXISTS", `Scaffold target already exists: ${relativePath}`);
-        }
-
-        if (!dryRun) {
+        if (dryRun) {
+          const entry = inspectFinalEntry(resolvedPath);
+          outcome = entry.kind === "missing" || decide(entry) === "replace" ? "written" : "skipped";
+        } else {
           await mkdir(path.dirname(resolvedPath), { recursive: true });
-          await writeFile(resolvedPath, operation.content, "utf8");
+          outcome = writeFileNoFollow(resolvedPath, operation.content, decide);
         }
 
-        written.push(relativePath);
+        (outcome === "written" ? written : skipped).push(relativePath);
       }
 
       return {

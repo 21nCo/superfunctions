@@ -43,7 +43,7 @@ Use a distinct `storageKey` for each independently persisted layout. The adapter
 
 ## Shortcuts
 
-Create one registry for the app's keyboard target and call `destroy()` when its owner unmounts.
+Create one registry for the app's keyboard target and call `destroy()` when its owner unmounts. Subscribers hear the emptied registry once when it is destroyed, so labels read from it after that are gone.
 
 ```ts
 import { createShortcuts } from '@uifn/shell';
@@ -79,4 +79,4 @@ await commands.run('open-help', undefined);
 
 Results rank by exact label, label prefix, word prefix, keyword, and substring. Ties use recent successful use, the configured group order, then the locale's label order. An optional `when(context)` predicate controls availability.
 
-Use `registerSource()` to add app results after the commands and subscribe to see batches as they arrive. A query beginning with `>` searches commands alone. New queries cancel outstanding sources and discard stale results. Supply `onError` to handle a failing command or source. Call `unregister()` to remove a command, or `destroy()` when disposing of the registry.
+Use `registerSource()` to add app results after the commands and subscribe to see batches as they arrive. `search()`, `getSnapshot()` and `subscribe()` share one session for the whole registry; call `createSearch()` to get a session of its own (with the same three methods and `destroy()`), so another consumer's searches neither replace its results nor cancel its sources. A query beginning with `>` searches commands alone. New queries cancel outstanding sources and discard stale results. Supply `onError` to handle a failing command or source. A command registered after a session has searched joins that session's results when it matches the last query and context. Call `unregister()` to remove a command, or `destroy()` when disposing of the registry; subscribers hear the emptied snapshot once.

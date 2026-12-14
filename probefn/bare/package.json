@@ -1,7 +1,7 @@
 {
-  "name": "probefn",
+  "name": "@probefn/cli",
   "version": "0.1.0",
-  "description": "ProbeFn: local-first browser evidence for coding agents. npx probefn runs the CLI and the MCP server.",
+  "description": "ProbeFn: local-first browser evidence for coding agents. npx @probefn/cli runs the CLI and the MCP server.",
   "type": "module",
   "bin": {
     "probefn": "./dist/bin.js"

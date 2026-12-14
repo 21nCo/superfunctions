@@ -4,7 +4,7 @@
     "noEmit": true,
     "rootDir": ".",
     "paths": {
-      "@probefn/cli": [
+      "@probefn/cli-app": [
         "./apps/cli/src/index.ts"
       ],
       "@probefn/analyzers": [

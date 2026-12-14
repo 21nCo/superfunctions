@@ -324,6 +324,9 @@ function createIds(
   });
 }
 
+// The filter a torn-down controller matches with.
+const matchNothing: UIFnSelectionFilter = () => false;
+
 function visibleKeys(
   items: readonly UIFnNormalizedSelectionItem[],
   query: string,
@@ -333,6 +336,12 @@ function visibleKeys(
   if (filter) return items.filter((item) => filter(item, query)).map((item) => item.id);
   const matcher = createLocaleMatcher(locale);
   return items.filter((item) => matcher.includes(item.textValue, query)).map((item) => item.id);
+}
+
+// A key that belongs to an IME composition. WebKit sends the Enter that confirms a composition after compositionend,
+// with isComposing false and keyCode 229.
+function imeKey(event?: UIFnPartEvent): boolean {
+  return Boolean(event?.isComposing || event?.keyCode === 229);
 }
 
 function eventValue(event?: UIFnPartEvent): string {
@@ -373,7 +382,16 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let intrinsicDisabled = inputs.disabled ?? false;
   // Read the caller's filter on each recompute: adapters pass a live inputs proxy, and update() can replace it.
   let filterOverride: { readonly filter: UIFnSelectionFilter | undefined } | null = null;
-  const currentFilter = (): UIFnSelectionFilter | undefined => (filterOverride ? filterOverride.filter : inputs.filter);
+  // Set by destroy(). Work already in flight when a subscriber or the app's filter destroys the controller stops there:
+  // the filter is not called again and nothing more is published. A call made after destroy() is still refused by the
+  // controller itself.
+  let torndown = false;
+  const currentFilter = (): UIFnSelectionFilter | undefined => {
+    // Once torn down nothing is shown, without reading the live filter or building a locale matcher.
+    if (torndown) return matchNothing;
+    const filter = filterOverride ? filterOverride.filter : inputs.filter;
+    return filter && ((item, query) => !torndown && filter(item, query));
+  };
   let fieldsetDisabled = false;
   const registrationCounts = new Map<string, number>();
   const dynamicallyRegistered = new Set<string>();
@@ -385,7 +403,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   let initialKeys = normalizeSelectionValue(aliasValue, mode);
   const enabledKeys = () => items.filter((item) => !item.disabled).map((item) => item.id);
   if (!controlled) initialKeys = Object.freeze(initialKeys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
-  if (!inputs.nullable && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
+  // An editable primitive (Command, Combobox) with an unset `nullable` selects nothing until an item is chosen, matching
+  // the state's `nullable` default below. Other primitives keep starting on the first enabled item unless told otherwise.
+  const selectsFirst = inputs.nullable === false || (inputs.nullable === undefined && !config.editable);
+  if (selectsFirst && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
   const materialize = (
     base: Omit<UIFnSelectionState, 'value' | 'checked' | 'pressed' | 'items' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>
       & Partial<Pick<UIFnSelectionState, 'value' | 'formValues' | 'formValue' | 'valid' | 'invalid' | 'emptyStateShown' | 'visibleItems' | 'groups' | 'options'>>,
@@ -422,6 +443,15 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   };
 
   const initialInputValue = inputControlled ? inputs.inputValue! : inputs.defaultInputValue ?? '';
+  // An editable primitive starts on an option its initial query shows, so the highlight never names a hidden row.
+  const initiallyShown = config.editable && config.inputRole === 'combobox' && initialInputValue
+    ? new Set(visibleKeys(items, initialInputValue, currentFilter(), inputs.locale ?? 'en'))
+    : null;
+  const initialFocus = reconcileCollectionKey(createListCollection({
+    items: initiallyShown ? items.filter((item) => initiallyShown.has(item.id)) : items,
+    getKey: (item) => item.id,
+    isDisabled: (item) => item.disabled,
+  }), { previousKey: initialKeys[0] ?? null });
   const store = createStateChannel<UIFnSelectionState, UIFnSelectionValue>(materialize({
     primitive: config.primitive,
     mode,
@@ -434,8 +464,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     pendingSequence: 0,
     settledSequence: inputs.syncSequence ?? 0,
     staleSyncCount: 0,
-    focusedItem: reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), { previousKey: initialKeys[0] ?? null }),
-    highlightedItem: initialKeys[0] ?? null,
+    focusedItem: initialFocus,
+    // Highlight follows focus, as it does when items arrive later through setItems.
+    highlightedItem: initialFocus,
     open: openControlled ? inputs.open! : inputs.defaultOpen ?? false,
     inputValue: initialInputValue,
     placeholder: inputs.placeholder,
@@ -457,9 +488,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     lastError: null,
   }));
 
+  // Merged onto the queued state, so a write made while subscribers are being notified keeps the updates queued before it.
   const patch = (partial: Partial<UIFnSelectionState>) => {
-    const current = store.getState();
-    store.setState(materialize({ ...current, ...partial }));
+    if (torndown) return;
+    const next = materialize({ ...store.getQueuedState(), ...partial });
+    // The app's filter can destroy the controller while the next state is computed.
+    if (!torndown) store.setState(next);
   };
 
   const ensureInteractive = (): boolean => {
@@ -473,6 +507,17 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   };
 
   const validKeys = (keys: readonly string[]) => Object.freeze(keys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
+  // The keys a request settles on: a single control keeps the first, and disabled or unknown keys drop out.
+  const requestableKeys = (keys: readonly string[]) => validKeys(mode === 'single' ? keys.slice(0, 1) : keys);
+  // A non-nullable control rejects a request that would leave nothing selected.
+  const selectionAllowed = (keys: readonly string[]) => store.getState().nullable || keys.length > 0;
+  // The keys select and toggle ask for, shared with the Enter check so the two cannot drift apart.
+  const selectRequest = (key: string): readonly string[] => mode === 'multiple' ? [...store.getState().selectedKeys, key] : [key];
+  const toggleRequest = (key: string): readonly string[] => {
+    const selected = store.getState().selectedKeys;
+    if (selected.includes(key)) return selected.filter((value) => value !== key);
+    return mode === 'single' ? [key] : [...selected, key];
+  };
 
   const requestSelection = (
     requestedKeys: readonly string[],
@@ -482,8 +527,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   ) => {
     if (!ensureInteractive()) return false;
     const state = store.getState();
-    let nextKeys = validKeys(mode === 'single' ? requestedKeys.slice(0, 1) : requestedKeys);
-    if (!state.nullable && nextKeys.length === 0) return false;
+    const nextKeys = requestableKeys(requestedKeys);
+    if (!selectionAllowed(nextKeys)) return false;
     const selectionChanged = !equalKeys(state.selectedKeys, nextKeys);
     const inputChanged = committedInput !== undefined
       && (inputControlled ? state.draftValue !== committedInput : state.inputValue !== committedInput);
@@ -513,16 +558,24 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       } else {
         partial.inputValue = committedInput;
         partial.draftValue = committedInput;
+        // The chosen label becomes the query, so focus moves onto an option it shows in the same update.
+        Object.assign(partial, repairedFocus(committedInput, { ...store.getQueuedState(), ...partial }));
+        // The app's filter can destroy the controller during that repair; nothing is then chosen or reported.
+        if (torndown) return false;
       }
     }
+    if (committedInput !== undefined && inputControlled) awaitInputSync();
     patch(partial);
+    // A subscriber can destroy the controller on that update; a destroyed controller reports nothing.
+    if (torndown) return true;
+    // A callback can destroy the controller too; the ones after it are then not called.
     if (selectionChanged) inputs.onValueChange?.(nextValue);
-    if (selectionChanged && config.booleanAlias === 'checked') inputs.onCheckedChange?.(
+    if (!torndown && selectionChanged && config.booleanAlias === 'checked') inputs.onCheckedChange?.(
       store.getState().indeterminate && nextKeys.length > 0 ? 'indeterminate' : nextKeys.length > 0,
     );
-    if (selectionChanged && config.booleanAlias === 'pressed') inputs.onPressedChange?.(nextKeys.length > 0);
-    if (selectionChanged) inputs.onAnnouncement?.(`${reason}:${nextKeys.length}`);
-    if (committedInput !== undefined) inputs.onInputValueChange?.(committedInput);
+    if (!torndown && selectionChanged && config.booleanAlias === 'pressed') inputs.onPressedChange?.(nextKeys.length > 0);
+    if (!torndown && selectionChanged) inputs.onAnnouncement?.(`${reason}:${nextKeys.length}`);
+    if (!torndown && committedInput !== undefined) inputs.onInputValueChange?.(committedInput);
     void modality;
     return true;
   };
@@ -543,6 +596,25 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     });
   };
 
+  // A controlled input shows what was typed until its owner answers, so the caret stays put. An owner that keeps its
+  // value (rejecting the edit) never syncs, because adapters pass on changed inputs only: once the task ends without a
+  // sync, the field goes back to the owner's value.
+  let inputSyncTimer: unknown;
+  const clearInputSync = () => {
+    if (inputSyncTimer !== undefined) runtime.scheduler.clearTimeout(inputSyncTimer);
+    inputSyncTimer = undefined;
+  };
+  const awaitInputSync = () => {
+    clearInputSync();
+    if (torndown) return;
+    inputSyncTimer = runtime.scheduler.setTimeout(() => {
+      inputSyncTimer = undefined;
+      if (torndown) return;
+      const current = store.getState();
+      if (current.draftValue !== current.inputValue && !current.composing) patch({ draftValue: current.inputValue });
+    }, 0);
+  };
+
   // A controlled owner commits a requested open state later, so several handlers of one event (a dismissing layer
   // and the input both handling one Escape) would each ask again. The same request is made once until the owner
   // syncs its state or the task ends.
@@ -554,6 +626,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     requestedOpen = null;
   };
   const setOpen = (next: boolean, sync = false) => {
+    // A subscriber can destroy the controller while an input edit publishes; the edit then opens nothing.
+    if (torndown) return;
     if (sync) clearOpenRequest();
     const state = store.getState();
     if (state.open === next) return;
@@ -567,7 +641,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       }, 0);
       inputs.onOpenChange?.(next);
     } else patch({ open: next });
-    if (!sync && !openControlled) inputs.onOpenChange?.(next);
+    if (!sync && !openControlled && !torndown) inputs.onOpenChange?.(next);
   };
 
   const commitInput = (next: string, sync = false, sequence = store.getState().pendingSequence) => {
@@ -577,13 +651,36 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     if (inputControlled && !sync) {
+      // Armed before the draft is published, so a subscriber that destroys the controller also clears it.
+      awaitInputSync();
       patch({ draftValue: next, pendingSequence: state.pendingSequence + 1 });
-      inputs.onInputValueChange?.(next);
+      if (!torndown) inputs.onInputValueChange?.(next);
       return;
     }
-    patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null });
-    if (!sync) inputs.onInputValueChange?.(next);
+    if (sync) clearInputSync();
+    // The focus repair goes out in the same update as the new query, so a subscriber that destroys the controller on
+    // that update sees no second write.
+    patch({ inputValue: next, draftValue: next, settledSequence: sync ? sequence : state.settledSequence, lastErrorCode: null, ...repairedFocus(next) });
+    if (!sync && !torndown) inputs.onInputValueChange?.(next);
   };
+
+  // When the query changes, an editable combobox's focus moves onto an option the list still shows (the first one if
+  // its focus had none or is now hidden), so Enter and the highlight follow what the user sees.
+  function repairedFocus(
+    query: string,
+    state: Pick<UIFnSelectionState, 'locale' | 'focusedItem' | 'highlightedItem'> = store.getQueuedState(),
+  ): Partial<Pick<UIFnSelectionState, 'focusedItem' | 'highlightedItem'>> {
+    if (!config.editable || config.inputRole !== 'combobox') return {};
+    const visible = query ? new Set(visibleKeys(items, query, currentFilter(), state.locale)) : null;
+    const shown = createListCollection({
+      items: visible ? items.filter((item) => visible.has(item.id)) : items,
+      getKey: (item) => item.id,
+      isDisabled: (item) => item.disabled,
+    });
+    if (state.focusedItem !== null && shown.enabledKeys.includes(state.focusedItem)) return {};
+    const next = reconcileCollectionKey(shown, { previousKey: null });
+    return next === state.focusedItem && next === state.highlightedItem ? {} : { focusedItem: next, highlightedItem: next };
+  }
 
   const collection = () => createListCollection({
     items: items.filter((item) => store.getState().visibleItems.includes(item.id)),
@@ -598,21 +695,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ? items.find((item) => item.id === key)?.textValue
         : undefined;
       requestSelection(
-        mode === 'multiple' ? [...store.getState().selectedKeys, key] : [key],
+        selectRequest(key),
         'select',
         modality,
         committedInput,
       );
     },
     toggle(key = 'on', modality) {
-      const selected = store.getState().selectedKeys;
-      requestSelection(
-        selected.includes(key)
-          ? selected.filter((value) => value !== key)
-          : mode === 'single' ? [key] : [...selected, key],
-        'toggle',
-        modality,
-      );
+      requestSelection(toggleRequest(key), 'toggle', modality);
       if (config.booleanAlias === 'checked') patch({ indeterminate: false });
     },
     toggleItem(key, modality) {
@@ -671,11 +761,15 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return next;
     },
     setItems(nextItems) {
-      const state = store.getState();
-      const previous = items;
-      const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previous.findIndex((item) => item.id === state.focusedItem));
+      const state = store.getQueuedState();
+      // An editable combobox keeps its focus among the options its query shows, measured by its place in the list shown
+      // before, so removing the focused option moves focus to the next shown one.
+      const filtered = Boolean(config.editable && config.inputRole === 'combobox' && state.inputValue);
+      const previousOrder = filtered ? state.visibleItems : items.map((item) => item.id);
+      const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previousOrder.indexOf(state.focusedItem));
       items = normalizeUIFnSelectionItems(nextItems, adapter);
-      const repairedFocus = reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
+      const shown = filtered ? new Set(visibleKeys(items, state.inputValue, currentFilter(), state.locale)) : null;
+      const repairedFocus = reconcileCollectionKey(createListCollection({ items: shown ? items.filter((item) => shown.has(item.id)) : items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
         previousKey: state.focusedItem,
         previousIndex,
       });
@@ -684,7 +778,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (controlled && !equalKeys(repaired, state.selectedKeys)) {
         const requested = selectionValue(repaired, mode);
         patch({ focusedItem: repairedFocus, highlightedItem: repairedFocus, requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
-        inputs.onValueChange?.(requested);
+        if (!torndown) inputs.onValueChange?.(requested);
       } else {
         patch({ selectedKeys: repaired, focusedItem: repairedFocus, highlightedItem: repairedFocus });
       }
@@ -809,11 +903,18 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (controlled) {
         const requested = selectionValue(resetKeys, mode);
         patch({ requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
+        // A subscriber can destroy the controller on that request; the reset then stops.
+        if (torndown) return;
         inputs.onValueChange?.(requested);
       } else {
         patch({ selectedKeys: resetKeys, requestedValue: undefined });
       }
-      if (!inputControlled) patch({ inputValue: inputs.defaultInputValue ?? '', draftValue: inputs.defaultInputValue ?? '', composing: false });
+      // The app's filter or onValueChange can destroy the controller on that step; the reset then stops.
+      if (torndown) return;
+      if (!inputControlled) {
+        const query = inputs.defaultInputValue ?? '';
+        patch({ inputValue: query, draftValue: query, composing: false, ...repairedFocus(query) });
+      }
       setOpen(false, !openControlled);
     },
     setFieldsetDisabled(disabled) {
@@ -831,6 +932,41 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return state.name ? Object.freeze({ name: state.name, value: state.formValues[0] ?? '', disabled: state.disabled, required: state.required, form: state.form }) : null;
     },
   };
+
+  // Whether Enter in the input chooses an option the user can see: the list is shown (a Command's always is), the control
+  // is writable and the focused option is visible and enabled. Only then is the key cancelled.
+  const enterReachesOption = (event: UIFnPartEvent | undefined): boolean => {
+    const state = store.getState();
+    const focused = state.focusedItem;
+    if (!focused || state.composing || imeKey(event)) return false;
+    if (state.disabled || state.readOnly || config.inputRole !== 'combobox') return false;
+    if (!state.open && config.primitive !== 'Command') return false;
+    // While a controlled edit waits for its owner, the list still filters on the previous query: Enter chooses nothing.
+    if (inputControlled && state.draftValue !== state.inputValue) return false;
+    const item = state.items.find((entry) => entry.id === focused);
+    return Boolean(item && !item.disabled && state.visibleItems.includes(focused));
+  };
+  const choosesFromShownList = (event: UIFnPartEvent | undefined): boolean => {
+    if (!enterReachesOption(event)) return false;
+    const state = store.getState();
+    const focused = state.focusedItem!;
+    const item = state.items.find((entry) => entry.id === focused)!;
+    const closes = Boolean(config.closeOnSelect && state.open && mode === 'single');
+    // Enter asks for what select or toggle would; a non-nullable control that rejects it (the last selected option of a
+    // multi-select toggled off) changes nothing, so the key stays with the form and enclosing shortcuts.
+    const activation = config.activation ?? (mode === 'multiple' ? 'toggle' : 'select');
+    const requested = requestableKeys(activation === 'toggle' ? toggleRequest(focused) : selectRequest(focused));
+    if (!closes && !selectionAllowed(requested)) return false;
+    // Choosing the option already chosen, with its label already in the field and no popup to close, does nothing.
+    if (mode === 'single' && state.selectedKeys.includes(focused)) {
+      const text = inputControlled ? state.draftValue : state.inputValue;
+      if (text === item.textValue && !closes) return false;
+    }
+    return true;
+  };
+
+  // The options of an editable combobox (Command, Combobox, Autocomplete). TagsInput chips keep their roving tab stop.
+  const listOptions = Boolean(config.editable && config.inputRole === 'combobox');
 
   const generatedFor = (part: string, key: string | null): UIFnPartProps => {
     const state = store.getState();
@@ -884,13 +1020,19 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         describedby,
         expanded: config.inputRole === 'combobox' ? state.open : undefined,
         controls: config.inputRole === 'combobox' ? ids.ids[contentPart] : undefined,
-        activedescendant: config.inputRole === 'combobox' && state.highlightedItem ? ids.item(config.itemPart ?? 'item', state.highlightedItem) : undefined,
+        // Only an option the user can see: the list is shown (a Command's always is) and the option is not filtered out.
+        activedescendant: config.inputRole === 'combobox' && state.highlightedItem
+          && (state.open || config.primitive === 'Command') && state.visibleItems.includes(state.highlightedItem)
+          ? ids.item(config.itemPart ?? 'item', state.highlightedItem)
+          : undefined,
         autocomplete: config.inputRole === 'combobox' ? 'list' : undefined,
         invalid: state.invalid,
         required: state.required,
       },
       attributes: {
-        value: state.composing ? state.draftValue : state.inputValue,
+        // While composing, or while a controlled owner has yet to sync what was typed, the field keeps the typed
+        // text: writing the last synced value back would move the caret to the end.
+        value: state.composing || inputControlled ? state.draftValue : state.inputValue,
         placeholder: state.placeholder,
         autocomplete: 'off',
         readonly: state.readOnly,
@@ -899,23 +1041,37 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         input: (event) => actions.setInputValue(eventValue(event)),
         keydown: (event) => {
           const key = event?.key ?? '';
+          // A key that is part of an IME composition belongs to the IME: no tag commit, removal or choice.
+          if (config.editable && (imeKey(event) || store.getState().composing)) return;
+          // The text the field shows: a controlled draft its owner has yet to sync counts.
+          const shownText = () => {
+            const current = store.getState();
+            return inputControlled ? current.draftValue : current.inputValue;
+          };
           if (
             config.inputCommitKeys?.includes(key)
-            && store.getState().inputValue.trim().length > 0
+            && shownText().trim().length > 0
           ) {
             event?.preventDefault?.();
-            actions.addValue(store.getState().inputValue);
+            actions.addValue(shownText());
             return;
           }
           if (
             config.inputCommitKeys
             && key === 'Backspace'
-            && store.getState().inputValue.length === 0
+            && shownText().length === 0
           ) {
             const lastValue = store.getState().selectedKeys.at(-1);
             if (lastValue) actions.removeValue(lastValue);
             return;
           }
+          // Space types a space in an editable field; it never chooses the highlighted item.
+          if (config.editable && key === ' ') return;
+          // Enter that chooses the highlighted item is handled here, so a form does not submit and a keyboard
+          // shortcut bound to the same keys (which skips cancelled events) does not run as well.
+          if (key === 'Enter' && choosesFromShownList(event)) event?.preventDefault?.();
+          // In an editable combobox, Enter chooses only an option the user can see; otherwise it is left to the form.
+          if (key === 'Enter' && listOptions && !enterReachesOption(event)) return;
           actions.handleKeyDown(key);
         },
         compositionstart: () => actions.compositionStart(),
@@ -1000,8 +1156,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         || (['CheckboxGroup', 'RadioGroup'].includes(config.primitive) && part === 'itemControl')
         || (['SegmentGroup', 'ToggleGroup'].includes(config.primitive) && part === 'item')
       ) ? { type: 'button' } : common.attributes,
+      // An editable primitive keeps focus in its input and names the active option through aria-activedescendant,
+      // so its options stay out of the Tab order and the highlighted one is marked with data-highlighted.
+      data: listOptions ? { ...common.data, highlighted: key !== null && state.highlightedItem === key } : common.data,
       role: part === 'itemControl' ? (config.itemRole === 'checkbox' ? 'checkbox' : 'radio') : config.itemRole,
-      tabIndex: state.focusedItem === key ? 0 : -1,
+      tabIndex: !listOptions && state.focusedItem === key ? 0 : -1,
       disabled: state.disabled || (item?.disabled ?? false),
       aria: {
         selected: config.selectionAria === 'selected' ? selected : undefined,
@@ -1138,12 +1297,19 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const filterChanged = 'filter' in next;
       if (filterChanged) filterOverride = { filter: (next as { readonly filter?: UIFnSelectionFilter }).filter };
       if (next.itemAdapter !== undefined) adapter = next.itemAdapter;
-      if (next.items !== undefined) actions.setItems(next.items);
-      if (next.value !== undefined) actions.syncValue(next.value, next.syncSequence);
-      if (next.checked !== undefined) actions.syncChecked(next.checked);
-      if (next.pressed !== undefined) actions.syncPressed(next.pressed);
-      if (next.open !== undefined) actions.syncOpen(next.open);
-      if (next.inputValue !== undefined) actions.syncInputValue(next.inputValue, next.syncSequence);
+      // Each step publishes, and a subscriber can destroy the controller on any of them; the rest of the update then
+      // stops, so no later step writes to or reports from a destroyed controller.
+      const steps: (() => void)[] = [];
+      if (next.items !== undefined) steps.push(() => actions.setItems(next.items!));
+      if (next.value !== undefined) steps.push(() => actions.syncValue(next.value!, next.syncSequence));
+      if (next.checked !== undefined) steps.push(() => actions.syncChecked(next.checked!));
+      if (next.pressed !== undefined) steps.push(() => actions.syncPressed(next.pressed!));
+      if (next.open !== undefined) steps.push(() => actions.syncOpen(next.open!));
+      if (next.inputValue !== undefined) steps.push(() => actions.syncInputValue(next.inputValue!, next.syncSequence));
+      for (const step of steps) {
+        step();
+        if (torndown) return;
+      }
       if (next.disabled !== undefined) intrinsicDisabled = next.disabled;
       const patchable: Partial<UIFnSelectionState> = {
         ...(next.disabled !== undefined ? { disabled: intrinsicDisabled || fieldsetDisabled } : {}),
@@ -1157,17 +1323,28 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
-      if (Object.keys(patchable).length > 0) patch(patchable);
+      // Reading this update's inputs can itself destroy the controller (a getter that disposes its owner).
+      if (torndown) return;
+      // A new filter or locale can hide the focused option; focus moves to one the list still shows, in the same update.
+      const moved = filterChanged || next.locale !== undefined
+        ? repairedFocus(store.getQueuedState().inputValue, { ...store.getQueuedState(), ...patchable })
+        : {};
+      // The app's filter can itself destroy the controller during that repair; it is not called again after that.
+      if (torndown) return;
+      if (Object.keys(patchable).length > 0 || moved.focusedItem !== undefined) patch({ ...patchable, ...moved });
       else if (filterChanged) {
         // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.
         // Compare against the queued tail: a subscriber can swap filters while an earlier update is still queued.
         const current = store.getQueuedState();
         const recomputed = materialize(current);
+        if (torndown) return;
         if (!equalKeys(recomputed.visibleItems, current.visibleItems)) store.setState(recomputed);
       }
     },
     destroy() {
+      torndown = true;
       clearOpenRequest();
+      clearInputSync();
       store.destroy();
     },
   });
