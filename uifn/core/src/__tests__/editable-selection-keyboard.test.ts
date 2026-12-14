@@ -256,6 +256,17 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(callsAfterTeardown).toBe(0);
   });
 
+  it('stops an update whose filter destroys the controller during the focus repair', () => {
+    const controller = create({ items, defaultInputValue: 'a', defaultOpen: true });
+    let destroyed = false;
+    const filter = vi.fn(() => {
+      if (!destroyed) { destroyed = true; controller.destroy(); }
+      return true;
+    });
+    expect(() => controller.update({ locale: 'fr', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+  });
+
   it('reports no selection once a subscriber destroys the controller on its update', () => {
     const onValueChange = vi.fn();
     const onAnnouncement = vi.fn();

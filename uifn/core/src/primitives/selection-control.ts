@@ -1303,6 +1303,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const moved = filterChanged || next.locale !== undefined
         ? repairedFocus(store.getQueuedState().inputValue, { ...store.getQueuedState(), ...patchable })
         : {};
+      // The app's filter can itself destroy the controller during that repair.
+      if (torndown) return;
       if (Object.keys(patchable).length > 0 || moved.focusedItem !== undefined) patch({ ...patchable, ...moved });
       else if (filterChanged) {
         // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.

@@ -3,7 +3,7 @@
 ## 0.0.33
 
 - Enter in an editable Command, Combobox or Autocomplete with `multiple` and `nullable: false` is no longer cancelled when it would toggle off the last selected option, which the control rejects, so a form submits and an enclosing shortcut runs.
-- A selection primitive that a subscriber destroys during `update()` runs no `filter` for its focus repair afterwards, and one destroyed during a selection request reports no value, announcement or input change for it.
+- A selection primitive that a subscriber (or its own `filter`) destroys during `update()` stops there and runs no `filter` for its focus repair afterwards, and one destroyed during a selection request reports no value, announcement or input change for it.
 
 ## 0.0.32
 

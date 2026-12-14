@@ -149,15 +149,22 @@ export function createCommands<Context = void>(options: CommandOptions = {}): Co
 
   function matchCommands(query: string, context: Context, isCurrent: () => boolean): RankedCommand<Context>[] {
     const ranked: RankedCommand<Context>[] = [];
-    // The live map, not a copy: a command registered while matching (from another command's `when`) is reached
-    // later in this loop, since the session has no last search to add it to yet.
-    for (const registration of commands.values()) {
-      if (!isCurrent()) return [];
-      const { command } = registration;
-      if (commands.get(command.id) !== registration) continue;
-      if (!canRun(command, context, isCurrent) || commands.get(command.id) !== registration) continue;
-      const rank = commandRank(command, query, matcher, words);
-      if (rank !== undefined) ranked.push({ registration, rank });
+    // A command registered while matching (from another command's `when`) joins this search, since the session has
+    // no last search to add it to yet. Each id is evaluated once per search, so a `when` that disposes and
+    // re-registers commands (its own included) cannot keep the search from finishing.
+    const evaluated = new Set<string>();
+    let pending = [...commands.values()];
+    while (pending.length > 0) {
+      for (const registration of pending) {
+        if (!isCurrent()) return [];
+        const { command } = registration;
+        if (commands.get(command.id) !== registration || evaluated.has(command.id)) continue;
+        evaluated.add(command.id);
+        if (!canRun(command, context, isCurrent) || commands.get(command.id) !== registration) continue;
+        const rank = commandRank(command, query, matcher, words);
+        if (rank !== undefined) ranked.push({ registration, rank });
+      }
+      pending = [...commands.values()].filter((registration) => !evaluated.has(registration.command.id));
     }
     return ranked;
   }

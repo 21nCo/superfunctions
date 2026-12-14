@@ -638,4 +638,25 @@ describe('createCommands', () => {
     expect(resultIds(await session.search('open', undefined))).toEqual(['docs', 'logs']);
     expect(resultIds(await registry.search('open', undefined))).toEqual(['docs', 'logs']);
   });
+
+  it('finishes a search whose when disposes and re-registers its own command', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let dispose = () => {};
+    let evaluations = 0;
+    const register = () => {
+      dispose = registry.register(command('docs', 'Open docs', {
+        when: () => {
+          evaluations += 1;
+          if (evaluations > 50) throw new Error('test-unbounded-when');
+          dispose();
+          register();
+          return true;
+        },
+      }));
+    };
+    register();
+    await session.search('open', undefined);
+    expect(evaluations).toBe(1);
+  });
 });
