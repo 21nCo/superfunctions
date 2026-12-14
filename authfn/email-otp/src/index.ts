@@ -8,7 +8,13 @@ import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { issueSession } from 'authfn/core/sessions';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
-import { assertOtpEmailBudgetConfig, sendOtpChallenge, verifyOtpChallenge } from 'authfn/core/verifications';
+import {
+  assertOtpEmailBudgetConfig,
+  resolveOtpEmailBudget,
+  sendOtpChallenge,
+  verifyOtpChallenge
+} from 'authfn/core/verifications';
+import { pruneExpiredRows } from 'authfn/core/pruning';
 import { resolveEnvironment } from 'authfn/core/environment';
 import { emitAccountLinkedEvent } from 'authfn/core/account-linking';
 import { buildSessionResponse, type AuthFnSessionResponseMode } from 'authfn/core/session-responses';
@@ -31,7 +37,17 @@ export function authFnEmailOtpPlugin(
     name: 'emailOtp',
     schema: () => config.schema ?? createOtpSchema(),
     validateConfig: (runtime) => assertOtpEmailBudgetConfig(runtime),
-    routes: (ctx) => createOtpRoutes(ctx)
+    routes: (ctx) => createOtpRoutes(ctx),
+    pruneExpired: async (ctx, input) => {
+      // A challenge keeps counting toward the per-email limits until its
+      // window ends, so a cutoff inside the window would loosen them.
+      const { windowMs } = resolveOtpEmailBudget(ctx.config, {});
+      const windowStart = new Date(input.now.getTime() - windowMs);
+      return pruneExpiredRows(ctx.config, 'otp_challenges', {
+        ...input,
+        createdBefore: input.createdBefore < windowStart ? input.createdBefore : windowStart
+      });
+    }
   };
 }
 

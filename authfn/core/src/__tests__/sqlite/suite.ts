@@ -537,6 +537,49 @@ export function describeAuthFnSqliteConformance(
       expect((await row('authfn_otp_challenges', sent.body.data.challengeId)).consumed_at).toBeNull();
     });
 
+    it('prunes expired sessions and OTP challenges in bounded batches without product tables', async () => {
+      const otpAuth = authfn({ plugins: authFnPlugins(authFnEmailOtpPlugin()) }).createServer({
+        database: drizzleAdapter({ db: harness.db, dialect: 'sqlite' })
+      });
+      const now = Date.now();
+      const day = 86_400_000;
+      const rows = (table: string, id: string, createdAt: number, expiresAt: number) =>
+        table === 'authfn_sessions'
+          ? `INSERT INTO "authfn_sessions" ("id", "user_id", "token_hash", "methods", "expires_at", "created_at", "updated_at") VALUES ('${id}', 'test-user', 'test-token-hash-${id}', '["password"]', ${expiresAt}, ${createdAt}, ${createdAt})`
+          : `INSERT INTO "authfn_otp_challenges" ("id", "purpose", "email", "code_hash", "attempt_count", "expires_at", "created_at", "updated_at") VALUES ('${id}', 'sign-in', '${id}@example.com', 'test-code-hash', 0, ${expiresAt}, ${createdAt}, ${createdAt})`;
+      const statements: string[] = [
+        `INSERT INTO "authfn_users" ("id", "created_at", "updated_at") VALUES ('test-user', ${now}, ${now})`
+      ];
+      for (const table of ['authfn_sessions', 'authfn_otp_challenges']) {
+        for (let index = 0; index < 3; index += 1) {
+          statements.push(rows(table, `old-expired-${index}`, now - 90 * day, now - 80 * day + index));
+        }
+        statements.push(rows(table, 'old-active', now - 90 * day, now + day));
+        statements.push(rows(table, 'recent-expired', now - 5 * day, now - 4 * day));
+      }
+      await harness.exec(statements);
+      const createdBefore = new Date(now - 30 * day);
+
+      const first = await otpAuth.pruneExpiredAuthRecords({ createdBefore, limit: 2 });
+      expect(first).toMatchObject({
+        deleted: 4,
+        hasMore: true,
+        sessions: { deleted: 2, hasMore: true },
+        plugins: { emailOtp: { deleted: 2, hasMore: true } }
+      });
+      const second = await otpAuth.pruneExpiredAuthRecords({ createdBefore, limit: 2 });
+      expect(second).toMatchObject({ deleted: 2, hasMore: false });
+
+      for (const table of ['authfn_sessions', 'authfn_otp_challenges']) {
+        const left = await harness.all(`SELECT "id" FROM "${table}" ORDER BY "id"`);
+        expect(left.map((entry) => entry.id)).toEqual(['old-active', 'recent-expired']);
+      }
+      expect(await otpAuth.pruneExpiredAuthRecords({ createdBefore, limit: 2 })).toMatchObject({
+        deleted: 0,
+        hasMore: false
+      });
+    });
+
     async function createKey(
       signedIn: SignedIn,
       extra: Record<string, unknown> = {}
