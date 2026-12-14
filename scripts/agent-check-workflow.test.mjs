@@ -384,6 +384,19 @@ const expectLeak = (plant, where) => {
   }
 };
 
+liveTest('a credential longer than the default chunk overlap is still found across a chunk boundary', () => {
+  const big = path.join(tmpdir(), `agent-check-long-${randomUUID()}`);
+  expectLeak((f) => {
+    // Its base64 forms are well over 4096 bytes, so the overlap has to grow to fit them.
+    f.credentials.LONG_TOKEN = ['test', 'long', 'token', 'x'.repeat(6000), randomUUID()].join('-');
+    const content = Buffer.alloc(9 * 1024 * 1024, 'x');
+    content.write(Buffer.from(f.credentials.LONG_TOKEN).toString('base64'), 4 * 1024 * 1024 - 5000);
+    writeFileSync(big, content);
+    chmodSync(big, 0o644);
+    return () => rmSync(big, { force: true });
+  }, () => ({ LONG_TOKEN: big }));
+});
+
 liveTest('a credential in shared memory or behind a directory the user cannot list stops the step', () => {
   const shm = path.join('/dev/shm', `agent-check-leak-${randomUUID()}`);
   const hidden = path.join(tmpdir(), `agent-check-hidden-${randomUUID()}`);
@@ -478,6 +491,16 @@ liveTest('a source that is not the screened commit stops the step', () => {
   const result = runExact(f);
   assert.equal(result.status, 1, result.text);
   assert.match(result.stdout, new RegExp(`::error::the source the check would run on \\(tree [0-9a-f]{40}\\) is not the screened commit \\(tree ${f.tree}\\)`));
+  assert.doesNotMatch(result.stdout, confirmation);
+});
+
+liveTest('a source the tree hash cannot read stops the step with the cause', () => {
+  const f = fixture();
+  // A named pipe is not something a commit can hold.
+  assert.equal(spawnSync('mkfifo', [path.join(f.workspace, 'pipe')]).status, 0);
+  const result = runExact(f);
+  assert.equal(result.status, 1, result.text);
+  assert.match(result.stdout, new RegExp(`::error::hashing the source failed: /var/lib/${f.user}/src/pipe is not a file, a directory or a symbolic link`));
   assert.doesNotMatch(result.stdout, confirmation);
 });
 

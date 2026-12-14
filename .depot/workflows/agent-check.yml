@@ -316,9 +316,9 @@ jobs:
               // The whole forms come first, so a message has them replaced in full.
               [...new Set([Buffer.from(`x-access-token:${value}`).toString("base64"), Buffer.from(value).toString("base64"), value, ...embedded(value)])]
                 .map((text) => ({ name, text, bytes: Buffer.from(text) })));
-            // The probe reads large files in chunks that overlap by this much, so no value can straddle two chunks unseen.
-            const OVERLAP = 4096;
-            if (needles.some((needle) => needle.bytes.length > OVERLAP)) fail(`a credential value is over ${OVERLAP} bytes, more than the probe can find across chunks`);
+            // The probe reads large files in chunks that overlap by at least the longest form of any credential, so no value can
+            // straddle two chunks unseen, however long it is.
+            const OVERLAP = Math.max(4096, ...needles.map((needle) => needle.bytes.length));
             const names = [...new Set(credentials.map(([name]) => name))].sort();
 
             // A user that exists only for this run, with no sudo rights and no groups but its own.
@@ -408,7 +408,13 @@ jobs:
                 entries.sort((a, b) => Buffer.compare(a.key, b.key));
                 return object("tree", Buffer.concat(entries.flatMap((entry) => [Buffer.from(`${entry.mode} `), entry.name, Buffer.from("\0"), entry.id])));
               };
-              process.stdout.write((walk(Buffer.from(root), true) ?? object("tree", Buffer.alloc(0))).toString("hex"));
+              try {
+                process.stdout.write((walk(Buffer.from(root), true) ?? object("tree", Buffer.alloc(0))).toString("hex"));
+              } catch (error) {
+                // One line that names the cause, which is the line the step reports.
+                process.stderr.write(`${String(error.message).replace(/\s+/g, " ")}\n`);
+                process.exit(1);
+              }
             }
             const actual = runAsUser(["node", "-e", `(${hashTree})(...JSON.parse(process.argv[1]))`, JSON.stringify([src, format])], "hashing the source").trim();
             if (actual !== tree) fail(`the source the check would run on (tree ${actual}) is not the screened commit (tree ${tree}): the upload was not applied as sent, or another checkout replaced it`);
