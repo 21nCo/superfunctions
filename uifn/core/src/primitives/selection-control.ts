@@ -493,6 +493,17 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   };
 
   const validKeys = (keys: readonly string[]) => Object.freeze(keys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
+  // The keys a request settles on: a single control keeps the first, and disabled or unknown keys drop out.
+  const requestableKeys = (keys: readonly string[]) => validKeys(mode === 'single' ? keys.slice(0, 1) : keys);
+  // A non-nullable control rejects a request that would leave nothing selected.
+  const selectionAllowed = (keys: readonly string[]) => store.getState().nullable || keys.length > 0;
+  // The keys select and toggle ask for, shared with the Enter check so the two cannot drift apart.
+  const selectRequest = (key: string): readonly string[] => mode === 'multiple' ? [...store.getState().selectedKeys, key] : [key];
+  const toggleRequest = (key: string): readonly string[] => {
+    const selected = store.getState().selectedKeys;
+    if (selected.includes(key)) return selected.filter((value) => value !== key);
+    return mode === 'single' ? [key] : [...selected, key];
+  };
 
   const requestSelection = (
     requestedKeys: readonly string[],
@@ -502,8 +513,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   ) => {
     if (!ensureInteractive()) return false;
     const state = store.getState();
-    let nextKeys = validKeys(mode === 'single' ? requestedKeys.slice(0, 1) : requestedKeys);
-    if (!state.nullable && nextKeys.length === 0) return false;
+    const nextKeys = requestableKeys(requestedKeys);
+    if (!selectionAllowed(nextKeys)) return false;
     const selectionChanged = !equalKeys(state.selectedKeys, nextKeys);
     const inputChanged = committedInput !== undefined
       && (inputControlled ? state.draftValue !== committedInput : state.inputValue !== committedInput);
@@ -539,6 +550,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     }
     if (committedInput !== undefined && inputControlled) awaitInputSync();
     patch(partial);
+    // A subscriber can destroy the controller on that update; a destroyed controller reports nothing.
+    if (torndown) return true;
     if (selectionChanged) inputs.onValueChange?.(nextValue);
     if (selectionChanged && config.booleanAlias === 'checked') inputs.onCheckedChange?.(
       store.getState().indeterminate && nextKeys.length > 0 ? 'indeterminate' : nextKeys.length > 0,
@@ -666,21 +679,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ? items.find((item) => item.id === key)?.textValue
         : undefined;
       requestSelection(
-        mode === 'multiple' ? [...store.getState().selectedKeys, key] : [key],
+        selectRequest(key),
         'select',
         modality,
         committedInput,
       );
     },
     toggle(key = 'on', modality) {
-      const selected = store.getState().selectedKeys;
-      requestSelection(
-        selected.includes(key)
-          ? selected.filter((value) => value !== key)
-          : mode === 'single' ? [key] : [...selected, key],
-        'toggle',
-        modality,
-      );
+      requestSelection(toggleRequest(key), 'toggle', modality);
       if (config.booleanAlias === 'checked') patch({ indeterminate: false });
     },
     toggleItem(key, modality) {
@@ -925,10 +931,15 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const state = store.getState();
     const focused = state.focusedItem!;
     const item = state.items.find((entry) => entry.id === focused)!;
+    const closes = Boolean(config.closeOnSelect && state.open && mode === 'single');
+    // Enter asks for what select or toggle would; a non-nullable control that rejects it (the last selected option of a
+    // multi-select toggled off) changes nothing, so the key stays with the form and enclosing shortcuts.
+    const activation = config.activation ?? (mode === 'multiple' ? 'toggle' : 'select');
+    const requested = requestableKeys(activation === 'toggle' ? toggleRequest(focused) : selectRequest(focused));
+    if (!closes && !selectionAllowed(requested)) return false;
     // Choosing the option already chosen, with its label already in the field and no popup to close, does nothing.
     if (mode === 'single' && state.selectedKeys.includes(focused)) {
       const text = inputControlled ? state.draftValue : state.inputValue;
-      const closes = Boolean(config.closeOnSelect && state.open);
       if (text === item.textValue && !closes) return false;
     }
     return true;
@@ -1285,12 +1296,13 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
+      // A subscriber can destroy the controller while an earlier step of this update publishes; the focus repair below
+      // would then run the app's filter for nothing.
+      if (torndown) return;
       // A new filter or locale can hide the focused option; focus moves to one the list still shows, in the same update.
       const moved = filterChanged || next.locale !== undefined
         ? repairedFocus(store.getQueuedState().inputValue, { ...store.getQueuedState(), ...patchable })
         : {};
-      // A subscriber can destroy the controller while an earlier step of this update publishes.
-      if (torndown) return;
       if (Object.keys(patchable).length > 0 || moved.focusedItem !== undefined) patch({ ...patchable, ...moved });
       else if (filterChanged) {
         // A filter with a new identity but the same result (an inline function re-created on each render) emits nothing.

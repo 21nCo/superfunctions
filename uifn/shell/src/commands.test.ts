@@ -605,16 +605,37 @@ describe('createCommands', () => {
     const session = registry.createSearch();
     await session.search('open', undefined);
     let searched = false;
+    let nested: Promise<CommandSnapshot<void>> | undefined;
     registry.register(command('logs', 'Open logs', {
       when: () => {
         if (!searched) {
           searched = true;
-          void session.search('open', undefined);
+          nested = session.search('open', undefined);
           throw new Error('test-stale-when');
         }
         return true;
       },
     }));
     expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'test-stale-when' }), expect.anything());
+    expect(nested).toBeDefined();
+    expect(resultIds(await nested!)).toEqual(['docs', 'logs']);
+    expect(resultIds(session.getSnapshot())).toEqual(['docs', 'logs']);
+  });
+
+  it('includes a command registered from a when during a search in that search', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let registered = false;
+    registry.register(command('docs', 'Open docs', {
+      when: () => {
+        if (!registered) {
+          registered = true;
+          registry.register(command('logs', 'Open logs'));
+        }
+        return true;
+      },
+    }));
+    expect(resultIds(await session.search('open', undefined))).toEqual(['docs', 'logs']);
+    expect(resultIds(await registry.search('open', undefined))).toEqual(['docs', 'logs']);
   });
 });

@@ -219,6 +219,57 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(() => controller.update({ value: 'banana', filter: (item) => item.id === 'banana' })).not.toThrow();
   });
 
+  it('leaves Enter to the form when a non-nullable multi-select cannot remove its last option', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, multiple: true, nullable: false, defaultValue: ['apple'], open: true, onValueChange });
+    expect(controller.getState().highlightedItem).toBe('apple');
+    const last = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(last);
+    expect(controller.getState().value).toEqual(['apple']);
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(last.preventDefault).not.toHaveBeenCalled();
+    // Adding another option still chooses it and cancels the key, and the first can then be toggled off.
+    controller.actions.focusItem('banana');
+    const add = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(add);
+    expect(controller.getState().value).toEqual(['apple', 'banana']);
+    expect(add.preventDefault).toHaveBeenCalledOnce();
+    controller.actions.focusItem('apple');
+    const remove = keydown('Enter');
+    controller.parts.input.getProps().on?.keydown?.(remove);
+    expect(controller.getState().value).toEqual(['banana']);
+    expect(remove.preventDefault).toHaveBeenCalledOnce();
+    controller.destroy();
+  });
+
+  it('runs no filter for the focus repair once a subscriber destroys the controller during an update', () => {
+    const controller = create({ items, value: null, defaultInputValue: 'a', defaultOpen: true });
+    let armed = false;
+    let destroyed = false;
+    controller.subscribe(() => { if (armed && !destroyed) { destroyed = true; controller.destroy(); } });
+    armed = true;
+    // The value sync filters the list before it publishes; only calls after the subscriber's teardown are counted.
+    let callsAfterTeardown = 0;
+    const filter = vi.fn(() => { if (destroyed) callsAfterTeardown += 1; return true; });
+    expect(() => controller.update({ value: 'banana', filter })).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(callsAfterTeardown).toBe(0);
+  });
+
+  it('reports no selection once a subscriber destroys the controller on its update', () => {
+    const onValueChange = vi.fn();
+    const onAnnouncement = vi.fn();
+    const onInputValueChange = vi.fn();
+    const controller = create({ items, open: true, onValueChange, onAnnouncement, onInputValueChange });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.actions.select('banana')).not.toThrow();
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(onAnnouncement).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+
   it('moves focus to the next shown option when the focused one is removed', () => {
     const fruit = ['pear', 'plum', 'apple-one', 'apple-two', 'apple-three'].map((value) => ({ value, label: value }));
     const controller = create({ items: fruit, defaultInputValue: 'apple', defaultOpen: true });
