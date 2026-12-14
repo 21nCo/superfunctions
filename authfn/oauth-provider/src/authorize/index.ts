@@ -16,6 +16,7 @@ import {
   createGrantWithCode,
   deleteConsent,
   findConsentScopes,
+  OAuthUserDeletedError,
   readGeneration,
   recordConsent,
   revokeGrant
@@ -157,7 +158,7 @@ function consentCovers(consented: string[] | null, scopes: string[]): boolean {
  * disconnect never authorizes anything after it. On a new generation this
  * authorization revokes its grant and removes the consent it recorded.
  */
-async function issueCode(
+async function issueCodeFenced(
   runtime: OAuthProviderRuntime,
   user: OAuthProviderUser,
   request: AuthorizationRequest & { ok: true },
@@ -188,6 +189,23 @@ async function issueCode(
     await deleteConsent(store, consentId);
   }
   return null;
+}
+
+/** A user deleted while the authorization ran is treated as a withdrawn authorization. */
+async function issueCode(
+  runtime: OAuthProviderRuntime,
+  user: OAuthProviderUser,
+  request: AuthorizationRequest & { ok: true },
+  approved: boolean
+): Promise<Record<string, string | undefined> | null> {
+  try {
+    return await issueCodeFenced(runtime, user, request, approved);
+  } catch (error) {
+    if (error instanceof OAuthUserDeletedError) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export function createAuthorizeRoutes(runtime: OAuthProviderRuntime): Route[] {
