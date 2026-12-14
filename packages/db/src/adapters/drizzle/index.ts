@@ -8,6 +8,7 @@
 
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
+import { PgTable } from 'drizzle-orm/pg-core';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
@@ -28,6 +29,8 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
+import { createPostgresRelatedPage } from '../related-page-sql.js';
+import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
@@ -47,6 +50,8 @@ function isRenderableSqliteIdentifier(value: unknown): boolean {
 export interface DrizzleAdapterConfig {
   db: any; // Drizzle database instance
   dialect: DrizzleDialect;
+  /** Identify a CockroachDB connection, where related paging is unavailable. */
+  relatedPageDialect?: 'cockroachdb';
   // Upsert conflict targets by model. If string[], will be used as composite key.
   upsertKeys?: Record<string, string | string[]>;
   // Optional Drizzle table for schema version tracking; if omitted, schema version methods will be no-ops.
@@ -197,7 +202,33 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       return tbl;
     };
 
+    const pageDialect = config.relatedPageDialect ?? dialect;
+    const relatedPage = pageDialect === 'postgres' && !db.$primary
+      ? hasRelatedPageIndexes(ctx.schema) && createPostgresRelatedPage(rawSql.query, ctx.schema, (model, fields) => {
+          const table = resolveTable(model);
+          if (!drizzleOps.is(table, PgTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
+            throw new OperationNotSupportedError('findRelatedPage requires a physical PostgreSQL table mapping', 'drizzle');
+          }
+          const columns = drizzleOps.getTableColumns(table);
+          return {
+            table: drizzleOps.getTableName(table),
+            schema: Reflect.get(table, Symbol.for('drizzle:Schema')),
+            fields: Object.fromEntries(fields.map(field => {
+              if (!Object.hasOwn(columns, field)) throw new TypeError(`No Drizzle column for field "${field}"`);
+              const column = columns[field];
+              return [field, {
+                column: db.dialect?.casing?.getColumnCasing(column) ?? column.name,
+                integerDriverText: ['PgBigInt53', 'PgBigSerial53'].includes(column.columnType),
+                encode: column.mapToDriverValue.bind(column),
+                decode: column.mapFromDriverValue.bind(column),
+              }];
+            })),
+          };
+        })
+      : unsupportedRelatedPage(`drizzle/${pageDialect}`);
+
     return {
+      ...relatedPage,
       inspectSqliteModel: canInspectSqlite ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
         const table = resolveTable(model);
         if (!drizzleOps.is(table, SQLiteTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
