@@ -27,6 +27,8 @@ const recursiveMkdir = { kind: "mkdir", path: "nested/generated/deeper" } as con
 const permissionFlag = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
 const permissionsSupported = [permissionFlag, "--allow-addons"].every((flag) => process.allowedNodeEnvironmentFlags.has(flag));
 
+type SwappedComponent = "root" | "parent" | "external alias";
+
 describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () => {
   let scratch: string;
   let cwd: string;
@@ -59,6 +61,13 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     });
   }
 
+  function beforeMkdir(change: () => void): void {
+    vi.mocked(mkdirAt).mockImplementationOnce((...args) => {
+      change();
+      native.mkdirAt(...args);
+    });
+  }
+
   function replaceEntry(original: string, replacement: { link: string } | { file: string }): void {
     renameSync(original, join(scratch, "displaced"));
     if ("link" in replacement) symlinkSync(replacement.link, original);
@@ -69,7 +78,18 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     return expect(createScaffold().apply(ops, { cwd })).rejects.toMatchObject({ code });
   }
 
-  function componentFixture(component: "root" | "parent" | "external alias") {
+  async function expectRejectedSwap(
+    ops: readonly ScaffoldOperation[],
+    seam: typeof openAt | typeof mkdirAt | typeof openDirectoryAt,
+    { redirect, displaced }: { redirect?: string; displaced?: SwappedComponent } = {},
+  ): Promise<void> {
+    await expectScaffoldRejection(ops, "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(seam).toHaveBeenCalledTimes(1);
+    expectEmpty(redirect);
+    if (displaced) expectDisplacedUnchanged(displaced);
+  }
+
+  function componentFixture(component: SwappedComponent) {
     if (component === "external alias") {
       const alias = join(scratch, "alias");
       symlinkSync(cwd, alias);
@@ -83,7 +103,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expect(readdirSync(directory)).toEqual([]);
   }
 
-  function expectDisplacedUnchanged(component: "root" | "parent" | "external alias"): void {
+  function expectDisplacedUnchanged(component: SwappedComponent): void {
     const displaced = join(scratch, "displaced");
     if (component === "external alias") expect(readlinkSync(displaced)).toBe(cwd);
     if (component === "parent") {
@@ -124,10 +144,7 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     const link = replacement === "dangling link" ? join(outside, "missing") : outside;
     beforeFileOpen(() => replaceEntry(original, replacement === "regular file" ? { file: "other writer" } : { link }));
 
-    await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
-    expect(openAt).toHaveBeenCalledTimes(1);
-    expectEmpty(redirect);
-    expectDisplacedUnchanged(component);
+    await expectRejectedSwap([operation], openAt, { redirect, displaced: component });
   });
 
   it.skipIf(process.getuid?.() === 0).each([
@@ -168,31 +185,20 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
       ? { kind: "mkdir", path: "alias/output" }
       : { kind: "write-file", path: "alias/output", content: "scaffold output", ifExists: action === "overwrite" ? "overwrite" : "error" };
     if (action === "mkdir") {
-      vi.mocked(mkdirAt).mockImplementationOnce((...args) => {
-        changeIdentity();
-        native.mkdirAt(...args);
-      });
+      beforeMkdir(changeIdentity);
     } else {
       beforeFileOpen(changeIdentity);
     }
 
-    await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
-    expect(action === "mkdir" ? mkdirAt : openAt).toHaveBeenCalledTimes(1);
+    await expectRejectedSwap([operation], action === "mkdir" ? mkdirAt : openAt);
     if (action === "overwrite") expect(readFileSync(output, "utf8")).toBe("original");
     else expectEmpty(directory);
-    expectEmpty();
   });
 
   it("keeps recursive directory creation bound to the checked parent", async () => {
-    vi.mocked(mkdirAt).mockImplementationOnce((...args) => {
-      replaceEntry(join(cwd, "nested"), { link: outside });
-      native.mkdirAt(...args);
-    });
+    beforeMkdir(() => replaceEntry(join(cwd, "nested"), { link: outside }));
 
-    await expectScaffoldRejection([recursiveMkdir], "CLIFN_SCAFFOLD_INVALID_PATH");
-    expect(mkdirAt).toHaveBeenCalledTimes(1);
-    expectEmpty();
-    expectDisplacedUnchanged("parent");
+    await expectRejectedSwap([recursiveMkdir], mkdirAt, { displaced: "parent" });
   });
 
   it.each([
@@ -208,12 +214,9 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
         else renameSync(parent, join(scratch, "displaced"));
       }));
 
-    await expectScaffoldRejection([operation], "CLIFN_SCAFFOLD_INVALID_PATH");
-    expect(openDirectoryAt).toHaveBeenCalledTimes(1);
+    await expectRejectedSwap([operation], openDirectoryAt, { displaced: "parent" });
     expect(mkdirAt).not.toHaveBeenCalled();
     expect(openAt).not.toHaveBeenCalled();
-    expectEmpty();
-    expectDisplacedUnchanged("parent");
   });
 
   it.each([
