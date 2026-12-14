@@ -240,11 +240,11 @@
         if (previous === sidebarId && sidebarsMounted === 0 && current.sidebarOverlayOpen) {
           // The <Sidebar> went away under an open overlay. Keep the opener for a replacement that reopens it.
           suspendedReturn = returnFocus;
-          if (lost) restoreFocus();
+          if (lost) restoreFocus(closed);
           else returnFocus = undefined;
           return;
         }
-        if (lost) restoreFocus();
+        if (lost) restoreFocus(closed);
         else returnFocus = undefined;
         return;
       }
@@ -296,13 +296,20 @@
     returnFocus = keepOpener(trigger ?? (lostFocus(active) ? undefined : active ?? undefined));
   }
 
-  function restoreFocus(): void {
+  /** Returns focus that was lost or left in a closed overlay to its opener, once the update has settled. */
+  function restoreFocus(closed: HTMLElement | null): void {
     const target = returnFocus;
     returnFocus = undefined;
     queueMicrotask(() => {
       // An overlay that opened again in the meantime has taken focus; it returns focus here when it closes.
-      if (shownOverlay) returnFocus ??= target;
-      else focusOrMain(target);
+      if (shownOverlay) {
+        returnFocus ??= target;
+        return;
+      }
+      // Focus the app moved in the meantime, such as to main from a page mounted in the same update, stays there.
+      const active = activeElement();
+      if (!lostFocus(active) && !within(closed, active) && !unreachable(active)) return;
+      focusOrMain(target);
     });
   }
 

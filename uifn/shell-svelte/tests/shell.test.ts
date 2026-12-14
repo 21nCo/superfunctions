@@ -1029,8 +1029,8 @@ describe('AppShell edge cases', () => {
     expect(document.activeElement).toBe(screen.getByRole('main'));
   });
 
-  /** Opens the overlay from a button in main that stays mounted, then removes the last <Sidebar>: focus returns to it. */
-  async function removeSidebarUnderOpenerInMain() {
+  /** Opens the overlay from a button in main that stays mounted, then removes the last <Sidebar>. */
+  async function removeSidebarUnderOpenerInMain(beforeRemove: () => void = () => {}) {
     let shell: ShellContext | undefined;
     const { rerender } = parts({ narrow: true, oncontext: (context) => { shell = context; } });
     await tick();
@@ -1040,10 +1040,10 @@ describe('AppShell edge cases', () => {
     shell!.toggleSidebar(opener);
     await tick();
     expect(document.activeElement).toBe(screen.getByRole('navigation', { name: 'Primary' }));
+    beforeRemove();
     await rerender({ customSidebar: true });
     await tick();
     await Promise.resolve();
-    expect(document.activeElement).toBe(opener);
     return { rerender, opener };
   }
 
@@ -1060,11 +1060,28 @@ describe('AppShell edge cases', () => {
   }
 
   it('returns focus to an opener in main when the last <Sidebar> under the open overlay goes away', async () => {
-    await removeSidebarUnderOpenerInMain();
+    const { opener } = await removeSidebarUnderOpenerInMain();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('leaves focus on main that content mounted in the same update moved it to, not on the opener', async () => {
+    // Content mounted with the <Sidebar>'s removal, such as the next page, moves focus to main before the shell's
+    // queued focus return runs. The observer's callback is queued by the DOM change, ahead of the shell's effects.
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      screen.getByRole('main').focus();
+    });
+    const { rerender } = await removeSidebarUnderOpenerInMain(() => {
+      observer.observe(shellRoot(), { childList: true, subtree: true });
+    });
+    observer.disconnect();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(await reopenAndEscape(rerender)).toBe(screen.getByRole('main'));
   });
 
   it('leaves focus on main the app moved it to while the <Sidebar> was gone, not on the kept opener', async () => {
-    const { rerender } = await removeSidebarUnderOpenerInMain();
+    const { rerender, opener } = await removeSidebarUnderOpenerInMain();
+    expect(document.activeElement).toBe(opener);
     // The app moves focus to main on purpose, as on navigation, and the next page has a <Sidebar> again.
     screen.getByRole('main').focus();
     expect(await reopenAndEscape(rerender)).toBe(screen.getByRole('main'));
@@ -1072,6 +1089,7 @@ describe('AppShell edge cases', () => {
 
   it('returns focus to the kept opener while focus is still where the shell left it during the gap', async () => {
     const { rerender, opener } = await removeSidebarUnderOpenerInMain();
+    expect(document.activeElement).toBe(opener);
     expect(await reopenAndEscape(rerender)).toBe(opener);
   });
 
