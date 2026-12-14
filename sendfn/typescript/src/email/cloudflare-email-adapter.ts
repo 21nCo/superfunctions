@@ -17,7 +17,7 @@ export interface CloudflareEmailAddress {
 /** Structured message accepted by `env.<BINDING>.send()` (Cloudflare Email Service). */
 export interface CloudflareEmailMessage {
   from: string | CloudflareEmailAddress;
-  to?: string[];
+  to: string[];
   cc?: string[];
   bcc?: string[];
   subject: string;
@@ -83,15 +83,21 @@ function toCloudflareAddress(value: string): string | CloudflareEmailAddress {
     return trimmed;
   }
   const open = trimmed.lastIndexOf('<');
-  if (open <= 0) {
+  if (open < 0) {
     return trimmed;
   }
   let name = trimmed.slice(0, open).trim();
-  if (name.length > 2 && name.startsWith('"') && name.endsWith('"')) {
-    name = name.slice(1, -1).replace(/\\(.)/g, '$1');
+  if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) {
+    name = name.slice(1, -1);
   }
+  // The edge client strips the outer quotes before the provider sees the sender, so
+  // decode quoted pairs whether or not the quotes are still there.
+  name = name.replace(/\\(.)/g, '$1').trim();
   const email = trimmed.slice(open + 1, -1).trim();
-  return name && isBareEmail(email) ? { email, name } : trimmed;
+  if (!isBareEmail(email)) {
+    return trimmed;
+  }
+  return name ? { email, name } : email;
 }
 
 function failure(timestamp: Date, code: string, message: string, retryable: boolean): SendEmailResponse {

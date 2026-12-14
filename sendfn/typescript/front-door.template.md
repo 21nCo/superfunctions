@@ -160,7 +160,7 @@ export default {
       emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
       email: { from: 'Acme <no-reply@example.com>' },
     });
-    await sendfn.email({ to: 'ada@example.com', subject: 'Welcome', text: 'Hello Ada' });
+    await sendfn.email({ userId: 'user-1', to: 'ada@example.com', subject: 'Welcome', text: 'Hello Ada' });
     return new Response('sent');
   },
 };

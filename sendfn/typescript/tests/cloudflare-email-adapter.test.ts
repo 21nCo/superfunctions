@@ -90,6 +90,14 @@ describe('CloudflareEmailAdapter', () => {
     });
   });
 
+  it('sends an empty display name as the bare address', async () => {
+    const binding = fakeBinding();
+    for (const from of ['"" <no-reply@example.com>', '<no-reply@example.com>', '"  " <no-reply@example.com>']) {
+      await cloudflareEmailAdapter({ binding }).sendEmail({ from, to: ['ada@example.com'], subject: 'Hi', text: 'Hi' });
+    }
+    expect(binding.send.mock.calls.map(([message]) => message.from)).toEqual(Array(3).fill('no-reply@example.com'));
+  });
+
   it('rejects invalid custom headers before calling the binding', async () => {
     const binding = fakeBinding();
     const result = await cloudflareEmailAdapter({ binding }).sendEmail({ ...request, headers: { 'Reply-To': 'evil@example.com' } });
@@ -169,9 +177,11 @@ describe('CloudflareEmailAdapter', () => {
       emailProvider: cloudflareEmailAdapter({ binding }),
       email: { from: 'Acme <hello@example.com>' },
     });
-    const transaction = await client.email({ to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
+    const transaction = await client.email({ userId: 'test-user', to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
+    await client.email({ userId: 'test-user', from: '"Acme \\"Support\\"" <no-reply@example.com>', to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
+    expect(binding.send.mock.calls[1]![0].from).toEqual({ email: 'no-reply@example.com', name: 'Acme "Support"' });
     expect(transaction).toMatchObject({ provider: 'cloudflare-email', providerMessageId: 'cf_message_1' });
     expect(binding.send.mock.calls[0]![0]).not.toHaveProperty('html');
-    await expect(client.email({ to: 'ada@example.com', subject: 'Hi', text: 'Hi', attachments: [{ filename: 'a', content: 'a' }] })).rejects.toThrow(/attachments/i);
+    await expect(client.email({ userId: 'test-user', to: 'ada@example.com', subject: 'Hi', text: 'Hi', attachments: [{ filename: 'a', content: 'a' }] })).rejects.toThrow(/attachments/i);
   });
 });
