@@ -156,6 +156,7 @@ import { cloudflareEmailAdapter, createSendFn, type CloudflareSendEmailBinding }
 
 export default {
   async fetch(request: Request, env: { EMAIL: CloudflareSendEmailBinding }): Promise<Response> {
+    if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
     const sendfn = createSendFn({
       emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
       email: { from: 'Acme <no-reply@example.com>' },
