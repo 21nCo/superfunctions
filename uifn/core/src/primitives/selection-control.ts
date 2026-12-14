@@ -909,6 +909,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       } else {
         patch({ selectedKeys: resetKeys, requestedValue: undefined });
       }
+      // The app's filter or onValueChange can destroy the controller on that step; the reset then stops.
+      if (torndown) return;
       if (!inputControlled) {
         const query = inputs.defaultInputValue ?? '';
         patch({ inputValue: query, draftValue: query, composing: false, ...repairedFocus(query) });

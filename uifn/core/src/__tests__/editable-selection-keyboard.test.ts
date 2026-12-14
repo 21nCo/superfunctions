@@ -523,4 +523,26 @@ describe('Combobox live inputs', () => {
     expect(destroyed).toBe(true);
     expect(readsAfterTeardown).toBe(0);
   });
+
+  it('reads no default input once its filter destroys the controller during a reset', () => {
+    let destroyed = false;
+    let armed = false;
+    let readsAfterTeardown = 0;
+    const inputs = {
+      items,
+      defaultValue: 'apple',
+      defaultOpen: true,
+      get defaultInputValue() { if (destroyed) readsAfterTeardown += 1; return ''; },
+      filter: () => {
+        if (armed && !destroyed) { destroyed = true; controller.destroy(); }
+        return true;
+      },
+    };
+    const controller = createComboboxController(inputs);
+    controller.actions.setInputValue('a');
+    armed = true;
+    expect(() => controller.actions.reset()).not.toThrow();
+    expect(destroyed).toBe(true);
+    expect(readsAfterTeardown).toBe(0);
+  });
 });
