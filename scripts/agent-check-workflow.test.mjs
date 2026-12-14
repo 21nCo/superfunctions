@@ -231,7 +231,7 @@ console.log('CHECK_RESULT ' + JSON.stringify({
 `;
 
 /** A checkout as Depot leaves it: the base commit checked out, the patch to the screened commit applied, the command file. */
-function fixture({ persist = false, remote } = {}) {
+function fixture({ persist = false, settings = {} } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'agent-check-workflow-'));
   const workspace = path.join(root, 'workspace');
   const runnerTemp = path.join(root, 'temp');
@@ -257,7 +257,7 @@ function fixture({ persist = false, remote } = {}) {
   git(workspace, 'checkout', '-q', base);
   const applied = spawnSync('git', ['apply'], { cwd: workspace, input: `${patch}\n` });
   assert.equal(applied.status, 0, String(applied.stderr));
-  if (remote) git(workspace, 'config', 'remote.origin.url', remote);
+  for (const [key, value] of Object.entries(settings)) git(workspace, 'config', key, value);
   if (persist) git(workspace, 'config', 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${persist}`).toString('base64')}`);
   const credentials = {
     DEPOT_TOKEN: ['test', 'depot', 'token', randomUUID()].join('-'),
@@ -500,11 +500,13 @@ liveTest('persisted checkout credentials stop the step', () => {
   assert.doesNotMatch(result.stdout, confirmation);
 });
 
-liveTest('a remote URL with credentials in it stops the step', () => {
-  const f = fixture({ remote: `https://x-access-token:${['test', 'remote', 'token'].join('-')}@github.com/example/fixture.git` });
+liveTest('a URL with credentials in it in any git setting stops the step', () => {
+  const secret = ['test', 'remote', 'token'].join('-');
+  // A remote in the remote helper syntax, and a proxy.
+  const f = fixture({ settings: { 'remote.origin.url': `https::https://x-access-token:${secret}@github.com/example/fixture.git`, 'http.proxy': `http://proxy-user:${secret}@proxy.example.com:3128` } });
   const result = runExact(f);
   assert.equal(result.status, 1, result.text);
-  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(remote\.<name>\.url\)/);
+  assert.match(result.stdout, /::error::the checkout persisted credentials in \.git\/config \(remote\.<name>\.url, http\.proxy\)/);
   assert.ok(!result.text.includes('test-remote-token'), 'the remote URL was printed');
   assert.doesNotMatch(result.stdout, confirmation);
 });
@@ -533,6 +535,49 @@ liveTest('a cancelled step leaves no process of the isolated user', async () => 
     const [code] = await exited;
     assert.equal(code, 143, stdout);
     assert.equal(spawnSync('pgrep', ['-u', f.user], { stdio: 'ignore' }).status, 1, 'a process of the isolated user is still running');
+  } finally {
+    removeFixture(f);
+  }
+});
+
+liveTest('a step cancelled before the command starts never starts it', async () => {
+  const f = fixture();
+  try {
+    const step = spawn('bash', ['-e', '-c', stepNamed(ISOLATED).run], { cwd: f.workspace, env: stepEnv(f, readExact(f)), stdio: ['ignore', 'pipe', 'inherit'] });
+    const exited = once(step, 'exit');
+    const closed = once(step, 'close');
+    let stdout = '';
+    step.stdout.on('data', (data) => {
+      stdout += data;
+    });
+    // Cancelled once the source is checked, while the probe runs and before the command is launched.
+    for (let attempt = 0; attempt < 600 && !stdout.includes('agent-check source: tree') && step.exitCode === null; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(stdout.includes('agent-check source: tree'), stdout);
+    step.kill('SIGTERM');
+    const [code] = await exited;
+    assert.equal(code, 143, stdout);
+    await closed;
+    assert.doesNotMatch(stdout, confirmation);
+    assert.equal(spawnSync('pgrep', ['-u', f.user], { stdio: 'ignore' }).status, 1, 'a process of the isolated user is still running');
+  } finally {
+    removeFixture(f);
+  }
+});
+
+liveTest('a user that already exists is refused, and its processes are left alone', () => {
+  const f = fixture();
+  try {
+    assert.equal(spawnSync('sudo', ['-n', 'useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', f.user]).status, 0);
+    spawn('sudo', ['-n', '-u', f.user, '--', 'sleep', '600'], { detached: true, stdio: 'ignore' }).unref();
+    const sleeping = () => spawnSync('pgrep', ['-u', f.user, '-x', 'sleep'], { stdio: 'ignore' }).status === 0;
+    for (let attempt = 0; attempt < 50 && !sleeping(); attempt += 1) spawnSync('sleep', ['0.1']);
+    assert.ok(sleeping(), 'the existing user has a process');
+    const result = runStep(ISOLATED, f, readExact(f));
+    assert.equal(result.status, 1, result.text);
+    assert.match(result.stdout, new RegExp(`::error::the user ${f.user} already exists`));
+    assert.ok(sleeping(), 'the step stopped a process it did not start');
   } finally {
     removeFixture(f);
   }
