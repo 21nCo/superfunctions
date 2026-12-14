@@ -680,6 +680,27 @@ describe('createCommands', () => {
     };
     register();
     await session.search('open', undefined);
-    expect(evaluations).toBe(1);
+    // The command and its first replacement are evaluated; the replacement's own replacement waits.
+    expect(evaluations).toBe(2);
+  });
+
+  it('keeps a command another when re-registers under an id already checked', async () => {
+    const registry = createCommands();
+    const session = registry.createSearch();
+    let disposeDocs = registry.register(command('docs', 'Open docs'));
+    let replaced = false;
+    registry.register(command('logs', 'Open logs', {
+      when: () => {
+        if (!replaced) {
+          replaced = true;
+          disposeDocs();
+          disposeDocs = registry.register(command('docs', 'Open documentation'));
+        }
+        return true;
+      },
+    }));
+    const snapshot = await session.search('open', undefined);
+    expect(resultIds(snapshot)).toEqual(['docs', 'logs']);
+    expect(snapshot.results.find((result) => result.item.id === 'docs')?.item.label).toBe('Open documentation');
   });
 });
