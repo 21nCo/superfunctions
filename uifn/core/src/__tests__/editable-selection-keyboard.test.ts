@@ -339,6 +339,35 @@ describe.each(factories)('editable %s keyboard', (name, create) => {
     expect(() => controller.actions.setInputValue('c')).toThrow(/destroyed/);
   });
 
+  it('reports no opening once a subscriber destroys the controller as it opens', () => {
+    const onOpenChange = vi.fn();
+    const controller = create({ items, onOpenChange });
+    let armed = false;
+    controller.subscribe((state) => { if (armed && state.open) controller.destroy(); }, (state) => state);
+    armed = true;
+    expect(() => controller.actions.setInputValue('b')).not.toThrow();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it('reports nothing more once onValueChange destroys the controller', () => {
+    const onAnnouncement = vi.fn();
+    const onInputValueChange = vi.fn();
+    const controller = create({ items, open: true, onAnnouncement, onInputValueChange, onValueChange: () => controller.destroy() });
+    expect(() => controller.actions.select('banana')).not.toThrow();
+    expect(onAnnouncement).not.toHaveBeenCalled();
+    expect(onInputValueChange).not.toHaveBeenCalled();
+  });
+
+  it('requests no reset value once a subscriber destroys the controller on the reset', () => {
+    const onValueChange = vi.fn();
+    const controller = create({ items, value: 'banana', defaultValue: 'apple', onValueChange });
+    let armed = false;
+    controller.subscribe(() => { if (armed) controller.destroy(); });
+    armed = true;
+    expect(() => controller.actions.reset()).not.toThrow();
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
   it('reports no selection once a subscriber destroys the controller on its update', () => {
     const onValueChange = vi.fn();
     const onAnnouncement = vi.fn();

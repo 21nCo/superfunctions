@@ -563,13 +563,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     patch(partial);
     // A subscriber can destroy the controller on that update; a destroyed controller reports nothing.
     if (torndown) return true;
+    // A callback can destroy the controller too; the ones after it are then not called.
     if (selectionChanged) inputs.onValueChange?.(nextValue);
-    if (selectionChanged && config.booleanAlias === 'checked') inputs.onCheckedChange?.(
+    if (!torndown && selectionChanged && config.booleanAlias === 'checked') inputs.onCheckedChange?.(
       store.getState().indeterminate && nextKeys.length > 0 ? 'indeterminate' : nextKeys.length > 0,
     );
-    if (selectionChanged && config.booleanAlias === 'pressed') inputs.onPressedChange?.(nextKeys.length > 0);
-    if (selectionChanged) inputs.onAnnouncement?.(`${reason}:${nextKeys.length}`);
-    if (committedInput !== undefined) inputs.onInputValueChange?.(committedInput);
+    if (!torndown && selectionChanged && config.booleanAlias === 'pressed') inputs.onPressedChange?.(nextKeys.length > 0);
+    if (!torndown && selectionChanged) inputs.onAnnouncement?.(`${reason}:${nextKeys.length}`);
+    if (!torndown && committedInput !== undefined) inputs.onInputValueChange?.(committedInput);
     void modality;
     return true;
   };
@@ -635,7 +636,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       }, 0);
       inputs.onOpenChange?.(next);
     } else patch({ open: next });
-    if (!sync && !openControlled) inputs.onOpenChange?.(next);
+    if (!sync && !openControlled && !torndown) inputs.onOpenChange?.(next);
   };
 
   const commitInput = (next: string, sync = false, sequence = store.getState().pendingSequence) => {
@@ -897,6 +898,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (controlled) {
         const requested = selectionValue(resetKeys, mode);
         patch({ requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
+        // A subscriber can destroy the controller on that request; the reset then stops.
+        if (torndown) return;
         inputs.onValueChange?.(requested);
       } else {
         patch({ selectedKeys: resetKeys, requestedValue: undefined });
