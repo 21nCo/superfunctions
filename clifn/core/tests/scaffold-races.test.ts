@@ -131,6 +131,28 @@ describe.skipIf(!posix)("scaffold mutations during concurrent path changes", () 
     expectEmpty();
   }
 
+  it("rejects a changed parent alias while classifying a ..-prefixed link", async () => {
+    const alias = join(cwd, "alias");
+    const replacement = join(cwd, "nested");
+    const target = join(cwd, "notes");
+    const leaf = join(alias, "..notes");
+    writeFileSync(target, "original");
+    symlinkSync(cwd, alias);
+    symlinkSync(target, join(cwd, "..notes"));
+    symlinkSync(target, join(replacement, "..notes"));
+
+    vi.mocked(lstatSync).mockImplementation((candidate, options) => {
+      const entry = nativeFs.lstatSync(candidate, options);
+      if (candidate === leaf) replaceEntry(alias, { link: replacement });
+      return entry;
+    });
+    const link = { ...operations[0], path: leaf, ifExists: "skip" } as const;
+    await expectScaffoldRejection([link, ...operations], "CLIFN_SCAFFOLD_INVALID_PATH");
+    expect(readlinkSync(alias)).toBe(replacement);
+    expect(readFileSync(target, "utf8")).toBe("original");
+    expect(readdirSync(replacement)).toEqual(["..notes"]);
+  });
+
   it.each([
     ["root", "directory link"],
     ["parent", "directory link"],

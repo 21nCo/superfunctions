@@ -133,27 +133,30 @@ function applyPosix(operations: readonly ScaffoldOperation[], cwd: string, resul
       const relative = path.relative(cwd, file) || basename;
       const decide = (entry: Exclude<FinalEntry, { kind: "missing" }>) =>
         decideExisting(entry, operation.ifExists ?? "error", relative);
-      // A request for the root itself only needs to classify its existing entry.
-      const parent = file === cwd || file === root.physical ? undefined : root.resolveDirectory(path.dirname(file));
-      if (
-        !parent ||
-        !isWithinRoot(root.physical, parent.physical) ||
-        !isWithinRoot(root.physical, path.join(parent.physical, basename))
-      ) {
+      const classifyExisting = (verify: () => void): "skipped" => {
         // A leaf link can still resolve inside the root. These paths only classify existing entries.
         const resolved = resolveLeaf(file);
         if (resolved === undefined || !isWithinRoot(root.physical, resolved)) throw invalidPath();
         const entry = inspectFinalEntry(file, () => {
-          root.verify();
+          verify();
           if (resolveLeaf(file) !== resolved) throw invalidPath();
         });
         if (entry.kind !== "symlink" && entry.kind !== "directory") throw invalidPath();
         decide(entry);
+        return "skipped";
+      };
+      // A request for the root itself only needs to classify its existing entry.
+      const parent = file === cwd || file === root.physical ? undefined : root.resolveDirectory(path.dirname(file));
+      if (!parent || !isWithinRoot(root.physical, parent.physical)) {
+        classifyExisting(root.verify);
         result.skipped.push(relative);
         continue;
       }
       const outcome = root.withDirectory(parent, "write-file", (directory) => {
         directory.verify();
+        if (!isWithinRoot(root.physical, path.join(parent.physical, basename))) {
+          return classifyExisting(directory.verify);
+        }
         const resolved = resolveLeaf(file);
         if (resolved !== undefined && !isWithinRoot(root.physical, resolved)) throw invalidPath();
         return writeFileNoFollow(file, operation.content, decide, directory);
