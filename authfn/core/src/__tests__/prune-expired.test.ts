@@ -61,7 +61,7 @@ async function addSession(
 async function addChallenge(
   database: Database,
   id: string,
-  times: { createdAt: Date; expiresAt: Date },
+  times: { createdAt: Date; expiresAt: Date; email?: string },
   namespace = 'authfn'
 ): Promise<void> {
   await database.create({
@@ -70,7 +70,7 @@ async function addChallenge(
     data: {
       id,
       purpose: 'sign-in',
-      email: `${id}@example.com`,
+      email: times.email ?? `${id}@example.com`,
       codeHash: 'test-code-hash',
       attemptCount: 0,
       expiresAt: times.expiresAt,
@@ -331,13 +331,17 @@ describe('authfn pruneExpiredAuthRecords', () => {
   it('keeps a newer expired challenge while an older one is still live', async () => {
     const database = createDatabase();
     const server = createServer(database);
-    const longAgo = new Date(NOW.getTime() - 5 * 3_600_000);
-    // A 24-hour code, then a newer 10-minute code that has already expired.
+    const longAgo = new Date(NOW.getTime() - 3 * DAY_MS);
+    const email = 'same-inbox@example.com';
+    // A 4-day code, then a newer 10-minute code for the same inbox that has
+    // already expired and is past the one-day floor.
     await addChallenge(database, 'a-older-live', {
+      email,
       createdAt: longAgo,
-      expiresAt: new Date(longAgo.getTime() + 24 * 3_600_000)
+      expiresAt: new Date(longAgo.getTime() + 4 * DAY_MS)
     });
     await addChallenge(database, 'b-newer-expired', {
+      email,
       createdAt: new Date(longAgo.getTime() + 600_000),
       expiresAt: new Date(longAgo.getTime() + 1_200_000)
     });
