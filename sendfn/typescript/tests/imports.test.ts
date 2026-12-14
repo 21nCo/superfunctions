@@ -53,6 +53,11 @@ describe('TypeScript package baseline', () => {
     });
     expect(packageJson.exports?.['./adapters/apns']).toBeDefined();
     expect(packageJson.exports?.['./adapters/fcm']).toBeDefined();
+    expect(packageJson.exports?.['./adapters/cloudflare-email']).toMatchObject({
+      types: './dist/adapters/cloudflare-email.d.ts',
+      import: './dist/adapters/cloudflare-email.mjs',
+      require: './dist/adapters/cloudflare-email.js',
+    });
   });
 
   it('documents the shipped install and import instructions', () => {
