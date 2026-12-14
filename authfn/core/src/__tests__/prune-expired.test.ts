@@ -251,8 +251,10 @@ describe('authfn pruneExpiredAuthRecords', () => {
         }
         return async (params: { model: string; limit?: number }) => {
           const rows = await value.call(target, params);
-          // The first read finds the oldest live challenge; extend the row
-          // right after the second one selects it for deletion.
+          // The first otp_challenges read is the oldest-live lookup (it finds
+          // nothing, the row is already expired). The second is the batch
+          // selection; extend the row right after it, so this test depends
+          // on that read order.
           if (params.model === 'otp_challenges') selections += 1;
           if (params.model === 'otp_challenges' && selections === 2) {
             await target.update({

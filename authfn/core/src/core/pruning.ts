@@ -82,7 +82,7 @@ export async function pruneExpiredRows(
 
   let deleted = 0;
   for (let start = 0; start < ids.length; start += DELETE_CHUNK_SIZE) {
-    deleted += await config.database.deleteMany({
+    const removed = await config.database.deleteMany({
       model,
       where: [
         { field: 'id', operator: 'in', value: ids.slice(start, start + DELETE_CHUNK_SIZE) },
@@ -90,6 +90,8 @@ export async function pruneExpiredRows(
       ],
       namespace
     });
+    // Some adapters cannot report a count; treat that as nothing counted.
+    deleted += Number.isFinite(removed) && removed > 0 ? removed : 0;
   }
 
   return { deleted, hasMore: selected.length > input.limit };
