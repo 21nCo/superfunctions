@@ -154,10 +154,10 @@ await client.email({
 ```
 
 ```typescript
-import { cloudflareEmailAdapter, createSendFn } from 'sendfn/edge';
+import { cloudflareEmailAdapter, createSendFn, type CloudflareSendEmailBinding } from 'sendfn/edge';
 
 export default {
-  async fetch(request: Request, env: { EMAIL: SendEmail }): Promise<Response> {
+  async fetch(request: Request, env: { EMAIL: CloudflareSendEmailBinding }): Promise<Response> {
     const sendfn = createSendFn({
       emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
       email: { from: 'Acme <no-reply@example.com>' },
