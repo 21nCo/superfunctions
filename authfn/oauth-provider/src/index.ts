@@ -1,3 +1,4 @@
+import { findUserById } from 'authfn/core/users';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from 'authfn';
 import { createAuthorizeRoutes } from './authorize/index.js';
 import { createDeviceRoutes, createDeviceSchema, validateDeviceConfig } from './device/index.js';
@@ -89,6 +90,14 @@ export function authFnOAuthProviderPlugin(
     hooks: {
       afterAccountDelete: async (ctx, result) => {
         await eraseOAuthUserData(hookStore(ctx.config), result.userId);
+      },
+      // A delete whose acknowledgement was lost reports a failure although
+      // the user row is gone; erase only when it really is.
+      afterAccountDeleteFailure: async (ctx, failure) => {
+        const store = hookStore(ctx.config);
+        if (!(await findUserById(store, failure.userId))) {
+          await eraseOAuthUserData(store, failure.userId);
+        }
       }
     },
     validateConfig: (runtimeConfig) => {

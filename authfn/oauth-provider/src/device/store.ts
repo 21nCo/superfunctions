@@ -375,7 +375,14 @@ export async function claimDecision(
 ): Promise<boolean> {
   const { now, grantId, ...rest } = decision;
   const data = { ...rest, grantId: grantId ?? null, decidedAt: now };
-  const won = await claimIfUnset(store, DEVICE_CODE_MODEL, recordId, ['decidedAt'], data, undefined, 'decisionClaimId');
+  let won: boolean;
+  try {
+    won = await claimIfUnset(store, DEVICE_CODE_MODEL, recordId, ['decidedAt'], data, undefined, 'decisionClaimId');
+  } catch (error) {
+    // The write may have committed: if the user is gone, erase it and report that.
+    await fenceDeletedUser(store, rest.userId);
+    throw error;
+  }
   if (won) {
     await fenceDeletedUser(store, rest.userId);
   }

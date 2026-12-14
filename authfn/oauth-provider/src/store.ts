@@ -166,6 +166,21 @@ function insert(store: OAuthStore, model: Model, data: object): Promise<unknown>
   return store.database.create({ model, data: data as Record<string, unknown>, namespace: namespace(store) });
 }
 
+/**
+ * Inserts a row naming `data.userId` and fences it against account deletion.
+ * A rejected write may still have committed, so the fence also runs on the
+ * error path; if the user is gone it erases what was left and reports that.
+ */
+async function insertForUser<T extends { userId: string }>(store: OAuthStore, model: Model, data: T): Promise<void> {
+  try {
+    await insert(store, model, data);
+  } catch (error) {
+    await fenceDeletedUser(store, data.userId);
+    throw error;
+  }
+  await fenceDeletedUser(store, data.userId);
+}
+
 function findBy<T>(store: OAuthStore, model: Model, field: string, value: string): Promise<T | null> {
   return store.database.findOne<T>({ model, where: [{ field, operator: 'eq', value }], namespace: namespace(store) });
 }
@@ -234,8 +249,7 @@ export async function createGrant(
     createdAt: now,
     updatedAt: now
   };
-  await insert(store, MODELS.grants, grant);
-  await fenceDeletedUser(store, grant.userId);
+  await insertForUser(store, MODELS.grants, grant);
   return grant;
 }
 
@@ -266,8 +280,7 @@ export async function createGrantWithCode(
     consumedAt: null,
     createdAt: now
   };
-  await insert(store, MODELS.codes, record);
-  await fenceDeletedUser(store, record.userId);
+  await insertForUser(store, MODELS.codes, record);
   return { grantId: grant.id, code };
 }
 
@@ -361,16 +374,8 @@ export async function stageTokens(
     scopes: grant.scopes,
     expiresAt: addSeconds(now, OAUTH_REFRESH_TOKEN_TTL_SECONDS)
   };
-  try {
-    await insert(store, MODELS.tokens, access);
-    await insert(store, MODELS.tokens, refresh);
-  } catch (error) {
-    // A rejected write may still have committed; if the user is gone, erase
-    // what was left and report that instead.
-    await fenceDeletedUser(store, grant.userId);
-    throw error;
-  }
-  await fenceDeletedUser(store, grant.userId);
+  await insertForUser(store, MODELS.tokens, access);
+  await insertForUser(store, MODELS.tokens, refresh);
   return { tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes }, claimId };
 }
 
@@ -573,8 +578,7 @@ export async function readGeneration(store: OAuthStore, triple: OAuthTriple): Pr
 async function writeNewGeneration(store: OAuthStore, triple: OAuthTriple, now: Date): Promise<void> {
   if ((await findDisconnects(store, triple)).length === 0) {
     const id = createIdentifier('odc');
-    await insert(store, MODELS.disconnects, { ...triple, id, generation: createIdentifier('ogn'), createdAt: now, updatedAt: now });
-    await fenceDeletedUser(store, triple.userId);
+    await insertForUser(store, MODELS.disconnects, { ...triple, id, generation: createIdentifier('ogn'), createdAt: now, updatedAt: now });
   }
   await store.database.updateMany({
     model: MODELS.disconnects,
@@ -624,11 +628,10 @@ export async function recordConsent(
   // Required order: the union row is inserted before any row it merges is
   // deleted, so a failure part way never loses an approval. The deletes run
   // one at a time after it; they are not batched.
-  await insert(store, MODELS.consents, { ...consent, scopes: unionScopes(earlier, scopes), id, createdAt: now });
+  await insertForUser(store, MODELS.consents, { ...consent, scopes: unionScopes(earlier, scopes), id, createdAt: now });
   for (const record of earlier) {
     await deleteConsent(store, record.id); // NOSONAR S9382: sequential by design (required order above)
   }
-  await fenceDeletedUser(store, consent.userId);
   return id;
 }
 
