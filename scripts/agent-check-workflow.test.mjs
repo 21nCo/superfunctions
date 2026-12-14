@@ -203,7 +203,7 @@ const git = (cwd, ...args) => {
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
 // The check the fixture runs: what can it reach? It knows the credentials only by their SHA-256 hashes.
-const CHECK = `import { readFileSync, readdirSync } from 'node:fs';
+const CHECK = `import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 const hashes = JSON.parse(process.argv[2]);
@@ -213,6 +213,12 @@ const environments = readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name)
 });
 let config = 'unreadable';
 try { config = readFileSync(process.argv[3], 'utf8'); } catch {}
+// Every file of the copied .git but its objects, searched for the marker the fixture can plant in the checkout's .git.
+const gitFiles = (dir) => readdirSync(dir).flatMap((name) => {
+  const file = dir + '/' + name;
+  if (file === '.git/objects') return [];
+  return statSync(file).isDirectory() ? gitFiles(file) : [file];
+});
 // As a Turbo task runs it, without the Rust homes in its environment.
 const { RUSTUP_HOME, CARGO_HOME, ...stripped } = process.env;
 const cargo = spawnSync('cargo', ['--version'], { encoding: 'utf8', env: stripped });
@@ -224,6 +230,10 @@ console.log('CHECK_RESULT ' + JSON.stringify({
   ownEnvironment: holds(Object.entries(process.env).map(([name, value]) => name + '=' + value).join('\\n')),
   otherEnvironments: environments.some(holds),
   gitConfigHoldsCredentials: /extraheader|credential/i.test(config),
+  checkoutGitReadable: config !== 'unreadable',
+  gitEntries: readdirSync('.git').sort(),
+  gitMarker: gitFiles('.git').some((file) => readFileSync(file, 'latin1').includes('test-git-marker')),
+  gitHead: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),
   sudo: spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).status === 0,
   cargo: cargo.status === 0,
   content: readFileSync('tracked.txt', 'utf8'),
@@ -231,7 +241,7 @@ console.log('CHECK_RESULT ' + JSON.stringify({
 `;
 
 /** A checkout as Depot leaves it: the base commit checked out, the patch to the screened commit applied, the command file. */
-function fixture({ persist = false, settings = {} } = {}) {
+function fixture({ persist = false, settings = {}, gitExtras = false } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'agent-check-workflow-'));
   const workspace = path.join(root, 'workspace');
   const runnerTemp = path.join(root, 'temp');
@@ -258,6 +268,16 @@ function fixture({ persist = false, settings = {} } = {}) {
   const applied = spawnSync('git', ['apply'], { cwd: workspace, input: `${patch}\n` });
   assert.equal(applied.status, 0, String(applied.stderr));
   for (const [key, value] of Object.entries(settings)) git(workspace, 'config', key, value);
+  if (gitExtras) {
+    // Settings the checks above do not look for, in the per-worktree config and in a form without a URL scheme, a hook
+    // and a log, all holding a marker that must not reach the isolated user.
+    git(workspace, 'config', 'extensions.worktreeConfig', 'true');
+    writeFileSync(path.join(workspace, '.git', 'config.worktree'), '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic test-git-marker\n');
+    git(workspace, 'config', 'http.proxy', 'proxy-user:test-git-marker@proxy.example.com:3128');
+    for (const dir of ['hooks', 'logs']) mkdirSync(path.join(workspace, '.git', dir), { recursive: true });
+    writeFileSync(path.join(workspace, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\n# test-git-marker\n');
+    writeFileSync(path.join(workspace, '.git', 'logs', 'marker'), 'test-git-marker\n');
+  }
   if (persist) git(workspace, 'config', 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${persist}`).toString('base64')}`);
   const credentials = {
     DEPOT_TOKEN: ['test', 'depot', 'token', randomUUID()].join('-'),
@@ -355,6 +375,19 @@ liveTest('the exact command runs as the isolated user, on the screened tree, wit
   assert.equal(reached.content, 'screened\n');
   const cargo = path.join(process.env.CARGO_HOME || path.join(process.env.HOME, '.cargo'), 'bin', 'cargo');
   if (spawnSync(cargo, ['--version'], { stdio: 'ignore' }).status === 0) assert.equal(reached.cargo, true, 'the read-only Rust toolchain runs without RUSTUP_HOME');
+});
+
+liveTest('the isolated command sees only the repository data git needs, and no git setting of the checkout', () => {
+  const f = fixture({ gitExtras: true });
+  const head = git(f.workspace, 'rev-parse', 'HEAD');
+  const result = runExact(f);
+  assert.equal(result.status, 0, result.text);
+  const reached = JSON.parse(result.stdout.match(/^CHECK_RESULT (.*)$/m)[1]);
+  assert.equal(reached.checkoutGitReadable, false, 'the checkout .git is open to the isolated user');
+  assert.deepEqual(reached.gitEntries.filter((name) => !['HEAD', 'config', 'index', 'objects', 'packed-refs', 'refs', 'shallow'].includes(name)), []);
+  assert.ok(['HEAD', 'config', 'objects', 'refs'].every((name) => reached.gitEntries.includes(name)), reached.gitEntries.join(', '));
+  assert.equal(reached.gitMarker, false, 'a file of the checkout .git reached the isolated user');
+  assert.equal(reached.gitHead, head, 'git works in the copy');
 });
 
 liveTest('a credential the isolated user can read stops the step before the command', () => {
