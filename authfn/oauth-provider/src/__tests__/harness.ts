@@ -70,7 +70,7 @@ export function createProviderApp(config?: OAuthProviderPluginConfig) {
 
 type Adapter = AuthFnRuntimeConfig['database'];
 
-type Operation = 'create' | 'createCommitted' | 'findOne' | 'updateMany' | 'updateManyRejected';
+type Operation = 'create' | 'createCommitted' | 'findOne' | 'updateMany' | 'updateManyRejected' | 'deleteMany';
 
 type PausedOperation = 'create' | 'findOne' | 'findMany' | 'updateMany' | 'updateManyApplied';
 
@@ -136,6 +136,10 @@ export function createInsertControl(database: Adapter) {
       await pauseIfArmed('updateManyApplied', params);
       injectFailure('updateMany', params);
       return updated;
+    },
+    deleteMany: async (params) => {
+      injectFailure('deleteMany', params);
+      return database.deleteMany(params);
     },
     create: async (params) => {
       injectFailure('create', params);

@@ -1,0 +1,188 @@
+import { describe, expect, it } from 'vitest';
+import { createUser } from 'authfn/core/users';
+import { claimDecision, createDeviceCode } from '../device/store.js';
+import {
+  eraseOAuthUserData,
+  OAuthUserDeletedError,
+  verifyOAuthAccessToken
+} from '../index.js';
+import {
+  claimCode,
+  createGrantWithCode,
+  findCode,
+  readGeneration,
+  recordConsent,
+  stageTokens,
+  findGrant,
+  disconnectOAuthClient
+} from '../store.js';
+import { MEMOTRON, RFC6749_CLIENT, setupProvider } from './harness.js';
+
+type Provider = Awaited<ReturnType<typeof setupProvider>>;
+
+const MODELS = [
+  'oauth_provider_grants',
+  'oauth_provider_codes',
+  'oauth_provider_tokens',
+  'oauth_provider_consents',
+  'oauth_provider_disconnects',
+  'oauth_provider_device_codes'
+];
+
+/** Rows of every user-scoped model that name `userId`. */
+async function rowsFor(provider: Provider, userId: string): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const model of MODELS) {
+    const rows = await provider.database.findMany({
+      model,
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
+      namespace: 'authfn'
+    });
+    counts[model] = rows.length;
+  }
+  return counts;
+}
+
+const total = (counts: Record<string, number>) => Object.values(counts).reduce((sum, count) => sum + count, 0);
+
+/** A second user with working tokens, issued through the store. */
+async function enrollOtherUser(provider: Provider) {
+  const store = { database: provider.database };
+  const other = await createUser(provider.coreConfig, { primaryEmail: 'other@example.com' });
+  const { code } = await createGrantWithCode(store, {
+    clientId: RFC6749_CLIENT.clientId,
+    userId: other.id,
+    resource: MEMOTRON,
+    scopes: ['memotron:read'],
+    redirectUri: RFC6749_CLIENT.redirectUris[0],
+    codeChallenge: 'test-challenge',
+    now: provider.now()
+  });
+  const record = (await findCode(store, code))!;
+  const grant = (await findGrant(store, record.grantId))!;
+  const { tokens, claimId } = await stageTokens(store, grant, grant.scopes, provider.now(), record.id);
+  expect(await claimCode(store, record.id, provider.now(), claimId)).toBe(true);
+  await recordConsent(store, {
+    userId: other.id,
+    clientId: RFC6749_CLIENT.clientId,
+    resource: MEMOTRON,
+    scopes: ['memotron:read'],
+    generation: await readGeneration(store, { userId: other.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON }),
+    now: provider.now()
+  });
+  return { other, accessToken: tokens.accessToken };
+}
+
+/** Gives the signed-in user every kind of provider row, and an undecided device request nobody owns. */
+async function enrollEverything(provider: Provider) {
+  const store = { database: provider.database };
+  const tokens = await provider.obtainTokens();
+  // A pending authorization: consent given and a code issued, not yet exchanged.
+  const pending = (await provider.authorize()).searchParams.get('code')!;
+  await disconnectOAuthClient(store, {
+    userId: provider.user.id, clientId: 'mcp-host', resource: MEMOTRON, now: provider.now
+  });
+  const approved = await createDeviceCode(store, {
+    clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON, scopes: ['memotron:read'], now: provider.now()
+  });
+  const record = await provider.database.findOne<{ id: string }>({
+    model: 'oauth_provider_device_codes', where: [], namespace: 'authfn'
+  });
+  await claimDecision(store, record!.id, { decision: 'approved', userId: provider.user.id, now: provider.now() });
+  const unowned = await createDeviceCode(store, {
+    clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON, scopes: ['memotron:read'], now: provider.now()
+  });
+  return { tokens, pending, approved, unowned };
+}
+
+const deleteAccount = (provider: Provider) =>
+  provider.handle('/auth/account', {
+    method: 'DELETE',
+    headers: { cookie: provider.cookie, 'x-authfn-csrf': provider.session.csrfToken }
+  });
+
+describe.each([{ sql: false }, { sql: true }])('account deletion erases OAuth provider data (sql: $sql)', ({ sql }) => {
+  it('stops every credential and leaves no row naming the user, keeping other users and clients', async () => {
+    const provider = await setupProvider({ sql, device: {} });
+    const store = { database: provider.database };
+    const { other, accessToken: otherToken } = await enrollOtherUser(provider);
+    const { tokens, pending } = await enrollEverything(provider);
+    expect(await verifyOAuthAccessToken(store, tokens.access_token, { resource: MEMOTRON, now: provider.now })).not.toBeNull();
+    const before = await rowsFor(provider, provider.user.id);
+    expect(Object.values(before).every((count) => count > 0)).toBe(true);
+
+    const response = await deleteAccount(provider);
+    expect(response.status).toBe(200);
+
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+    expect((await provider.introspect(tokens.access_token)).body).toEqual({ active: false });
+    expect(await verifyOAuthAccessToken(store, tokens.access_token, { resource: MEMOTRON, now: provider.now })).toBeNull();
+    expect((await provider.refresh(tokens.refresh_token)).status).toBe(400);
+    expect((await provider.exchange(pending)).status).toBe(400);
+
+    // The other user and the shared client registration and unowned device request are untouched.
+    expect(await verifyOAuthAccessToken(store, otherToken, { resource: MEMOTRON, now: provider.now })).not.toBeNull();
+    expect((await rowsFor(provider, other.id))['oauth_provider_consents']).toBe(1);
+    const devices = await provider.database.findMany<{ userId?: string | null }>({
+      model: 'oauth_provider_device_codes', where: [], namespace: 'authfn'
+    });
+    expect(devices).toHaveLength(1);
+    expect(devices[0].userId ?? null).toBeNull();
+  });
+
+  it('is repeatable and converges after a storage error', async () => {
+    const provider = await setupProvider({ sql, device: {} });
+    await enrollEverything(provider);
+    provider.control.failNext('oauth_provider_codes', () => true, 'deleteMany');
+
+    // The failure aborts the deletion: the account stays and so does the rest of its data.
+    const failed = await deleteAccount(provider);
+    expect(failed.status).toBeGreaterThanOrEqual(400);
+    expect(await provider.database.findOne({
+      model: 'users', where: [{ field: 'id', operator: 'eq', value: provider.user.id }], namespace: 'authfn'
+    })).not.toBeNull();
+
+    expect((await deleteAccount(provider)).status).toBe(200);
+    const store = { database: provider.database };
+    await eraseOAuthUserData(store, provider.user.id);
+    await eraseOAuthUserData(store, provider.user.id);
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+  });
+
+  it('undoes a token, consent or code write that lands after the deletion', async () => {
+    const provider = await setupProvider({ sql });
+    const store = { database: provider.control.database };
+    const code = (await provider.authorize()).searchParams.get('code')!;
+
+    const reached = provider.control.arm('oauth_provider_tokens');
+    const exchange = provider.exchange(code);
+    await reached;
+    expect((await deleteAccount(provider)).status).toBe(200);
+    provider.control.release();
+    expect((await exchange).status).toBe(400);
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+
+    const consentReached = provider.control.arm('oauth_provider_consents');
+    const consent = recordConsent(store, {
+      userId: provider.user.id,
+      clientId: RFC6749_CLIENT.clientId,
+      resource: MEMOTRON,
+      scopes: ['memotron:read'],
+      generation: 'initial',
+      now: provider.now()
+    });
+    await consentReached;
+    provider.control.release();
+    await expect(consent).rejects.toBeInstanceOf(OAuthUserDeletedError);
+    await expect(createGrantWithCode(store, {
+      clientId: RFC6749_CLIENT.clientId,
+      userId: provider.user.id,
+      resource: MEMOTRON,
+      scopes: ['memotron:read'],
+      redirectUri: RFC6749_CLIENT.redirectUris[0],
+      codeChallenge: 'test-challenge',
+      now: provider.now()
+    })).rejects.toBeInstanceOf(OAuthUserDeletedError);
+    expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
+  });
+});

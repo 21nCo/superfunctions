@@ -5,7 +5,9 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
+import { findUserById } from 'authfn/core/users';
 import { hashSecret } from 'authfn/core/sessions';
+import { OAuthError } from './http.js';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
 import {
@@ -233,6 +235,7 @@ export async function createGrant(
     updatedAt: now
   };
   await insert(store, MODELS.grants, grant);
+  await fenceDeletedUser(store, grant.userId);
   return grant;
 }
 
@@ -264,6 +267,7 @@ export async function createGrantWithCode(
     createdAt: now
   };
   await insert(store, MODELS.codes, record);
+  await fenceDeletedUser(store, record.userId);
   return { grantId: grant.id, code };
 }
 
@@ -359,6 +363,7 @@ export async function stageTokens(
   };
   await insert(store, MODELS.tokens, access);
   await insert(store, MODELS.tokens, refresh);
+  await fenceDeletedUser(store, grant.userId);
   return { tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes }, claimId };
 }
 
@@ -615,9 +620,61 @@ export async function recordConsent(
   for (const record of earlier) {
     await deleteConsent(store, record.id); // NOSONAR S9382: sequential by design (required order above)
   }
+  await fenceDeletedUser(store, consent.userId);
   return id;
 }
 
 export async function deleteConsent(store: OAuthStore, consentId: string): Promise<void> {
   await store.database.deleteMany({ model: MODELS.consents, where: whereId(consentId), namespace: namespace(store) });
+}
+
+/**
+ * Thrown by a write that found its user deleted; the write has been undone.
+ * Endpoints answer it as `invalid_grant`, like any grant whose user is gone.
+ */
+export class OAuthUserDeletedError extends OAuthError {
+  constructor() {
+    super('invalid_grant', 'The user no longer exists');
+    this.name = 'OAuthUserDeletedError';
+  }
+}
+
+/**
+ * Erases everything the provider holds for `userId`: grants, tokens, codes,
+ * consents, disconnect records and the device codes the user approved or
+ * denied. Shared client registrations and device requests no user has
+ * decided are kept, as is every other user's data. Grants go first, which
+ * stops every credential of the user at once. A failure leaves the rest for a
+ * retry; repeating the call changes nothing more.
+ *
+ * It retires no credential placements: current dev writes no OAuth bearer
+ * placements, and AUTH-48's integration pass retires them on account deletion.
+ */
+export async function eraseOAuthUserData(store: OAuthStore, userId: string): Promise<void> {
+  // Grants first: a grant is what makes a code or token valid. Built here, not
+  // at load, because the device module imports this one.
+  const models = [MODELS.grants, MODELS.tokens, MODELS.codes, MODELS.consents, MODELS.disconnects, DEVICE_CODE_MODEL];
+  for (const model of models) {
+    // Sequential by design: the order above is the fail-closed order.
+    await store.database.deleteMany({ // NOSONAR S9382
+      model,
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
+      namespace: namespace(store)
+    });
+  }
+}
+
+/**
+ * Fences a write against account deletion. Validity checks already reject a
+ * deleted user's credentials, but a write that lands after the erasure would
+ * leave rows that identify the user. Called after each user-scoped insert: if
+ * the user row is gone by then, the writer erases what it left and fails.
+ * A write that still sees the user is covered by the sweep that runs after
+ * the user row is deleted.
+ */
+export async function fenceDeletedUser(store: OAuthStore, userId: string): Promise<void> {
+  if (!(await findUserById({ database: store.database, namespace: store.namespace }, userId))) {
+    await eraseOAuthUserData(store, userId);
+    throw new OAuthUserDeletedError();
+  }
 }

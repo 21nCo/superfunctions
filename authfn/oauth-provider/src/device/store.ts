@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH, type AuthFnRuntimeConfig, type AuthFnSchemaDefinition } from 'authfn';
 import { hashSecret } from 'authfn/core/sessions';
-import { claimIfUnset, findGrant } from '../store.js';
+import { claimIfUnset, fenceDeletedUser, findGrant } from '../store.js';
 import type { OAuthTokenRecord } from '../types.js';
 import { OAUTH_REFRESH_TOKEN_TTL_SECONDS } from '../types.js';
 
@@ -368,14 +368,18 @@ export async function admitPoll(store: DeviceStore, record: DeviceCodeRecord, no
  * Records the user's decision once; false when the code was already decided.
  * An approval stores the user and the grant created for it.
  */
-export function claimDecision(
+export async function claimDecision(
   store: DeviceStore,
   recordId: string,
   decision: { decision: OAuthDeviceDecision; userId: string; grantId?: string; now: Date }
 ): Promise<boolean> {
   const { now, grantId, ...rest } = decision;
   const data = { ...rest, grantId: grantId ?? null, decidedAt: now };
-  return claimIfUnset(store, DEVICE_CODE_MODEL, recordId, ['decidedAt'], data, undefined, 'decisionClaimId');
+  const won = await claimIfUnset(store, DEVICE_CODE_MODEL, recordId, ['decidedAt'], data, undefined, 'decisionClaimId');
+  if (won) {
+    await fenceDeletedUser(store, rest.userId);
+  }
+  return won;
 }
 
 /** The claim ID prefix that marks a code closed because it expired before its approval completed. */

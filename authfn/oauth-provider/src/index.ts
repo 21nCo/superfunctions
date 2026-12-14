@@ -1,4 +1,4 @@
-import type { AuthFnPlugin } from 'authfn';
+import type { AuthFnPlugin, AuthFnRuntimeConfig } from 'authfn';
 import { createAuthorizeRoutes } from './authorize/index.js';
 import { createDeviceRoutes, createDeviceSchema, validateDeviceConfig } from './device/index.js';
 import { createIntrospectionRoute } from './introspection/index.js';
@@ -15,7 +15,7 @@ import {
   OAUTH_PROVIDER_PLUGIN_NAME,
   readOAuthProviderRuntimeConfig
 } from './runtime.js';
-import { createOAuthProviderSchema } from './store.js';
+import { createOAuthProviderSchema, eraseOAuthUserData, type OAuthStore } from './store.js';
 import { createTokenRoute } from './token/index.js';
 import type { OAuthProviderPluginConfig, OAuthProviderPluginRuntimeConfig } from './types.js';
 
@@ -37,8 +37,22 @@ export { OAUTH_METADATA_PATH } from './metadata/index.js';
 export { OAUTH_REGISTRATION_PATH } from './registration/index.js';
 export { OAUTH_REVOCATION_PATH } from './revocation/index.js';
 export { OAUTH_TOKEN_PATH } from './token/index.js';
-export { disconnectOAuthClient, revokeOAuthGrant, verifyOAuthAccessToken, type OAuthStore } from './store.js';
+export {
+  disconnectOAuthClient,
+  eraseOAuthUserData,
+  OAuthUserDeletedError,
+  revokeOAuthGrant,
+  verifyOAuthAccessToken,
+  type OAuthStore
+} from './store.js';
 export * from './types.js';
+
+function hookStore(config: AuthFnRuntimeConfig | undefined): OAuthStore {
+  if (!config) {
+    throw new Error('Account deletion hook ran without the AuthFn config');
+  }
+  return { database: config.database, namespace: config.namespace };
+}
 
 /**
  * OAuth 2.1 authorization server for AuthFn: RFC 8414 metadata, the
@@ -64,6 +78,21 @@ export function authFnOAuthProviderPlugin(
       ...[...createRegistrationSchema(), ...createDeviceSchema()]
         .filter((table) => !config.schema!.some((own) => own.modelName === table.modelName))
     ] : createOAuthProviderSchema(),
+    // Account deletion erases the user's provider data twice. Before the
+    // user row goes, a failure aborts the deletion, so nothing is left half
+    // done. After it, the sweep catches rows that in-flight authorizations
+    // wrote meanwhile; the user is gone then, so their credentials are
+    // already dead and every later write undoes itself (`fenceDeletedUser`).
+    // A failed sweep fails the deletion call; `eraseOAuthUserData` retries it.
+    hooks: {
+      beforeAccountDelete: async (ctx, input) => {
+        await eraseOAuthUserData(hookStore(ctx.config), String(input.userId));
+      },
+      afterAccountDelete: async (ctx, result) => {
+        await eraseOAuthUserData(hookStore(ctx.config), result.userId);
+      }
+    },
+    hookFailurePolicy: { afterAccountDelete: 'fail' },
     validateConfig: (runtimeConfig) => {
       const runtime = readOAuthProviderRuntimeConfig(runtimeConfig);
       validateRegistrationConfig(runtime.registration);
