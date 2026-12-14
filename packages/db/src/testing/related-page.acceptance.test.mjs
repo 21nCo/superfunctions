@@ -66,7 +66,7 @@ test('Memory reads bounded indexed pages across direct and related matches', asy
     }, scale ? [20, 100] : [1, 20, 100]);
     for (const invalid of malformed) {
       const before = work.length;
-      await assert.rejects(adapter.findRelatedPage({ ...request, ...invalid }), malformedPageError);
+      await assert.rejects(adapter.findRelatedPage({ ...request, ...invalid }), { message: malformedPageError });
       assert.equal(work.length, before);
     }
     if (scale) {
