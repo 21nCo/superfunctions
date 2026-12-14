@@ -88,7 +88,7 @@ function toCloudflareAddress(value: string): string | CloudflareEmailAddress {
   }
   let name = trimmed.slice(0, open).trim();
   if (name.length > 2 && name.startsWith('"') && name.endsWith('"')) {
-    name = name.slice(1, -1);
+    name = name.slice(1, -1).replace(/\\(.)/g, '$1');
   }
   const email = trimmed.slice(open + 1, -1).trim();
   return name && isBareEmail(email) ? { email, name } : trimmed;
@@ -154,8 +154,8 @@ export class CloudflareEmailAdapter implements EmailProvider {
     };
     if (params.cc?.length) message.cc = params.cc;
     if (params.bcc?.length) message.bcc = params.bcc;
-    if (params.html !== undefined) message.html = params.html;
-    if (params.text !== undefined) message.text = params.text;
+    if (params.html) message.html = params.html;
+    if (params.text) message.text = params.text;
     if (params.replyTo) message.replyTo = toCloudflareAddress(params.replyTo);
     if (params.headers && Object.keys(params.headers).length) message.headers = { ...params.headers };
 

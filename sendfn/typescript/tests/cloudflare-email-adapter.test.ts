@@ -73,6 +73,23 @@ describe('CloudflareEmailAdapter', () => {
     });
   });
 
+  it('decodes quoted pairs in display names and drops empty bodies', async () => {
+    const binding = fakeBinding();
+    await cloudflareEmailAdapter({ binding }).sendEmail({
+      from: '"Acme \\"Support\\"" <no-reply@example.com>',
+      to: ['ada@example.com'],
+      subject: 'Hi',
+      html: '',
+      text: 'Hi',
+    });
+    expect(binding.send.mock.calls[0]![0]).toEqual({
+      from: { email: 'no-reply@example.com', name: 'Acme "Support"' },
+      to: ['ada@example.com'],
+      subject: 'Hi',
+      text: 'Hi',
+    });
+  });
+
   it('rejects invalid custom headers before calling the binding', async () => {
     const binding = fakeBinding();
     const result = await cloudflareEmailAdapter({ binding }).sendEmail({ ...request, headers: { 'Reply-To': 'evil@example.com' } });
@@ -154,6 +171,7 @@ describe('CloudflareEmailAdapter', () => {
     });
     const transaction = await client.email({ to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
     expect(transaction).toMatchObject({ provider: 'cloudflare-email', providerMessageId: 'cf_message_1' });
+    expect(binding.send.mock.calls[0]![0]).not.toHaveProperty('html');
     await expect(client.email({ to: 'ada@example.com', subject: 'Hi', text: 'Hi', attachments: [{ filename: 'a', content: 'a' }] })).rejects.toThrow(/attachments/i);
   });
 });
