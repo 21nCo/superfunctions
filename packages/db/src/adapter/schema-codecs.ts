@@ -21,6 +21,8 @@ import type {
   WhereClause,
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
+import { OperationNotSupportedError } from "./errors.js";
+import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 // Tracks codec ownership so wrapping an already-configured adapter never encodes JSON twice.
 const codecSchemas = new WeakMap<object, TableSchemaMap>();
@@ -161,20 +163,40 @@ export function transformWhereForStorage(
   });
 }
 
-export function wrapWithSchema(
-  adapter: Adapter,
-  schemaInput: AdapterSchemaInput,
-): Adapter {
-  const requestedSchema = resolveBooleanStorage(normalizeAdapterSchema(schemaInput), mergeCapabilities(adapter.capabilities ?? {}).types.booleans);
-  const schema = unhandledCodecSchema(adapter, requestedSchema);
+type RelatedPageMethods = Pick<Adapter, 'findRelatedPage' | 'findRelatedPageInNamespace'>;
 
-  return registerAdapterCodecs({
-    ...adapter,
-    id: adapter.id,
-    name: adapter.name,
-    version: adapter.version,
-    capabilities: adapter.capabilities,
-    internal: adapter.internal,
+function relatedPageCodec(adapter: RelatedPageMethods, schema: TableSchemaMap): RelatedPageMethods {
+  function checkFilter(model: string, filter: RelatedPageFilter | undefined) {
+    const fields = Object.prototype.hasOwnProperty.call(schema, model) ? schema[model].fields : undefined;
+    if (filter?.some(group => group.some(({ field, value }) =>
+      typeof value === 'boolean' && fields?.[field]?.booleanStorageType === 'integer'))) {
+      throw new OperationNotSupportedError('findRelatedPage requires the integer boolean codec at adapter construction', model);
+    }
+  }
+  function checkCodecs(params: FindRelatedPageParams) {
+    checkFilter(params.model, params.primary);
+    if (params.related) checkFilter(params.related.model, params.related.where);
+  }
+  return {
+    ...(adapter.findRelatedPage && {
+      async findRelatedPage<T>(params: Parameters<NonNullable<Adapter['findRelatedPage']>>[0]) {
+        checkCodecs(params);
+        const result = await adapter.findRelatedPage!<T>(params);
+        return { ...result, rows: result.rows.map(row => transformRecordForRuntime(schema, params.model, row)) };
+      },
+    }),
+    ...(adapter.findRelatedPageInNamespace && {
+      async findRelatedPageInNamespace<T>(...args: Parameters<NonNullable<Adapter['findRelatedPageInNamespace']>>) {
+        checkCodecs(args[0]);
+        const result = await adapter.findRelatedPageInNamespace!<T>(...args);
+        return { ...result, rows: result.rows.map(row => transformRecordForRuntime(schema, args[0].model, row)) };
+      },
+    }),
+  };
+}
+
+function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMap) {
+  return {
     create: async <T = any>(params: CreateParams): Promise<T> =>
       transformRecordForRuntime(
         schema,
@@ -206,6 +228,7 @@ export function wrapWithSchema(
         ? transformRecordForRuntime(schema, params.model, result)
         : null;
     },
+    ...relatedPageCodec(adapter, schema),
     findMany: async <T = any>(params: FindManyParams): Promise<T[]> =>
       (
         await adapter.findMany<T>({
@@ -277,6 +300,24 @@ export function wrapWithSchema(
         ...params,
         where: transformWhereForStorage(schema, params.model, params.where),
       }),
+  };
+}
+
+export function wrapWithSchema(
+  adapter: Adapter,
+  schemaInput: AdapterSchemaInput,
+): Adapter {
+  const requestedSchema = resolveBooleanStorage(normalizeAdapterSchema(schemaInput), mergeCapabilities(adapter.capabilities ?? {}).types.booleans);
+  const schema = unhandledCodecSchema(adapter, requestedSchema);
+
+  return registerAdapterCodecs({
+    ...adapter,
+    id: adapter.id,
+    name: adapter.name,
+    version: adapter.version,
+    capabilities: adapter.capabilities,
+    internal: adapter.internal,
+    ...schemaCrud(adapter, schema),
     transaction: <R>(
       callback: (trx: TransactionAdapter) => Promise<R>,
       options?: Parameters<Adapter["transaction"]>[1],
@@ -324,108 +365,7 @@ function wrapTransactionWithSchema(
   const schema = unhandledCodecSchema(adapter, requestedSchema);
   return registerAdapterCodecs({
     ...adapter,
-    create: async <T = any>(params: CreateParams): Promise<T> =>
-      transformRecordForRuntime(
-        schema,
-        params.model,
-        await adapter.create<T>({
-          ...params,
-          data: transformRecordForStorage(schema, params.model, params.data),
-        }),
-      ),
-    createMany: async <T = any>(params: CreateManyParams): Promise<T[]> =>
-      (
-        await adapter.createMany<T>({
-          ...params,
-          data: params.data.map((record) =>
-            transformRecordForStorage(schema, params.model, record),
-          ),
-        })
-      ).map((record) =>
-        transformRecordForRuntime(schema, params.model, record),
-      ),
-    findOne: async <T = any>(params: FindOneParams): Promise<T | null> => {
-      const result = await adapter.findOne<T>({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-      });
-      return result
-        ? transformRecordForRuntime(schema, params.model, result)
-        : null;
-    },
-    findMany: async <T = any>(params: FindManyParams): Promise<T[]> =>
-      (
-        await adapter.findMany<T>({
-          ...params,
-          where:
-            transformWhereForStorage(schema, params.model, params.where) ??
-            params.where,
-        })
-      ).map((record) =>
-        transformRecordForRuntime(schema, params.model, record),
-      ),
-    update: async <T = any>(params: UpdateParams): Promise<T> =>
-      transformRecordForRuntime(
-        schema,
-        params.model,
-        await adapter.update<T>({
-          ...params,
-          where:
-            transformWhereForStorage(schema, params.model, params.where) ??
-            params.where,
-          data: transformRecordForStorage(schema, params.model, params.data),
-        }),
-      ),
-    updateMany: (params: UpdateManyParams): Promise<number> =>
-      adapter.updateMany({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-        data: transformRecordForStorage(schema, params.model, params.data),
-      }),
-    delete: (params: DeleteParams): Promise<void> =>
-      adapter.delete({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-      }),
-    deleteMany: (params: DeleteManyParams): Promise<number> =>
-      adapter.deleteMany({
-        ...params,
-        where:
-          transformWhereForStorage(schema, params.model, params.where) ??
-          params.where,
-      }),
-    upsert: async <T = any>(params: UpsertParams): Promise<T> =>
-      transformRecordForRuntime(
-        schema,
-        params.model,
-        await adapter.upsert<T>({
-          ...params,
-          where:
-            transformWhereForStorage(schema, params.model, params.where) ??
-            params.where,
-          create: transformRecordForStorage(
-            schema,
-            params.model,
-            params.create,
-          ),
-          update: transformRecordForStorage(
-            schema,
-            params.model,
-            params.update,
-          ),
-        }),
-      ),
-    count: (params: CountParams): Promise<number> =>
-      adapter.count({
-        ...params,
-        where: transformWhereForStorage(schema, params.model, params.where),
-      }),
+    ...schemaCrud(adapter, schema),
   }, combinedCodecSchema(adapter, requestedSchema));
 }
 

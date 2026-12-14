@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.33
+
+- Enter in an editable Command, Combobox or Autocomplete with `multiple` and `nullable: false` is no longer cancelled when it would toggle off the last selected option, which the control rejects, so a form submits and an enclosing shortcut runs.
+- A selection primitive that a subscriber, its own `filter` or one of its callbacks destroys while an `update()`, a selection or a typed query is in flight stops there: the remaining steps of that `update()` (such as a value sync after new items) are skipped, its `filter` is not called again, and it publishes and reports nothing more, where it used to throw `UIFN_CONTROLLER_DESTROYED`. Calls made after `destroy()` are still refused.
+
 ## 0.0.32
 
 - In an editable Command, Combobox, Autocomplete or TagsInput, Space types a space in the input instead of choosing the highlighted item.
