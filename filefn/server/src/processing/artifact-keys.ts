@@ -22,9 +22,14 @@ export const MAX_ARTIFACT_KIND_LENGTH = 64;
 export const RASTER_ARTIFACT_KINDS: readonly string[] = ['thumbnail-small', 'thumbnail-medium', 'thumbnail-large', 'render-full'];
 export const RASTER_ARTIFACT_MIME_TYPES: readonly string[] = ['image/webp', 'image/png', 'image/jpeg'];
 
-/** True when `value` is a media type declaration with the grammar upload validation requires. */
+/**
+ * True when `value` is a media type declaration with the grammar upload
+ * validation requires, in printable ASCII: the download header parser refuses
+ * non-ASCII parameter text (a quoted Latin-1 value passes upload validation),
+ * so such a type would be served as an opaque download.
+ */
 export function hasValidMediaType(value: string): boolean {
-  return isValidMimeTypeDeclaration(value);
+  return isValidMimeTypeDeclaration(value) && !/[^\t\x20-\x7e]/.test(value);
 }
 
 /**

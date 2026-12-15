@@ -211,6 +211,8 @@ describe('generated artifact storage', () => {
     ['text/plain; broken'],
     ['text/plain; charset=utf-8\r\nx-evil: 1'],
     ['image/png, text/html'],
+    // Upload validation accepts a quoted Latin-1 parameter, but the download parser refuses it.
+    ['text/plain; name="caf\u00e9"'],
     [`image/${'x'.repeat(1100)}`],
   ])('refuses an invalid generated media type (%#)', async (mimeType) => {
     const app = build([emitting(['image/png'], () => [{ kind: 'other', mimeType }])]);
