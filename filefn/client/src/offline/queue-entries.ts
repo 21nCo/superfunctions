@@ -668,7 +668,7 @@ export async function stageIn(
   }
   let existingDir = await getDir(partitionDir, key);
   let read: JournalRead = existingDir ? await this.inspectJournal(existingDir) : { state: 'missing' };
-  if (existingDir && read.state === 'ok' && read.cancelled) {
+  if (existingDir && read.state === 'ok' && read.cancelled && read.record.entryId === input.entryId) {
     // A cancellation recorded out of storage is finished before the entry is staged again.
     await finishUnderAction.call(this, partitionDir, existingDir, key, read.record);
     existingDir = null;
@@ -790,11 +790,15 @@ export async function stageIn(
     // otherwise the create action stays for recovery. The previous generation and its bytes stay.
     const kept = dir ? await this.inspectJournal(dir) : ({ state: 'missing' } as const);
     if (kept.state === 'ok' ? kept.record.current.operationId !== previous?.current.operationId : Boolean(previous) || kept.state !== 'missing')
-      throw isQuotaError(error) ? unfinished(input.entryId, generation) : error;
-    await markAction.call(this, partitionDir, { ...action, kind: 'abort' });
-    if (dir) await this.removePath(dir, dataFile);
-    if (!existingDir && dir) await this.removePath(partitionDir, key, true);
-    await clearAction.call(this, partitionDir, action, !existingDir);
+      throw isPrincipalMismatch(error) || isAbort(error) ? error : unfinished(input.entryId, generation);
+    try {
+      await markAction.call(this, partitionDir, { ...action, kind: 'abort' });
+      if (dir) await this.removePath(dir, dataFile);
+      if (!existingDir && dir) await this.removePath(partitionDir, key, true);
+      await clearAction.call(this, partitionDir, action, !existingDir);
+    } catch {
+      throw unfinished(input.entryId, generation); // rollback not verified: the action stays for recovery
+    }
     throw error;
   }
   // A replaced published or migrated generation is retired (tombstone, migration marks) once the new

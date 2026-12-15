@@ -386,7 +386,7 @@ describe('offline queue staging under the recovery protocol', () => {
       await write.call(this, dir, record);
       throw new Error('test-uncertain-write');
     };
-    await expect(queue.stage(stageInput('new'))).rejects.toThrow('test-uncertain-write');
+    await expect(queue.stage(stageInput('new'))).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE', details: { generation: 2, reason: 'unfinished' } });
     expect(metaAction(fs)).toMatchObject({ kind: 'create', key: KEY, generation: 2 });
     const { meta, journals } = await persisted(fs);
     expect(meta.state).toBe('ok');
@@ -432,6 +432,35 @@ describe('offline queue staging under the recovery protocol', () => {
     const result = await queue.stageAdmitted(stageInput('new'), controller.signal);
     expect(result).toMatchObject({ status: 'cancelled', entryId: ENTRY, generation: 1 });
     expect(entryDir(fs)).toBeUndefined();
+    expect(metaAction(fs)).toBeUndefined();
+  });
+
+  it('reports an unverified rollback as unfinished, never as a capacity refusal', async () => {
+    const { fs, queue } = makeQueue();
+    await staged(queue, 'old');
+    const quota = () => Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
+    let failing = false;
+    fs.fault = (op) => {
+      if (op === `write /part/${KEY}/g2.bin`) failing = true;
+      if (failing) throw quota();
+    };
+    await expect(queue.stage(stageInput('new'))).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE', details: { generation: 2, reason: 'unfinished' } });
+    fs.fault = undefined;
+    expect(metaAction(fs)).toMatchObject({ kind: 'create', generation: 2 });
+    expect(bytesOf(fs, 'g1.bin')).toBe('old');
+  });
+
+  it('never finishes a recorded cancellation of another entry found at the key', async () => {
+    const { fs, queue } = makeQueue();
+    const other = await staged(queue, 'other');
+    await entryDir(fs)!.getFileHandle(cancelMarker(other.operationId), { create: true });
+    const dir = entryDir(fs)!;
+    const read = await queue.inspectJournal(dir);
+    if (read.state !== 'ok') throw new Error('no journal');
+    read.record.entryId = 'test-other-entry';
+    await queue.writeRecord(dir, read.record);
+    await expect(queue.stage(stageInput('new'))).rejects.toMatchObject({ code: 'FILEFN_QUEUE_INVALID_INPUT' });
+    expect(bytesOf(fs, 'g1.bin')).toBe('other');
     expect(metaAction(fs)).toBeUndefined();
   });
 
@@ -532,7 +561,8 @@ describe('interrupted staging and removal', () => {
         // Only the best-effort reclaim of replaced bytes may swallow the interruption.
         await scenario.run(queue).then(
           () => expect(fs.log.at(-1), `step ${crashAt}`).toMatch(/^write \/part\/partition\.json$/),
-          (error) => expect(error).toBeInstanceOf(Crash),
+          // A staging whose rollback was interrupted reports itself unfinished, with its generation.
+          (error) => expect(error instanceof Crash || (error as OfflineQueueError).details?.reason === 'unfinished', String(error)).toBe(true),
         );
         fs.fault = undefined;
         const { meta, journals } = await persisted(fs);
