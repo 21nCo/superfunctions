@@ -1,78 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import * as entries from '../offline/queue-entries.js';
-import * as lifecycle from '../offline/queue-lifecycle.js';
-import * as storage from '../offline/queue-storage.js';
-import * as migration from '../offline/queue-migration.js';
 import type { QueueContext } from '../offline/queue-context.js';
-import {
-  OfflineQueueError,
-  type OfflineQueuePrincipal,
-} from '../offline/queue-contract.js';
+import { OfflineQueueError } from '../offline/queue-contract.js';
 import {
   frameRecord,
   JOURNAL_FILE,
   MAX_TOMBSTONES,
-  normalizeOfflineQueuePartition,
   PARTITION_META_FILE,
-  partitionIdentity,
   REVISION_MARK_PREFIX,
   STALE,
   type PartitionMeta,
 } from '../offline/queue-support.js';
 import { OPFSStore } from '../offline/opfs-store.js';
-import { MemFs, lockManager } from './helpers/queue-memfs.js';
+import { MemFs } from './helpers/queue-memfs.js';
+import { LEGACY_ROOT, QUEUE_ROOT, makeRealQueue } from './helpers/queue-harness.js';
 
 const quota = () => Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
 
-const ALICE: OfflineQueuePrincipal = { kind: 'user', principalId: 'test-alice', tenantId: 'test-tenant' };
-const QUEUE_ROOT = 'test-queue';
-const LEGACY_ROOT = 'test-legacy';
 const FILE_ID = 'file_testlegacy0001';
 
-/** A queue whose staging, lifecycle, storage and migration functions are all the real ones. */
-function makeQueue(fs = new MemFs(), retentionMs = 1e9) {
-  let principal = ALICE;
-  const partition = normalizeOfflineQueuePartition({ serviceId: 'test-file-service', principal: ALICE });
-  const coordinator = lockManager();
-  const queue = {
-    ...entries,
-    ...lifecycle,
-    ...storage,
-    ...migration,
-    options: { currentPrincipal: async () => principal },
-    partition,
-    identity: partitionIdentity(partition),
-    instanceId: 'test-instance',
-    rootDirName: QUEUE_ROOT,
-    legacyRootDirName: LEGACY_ROOT,
-    coordinator,
-    getRoot: async () => fs.root,
-    limits: { maxEntries: 1000, maxBytes: 1 << 20 },
-    terminalRetentionMs: retentionMs,
-    maxUploadAttempts: 3,
-    observeIntervalMs: 0,
-    observeTimer: undefined,
-    lifetime: new AbortController(),
-    entryControllers: new Map(),
-    stepAdmissions: new WeakMap(),
-    waiters: new Map(),
-    listeners: new Set(),
-    workListeners: new Set(),
-    disposeListeners: new Set(),
-    txFence: undefined,
-    txRevision: undefined,
-    seenRevision: undefined,
-    objectUrls: new Map(),
-    applied: new Map(),
-    partitionIdPromise: undefined,
-    channelPromise: undefined,
-    posting: Promise.resolve(),
-    disposed: false,
-    capabilities: () => ({ durable: true }),
-    workChannel: async () => undefined,
-  } as unknown as QueueContext;
-  return { fs, queue, switchTo: (next: OfflineQueuePrincipal) => (principal = next) };
-}
+const makeQueue = (fs = new MemFs(), retentionMs = 1e9) => makeRealQueue({ fs, retentionMs });
 
 const part = (fs: MemFs) => [...fs.root.dirs.get(QUEUE_ROOT)!.dirs.get('v1')!.dirs.values()][0]!;
 const entryDirOf = async (fs: MemFs, queue: QueueContext, entryId: string) => part(fs).dirs.get(await queue.entryKey(entryId));
