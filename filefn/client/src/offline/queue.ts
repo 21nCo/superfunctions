@@ -1,4 +1,4 @@
-import type { QueueContext } from './queue-context.js';
+import type { QueueContext, QueueContextMismatches } from './queue-context.js';
 import {
   type OfflineQueuePartition,
   type OfflineQueueLockCoordinator,
@@ -202,6 +202,23 @@ export {
 } from './queue-contract.js';
 export { normalizeOfflineQueuePartition, raceCallerCallback, CREDENTIALS_UNAVAILABLE_ERROR } from './queue-support.js';
 
+const MAX_OBSERVE_INTERVAL_MS = 2_147_483_647;
+
+function resolveNumericOption(
+  value: number | undefined,
+  defaultValue: number,
+  field: string,
+  integer = false,
+): number {
+  if (value === undefined) return defaultValue;
+  const valid = integer ? Number.isInteger(value) : Number.isFinite(value);
+  if (!valid || value < 0) {
+    const expected = integer ? 'a non-negative integer' : 'a non-negative finite number';
+    throw new OfflineQueueError('FILEFN_QUEUE_INVALID_INPUT', `${field} must be ${expected}`, { field });
+  }
+  return value;
+}
+
 export class OfflineQueue {
   readonly partition: OfflineQueuePartition;
   private readonly identity: string;
@@ -275,12 +292,30 @@ export class OfflineQueue {
     this.getRoot = options.getRoot ?? opfsRootProvider();
     this.storageSource = options.getRoot ? 'custom' : this.getRoot ? 'opfs' : 'unavailable';
     this.limits = {
-      maxEntries: options.limits?.maxEntries ?? DEFAULT_OFFLINE_QUEUE_LIMITS.maxEntries,
-      maxBytes: options.limits?.maxBytes ?? DEFAULT_OFFLINE_QUEUE_LIMITS.maxBytes,
+      maxEntries: resolveNumericOption(
+        options.limits?.maxEntries, DEFAULT_OFFLINE_QUEUE_LIMITS.maxEntries, 'limits.maxEntries', true,
+      ),
+      maxBytes: resolveNumericOption(
+        options.limits?.maxBytes, DEFAULT_OFFLINE_QUEUE_LIMITS.maxBytes, 'limits.maxBytes', true,
+      ),
     };
-    this.terminalRetentionMs = options.terminalRetentionMs ?? DEFAULT_TERMINAL_RETENTION_MS;
-    this.maxUploadAttempts = options.maxUploadAttempts ?? DEFAULT_MAX_UPLOAD_ATTEMPTS;
-    this.observeIntervalMs = options.observeIntervalMs ?? DEFAULT_OBSERVE_INTERVAL_MS;
+    this.terminalRetentionMs = resolveNumericOption(
+      options.terminalRetentionMs, DEFAULT_TERMINAL_RETENTION_MS, 'terminalRetentionMs',
+    );
+    this.maxUploadAttempts = resolveNumericOption(
+      options.maxUploadAttempts, DEFAULT_MAX_UPLOAD_ATTEMPTS, 'maxUploadAttempts', true,
+    );
+    this.observeIntervalMs = resolveNumericOption(
+      options.observeIntervalMs, DEFAULT_OBSERVE_INTERVAL_MS, 'observeIntervalMs',
+    );
+    // Timer delays beyond the signed 32-bit range can turn into rapid polling.
+    if (this.observeIntervalMs > MAX_OBSERVE_INTERVAL_MS) {
+      throw new OfflineQueueError(
+        'FILEFN_QUEUE_INVALID_INPUT',
+        `observeIntervalMs must be at most ${MAX_OBSERVE_INTERVAL_MS}`,
+        { field: 'observeIntervalMs' },
+      );
+    }
   }
 
   /** What this environment supports. Durable operations fail closed when `durable` is false. */
@@ -974,7 +1009,9 @@ export class OfflineQueue {
   }
 }
 
-// Keep queue state private while sharing its operations across the internal modules.
-function queueContext(queue: OfflineQueue): QueueContext {
+type AssertQueueContext<Mismatches extends never> = QueueContext;
+
+// Share private members with the internal modules only after checking their types.
+function queueContext(queue: OfflineQueue): AssertQueueContext<QueueContextMismatches<OfflineQueue>> {
   return queue as unknown as QueueContext;
 }

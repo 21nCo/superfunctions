@@ -156,6 +156,39 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('numeric queue options', () => {
+  const invalidNumbers = [NaN, -1, Infinity, -Infinity];
+  const invalidIntegers = [...invalidNumbers, 1.5];
+
+  it.each<[string, (value: number) => Partial<OfflineQueueOptions>, number[]]>([
+    ['limits.maxEntries', (value) => ({ limits: { maxEntries: value } }), invalidIntegers],
+    ['limits.maxBytes', (value) => ({ limits: { maxBytes: value } }), invalidIntegers],
+    ['maxUploadAttempts', (value) => ({ maxUploadAttempts: value }), invalidIntegers],
+    ['terminalRetentionMs', (value) => ({ terminalRetentionMs: value }), invalidNumbers],
+    ['observeIntervalMs', (value) => ({ observeIntervalMs: value }), [...invalidNumbers, 2_147_483_648]],
+  ])('rejects invalid %s values', (field, optionsWithValue, invalidValues) => {
+    for (const value of invalidValues) {
+      expect(() => tab('invalid', optionsWithValue(value))).toThrow(expect.objectContaining({
+        code: 'FILEFN_QUEUE_INVALID_INPUT',
+        message: expect.stringContaining(field),
+        details: { field },
+      }));
+    }
+  });
+
+  it('accepts defaults, zero limits and durations, and fractional durations', () => {
+    expect(tab('defaults')).toBeInstanceOf(OfflineQueue);
+    expect(tab('zeros', {
+      limits: { maxEntries: 0, maxBytes: 0 },
+      maxUploadAttempts: 0,
+      terminalRetentionMs: 0,
+      observeIntervalMs: 0,
+    })).toBeInstanceOf(OfflineQueue);
+    expect(tab('fractions', { terminalRetentionMs: 1.5, observeIntervalMs: 1.5 })).toBeInstanceOf(OfflineQueue);
+    expect(tab('max interval', { observeIntervalMs: 2_147_483_647 })).toBeInstanceOf(OfflineQueue);
+  });
+});
+
 describe('identifier randomness', () => {
   it('mints identifiers and replay keys from crypto only, and reports a queue without a secure generator as not durable', async () => {
     const real = globalThis.crypto;

@@ -286,3 +286,17 @@ export interface QueueContext {
   revokeAllObjectUrls(): void;
   revokeObjectUrl(entryId: string): void;
 }
+
+declare const missingQueueMember: unique symbol;
+
+// A string index signature lets TypeScript look up private members by name.
+// Declared members keep their own types. Missing members get the sentinel.
+type QueueMembers<Queue> = Queue & Record<string, typeof missingQueueMember>;
+
+// Compare signatures without method assignability allowing narrower parameters.
+type SameMember<Actual, Expected> =
+  (<T>() => T extends Actual ? 1 : 2) extends (<T>() => T extends Expected ? 1 : 2) ? true : false;
+
+export type QueueContextMismatches<Queue> = {
+  [Key in keyof QueueContext]: SameMember<QueueMembers<Queue>[Key], QueueContext[Key]> extends true ? never : Key;
+}[keyof QueueContext];
