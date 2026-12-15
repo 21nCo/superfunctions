@@ -6,11 +6,9 @@ import * as migration from '../offline/queue-migration.js';
 import type { QueueContext } from '../offline/queue-context.js';
 import {
   OfflineQueueError,
-  type OfflineQueueDirectoryHandle,
   type OfflineQueuePrincipal,
 } from '../offline/queue-contract.js';
 import {
-  abortError,
   frameRecord,
   JOURNAL_FILE,
   MAX_TOMBSTONES,
@@ -22,109 +20,9 @@ import {
   type PartitionMeta,
 } from '../offline/queue-support.js';
 import { OPFSStore } from '../offline/opfs-store.js';
-
-// An in-memory OPFS: a file's content changes only when its writable closes.
-// Every durable change passes `fault`, which may throw to interrupt it.
-class NotFound extends Error {
-  override name = 'NotFoundError';
-}
+import { MemFs, lockManager } from './helpers/queue-memfs.js';
 
 const quota = () => Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
-
-class MemFs {
-  fault: ((op: string) => void) | undefined;
-  readonly root = new MemDir(this, '');
-  mutate(op: string): void {
-    this.fault?.(op);
-  }
-}
-
-class MemDir implements OfflineQueueDirectoryHandle {
-  readonly files = new Map<string, Uint8Array<ArrayBuffer>>();
-  readonly dirs = new Map<string, MemDir>();
-  constructor(
-    private readonly fs: MemFs,
-    readonly path: string,
-  ) {}
-  async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<MemDir> {
-    const found = this.dirs.get(name);
-    if (found) return found;
-    if (!options?.create) throw new NotFound(name);
-    this.fs.mutate(`mkdir ${this.path}/${name}`);
-    const dir = new MemDir(this.fs, `${this.path}/${name}`);
-    this.dirs.set(name, dir);
-    return dir;
-  }
-  async getFileHandle(name: string, options?: { create?: boolean }) {
-    if (!this.files.has(name)) {
-      if (!options?.create) throw new NotFound(name);
-      this.fs.mutate(`create ${this.path}/${name}`);
-      this.files.set(name, new Uint8Array());
-    }
-    return {
-      getFile: async () => new Blob([this.files.get(name)!]),
-      createWritable: async () => {
-        let data: Uint8Array<ArrayBuffer> = new Uint8Array();
-        return {
-          write: async (chunk: ArrayBuffer | string) => {
-            data = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : new Uint8Array(chunk.slice(0));
-          },
-          close: async () => {
-            this.fs.mutate(`write ${this.path}/${name}`);
-            this.files.set(name, data);
-          },
-          abort: async () => {},
-        };
-      },
-    };
-  }
-  async removeEntry(name: string, options?: { recursive?: boolean }): Promise<void> {
-    if (this.files.has(name)) {
-      this.fs.mutate(`rm ${this.path}/${name}`);
-      this.files.delete(name);
-      return;
-    }
-    const dir = this.dirs.get(name);
-    if (!dir) throw new NotFound(name);
-    if (!options?.recursive && (dir.files.size > 0 || dir.dirs.size > 0)) throw new Error('Directory is not empty');
-    this.fs.mutate(`rmdir ${this.path}/${name}`);
-    this.dirs.delete(name);
-  }
-  async *values(): AsyncIterable<{ kind: 'file' | 'directory'; name: string }> {
-    for (const name of [...this.files.keys()]) yield { kind: 'file', name };
-    for (const name of [...this.dirs.keys()]) yield { kind: 'directory', name };
-  }
-}
-
-function lockManager() {
-  const held = new Map<string, Promise<void>>();
-  return {
-    async request<T>(
-      name: string,
-      options: { signal?: AbortSignal; ifAvailable?: boolean },
-      callback: (lock: unknown) => Promise<T>,
-    ): Promise<T> {
-      if (options.ifAvailable && held.has(name)) return callback(null);
-      while (held.has(name)) {
-        const signal = options.signal;
-        if (signal?.aborted) throw abortError();
-        await new Promise<void>((resolve, reject) => {
-          void held.get(name)!.then(resolve);
-          signal?.addEventListener('abort', () => reject(abortError()), { once: true });
-        });
-      }
-      if (options.signal?.aborted) throw abortError();
-      let release!: () => void;
-      held.set(name, new Promise<void>((resolve) => (release = resolve)));
-      try {
-        return await callback({ name });
-      } finally {
-        held.delete(name);
-        release();
-      }
-    },
-  };
-}
 
 const ALICE: OfflineQueuePrincipal = { kind: 'user', principalId: 'test-alice', tenantId: 'test-tenant' };
 const QUEUE_ROOT = 'test-queue';
@@ -428,6 +326,52 @@ describe('pending actions are resolved when a transaction starts', () => {
     expect(rawMeta(fs)?.action).toBeUndefined();
   });
 
+  it('rolls back a staging whose candidate bytes filled the disk before any metadata write', async () => {
+    const { fs, queue } = makeQueue();
+    await stageOne(queue, 'test-entry-a');
+    // The candidate takes the last of the quota: the journal, the abort and every metadata write fail while it is there.
+    const candidate = () => [...part(fs).dirs.values()].some((dir) => dir.files.has('g2.bin'));
+    fs.fault = (op) => {
+      if (candidate() && (isMetaWrite(op) || op.endsWith(`/${JOURNAL_FILE}`))) throw quota();
+    };
+    await expect(stageOne(queue, 'test-entry-b')).rejects.toMatchObject({ details: { reason: 'unfinished', generation: 2 } });
+    expect(rawMeta(fs)?.action).toMatchObject({ kind: 'create', generation: 2 });
+    // The next transaction frees the candidate first, then commits the rollback.
+    expect(await queue.list()).toMatchObject([{ entryId: 'test-entry-a' }]);
+    fs.fault = undefined;
+    expect(rawMeta(fs)?.action).toBeUndefined();
+    expect(queuedFiles(fs)).toEqual(['g1.bin']);
+  });
+
+  it('finishes a pending removal on a full disk by freeing its bytes before writing its tombstone', async () => {
+    const { fs, queue } = makeQueue();
+    const entry = await stageOne(queue, 'test-entry');
+    await publish(queue, 'test-entry');
+    // The remove action commits, then the process stops before the tombstone.
+    const meta = rawMeta(fs)!;
+    meta.action = { kind: 'remove', key: await queue.entryKey('test-entry'), entryId: 'test-entry', operationId: entry.operationId, generation: entry.generation };
+    part(fs).files.set(PARTITION_META_FILE, new TextEncoder().encode(await frameRecord(meta)));
+    fs.fault = (op) => {
+      if (isMetaWrite(op) && queuedFiles(fs).length > 0) throw quota();
+    };
+    expect(await queue.list()).toEqual([]);
+    fs.fault = undefined;
+    expect(part(fs).dirs.size).toBe(0);
+    expect(rawMeta(fs)?.action).toBeUndefined();
+    await expect(queue.whenSettled('test-entry', entry.generation)).resolves.toMatchObject({ phase: 'published' });
+  });
+
+  it('fails closed on a pending action whose key is not its entry key', async () => {
+    const { fs, queue } = makeQueue();
+    await stageOne(queue, 'test-entry');
+    const meta = rawMeta(fs)!;
+    meta.action = { kind: 'abort', key: await queue.entryKey('test-entry'), entryId: 'test-entry-other', operationId: 'op_test-other', generation: 2 };
+    meta.lastGeneration = 2;
+    part(fs).files.set(PARTITION_META_FILE, new TextEncoder().encode(await frameRecord(meta)));
+    await expect(queue.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    expect(queuedFiles(fs)).toEqual(['g1.bin']);
+  });
+
   it('fails closed on a pending action that does not match its journal, keeping the data', async () => {
     const { fs, queue } = makeQueue();
     await stageOne(queue, 'test-entry');
@@ -476,5 +420,44 @@ describe('legacy migration', () => {
     await writeLegacy(fs, id);
     expect(await queue.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged', entry: { generation: 1 } });
     expect(await queue.listLegacyUploads()).toEqual([]);
+  });
+
+  it('refuses an upload another queue root claimed and keeps it', async () => {
+    const fs = new MemFs();
+    const id = 'offline_1731000000000_legacy005';
+    await writeLegacy(fs, id);
+    const { queue: other } = makeQueue(fs);
+    Object.assign(other, { rootDirName: 'test-queue-other' });
+    expect(await other.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    await writeLegacy(fs, id);
+    const { queue } = makeQueue(fs);
+    expect(await queue.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    expect(await queue.listLegacyUploads()).toMatchObject([{ uploadSessionId: id }]);
+  });
+
+  it('drops its claim after a generation conflict, so a retry may choose a free entry ID', async () => {
+    const { fs, queue } = makeQueue();
+    const id = 'offline_1731000000000_legacy006';
+    await writeLegacy(fs, id);
+    await stageOne(queue, FILE_ID);
+    expect(await queue.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'refused', reason: 'generation-conflict' });
+    expect(await queue.migrateLegacyUpload(id, { ownershipVerified: true, entryId: 'test-entry-free' })).toMatchObject({
+      status: 'staged',
+      entry: { entryId: 'test-entry-free', fileId: FILE_ID },
+    });
+  });
+
+  it('never admits or removes a record rewritten under a claimed upload ID', async () => {
+    const { fs, queue } = makeQueue();
+    const id = 'offline_1731000000000_legacy007';
+    await writeLegacy(fs, id);
+    expect(await queue.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    const store = new OPFSStore({ rootDir: LEGACY_ROOT, getRoot: async () => fs.root as never });
+    await store.stagePendingUpload({ uploadSessionId: id, fileId: FILE_ID, policy: 'default',
+      fileName: 'rewritten.txt', size: 9, mimeType: 'text/plain', fileData: new TextEncoder().encode('rewritten').buffer as ArrayBuffer,
+      createdAt: '2026-01-02T00:00:00.000Z', retryCount: 0 });
+    expect(await queue.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    expect(await queue.listLegacyUploads()).toMatchObject([{ uploadSessionId: id, fileName: 'rewritten.txt' }]);
+    expect(await queue.list()).toHaveLength(1);
   });
 });

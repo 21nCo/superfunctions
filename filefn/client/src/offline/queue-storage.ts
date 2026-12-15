@@ -128,7 +128,7 @@ export async function transact<T>(
         this.txFence = fence;
         this.txRevision = tx;
         try {
-          await recoverAction.call(this, partitionDir); // before `fn` reads anything (docs/queue-recovery.md)
+          await recoverAction.call(this, partitionDir, !options.anyPrincipal); // before `fn` reads anything (docs/queue-recovery.md)
           const value = await fn(root);
           if (options.disclose) await fence();
           return value;
@@ -633,25 +633,29 @@ async function removeRecorded(this: QueueContext, partitionDir: Dir, name: strin
   await this.writeMeta(partitionDir, { ...meta, action });
   await this.noteRemoval(partitionDir, [record]);
   await this.removePath(partitionDir, name, true);
-  await clearAction.call(this, partitionDir, action.key);
+  await clearAction.call(this, partitionDir, action);
 }
 
-/** Clears the pending action once the data it removes is gone: the generation's bytes in `kept` (beside a replaced journal), else its directory. */
-async function clearAction(this: QueueContext, partitionDir: Dir, key: string, kept?: { dir: Dir; file: string }) {
-  if (kept ? await getFile(kept.dir, kept.file) : await getDir(partitionDir, key)) throw unrecoverable('Recovery could not remove its data');
-  const { action, ...meta } = await this.loadMeta(partitionDir);
-  if (action) await this.writeMeta(partitionDir, meta);
+/** Clears `action` (any kind of its operation) once the data it removes is gone: the generation's bytes in `kept` (beside a replaced journal), else its directory. */
+async function clearAction(this: QueueContext, partitionDir: Dir, action: QueueAction, kept?: Dir) {
+  if (kept ? await getFile(kept, `g${action.generation}.bin`) : await getDir(partitionDir, action.key)) throw unrecoverable('Recovery could not remove its data');
+  const { action: pending, ...meta } = await this.loadMeta(partitionDir);
+  if (pending && (['key', 'entryId', 'operationId', 'generation'] as const).some((field) => pending[field] !== action[field])) throw unrecoverable('Another recovery action is pending');
+  if (pending) await this.writeMeta(partitionDir, meta);
 }
 
 /**
  * Publishes a create whose journal committed, staged with intact bytes (retiring the publication it replaced);
- * rolls any other create or abort back under an abort action, keeping a replaced journal and the reservation;
+ * rolls any other create or abort back, keeping a replaced journal and the reservation;
  * finishes a remove once its journal is verified. Anything else fails closed.
  */
-async function recoverAction(this: QueueContext, partitionDir: Dir): Promise<void> {
+async function recoverAction(this: QueueContext, partitionDir: Dir, principal: boolean): Promise<void> {
   const meta = await this.loadMeta(partitionDir);
   const action = meta.action;
   if (!action) return;
+  // A transaction exempt from the principal check (withdrawing a dispatch) never finishes a pending action.
+  if (!principal) await this.assertPrincipal(this.lifetime.signal);
+  if (action.key !== (await this.entryKey(action.entryId))) throw unrecoverable('A pending action names another entry key');
   const dir = await getDir(partitionDir, action.key);
   const read: JournalRead = dir ? await this.inspectJournal(dir) : { state: 'missing' };
   const record = read.state === 'ok' && read.record.entryId === action.entryId ? read.record : undefined;
@@ -668,9 +672,10 @@ async function recoverAction(this: QueueContext, partitionDir: Dir): Promise<voi
   }
   if (rollback ? exact || (read.state === 'ok' ? !(cur && cur.generation < action.generation) : read.state !== 'missing')
       : action.kind !== 'remove' || (read.state === 'ok' ? !exact : read.state !== 'missing')) throw unrecoverable(`A pending ${action.kind} action does not match its journal`);
-  if (action.kind === 'create') await this.writeMeta(partitionDir, { ...meta, action: { ...action, kind: 'abort' } });
+  // Bytes no exact journal can publish (the lock is held) go before any metadata write: on a full disk that write then fits.
+  for (const name of dir ? await listNames(dir, 'file') : []) if (rollback ? name === file : name !== JOURNAL_FILE) await this.removePath(dir!, name);
   if (action.kind === 'remove' && record) await this.noteRemoval(partitionDir, [record]);
-  const kept = rollback && record ? { dir: dir!, file } : undefined;
-  if (kept ? await getFile(kept.dir, file) : dir) await (kept ? this.removePath(kept.dir, file) : this.removePath(partitionDir, action.key, true));
-  await clearAction.call(this, partitionDir, action.key, kept);
+  const kept = rollback && record ? dir! : undefined;
+  if (!kept && dir) await this.removePath(partitionDir, action.key, true);
+  await clearAction.call(this, partitionDir, action, kept);
 }
