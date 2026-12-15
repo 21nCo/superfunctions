@@ -227,8 +227,10 @@ export const uploadSchemas = {
     (data.status === undefined || data.status === "completed") &&
     (data.versionConfirmed === undefined || data.versionConfirmed === true) &&
     (data.completionStarted === undefined || data.completionStarted === false),
-  part: (data: unknown): data is { etag: string; recorded?: boolean } =>
+  part: (data: unknown): data is { etag?: string; recorded?: boolean } =>
     isObject(data) && optional(data.etag, isString) && optional(data.recorded, isBoolean),
+  proxyPart: (data: unknown): data is { etag: string; recorded: true } =>
+    isObject(data) && typeof data.etag === "string" && data.etag.trim().length > 0 && data.recorded === true,
 } as const;
 
 export interface HttpClient {
@@ -992,11 +994,10 @@ function buildHttpClient(
           // answer stay an uncoded HTTP error: never a FileFn code.
           const contentType =
             typeof response.headers?.get === "function" ? response.headers.get("content-type") : null;
-          // A failure or a JSON answer is decoded. A successful non-JSON
-          // answer, an empty-body FileFn proxy-part success included, still
-          // reads its ETag header as before (0.4 behavior).
-          if (!response.ok || (contentType && contentType.includes("application/json"))) {
-            const decoded = await decodeFileFnResult(response, uploadSchemas.part, partRequest);
+          // FileFn's verified part route always answers with a body to decode.
+          if (!response.ok || partRequest || (contentType && contentType.includes("application/json"))) {
+            const schema = partRequest ? uploadSchemas.proxyPart : uploadSchemas.part;
+            const decoded = await decodeFileFnResult(response, schema, partRequest);
             if (decoded.kind !== "ok") throw decoded.error;
             return { etag: decoded.data.etag || "", recorded: decoded.data.recorded };
           }
