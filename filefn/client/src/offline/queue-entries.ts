@@ -855,7 +855,7 @@ async function markAction(this: QueueContext, partitionDir: Dir, action: QueueAc
   if (meta.action && !isAction(meta, action)) throw pendingAction(action.entryId);
   const { retires } = meta.action as { retires?: OfflineQueueEntry } ?? {}; // removing a committed replacement retires its predecessor
   if (retires && action.kind === 'remove')
-    meta.tombstones = [...meta.tombstones, { entryId: retires.entryId, generation: retires.generation, removedAt: new Date().toISOString(), entry: retires }].slice(-MAX_TOMBSTONES);
+    meta.tombstones = [...meta.tombstones.filter((t) => t.entryId !== retires.entryId || t.generation !== retires.generation), { entryId: retires.entryId, generation: retires.generation, removedAt: new Date().toISOString(), entry: retires }].slice(-MAX_TOMBSTONES);
   meta.action = action;
   await this.writeMeta(partitionDir, meta);
 }

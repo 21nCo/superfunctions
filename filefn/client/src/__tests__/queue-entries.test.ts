@@ -553,6 +553,27 @@ describe('offline queue staging under the recovery protocol', () => {
       expect(meta.meta.tombstones).toMatchObject([{ generation: 1, entry: { phase: 'published' } }]);
     });
 
+    it('retires the replaced publication once even when its tombstone committed before the cleanup', async () => {
+      const { fs, queue } = makeQueue();
+      await staged(queue, 'old');
+      await publish(fs, queue);
+      const controller = new AbortController();
+      const writeMeta = queue.writeMeta;
+      let failed = false;
+      queue.writeMeta = async function (this: QueueContext, dir, meta) {
+        if (!failed && !meta.action && meta.tombstones.length === 1) {
+          failed = true;
+          controller.abort();
+          throw new Error('test-io-failure');
+        }
+        return writeMeta.call(this, dir, meta);
+      };
+      await expect(queue.stageAdmitted(stageInput('new'), controller.signal)).resolves.toMatchObject({ status: 'cancelled', generation: 2 });
+      const { meta } = await persisted(fs);
+      if (meta.state !== 'ok') throw new Error(meta.state);
+      expect(meta.meta.tombstones.map((t) => t.generation)).toEqual([1]);
+    });
+
     it('a storage abort after the journal commits keeps the identity while the queue is live', async () => {
       const { queue, fs } = makeQueue();
       const controller = new AbortController();
