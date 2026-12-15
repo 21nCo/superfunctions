@@ -48,10 +48,11 @@ export async function resolveSQLiteAuthFnTarget(
     throw new Error(`Cannot resolve the SQLite AuthFn upgrade target for ${library.namespace}: ${reason}.`);
   };
   // Name resolution as SQLite does it: TEMP first, then main, then attached databases in order.
+  // A qualified reference (Prisma always uses main) is not shadowed by TEMP.
   const resolve = (label: string, name: string, schema?: string): SQLiteLocation => {
     const matches = relations.filter((relation) => foldSQLite(relation.name) === foldSQLite(name));
     const requested = schema === undefined ? undefined : order.find((entry) => foldSQLite(entry) === foldSQLite(schema)) ?? schema;
-    const shadow = matches.find((relation) => relation.schema === 'temp');
+    const shadow = requested === undefined && matches.find((relation) => relation.schema === 'temp');
     if (shadow) refuse(`TEMP ${shadow.type} temp.${shadow.name} shadows the ${label} ${name}`);
     const hit = (requested ? [requested] : order).flatMap((database) => matches.filter((relation) => relation.schema === database))[0];
     if (!hit) return { schema: requested ?? 'main', name, exists: false };
@@ -70,12 +71,10 @@ export async function resolveSQLiteAuthFnTarget(
   };
 
   const trackerModel = mapping(SCHEMA_VERSIONS_MODEL);
-  // Kysely parses "schema.table as alias" the same way when it reads the tracker.
-  const kyselyTracker = adapter.type === 'kysely'
-    ? (adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL).split(' as ')[0] : undefined;
-  const [trackerDatabase, trackerTable] = kyselyTracker?.includes('.')
-    ? kyselyTracker.split('.').map((part) => part.trim()) : [undefined, kyselyTracker?.trim()];
-  const trackerLocation = resolve('schema version tracker', trackerModel?.table ?? trackerTable ?? SCHEMA_VERSIONS_MODEL, trackerDatabase);
+  const qualifier = adapter.type === 'prisma' ? 'main' : undefined;
+  const [trackerDatabase, trackerTable] = adapter.type === 'kysely'
+    ? kyselyTable(adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL) : [qualifier, trackerModel?.table ?? SCHEMA_VERSIONS_MODEL];
+  const trackerLocation = resolve('schema version tracker', trackerTable, trackerDatabase);
   const trackerColumns: Array<{ name: string; hidden: unknown }> = trackerLocation.exists
     ? await query(`PRAGMA ${quote(trackerLocation.schema)}.table_xinfo(${quote(trackerLocation.name)})`) : [];
   const declared = (column: string) => trackerColumns.find(({ name, hidden }) => foldSQLite(name) === foldSQLite(column) && Number(hidden) === 0)?.name;
@@ -102,7 +101,8 @@ export async function resolveSQLiteAuthFnTarget(
     if (rows.length > 1) refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has ${rows.length} rows for the namespace`);
     const stored = rows[0]?.version;
     version = rows.length ? Number(stored) : 0;
-    if (rows.length && (stored === null || stored === '' || !Number.isSafeInteger(version) || version < 1)) {
+    // Only an INTEGER value is a version: Number() would also turn a NULL, text or BLOB into one.
+    if (rows.length && ((typeof stored !== 'number' && typeof stored !== 'bigint') || !Number.isSafeInteger(version) || version < 1)) {
       refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records an invalid version (${String(rows[0].version)})`);
     }
   }
@@ -114,11 +114,11 @@ export async function resolveSQLiteAuthFnTarget(
   if (version >= library.version || version >= AUTHFN_MARKER_VERSION) return { namespace: library.namespace, version, tracker };
 
   if (version === 0) {
-    // A fresh install has neither a tracker row nor any table AuthFn would use.
-    const existing = authFnTableNames(adapter, library, mapping)
-      .find((name) => relations.some((relation) => foldSQLite(relation.name) === foldSQLite(name)));
+    // A fresh install has neither a tracker row nor any table the runtime adapter would use for AuthFn.
+    const existing = authFnTableNames(adapter, library, mapping).find(({ name, schema }) => relations.some((relation) =>
+      foldSQLite(relation.name) === foldSQLite(name) && (schema === undefined || relation.schema === schema)));
     if (existing) {
-      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no row for the namespace, but AuthFn table ${existing} exists. ` +
+      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no row for the namespace, but AuthFn table ${existing.name} exists. ` +
         'Configure the adapter with the tracker that records this AuthFn install and retry');
     }
     return { namespace: library.namespace, version, tracker };
@@ -128,38 +128,54 @@ export async function resolveSQLiteAuthFnTarget(
   if (!tokenModel) {
     const source = adapter.type === 'drizzle'
       ? adapter.drizzle?.schema ? `the Drizzle registry (adapter.drizzle.schema) has no ${OAUTH_TOKEN_MODEL} key` : 'adapter.drizzle.schema is not configured'
-      : adapter.type === 'prisma' ? `adapter.prisma.modelMap has no ${OAUTH_TOKEN_MODEL} delegate` : undefined;
-    if (source) refuse(`missing physical mapping for ${OAUTH_TOKEN_MODEL}: ${source}`);
+      : adapter.type === 'prisma' ? `adapter.prisma.modelMap has no ${OAUTH_TOKEN_MODEL} delegate`
+        : 'the Kysely CLI config has no model-to-table mapping';
+    refuse(`missing physical mapping for ${OAUTH_TOKEN_MODEL}: ${source}`);
   }
   const inferred = ['placementRetiredIndexId', OAUTH_MARKER_COLUMN].find((key) => tokenModel?.inferred?.has(key));
   if (inferred) refuse(`the Drizzle column ${inferred} of ${OAUTH_TOKEN_MODEL} infers its name from the key; give it an explicit column name`);
   const marker = tokenModel?.columns.get('placementRetiredIndexId') ?? tokenModel?.columns.get(OAUTH_MARKER_COLUMN)
     ?? (adapter.type === 'prisma' ? refuse(`the Prisma model for ${OAUTH_TOKEN_MODEL} has no retirement marker field`) : OAUTH_MARKER_COLUMN);
-  const token = resolve('token table', tokenModel?.table ?? resolvePhysicalTableName(library.namespace, OAUTH_TOKEN_MODEL));
+  const token = resolve('token table', tokenModel!.table, qualifier);
   return { namespace: library.namespace, version, token: { ...token, marker }, tracker };
 }
 
+/** Split a Kysely table reference as Kysely's parseAliasedTable and parseTable do. */
+function kyselyTable(reference: string): [string | undefined, string] {
+  const table = reference.includes(' as ') ? reference.split(' as ')[0].trim() : reference;
+  if (!table.includes('.')) return [undefined, table];
+  const [schema, name] = table.split('.').map((part) => part.trim());
+  return [schema, name];
+}
+
 /**
- * Physical names that would show an existing AuthFn install: the conventional names, the
- * runtime's namespaced Drizzle keys and the AuthFn-specific token mapping. An app's own
- * un-namespaced `users` key is not evidence that AuthFn owns that table.
+ * Tables that would show an existing AuthFn install: the conventional names, every Prisma
+ * delegate the adapter maps for AuthFn, the runtime's namespaced Drizzle keys for this
+ * namespace, and plain Drizzle keys except the generic users and sessions, which an app
+ * registry often holds for its own tables.
  */
-function authFnTableNames(adapter: AdapterConfig, library: SQLiteLibrary, mapping: (model: string) => SQLitePhysicalModel | undefined) {
-  const models = library.tables.map(({ modelName }) => modelName);
-  if (!models.includes(OAUTH_TOKEN_MODEL)) models.push(OAUTH_TOKEN_MODEL);
-  const names = models.map((model) => resolvePhysicalTableName(library.namespace, model));
-  const registry = adapter.type === 'drizzle' ? adapter.drizzle?.schema ?? {} : {};
-  for (const [key, definition] of Object.entries<any>(registry)) {
-    const table = definition?.[Symbol.for('drizzle:Name')];
-    // The runtime prefixes the library namespace (Drizzle's factory may use "default").
-    const namespaced = models.some((model) => [model, model + 's', model + 'es'].some((name) => key !== name && key.endsWith(name) &&
-      [library.namespace, 'default'].some((prefix) => key.slice(0, -name.length).includes(prefix))));
-    if (typeof table === 'string' && namespaced) {
-      names.push(table);
+function authFnTableNames(
+  adapter: AdapterConfig, library: SQLiteLibrary, mapping: (model: string) => SQLitePhysicalModel | undefined,
+): Array<{ name: string; schema?: string }> {
+  const models = [...new Set([...library.tables.map(({ modelName }) => modelName), OAUTH_TOKEN_MODEL])];
+  const names: Array<{ name: string; schema?: string }> = models.map((model) => ({ name: resolvePhysicalTableName(library.namespace, model) }));
+  if (adapter.type === 'prisma') {
+    for (const model of models) {
+      const mapped = mapping(model);
+      if (mapped) names.push({ name: mapped.table, schema: 'main' });
     }
   }
-  const token = adapter.type === 'kysely' ? undefined : mapping(OAUTH_TOKEN_MODEL);
-  return token ? [...names, token.table] : names;
+  const registry = adapter.type === 'drizzle' ? adapter.drizzle?.schema ?? {} : {};
+  for (const model of models) {
+    const plain = model === 'users' || model === 'sessions' ? [] : [model];
+    const keys = [...plain, ...[library.namespace, 'default'].flatMap((prefix) =>
+      [model, model + 's', model + 'es'].map((name) => `${prefix}_${name}`))];
+    for (const key of keys) {
+      const table = Object.hasOwn(registry, key) ? registry[key]?.[Symbol.for('drizzle:Name')] : undefined;
+      if (typeof table === 'string') names.push({ name: table });
+    }
+  }
+  return names;
 }
 
 /** The verified SQLite AuthFn v4 upgrade is not available yet (AUTH-87). */

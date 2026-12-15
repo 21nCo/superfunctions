@@ -166,22 +166,34 @@ test('6. a cleanly resolved v3 database is refused at the boundary with v3 intac
   assert.equal(current.version, 3);
 });
 
-test('a fresh install ignores the app\'s own un-namespaced tables but not a namespaced AuthFn mapping', async (t) => {
+test('a fresh install counts only tables the runtime adapter would use for this AuthFn namespace', async (t) => {
   const { db } = fixture(t, { version: 0 });
-  db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE app_users (id TEXT PRIMARY KEY)');
-  const library = { ...auth, tables: [{ modelName: 'users' }, tokenSchema] };
-  const appUsers = sqliteTable('users', { id: text('id').primaryKey() });
-  const appPrefixed = sqliteTable('app_users', { id: text('id').primaryKey() });
-  assert.equal((await resolveSQLiteAuthFnTarget(db, drizzle({ users: appUsers, app_users: appPrefixed }), library, 0)).version, 0);
+  db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE other_users (id TEXT PRIMARY KEY)');
+  const library = { ...auth, tables: [{ modelName: 'users' }, { modelName: 'password_credentials' }, tokenSchema] };
+  const table = (name) => sqliteTable(name, { id: text('id').primaryKey() });
+  // The app's own users table, another tenant's tables and namespaced keys for missing tables are not an install.
+  for (const schema of [
+    { users: table('users') },
+    { [`other_${namespace}_users`]: table('other_users'), [`other_${namespace}_oauth_provider_tokens`]: table('other_users') },
+    { [`${namespace}_users`]: table('auth_people'), [`${namespace}_oauth_provider_tokens`]: table('auth_tokens') },
+  ]) {
+    assert.equal((await resolveSQLiteAuthFnTarget(db, drizzle(schema), library, 0)).version, 0);
+  }
 
-  // Custom physical names behind the runtime's namespaced keys still show an install.
-  db.exec('CREATE TABLE auth_people (id TEXT PRIMARY KEY)');
-  const people = sqliteTable('auth_people', { id: text('id').primaryKey() });
-  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ [`${namespace}_users`]: people }), library, 0),
+  // Custom physical names behind namespaced or AuthFn-specific keys show an install.
+  db.exec('CREATE TABLE auth_people (id TEXT PRIMARY KEY); CREATE TABLE auth_pw (id TEXT PRIMARY KEY)');
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ [`${namespace}_users`]: table('auth_people') }), library, 0),
     /has no row for the namespace, but AuthFn table auth_people exists/);
-  // An ambiguous token mapping is refused, never discarded.
-  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ oauth_provider_tokens: drizzleToken, [`${namespace}_oauth_provider_tokens`]: people }), library, 0),
-    /competing runtime keys/);
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ password_credentials: table('auth_pw') }), library, 0),
+    /AuthFn table auth_pw exists/);
+  // Every Prisma delegate is the runtime's own mapping, users included.
+  const prisma = {
+    $queryRawUnsafe: async (sql, ...params) => db.prepare(sql).all(...params),
+    authUser: {},
+    _runtimeDataModel: { models: { AuthUser: { dbName: 'auth_people', fields: [{ name: 'id' }] } } },
+  };
+  await assert.rejects(resolveSQLiteAuthFnTarget(prisma, { type: 'prisma', prisma: { prisma, modelMap: { users: 'authUser' } } }, library, 0),
+    /AuthFn table auth_people exists/);
 });
 
 test('the catalog read cannot be shadowed by a table named like a pragma function', async (t) => {
@@ -198,6 +210,8 @@ test('the tracker must declare its mapped columns and hold a valid version', asy
     /has no declared column rowid/);
   db.exec(`UPDATE ${tracker} SET version = NULL`);
   await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), auth, 0), /records an invalid version \(null\)/);
+  db.exec(`UPDATE ${tracker} SET version = X'34'`);
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), { ...auth, version: 5 }, 4), /records an invalid version/);
 });
 
 test('a Drizzle marker column must not depend on runtime casing', async (t) => {
@@ -207,10 +221,26 @@ test('a Drizzle marker column must not depend on runtime casing', async (t) => {
     /column placementRetiredIndexId of oauth_provider_tokens infers its name from the key/);
 });
 
-test('a Kysely tracker reference resolves as Kysely parses it', async (t) => {
-  const { db } = fixture(t);
-  const target = await resolveSQLiteAuthFnTarget(db, { type: 'kysely', kysely: { dialect: 'sqlite', schemaVersionsTable: ` main . ${tracker} as sv` } }, auth, 3);
-  assert.deepEqual([target.version, target.tracker.schema, target.tracker.name, target.token.name], [3, 'main', tracker, tokenTable]);
+test('Kysely references resolve as Kysely parses them, and the token needs a mapping', async (t) => {
+  const { db } = fixture(t, { version: 4, trackerTable: ' spaced tracker ' });
+  const kysely = (schemaVersionsTable) => ({ type: 'kysely', kysely: { dialect: 'sqlite', schemaVersionsTable } });
+  const later = { ...auth, version: 5 };
+  // Kysely keeps an unqualified name as written and trims the parts of a qualified or aliased one.
+  assert.equal((await resolveSQLiteAuthFnTarget(db, kysely(' spaced tracker '), later, 4)).tracker.name, ' spaced tracker ');
+  db.exec('ALTER TABLE " spaced tracker " RENAME TO "spaced tracker"');
+  const qualified = await resolveSQLiteAuthFnTarget(db, kysely(' main . spaced tracker  as sv'), later, 4);
+  assert.deepEqual([qualified.version, qualified.tracker.schema, qualified.tracker.name], [4, 'main', 'spaced tracker']);
+  db.exec('ALTER TABLE "spaced tracker" RENAME TO " spaced tracker "');
+  // A qualified reference is not shadowed by TEMP; an unqualified one is.
+  db.exec('CREATE TEMP TABLE " spaced tracker " (namespace TEXT, version INTEGER)');
+  db.exec('CREATE TABLE "qualified tracker" (namespace TEXT PRIMARY KEY, version INTEGER); INSERT INTO "qualified tracker" SELECT * FROM main." spaced tracker "');
+  db.exec('CREATE TEMP TABLE "qualified tracker" (namespace TEXT, version INTEGER)');
+  assert.equal((await resolveSQLiteAuthFnTarget(db, kysely('main.qualified tracker'), later, 4)).tracker.schema, 'main');
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, kysely(' spaced tracker '), later, 4), /TEMP table temp\. spaced tracker  shadows/);
+
+  const v3 = fixture(t);
+  await assert.rejects(resolveSQLiteAuthFnTarget(v3.db, kysely(tracker), auth, 3),
+    /missing physical mapping for oauth_provider_tokens: the Kysely CLI config has no model-to-table mapping/);
 });
 
 test('a database already at v4 is not resolved for the marker upgrade', async (t) => {
