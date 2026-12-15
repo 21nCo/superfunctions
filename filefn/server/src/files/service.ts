@@ -908,18 +908,17 @@ export function createFileService(config: FileServiceConfig) {
         namespace,
       });
 
-      // A client object is deleted where its row recorded storing it; a
-      // server artifact row's object is where reads find it, by policy. A
+      // An artifact object is deleted where its row recorded publishing it, as
+      // reads find it; the file's current policy decides only for a row that
+      // recorded no target. A
       // server object no row names any more is never deleted here, and its
       // record stays: its key is a processor's, which another file may publish
       // again between any reference check and a delete, so reclaiming it needs
       // coordination with publishers that file deletion does not have.
       const displacedServerObject = (artifact: FileArtifactRecord) =>
         artifact.kind === DISPLACED_OBJECT_KIND && artifactSourceOf(artifact) !== 'client';
-      const refOf = (artifact: FileArtifactRecord) => storageRef(
-        (artifactSourceOf(artifact) === 'client' ? recordedStorageTarget(artifact) : undefined) ?? artifactStorageTarget,
-        artifact.storageKey,
-      );
+      const targetOf = (artifact: FileArtifactRecord) => recordedStorageTarget(artifact) ?? artifactStorageTarget;
+      const refOf = (artifact: FileArtifactRecord) => storageRef(targetOf(artifact), artifact.storageKey);
       const artifactStorageRefs = new Set<string>();
       const serverArtifactByRef = new Map<string, FileArtifactRecord>();
       for (const artifact of artifacts) {
@@ -941,7 +940,7 @@ export function createFileService(config: FileServiceConfig) {
       const artifactRecordIds = new Map<string, string>();
       for (const [ref, artifact] of serverArtifactByRef) {
         if (artifactRefsReferencedElsewhere.has(ref)) continue;
-        artifactRecordIds.set(ref, await recordFileDeletionObject({ db, namespace }, artifact, artifactStorageTarget, 'artifact'));
+        artifactRecordIds.set(ref, await recordFileDeletionObject({ db, namespace }, artifact, targetOf(artifact), 'artifact'));
       }
 
       // A client object's key is its upload's alone, so the record of one

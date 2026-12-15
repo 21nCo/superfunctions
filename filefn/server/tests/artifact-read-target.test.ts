@@ -63,6 +63,7 @@ function build(shared: { database: ReturnType<typeof memoryAdapter>; storage: St
 
 async function publishUnderTargetA() {
   const { storage, objects, keyOf } = createTargetedStorage();
+  const targeted = { objects, keyOf };
   const shared = { database: memoryAdapter(), storage };
   const before = build(shared, 'target-a');
   objects.set(keyOf({ key: 'src/one.png', target: 'sources' }), SOURCE_BYTES);
@@ -74,7 +75,7 @@ async function publishUnderTargetA() {
   expect(objects.has(keyOf({ key: artifact.storageKey, target: 'target-a' }))).toBe(true);
   // The policy's artifact target changes after publication; the object stays in target-a.
   const after = build(shared, 'target-b');
-  return { after, artifact, fileId: imported.file.fileId, shared };
+  return { after, artifact, fileId: imported.file.fileId, shared, ...targeted };
 }
 
 describe('artifact reads after the policy artifact target changes', () => {
@@ -116,5 +117,15 @@ describe('artifact reads after the policy artifact target changes', () => {
 
     expect(descriptor.source.mode).toBe('artifact');
     expect(descriptor.source).toMatchObject({ url: `https://signed.test/target-a/${artifact.storageKey}` });
+  });
+
+  it('deletes the object from the target it was published to', async () => {
+    const { after, artifact, fileId, objects, keyOf } = await publishUnderTargetA();
+    const published = keyOf({ key: artifact.storageKey, target: 'target-a' });
+    expect(objects.has(published)).toBe(true);
+
+    await after.deleteFile({ fileId }, owner);
+
+    expect(objects.has(published)).toBe(false);
   });
 });
