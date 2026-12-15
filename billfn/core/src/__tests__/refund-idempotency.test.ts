@@ -11,7 +11,8 @@ import type {
   BillFnQueuedJob,
   BillFnReconciliationJob,
   BillFnRefund,
-  BillFnSubscription
+  BillFnSubscription,
+  BillFnWebhookReceipt
 } from '../types.js';
 import {
   ADMITTED_AT,
@@ -4912,6 +4913,30 @@ describe('queued refund events that meet a conflict', () => {
     expect(await worker.runNext()).toBeNull();
     advance(1);
     await expect(worker.runNext()).resolves.toMatchObject({ kind, status: 'succeeded', attempts: 2 });
+    await expectRefundReceiptSettled(fixture);
+  });
+
+  it('releases a receipt claim whose write landed before the store failed to answer', async () => {
+    const fixture = await queuedSettledPartial();
+    const { env, worker } = fixture;
+    const [job] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    const lostAnswer = new Error('test store answer lost');
+    let armed = true;
+    env.hooks.afterUpdateMany = (args) => {
+      const claimId = args.data?.processingJobId;
+      if (armed && args.model === 'webhookReceipts' && typeof claimId === 'string' && claimId !== job!.id) {
+        armed = false;
+        throw lostAnswer;
+      }
+    };
+    await expect(worker.runNext()).rejects.toBe(lostAnswer);
+    env.hooks.afterUpdateMany = undefined;
+    expect(armed).toBe(false);
+    expect((await env.rows<BillFnWebhookReceipt>('webhookReceipts'))[0]).toMatchObject({ processedAt: null, processingJobId: null });
+    expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'stopped' });
+    await expect(env.billfn.runReconciliationJob({ jobId: job!.id })).resolves.toMatchObject({
+      ok: true, data: { job: { id: job!.id, status: 'succeeded' } }
+    });
     await expectRefundReceiptSettled(fixture);
   });
 

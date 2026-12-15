@@ -2572,9 +2572,16 @@ async function processReconciliationJob(
       }
       await assertLease();
       const receiptClaimId = buildReconciliationReceiptClaimId(job);
+      const allowProcessed = job.kind === 'webhook-replay';
       const claimedReceipt = await claimWebhookReceipt(deps, receipt.id, receiptClaimId, {
-        allowProcessed: job.kind === 'webhook-replay',
+        allowProcessed,
         currentOwnerId: job.kind === 'webhook-event' ? job.id : undefined
+      }).catch(async (error: unknown) => {
+        // The claim may have been written before the store failed to answer. Release only this attempt's claim.
+        await releaseWebhookReceiptClaim(deps, receipt.id, receiptClaimId, { allowProcessed }).catch(() =>
+          trackReconciliationCleanupFailure(deps.metrics, 'receipt-release', receipt.id)
+        );
+        throw error;
       });
       if (!claimedReceipt) {
         if (job.kind === 'webhook-event' && (await classifyRefusedWebhookClaim(deps, receipt.id)) !== 'retry') {
