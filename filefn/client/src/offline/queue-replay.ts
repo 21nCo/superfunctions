@@ -443,7 +443,7 @@ export async function planStep(
     const meta = await this.loadMeta(await this.partitionDir(root));
     await this.state.txFence!();
     // Its absence is an observation like any other (`settleAbsent`).
-    if (!this.state.disposed && (await this.principalMatches(signal ?? this.lifetime.signal))) {
+    if ((await this.principalMatches(signal ?? this.lifetime.signal)) && !this.state.disposed && !signal?.aborted) {
       this.settleAbsent(entryId, meta.tombstones, meta.lastGeneration);
     }
     return { kind: 'done', result: { status: 'not-found' } };
@@ -721,13 +721,14 @@ export async function finishStep(
           'failed',
         );
       }
-      return this.commit(entryId, record, signal, (state) => {
+      const outcome = await this.commit(entryId, record, signal, (state) => {
         state.phase = 'uploaded';
         state.upload = { fileId: result.fileId, versionId: result.versionId };
         state.pending = undefined;
         state.error = undefined;
         state.claim = undefined;
       });
+      return outcome?.status === 'superseded' ? REPLAN : outcome;
     }
     case 'verify': {
       const outcome = verificationOutcome(value);
