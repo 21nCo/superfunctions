@@ -1,6 +1,6 @@
 import type { DownloadDescriptor, DownloadDescriptorOptions } from './types.js';
 export type { DownloadDescriptor, DownloadDescriptorOptions } from './types.js';
-import { createHttpClient, FileFnHttpError } from './client.js';
+import { createHttpClient, createReplayHttpClientFactory, FileFnHttpError } from './client.js';
 import {
   UploadManager,
   assertValidExplicitFileId,
@@ -344,7 +344,7 @@ function buildPreprocessors(config: FileFnClientConfig): UploadPreprocessor[] {
  * the principal is checked again right before each request goes out.
  */
 function replayUploader(
-  transport: FileFnClientConfig,
+  createReplayHttpClient: ReturnType<typeof createReplayHttpClientFactory>,
   authHeaders: NonNullable<NonNullable<FileFnClientConfig['offline']>['getAuthHeaders']>,
   replayAccount: NonNullable<FileFnClientConfig['offline']>['replayAccount'],
   principal: () => OfflineQueuePrincipal,
@@ -392,7 +392,7 @@ function replayUploader(
         return bound;
       };
       // Already prepared when staged: no preprocessors run again.
-      const manager = new UploadManager(createHttpClient(transport, { beforeSend: input.assertPrincipal, authHeaders: headers }));
+      const manager = new UploadManager(createReplayHttpClient({ beforeSend: input.assertPrincipal, authHeaders: headers }));
       manager.bindAbortSignal(input.signal);
       // Every init, the first included, is marked as a replay and carries the
       // journaled scope: the server refuses one with no account or another,
@@ -404,6 +404,14 @@ function replayUploader(
 
 export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
   const httpClient = createHttpClient(config);
+  // Bind the replay service before a page navigation or base element can move it.
+  // Ambient cookies may belong to a different account from the queue's principal.
+  const createReplayHttpClient = createReplayHttpClientFactory({
+    baseUrl: config.baseUrl,
+    fetch: config.fetch,
+    retryOptions: config.retryOptions && { ...config.retryOptions },
+    credentials: 'omit',
+  });
   const preprocessors = buildPreprocessors(config);
   
   let offlineQueue: OfflineQueue | undefined;
@@ -450,15 +458,6 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
       );
     }
     if (!offlineQueue) {
-      // Captured now: later changes to `config` never redirect queued work.
-      // Never ambient cookies: they act for whoever signed in last, in any
-      // tab, not for the partition.
-      const transport: FileFnClientConfig = {
-        ...config,
-        getAuthHeaders: undefined,
-        offline: undefined,
-        credentials: 'omit',
-      };
       let queue: OfflineQueue | undefined;
       queue = new OfflineQueue({
         ...config.offline.queue,
@@ -467,7 +466,7 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         legacyRootDir: config.offline.opfsDir,
         uploader:
           config.offline.uploader ??
-          replayUploader(transport, boundAuthHeaders!, config.offline.replayAccount, () => queue!.partition.principal),
+          replayUploader(createReplayHttpClient, boundAuthHeaders!, config.offline.replayAccount, () => queue!.partition.principal),
       });
       offlineQueue = queue;
     }

@@ -825,7 +825,9 @@ describe('bound offline replay transport', () => {
 
   it('pins proxy part PUTs and leaves presigned storage PUTs on their existing credential path', async () => {
     vi.stubGlobal('document', { baseURI: 'https://original.test/app/index.html' });
-    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(null, { headers: { ETag: '"test-etag"' } }));
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ etag: 'test-etag', recorded: true }))
+      .mockResolvedValueOnce(new Response(null, { headers: { ETag: '"test-etag"' } }));
     const replay = createReplayHttpClientFactory({ baseUrl: './files', fetch, credentials: 'include' });
     const http = replay({ authHeaders: async () => ({ Authorization: 'Bearer test-replay-token' }) });
     vi.stubGlobal('document', { baseURI: 'https://later.test/' });

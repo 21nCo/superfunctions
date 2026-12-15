@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFnClient } from '../index.js';
 import type { FileFnClientConfig } from '../types.js';
 import type { OfflineQueuePartition, OfflineQueuePrincipal } from '../offline/queue.js';
-import { SharedLockManager, createStorage, replayScopeOf } from './helpers/offline-fixtures.js';
+import { SharedLockManager, createStorage, deferred, replayScopeOf } from './helpers/offline-fixtures.js';
 
 const BASE = 'https://files.example.com/api/files';
 const ALICE: OfflineQueuePartition = { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-alice' } };
@@ -83,9 +83,9 @@ function boundHeaders(principal: OfflineQueuePrincipal): Record<string, string> 
 /** Clients a test made: disposed after it, so none of them drives a later test's queue. */
 const clients: Array<{ dispose(): void }> = [];
 
-function offlineClient(offline: Partial<NonNullable<FileFnClientConfig['offline']>> = {}, tab = 'tab-1') {
+function offlineClient(offline: Partial<NonNullable<FileFnClientConfig['offline']>> = {}, tab = 'tab-1', baseUrl = BASE) {
   return track(createFileFnClient({
-    baseUrl: BASE,
+    baseUrl,
     fetch: server.fetch,
     offline: {
       enabled: true,
@@ -133,6 +133,24 @@ afterEach(() => {
 });
 
 describe('offline uploads through the client', () => {
+  it('pins the replay service when the public client is constructed, before the queue is opened', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://files.example.com/api/home' });
+    const client = offlineClient({ implicitReplay: false }, 'tab-1', './files');
+    vi.stubGlobal('document', { baseURI: 'https://other.example.test/app/home' });
+    const handle = client.uploadFile({ policy: 'p', file: new File(['one'], 'one.txt') });
+    const queue = client.getOfflineQueue();
+    await vi.waitFor(async () => expect(await queue.list()).toHaveLength(1));
+
+    setOnline(true);
+    expect(await client.createOfflineSync().syncAll()).toMatchObject({ succeeded: [handle.fileId] });
+    await expect(handle.done()).resolves.toMatchObject({ fileId: handle.fileId });
+    expect(server.calls).toHaveBeenCalledTimes(4);
+    for (const [url, init] of server.calls.mock.calls) {
+      expect(String(url).startsWith(`${BASE}/upload/`)).toBe(true);
+      expect(init).toMatchObject({ credentials: 'omit', redirect: 'error' });
+    }
+  });
+
   it('TV-CLIENT-OFFLINE-001: stages offline into the partition and publishes once online, sending the key as a header', async () => {
     const client = offlineClient();
     const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt', { type: 'text/plain' }), idempotencyKey: 'test-idem-key-0001' });
@@ -799,12 +817,13 @@ describe('round 21: the built-in uploader marks a generation dispatched only rig
   });
 });
 
-describe('round 23: an offline uploadFile abort during preparation settles at once', () => {
-  it('an abort while a preprocessor stalls rejects done() promptly, and the late result stages and sends nothing', async () => {
-    let started!: () => void;
-    const preprocessing = new Promise<void>((resolve) => (started = resolve));
-    let finish!: () => void;
-    const gate = new Promise<void>((resolve) => (finish = resolve));
+describe('stalled offline upload preparation', () => {
+  it.each([
+    ['abort', { name: 'AbortError' }],
+    ['dispose', { code: 'FILEFN_CLIENT_DISPOSED' }],
+  ] as const)('%s settles done promptly and late preparation stages nothing', async (stop, expected) => {
+    const preprocessing = deferred<void>();
+    const gate = deferred<void>();
     const client = offlineClient({ implicitReplay: false });
     const handle = client.uploadFile({
       policy: 'p',
@@ -813,68 +832,30 @@ describe('round 23: an offline uploadFile abort during preparation settles at on
         name: 'stall',
         matches: () => true,
         process: async (ctx) => {
-          started();
-          await gate;
+          preprocessing.resolve();
+          await gate.promise;
           return { file: ctx.file };
         },
       }],
     });
     const done = handle.done();
     void done.catch(() => {});
-    await preprocessing;
-    handle.abort();
-    const outcome = await Promise.race([
-      done.then(() => 'resolved', (error: unknown) => error),
-      new Promise((resolve) => setTimeout(() => resolve('still pending'), 200)),
-    ]);
-    expect(outcome).toMatchObject({ name: 'AbortError' });
-    finish();
-    // Let the late preparation result run through the staging path.
+    try {
+      await preprocessing.promise;
+      if (stop === 'abort') handle.abort();
+      else client.dispose();
+      await expect(done).rejects.toMatchObject(expected);
+    } finally {
+      gate.resolve();
+    }
+    // Flush the continuation of the released preprocessor and any staging it attempts.
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(await client.getOfflineQueue().list()).toEqual([]);
+    const queue = (stop === 'dispose' ? offlineClient({ implicitReplay: false }) : client).getOfflineQueue();
+    expect(await queue.list()).toEqual([]);
     setOnline(true);
-    expect(await client.getOfflineQueue().process(handle.fileId)).toMatchObject({ status: 'not-found' });
+    expect(await queue.process(handle.fileId)).toMatchObject({ status: 'not-found' });
     expect(server.calls).not.toHaveBeenCalled();
     expect(dataFiles()).toEqual([]);
-  });
-});
-
-describe('PR round 4: an offline uploadFile settles at once when the client is disposed during preparation', () => {
-  it('a dispose while a preprocessor stalls rejects done() promptly, and the late result stages and sends nothing', async () => {
-    let started!: () => void;
-    const preprocessing = new Promise<void>((resolve) => (started = resolve));
-    let finish!: () => void;
-    const gate = new Promise<void>((resolve) => (finish = resolve));
-    const client = offlineClient({ implicitReplay: false });
-    const handle = client.uploadFile({
-      policy: 'p',
-      file: new File(['content'], 'test.txt'),
-      preprocessors: [{
-        name: 'stall',
-        matches: () => true,
-        process: async (ctx) => {
-          started();
-          await gate;
-          return { file: ctx.file };
-        },
-      }],
-    });
-    const done = handle.done();
-    void done.catch(() => {});
-    await preprocessing;
-    client.dispose();
-    const outcome = await Promise.race([
-      done.then(() => 'resolved', (error: unknown) => error),
-      new Promise((resolve) => setTimeout(() => resolve('still pending'), 200)),
-    ]);
-    expect(outcome).toMatchObject({ code: 'FILEFN_CLIENT_DISPOSED' });
-    finish();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const fresh = offlineClient({ implicitReplay: false });
-    expect(await fresh.getOfflineQueue().list()).toEqual([]);
-    expect(server.calls).not.toHaveBeenCalled();
-    expect(dataFiles()).toEqual([]);
-    fresh.dispose();
   });
 });
 

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   OfflineQueue,
   OfflineQueueError,
-  type OfflineQueueHoldResult,
   type OfflineQueueHooks,
   type OfflineQueueOptions,
   type OfflineQueuePartition,
@@ -12,107 +11,18 @@ import {
 import { OfflineSync } from '../offline/sync.js';
 import { createUploadSessionEndedError } from '../upload-manager.js';
 import {
-  ChannelBus,
-  MemoryDirectory,
-  MemoryFile,
-  SharedLockManager,
-  createStorage,
-  deferred,
-  quotaExceeded,
+  ALICE, BOB, FILE_ID, MemoryDirectory, type MemoryFile, createQueueTabs, createStorage, deferred, heldId, quotaExceeded,
+  readFramedFixture, recordingUploader, stage, writeCommitted,
 } from './helpers/offline-fixtures.js';
 
-const ALICE: OfflineQueuePartition = { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-alice' } };
-const BOB: OfflineQueuePartition = { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-bob' } };
-const FILE_ID = 'file_00000000entry01';
-
-let storage: ReturnType<typeof createStorage>;
-let locks: SharedLockManager;
-let bus: ChannelBus;
-
-/** A deterministic uploader: records every call and returns ver_<n>. */
-function recordingUploader() {
-  const calls: Array<{ fileId: string; idempotencyKey: string; body: string }> = [];
-  const uploader: OfflineQueueUploader & { calls: typeof calls } = {
-    calls,
-    async upload(input) {
-      calls.push({ fileId: input.fileId, idempotencyKey: input.idempotencyKey, body: await input.file.text() });
-      return { fileId: input.fileId, versionId: `ver_${calls.length}` };
-    },
-  };
-  return uploader;
-}
-
-function tab(
-  name: string,
-  overrides: Partial<OfflineQueueOptions> = {},
-): OfflineQueue {
-  return new OfflineQueue({
-    partition: ALICE,
-    uploader: recordingUploader(),
-    coordinator: locks.forTab(name),
-    getRoot: async () => storage.root,
-    currentPrincipal: () => (overrides.partition ?? ALICE).principal,
-    channel: bus.channel,
-    ...overrides,
-  });
-}
-
-async function stage(queue: OfflineQueue, body = 'v1', extra: Record<string, unknown> = {}) {
-  const result = await queue.stage({ policy: 'p', file: new Blob([body], { type: 'text/plain' }), fileName: 'a.txt', fileId: FILE_ID, ...extra });
-  if (result.status !== 'staged') throw new Error(`stage refused: ${JSON.stringify(result)}`);
-  return result;
-}
-
-function heldId(result: OfflineQueueHoldResult): string {
-  if (result.status !== 'held') throw new Error(`hold refused: ${JSON.stringify(result)}`);
-  return result.holdId;
-}
-
-function readFramedFixture<T>(file: MemoryFile): T {
-  const text = new TextDecoder().decode(file.content);
-  const separator = text.indexOf('\n');
-  if (separator < 0) throw new Error(`missing record frame in ${file.path}`);
-  return JSON.parse(text.slice(separator + 1)) as T;
-}
-
-/** The journal file of an entry, found by the entryId it records. */
-function journalOf(entryId: string): MemoryFile {
-  const walk = (dir: MemoryDirectory): MemoryFile | undefined => {
-    for (const [name, entry] of dir.entries) {
-      if (entry instanceof MemoryDirectory) {
-        const found = walk(entry);
-        if (found) return found;
-      } else if (name === 'journal.json') {
-        try {
-          if (readFramedFixture<{ entryId: string }>(entry).entryId === entryId) return entry;
-        } catch {
-          // An unreadable journal names no entry.
-        }
-      }
-    }
-    return undefined;
-  };
-  const found = walk(storage.root);
-  if (!found) throw new Error(`no journal for ${entryId}`);
-  return found;
-}
+let fixture: ReturnType<typeof createQueueTabs>;
+let { storage, locks, tab, journalOf, partitionDir, dataFiles } = createQueueTabs();
 
 /** An always-online sync of `queue`. */
 function onlineSync(queue: OfflineQueue, config: Omit<ConstructorParameters<typeof OfflineSync>[0], 'queue'> = {}): OfflineSync {
   const sync = new OfflineSync({ ...config, queue });
   sync.setConnectivityChecker({ isOnline: () => true, onOnline: () => () => {}, onOffline: () => () => {} });
   return sync;
-}
-
-async function writeCommitted(dir: MemoryDirectory, name: string, text: string): Promise<void> {
-  const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
-  await writable.write(text);
-  await writable.close();
-}
-
-async function partitionDir(): Promise<MemoryDirectory> {
-  const layout = await (await storage.root.getDirectoryHandle('filefn-offline-queue')).getDirectoryHandle('v1');
-  return layout.entries.values().next().value as MemoryDirectory;
 }
 
 async function entryDir(entryId: string): Promise<MemoryDirectory> {
@@ -128,19 +38,15 @@ async function partitionMeta(): Promise<{ epoch?: string; revision: number }> {
   return readFramedFixture(await (await partitionDir()).getFileHandle('partition.json'));
 }
 
-function dataFiles(): string[] {
-  return storage.root.files().filter((path) => path.endsWith('.bin'));
-}
-
 beforeEach(() => {
-  storage = createStorage();
-  locks = new SharedLockManager();
-  bus = new ChannelBus();
+  fixture = createQueueTabs();
+  ({ storage, locks, tab, journalOf, partitionDir, dataFiles } = fixture);
   // No ambient Web Locks or OPFS: each test chooses its coordinator and root.
   vi.stubGlobal('navigator', {});
 });
 
 afterEach(() => {
+  fixture.dispose();
   vi.unstubAllGlobals();
 });
 
@@ -357,6 +263,8 @@ describe('sync and cross-tab observation', () => {
     const codes: string[] = [];
     const sync = onlineSync(a, { onSyncError: (error) => codes.push((error as Error & { code?: string }).code ?? '') });
     await sync.syncAll();
+    // An unchanged stall remains visible in the next summary without raising another error.
+    expect(await sync.syncAll()).toMatchObject({ failed: [FILE_ID] });
     expect(codes).toEqual(['retry-limit']);
     await expect(settled).rejects.toMatchObject({ code: 'FILEFN_QUEUE_RETRY_LIMIT' });
     expect(events).toContain('provisional:retry-limit');
@@ -1969,6 +1877,82 @@ describe('a sync and its queue’s disposal', () => {
   });
 });
 
+describe('background sync retries', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['retryDelayMs', 0],
+    ['retryDelayMs', NaN],
+    ['retryDelayMs', -1],
+    ['idlePollMs', Infinity],
+    ['idlePollMs', -1],
+    ['idlePollMs', 2_147_483_648],
+  ] as const)('rejects an invalid %s of %s', (field, value) => {
+    expect(() => onlineSync(tab('a'), { [field]: value })).toThrow(field);
+  });
+
+  it('backs off on repeated busy outcomes with undefined options, then cancels the scheduled retry', async () => {
+    const queue = tab('a', { observeIntervalMs: 0 });
+    const pass = vi.spyOn(queue, 'processAll').mockResolvedValue([{ entryId: FILE_ID, result: { status: 'busy' } }]);
+    const sync = onlineSync(queue, { retryDelayMs: undefined, onSyncComplete: undefined });
+    sync.start();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(pass).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pass).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(pass).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pass).toHaveBeenCalledTimes(3);
+    sync.stopAutoSync();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(pass).toHaveBeenCalledTimes(3);
+  });
+
+  it('finishes a pass that was running at stop without scheduling another retry', async () => {
+    const queue = tab('a', { observeIntervalMs: 0 });
+    const result = deferred<Awaited<ReturnType<typeof queue.processAll>>>();
+    const pass = vi.spyOn(queue, 'processAll').mockReturnValueOnce(result.promise);
+    const sync = onlineSync(queue, { retryDelayMs: 5 });
+    sync.start();
+    expect(pass).toHaveBeenCalledOnce();
+    sync.stopAutoSync();
+    result.resolve([{ entryId: FILE_ID, result: { status: 'busy' } }]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pass).toHaveBeenCalledOnce();
+    await sync.syncAll();
+    expect(pass).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a new online event if connectivity drops before the retry', async () => {
+    const queue = tab('a', { observeIntervalMs: 0 });
+    const pass = vi.spyOn(queue, 'processAll').mockResolvedValueOnce([{ entryId: FILE_ID, result: { status: 'busy' } }]);
+    const onSyncError = vi.fn();
+    const sync = onlineSync(queue, { retryDelayMs: 5, onSyncError });
+    let online = true;
+    let wake: (() => void) | undefined;
+    sync.setConnectivityChecker({
+      isOnline: () => online,
+      onOnline: (callback) => {
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      onOffline: () => () => {},
+    });
+    sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    online = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pass).toHaveBeenCalledOnce();
+    expect(onSyncError).not.toHaveBeenCalled();
+    online = true;
+    wake?.();
+    expect(pass).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+});
+
 describe('completed reads, previews and envelopes', () => {
   it.each(['list', 'get'] as const)('%s returns its result before a waiter it settles can switch the account', async (method) => {
     let signedIn: OfflineQueuePrincipal = ALICE.principal;
@@ -2879,36 +2863,6 @@ describe('lock waits, resolver mismatches, legacy incarnations and the dispatch 
       new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), ms)),
     ]);
 
-  it('stops waiting for the partition lock as soon as the pass is aborted, with no effect', async () => {
-    const uploader = recordingUploader();
-    const a = tab('a', { uploader });
-    await stage(a);
-    const isPartitionLock = (name: string) => name.startsWith('filefn-offline-queue:') && !name.includes(':entry:') && !name.includes(':admission:');
-    const name = locks.requests.find(isPartitionLock)!;
-    // Another tab holds the partition lock.
-    const holding = deferred<void>();
-    const held = deferred<void>();
-    const holder = locks.forTab('b').request(name, {}, async () => {
-      held.resolve();
-      await holding.promise;
-    });
-    await held.promise;
-    const before = locks.requests.filter((request) => request === name).length;
-    const controller = new AbortController();
-    const pass = a.process(FILE_ID, { signal: controller.signal });
-    void pass.catch(() => {});
-    await vi.waitFor(() => expect(locks.requests.filter((request) => request === name).length).toBe(before + 1));
-    controller.abort();
-    expect(await settledWithin(pass)).toBe('settled');
-    expect(await pass.then((value) => value, (error: unknown) => error)).toMatchObject(
-      expect.objectContaining({ status: 'stopped', reason: 'aborted' }),
-    );
-    holding.resolve();
-    await holder;
-    expect(uploader.calls).toEqual([]);
-    expect(await a.list()).toEqual([expect.objectContaining({ entryId: FILE_ID, phase: 'staged', attempts: 0 })]);
-    a.dispose();
-  });
 
   it('settles a disposed sync whose principal check before a callback never answers', async () => {
     let stall = false;
@@ -3091,7 +3045,10 @@ describe('a stopped pass never waits on a stalled principal check before it retu
     return { queue, stall: () => (stalling = true) };
   }
 
-  it('process aborted while it waits for the partition lock settles stopped/aborted while currentPrincipal stalls', async () => {
+  it.each([
+    { stallPrincipal: false },
+    { stallPrincipal: true },
+  ])('aborts a pass waiting for the partition lock (stalled principal: $stallPrincipal)', async ({ stallPrincipal }) => {
     const uploader = recordingUploader();
     const { queue: a, stall } = stallingTab('a', { uploader });
     await stage(a);
@@ -3102,18 +3059,22 @@ describe('a stopped pass never waits on a stalled principal check before it retu
       held.resolve();
       await holding.promise;
     });
-    await held.promise;
-    const before = locks.requests.filter((request) => request === name).length;
     const controller = new AbortController();
-    const pass = a.process(FILE_ID, { signal: controller.signal });
-    void pass.catch(() => {});
-    await vi.waitFor(() => expect(locks.requests.filter((request) => request === name).length).toBe(before + 1));
-    stall();
-    controller.abort();
-    expect(await settledWithin(pass)).toBe('settled');
-    expect(await pass).toEqual({ status: 'stopped', reason: 'aborted' });
-    holding.resolve();
-    await holder;
+    try {
+      await held.promise;
+      const before = locks.requests.filter((request) => request === name).length;
+      const pass = a.process(FILE_ID, { signal: controller.signal });
+      void pass.catch(() => {});
+      await vi.waitFor(() => expect(locks.requests.filter((request) => request === name).length).toBe(before + 1));
+      if (stallPrincipal) stall();
+      controller.abort();
+      expect(await settledWithin(pass)).toBe('settled');
+      expect(await pass).toEqual({ status: 'stopped', reason: 'aborted' });
+    } finally {
+      controller.abort();
+      holding.resolve();
+      await holder;
+    }
     // The lock is free and the entry untouched: another tab of the principal lists it.
     const b = tab('b');
     expect(await settledWithin(b.list())).toBe('settled');

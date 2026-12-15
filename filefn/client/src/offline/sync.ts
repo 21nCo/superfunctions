@@ -28,6 +28,7 @@ export interface SyncConfig {
   client?: never;
   /** @deprecated Unused: the queue's `maxUploadAttempts` limits uploads. */
   maxRetries?: number;
+  /** Initial retry delay in milliseconds (default 1000, at least 1). Backoff is capped at 60000. */
   retryDelayMs?: number;
   /**
    * With a queue: while started and online, how long after a pass that left
@@ -60,7 +61,7 @@ export interface ConnectivityChecker {
   onOffline(callback: () => void): () => void;
 }
 
-type ResolvedSyncConfig = Required<Omit<SyncConfig, 'store' | 'client'>>;
+type ResolvedSyncConfig = Required<Omit<SyncConfig, 'store' | 'client' | 'maxRetries'>>;
 
 export class OfflineSync {
   private config: ResolvedSyncConfig;
@@ -70,6 +71,9 @@ export class OfflineSync {
   /** Work arrived during a pass that had already listed its entries: run one more pass after it. */
   private rerunRequested = false;
   private queueRetries = 0;
+  /** A stop invalidates background follow-ups from passes that began earlier. */
+  private retryEpoch = 0;
+  private readonly reportedStalls = new Map<string, string>();
   private disposed = false;
   private readonly lifetime = new AbortController();
   private connectivityChecker: ConnectivityChecker;
@@ -90,14 +94,21 @@ export class OfflineSync {
     if (!config.queue) {
       throw new TypeError('OfflineSync needs a queue');
     }
+    const retryDelayMs = config.retryDelayMs ?? 1000;
+    const idlePollMs = config.idlePollMs ?? 30_000;
+    if (!Number.isFinite(retryDelayMs) || retryDelayMs < 1) {
+      throw new RangeError('retryDelayMs must be finite and at least 1 ms');
+    }
+    if (!Number.isFinite(idlePollMs) || idlePollMs < 0 || idlePollMs > 2_147_483_647) {
+      throw new RangeError('idlePollMs must be between 0 and 2147483647 ms');
+    }
     this.config = {
-      maxRetries: 3,
-      retryDelayMs: 1000,
-      idlePollMs: 30_000,
-      onSyncProgress: () => {},
-      onSyncComplete: () => {},
-      onSyncError: () => {},
-      ...config,
+      queue: config.queue,
+      retryDelayMs,
+      idlePollMs,
+      onSyncProgress: config.onSyncProgress ?? (() => {}),
+      onSyncComplete: config.onSyncComplete ?? (() => {}),
+      onSyncError: config.onSyncError ?? (() => {}),
     };
 
     // Default connectivity checker using browser APIs
@@ -128,7 +139,7 @@ export class OfflineSync {
     this.stopQueueDisposeListener?.();
     this.stopQueueDisposeListener = undefined;
     this.stopAutoSync();
-    for (const key of [...this.retryTimers.keys()]) this.clearRetry(key);
+    this.reportedStalls.clear();
   }
 
   get isDisposed(): boolean {
@@ -146,10 +157,11 @@ export class OfflineSync {
     this.stopAutoSync();
     try {
       // Work this tab makes runnable (a staging, a released hold) starts a pass at once.
-      this.stopWorkListener = this.config.queue.onWork(() => {
-        if (this.connectivityChecker.isOnline()) this.runPass();
-      });
-      this.stopOnlineListener = this.connectivityChecker.onOnline(() => this.runPass());
+      const wake = () => {
+        if (this.autoSyncing && this.isOnline()) this.runPass();
+      };
+      this.stopWorkListener = this.config.queue.onWork(wake);
+      this.stopOnlineListener = this.connectivityChecker.onOnline(wake);
     } catch (error) {
       // Nothing of a failed start stays registered.
       this.stopAutoSync();
@@ -161,11 +173,16 @@ export class OfflineSync {
   }
 
   /**
-   * Stop listening for online events.
+   * Stop background passes and retry timers. A pass already running may
+   * finish, and calling `syncAll` explicitly can drive work again.
    */
   stopAutoSync(): void {
     this.autoSyncing = false;
+    this.retryEpoch += 1;
+    this.queueRetries = 0;
+    this.rerunRequested = false;
     this.clearRetry('*idle*');
+    this.clearRetry('*queue*');
     this.stopOnlineListener?.();
     this.stopOnlineListener = undefined;
     this.stopWorkListener?.();
@@ -174,25 +191,26 @@ export class OfflineSync {
 
   /** Starts a pass in the background; a pass that fails is reported and tried again later. */
   private runPass(): void {
-    void this.syncAll().catch((error) => this.passFailed(error)).catch(() => {});
+    const retryEpoch = this.retryEpoch;
+    void this.syncAll().catch((error) => this.passFailed(error, retryEpoch)).catch(() => {});
   }
 
-  private async passFailed(error: unknown): Promise<void> {
-    if (this.stopped()) return;
+  private async passFailed(error: unknown, retryEpoch: number): Promise<void> {
+    if (this.stopped() || retryEpoch !== this.retryEpoch || !this.isOnline()) return;
     if (this.queueGone(error)) return;
     // A failed pass of a queue whose principal is no longer current is retried, not reported.
     // Raced with this sync's lifetime: a stalled check cannot hold a disposed sync.
     const reportable = await this.config.queue.principalIsCurrent(this.lifetime.signal).catch(() => false);
-    if (this.stopped()) return;
+    if (this.stopped() || retryEpoch !== this.retryEpoch) return;
     if (!reportable) {
-      if (this.isOnline()) this.scheduleQueueRetry();
+      this.scheduleQueueRetry(retryEpoch);
       return;
     }
     try {
       this.config.onSyncError(error instanceof Error ? error : new Error('Unknown error'), '*queue*');
     } finally {
       // A throwing callback still leaves the pass to be tried again.
-      if (this.isOnline() && !this.stopped()) this.scheduleQueueRetry();
+      this.scheduleQueueRetry(retryEpoch);
     }
   }
 
@@ -220,10 +238,13 @@ export class OfflineSync {
       throw new Error('Cannot sync while offline');
     }
 
+    const retryEpoch = this.retryEpoch;
+    this.clearRetry('*idle*');
+    this.clearRetry('*queue*');
     this.isSyncing = true;
 
     try {
-      return await this.syncQueue(this.config.queue);
+      return await this.syncQueue(this.config.queue, retryEpoch);
     } finally {
       this.isSyncing = false;
       if (this.rerunRequested && !this.stopped()) {
@@ -250,7 +271,7 @@ export class OfflineSync {
    * the old principal's entry IDs, and it is looked at again later (the old
    * principal may come back).
    */
-  private async syncQueue(queue: OfflineQueue): Promise<SyncResult> {
+  private async syncQueue(queue: OfflineQueue, retryEpoch: number): Promise<SyncResult> {
     const result: SyncResult = { succeeded: [], failed: [], totalProcessed: 0 };
     const progress: SyncProgress = { totalPending: 0, completed: 0, failed: 0, current: null };
     let outcomes: OfflineQueueProcessAllItem[];
@@ -260,7 +281,7 @@ export class OfflineSync {
       if (this.stopped() || this.queueGone(error)) return result;
       if ((error as { code?: unknown })?.code !== 'FILEFN_QUEUE_PRINCIPAL_MISMATCH') throw error;
       // Another account is active for now: look again later.
-      if (this.isOnline() && !this.stopped()) this.scheduleQueueRetry();
+      this.scheduleQueueRetry(retryEpoch);
       return result;
     }
     progress.totalPending = outcomes.length;
@@ -274,14 +295,21 @@ export class OfflineSync {
       if (this.stopped()) return false;
       // The caller checks stopped() again once it resumes, right before its callback.
       if (current) return true;
-      if (this.isOnline()) this.scheduleQueueRetry();
+      this.scheduleQueueRetry(retryEpoch);
       return false;
     };
     const withheld = (): SyncResult => ({ succeeded: [], failed: [], totalProcessed: 0 });
+    if (this.reportedStalls.size > 0) {
+      const listed = new Set(outcomes.map(({ entryId }) => entryId));
+      for (const entryId of this.reportedStalls.keys()) {
+        if (!listed.has(entryId)) this.reportedStalls.delete(entryId);
+      }
+    }
     for (const item of outcomes) {
       if (this.stopped()) return withheld();
       const { entryId } = item;
       let failure: Error | undefined;
+      let stalled: string | undefined;
       if ('error' in item) {
         retry = true;
         failure = item.error;
@@ -293,7 +321,7 @@ export class OfflineSync {
           continue;
         }
         if (outcome.status === 'superseded') {
-          this.rerunRequested = true;
+          if (retryEpoch === this.retryEpoch) this.rerunRequested = true;
           continue;
         }
         if (outcome.status === 'stopped') {
@@ -309,17 +337,26 @@ export class OfflineSync {
           progress.completed += 1;
         } else if (outcome.status === 'provisional') {
           retry ||= outcome.reason === 'ambiguous' || outcome.reason === 'scope-unconfirmed';
+          if (outcome.reason === 'retry-limit' || outcome.reason === 'needs-reconcile' || outcome.reason === 'hook-unavailable') {
+            stalled = `${outcome.entry.operationId}:${outcome.reason}`;
+          }
           const message = outcome.entry.error?.message ?? outcome.entry.pending?.message ?? outcome.reason;
           failure = Object.assign(new Error(message), { code: outcome.reason });
         } else {
+          this.reportedStalls.delete(entryId);
           continue;
         }
       }
+      if (!stalled) this.reportedStalls.delete(entryId);
       if (failure) {
         result.failed.push(entryId);
         progress.failed += 1;
         if (!(await mayReport()) || this.stopped()) return withheld();
-        this.config.onSyncError(failure, entryId);
+        // Polls still summarize unresolved work, but do not repeat unchanged stall notifications.
+        if (!stalled || this.reportedStalls.get(entryId) !== stalled) {
+          if (stalled) this.reportedStalls.set(entryId, stalled);
+          this.config.onSyncError(failure, entryId);
+        }
       }
       result.totalProcessed += 1;
       progress.current = entryId;
@@ -330,10 +367,11 @@ export class OfflineSync {
     if (!(await mayReport()) || this.stopped()) return withheld();
     this.config.onSyncComplete({ succeeded: [...result.succeeded], failed: [...result.failed], totalProcessed: result.totalProcessed });
     if (!(await mayReport()) || this.stopped()) return withheld();
+    if (retryEpoch !== this.retryEpoch) return result;
     if (!retry) {
       this.queueRetries = 0;
       this.scheduleIdlePoll();
-    } else if (this.isOnline() && !this.stopped()) this.scheduleQueueRetry();
+    } else this.scheduleQueueRetry(retryEpoch);
     return result;
   }
 
@@ -371,14 +409,14 @@ export class OfflineSync {
     this.retryTimers.set(key, timer);
   }
 
-  private scheduleQueueRetry(): void {
+  private scheduleQueueRetry(retryEpoch: number): void {
     const key = '*queue*';
-    if (this.retryTimers.has(key) || this.stopped()) return;
+    if (retryEpoch !== this.retryEpoch || this.retryTimers.has(key) || this.stopped() || !this.isOnline()) return;
     const delay = Math.min(this.config.retryDelayMs * 2 ** this.queueRetries, 60_000);
     this.queueRetries += 1;
     const timer = setTimeout(() => {
       this.retryTimers.delete(key);
-      this.runPass();
+      if (this.isOnline()) this.runPass();
     }, delay);
     this.retryTimers.set(key, timer);
   }

@@ -257,6 +257,8 @@ describe('replay settlement boundaries', () => {
   // Its own partition (and work channel): clients of earlier tests never drive these entries.
   const OWN = { serviceId: 'svc-boundaries', principal: { kind: 'user', principalId: 'user-alice' } } as const;
 
+  const stagedClients: ReturnType<typeof createFileFnClient>[] = [];
+
   beforeEach(() => {
     storage = createStorage();
     locks = new SharedLockManager();
@@ -265,6 +267,7 @@ describe('replay settlement boundaries', () => {
   });
 
   afterEach(() => {
+    for (const client of stagedClients.splice(0)) client.dispose();
     vi.unstubAllGlobals();
   });
 
@@ -330,6 +333,42 @@ describe('replay settlement boundaries', () => {
     return staged;
   }
 
+  const completed = (init: RequestInit, extra: Record<string, unknown> = {}) => ({
+    uploadSessionId: 'sess_1',
+    status: 'completed',
+    fileId: FILE,
+    versionId: 'ver_1',
+    versionConfirmed: true,
+    ...replayScopeOf(init),
+    ...extra,
+  });
+
+  async function stagedReplay(route: Route, offline?: Record<string, unknown>) {
+    const responses = server(route);
+    const configured = client(responses.fetch, offline);
+    stagedClients.push(configured);
+    const queue = configured.getOfflineQueue();
+    await stageOne(queue);
+    return { queue, responses };
+  }
+
+  async function expectUnconfirmed(queue: Awaited<ReturnType<typeof stagedReplay>>['queue']) {
+    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous', entry: { phase: 'uploading' } });
+    expect((await queue.get(FILE))?.upload).toBeUndefined();
+    expect(persistedText()).toContain('.bin');
+  }
+
+  async function expectReplayOfInit(answer: (init: RequestInit) => Response) {
+    const { queue, responses } = await stagedReplay((path, init, call) => {
+      if (path !== '/upload/init') return undefined;
+      return call === 1 ? answer(init) : envelope(completed(init));
+    });
+    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
+    expect(await queue.process(FILE)).toMatchObject({ status: 'published', entry: { upload: { versionId: 'ver_1' } } });
+    expect(responses.keys).toHaveLength(2);
+    expect(new Set(responses.keys).size).toBe(1);
+  }
+
   it('pins the first upload/init to the partition account, so credentials of another account create nothing', async () => {
     let otherAccount = true;
     const s = server((path, init) =>
@@ -366,19 +405,7 @@ describe('replay settlement boundaries', () => {
   });
 
   it('keeps the key of a session an explicit failure envelope reports as expired', async () => {
-    const s = server((path, init, call) => {
-      if (path !== '/upload/init') return undefined;
-      if (call === 1) return json({ ok: false, data: { uploadSessionId: 'sess_1', status: 'expired', ...replayScopeOf(init) } });
-      return envelope({ uploadSessionId: 'sess_1', status: 'completed', fileId: FILE, versionId: 'ver_1', versionConfirmed: true, ...replayScopeOf(init) });
-    });
-    const c = client(s.fetch);
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-    expect(await queue.process(FILE)).toMatchObject({ status: 'published', entry: { upload: { versionId: 'ver_1' } } });
-    expect(s.keys).toHaveLength(2);
-    expect(new Set(s.keys).size).toBe(1);
-    c.dispose();
+    await expectReplayOfInit((init) => json({ ok: false, data: { uploadSessionId: 'sess_1', status: 'expired', ...replayScopeOf(init) } }));
   });
 
   it.each([
@@ -399,14 +426,8 @@ describe('replay settlement boundaries', () => {
       },
     ],
   ] as const)('confirms no stored version from an explicit failure envelope at %s', async (_label, route) => {
-    const s = server(route as Route);
-    const c = client(s.fetch);
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous', entry: { phase: 'uploading' } });
-    expect((await queue.get(FILE))?.upload).toBeUndefined();
-    expect(persistedText()).toContain('.bin');
-    c.dispose();
+    const { queue } = await stagedReplay(route as Route);
+    await expectUnconfirmed(queue);
   });
 
   it.each([
@@ -458,16 +479,10 @@ describe('replay settlement boundaries', () => {
       ],
     ]),
   )('confirms no stored version from a success envelope whose payload carries a failure marker: %s', async (_label, route) => {
-    const s = server(route as Route);
     const verify = vi.fn(async () => ({ verified: true as const }));
-    const c = client(s.fetch, { queue: { coordinator: locks.forTab('a'), hooks: { verify } } });
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous', entry: { phase: 'uploading' } });
-    expect((await queue.get(FILE))?.upload).toBeUndefined();
+    const { queue } = await stagedReplay(route as Route, { queue: { coordinator: locks.forTab('a'), hooks: { verify } } });
+    await expectUnconfirmed(queue);
     expect(verify).not.toHaveBeenCalled();
-    expect(persistedText()).toContain('.bin');
-    c.dispose();
   });
 
   it.each([
@@ -538,16 +553,10 @@ describe('replay settlement boundaries', () => {
           : undefined,
     ],
   ] as const)('confirms no stored version from a self-contradicting answer at %s', async (_label, route) => {
-    const s = server(route as Route);
     const verify = vi.fn(async () => ({ verified: true as const }));
-    const c = client(s.fetch, { queue: { coordinator: locks.forTab('a'), hooks: { verify } } });
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous', entry: { phase: 'uploading' } });
-    expect((await queue.get(FILE))?.upload).toBeUndefined();
+    const { queue } = await stagedReplay(route as Route, { queue: { coordinator: locks.forTab('a'), hooks: { verify } } });
+    await expectUnconfirmed(queue);
     expect(verify).not.toHaveBeenCalled();
-    expect(persistedText()).toContain('.bin');
-    c.dispose();
   });
 
   it('lets go of the entry when disposed while replayAccount never settles, so a new instance processes it', async () => {
@@ -691,17 +700,6 @@ describe('replay settlement boundaries', () => {
     c.dispose();
   });
 
-  // Architecture reset (A): one decoder decides what a FileFn answer proves.
-  const completed = (init: RequestInit, extra: Record<string, unknown> = {}) => ({
-    uploadSessionId: 'sess_1',
-    status: 'completed',
-    fileId: FILE,
-    versionId: 'ver_1',
-    versionConfirmed: true,
-    ...replayScopeOf(init),
-    ...extra,
-  });
-
   it.each([
     ['an outer error with ok: true', (init: RequestInit) => json({ ok: true, error: { code: 'FILEFN_INTERNAL', message: 'x' }, data: { uploadSessionId: 'sess_1', status: 'expired', ...replayScopeOf(init) } })],
     ['ok: false', (init: RequestInit) => json({ ok: false, data: { uploadSessionId: 'sess_1', status: 'aborted', ...replayScopeOf(init) } })],
@@ -709,18 +707,7 @@ describe('replay settlement boundaries', () => {
     ['a numeric session ID', (init: RequestInit) => envelope({ uploadSessionId: 12, status: 'expired', ...replayScopeOf(init) })],
     ['a dot-segment session ID', (init: RequestInit) => envelope({ uploadSessionId: '..', status: 'aborted', ...replayScopeOf(init) })],
   ] as const)('keeps the key of a session reported ended by an init answer with %s', async (_label, answer) => {
-    const s = server((path, init, call) => {
-      if (path !== '/upload/init') return undefined;
-      return call === 1 ? answer(init) : envelope(completed(init));
-    });
-    const c = client(s.fetch);
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-    expect(await queue.process(FILE)).toMatchObject({ status: 'published', entry: { upload: { versionId: 'ver_1' } } });
-    expect(s.keys).toHaveLength(2);
-    expect(new Set(s.keys).size).toBe(1);
-    c.dispose();
+    await expectReplayOfInit(answer);
   });
 
   it('retires the key of a session a well-formed init answer reports expired, and journals a fresh one before sending it', async () => {
@@ -770,14 +757,8 @@ describe('replay settlement boundaries', () => {
       },
     ],
   ] as const)('confirms no stored version from %s', async (_label, route) => {
-    const s = server(route as Route);
-    const c = client(s.fetch);
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous', entry: { phase: 'uploading' } });
-    expect((await queue.get(FILE))?.upload).toBeUndefined();
-    expect(persistedText()).toContain('.bin');
-    c.dispose();
+    const { queue } = await stagedReplay(route as Route);
+    await expectUnconfirmed(queue);
   });
 
   it.each([
@@ -808,15 +789,26 @@ describe('replay settlement boundaries', () => {
     c.dispose();
   });
 
-  it('never advances past a verified part route answer without a FileFn body', async () => {
-    const s = server((path) => (path === '/upload/sess_1/parts/1' ? new Response('', { status: 200 }) : undefined));
-    const c = client(s.fetch);
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional' });
-    expect(await queue.get(FILE)).toMatchObject({ generation: 1, phase: 'uploading', state: 'provisional' });
-    expect(s.paths.some((entry) => entry.endsWith('/complete'))).toBe(false);
-    c.dispose();
+  it.each([
+    ['no body', () => new Response(null, { headers: { ETag: 'proxy-etag' } })],
+    ['an empty payload', () => envelope({})],
+    ['a missing ETag', () => envelope({ recorded: true })],
+    ['a blank ETag', () => envelope({ etag: ' ', recorded: true })],
+    ['a missing recorded flag', () => envelope({ etag: 'proxy-etag' })],
+    ['a false recorded flag', () => envelope({ etag: 'proxy-etag', recorded: false })],
+  ] as const)('retries the same generation after a proxy part acknowledgement with %s', async (_label, answer) => {
+    const { queue, responses } = await stagedReplay((path, init, call) => {
+      if (path === '/upload/sess_1/parts/1') return answer();
+      if (path === '/upload/init' && call === 2) return envelope(completed(init));
+      return undefined;
+    });
+    await expectUnconfirmed(queue);
+    expect(responses.paths).toEqual([
+      'POST /upload/init', 'POST /upload/sess_1/parts/1/sign', 'PUT /upload/sess_1/parts/1',
+    ]);
+    expect(await queue.process(FILE)).toMatchObject({ status: 'published', entry: { generation: 1, upload: { versionId: 'ver_1' } } });
+    expect(responses.keys).toHaveLength(2);
+    expect(new Set(responses.keys).size).toBe(1);
   });
 
   // Architecture reset (B): the scope is part of the journaled replay identity.
