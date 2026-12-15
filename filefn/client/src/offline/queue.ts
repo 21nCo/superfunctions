@@ -1,4 +1,4 @@
-import type { QueueContext, QueueContextMismatches } from './queue-context.js';
+import { QueueState, type QueueContext, type QueueContextMismatches } from './queue-context.js';
 import {
   type OfflineQueuePartition,
   type OfflineQueueLockCoordinator,
@@ -30,7 +30,6 @@ import {
   randomId,
   type GenerationState,
   type Waiter,
-  type Fence,
   type TxRevision,
   type Position,
   normalizeOfflineQueuePartition,
@@ -211,9 +210,9 @@ function resolveNumericOption(
   integer = false,
 ): number {
   if (value === undefined) return defaultValue;
-  const valid = integer ? Number.isInteger(value) : Number.isFinite(value);
+  const valid = integer ? Number.isSafeInteger(value) : Number.isFinite(value);
   if (!valid || value < 0) {
-    const expected = integer ? 'a non-negative integer' : 'a non-negative finite number';
+    const expected = integer ? 'a non-negative safe integer' : 'a non-negative finite number';
     throw new OfflineQueueError('FILEFN_QUEUE_INVALID_INPUT', `${field} must be ${expected}`, { field });
   }
   return value;
@@ -235,7 +234,7 @@ export class OfflineQueue {
   private readonly terminalRetentionMs: number;
   private readonly maxUploadAttempts: number;
   private readonly observeIntervalMs: number;
-  private observeTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly state = new QueueState();
   private readonly lifetime = new AbortController();
   /** The running step of each entry, with the operation (generation) it belongs to. */
   private readonly entryControllers = new Map<string, { operationId: string; controller: AbortController }>();
@@ -250,17 +249,6 @@ export class OfflineQueue {
   private readonly listeners = new Set<(event: OfflineQueueEvent) => void>();
   private readonly workListeners = new Set<() => void>();
   private readonly disposeListeners = new Set<() => void>();
-  /** The fence of the transaction this instance is running (the partition lock serializes them). */
-  private txFence: Fence | undefined;
-  /** The partition revision of the transaction this instance is running (see `PartitionMeta.revision`). */
-  private txRevision: TxRevision | undefined;
-  /**
-   * The partition revision of the last transaction this instance ran (the
-   * partition lock orders them): what its newest read of the partition saw.
-   * A preview read made at another revision was overtaken by a later read of
-   * this instance, whatever entries either saw, and is read again.
-   */
-  private seenRevision: string | undefined;
   private readonly objectUrls = new Map<string, { operationId: string; url: string }>();
   /**
    * Per entry, the newest durable position (see `Position`) an observation
@@ -270,10 +258,6 @@ export class OfflineQueue {
    * ordered partition-wide instead (`seenRevision`).
    */
   private readonly applied = new Map<string, Position>();
-  private partitionIdPromise: Promise<string> | undefined;
-  private channelPromise: Promise<OfflineQueueChannel | undefined> | undefined;
-  private posting: Promise<void> = Promise.resolve();
-  private disposed = false;
 
   constructor(private readonly options: OfflineQueueOptions) {
     this.partition = normalizeOfflineQueuePartition(options.partition);
@@ -329,7 +313,7 @@ export class OfflineQueue {
   }
 
   get isDisposed(): boolean {
-    return this.disposed;
+    return this.state.disposed;
   }
 
   /**
@@ -341,9 +325,9 @@ export class OfflineQueue {
    * it aborts, the check settles at once with false.
    */
   async principalIsCurrent(signal?: AbortSignal): Promise<boolean> {
-    if (this.disposed) return false;
+    if (this.state.disposed) return false;
     const matches = await this.principalMatches(signal ?? this.lifetime.signal);
-    return matches && !this.disposed;
+    return matches && !this.state.disposed;
   }
 
   /**

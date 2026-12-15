@@ -1,7 +1,7 @@
 import { expect, expectTypeOf, it } from 'vitest';
 import * as client from '../index.js';
 import type { OfflineQueue } from '../offline/queue.js';
-import type { QueueContext, QueueContextMismatches } from '../offline/queue-context.js';
+import type { QueueContext, QueueContextMismatches, QueueState } from '../offline/queue-context.js';
 import {
   DEFAULT_MAX_UPLOAD_ATTEMPTS,
   DEFAULT_OBSERVE_INTERVAL_MS,
@@ -77,19 +77,24 @@ declare class QueueWithRequiredRevisionMark {
   private bumpRevision(markWhenFull: boolean): Promise<void>;
 }
 
-declare class QueueWithObserveTimerGetter {
-  private get observeTimer(): QueueContext['observeTimer'];
+declare class NarrowTimerState {
+  get observeTimer(): QueueState['observeTimer'];
+  set observeTimer(timer: undefined);
+}
+
+declare class QueueWithNarrowTimerState {
+  private readonly state: Omit<QueueState, 'observeTimer'> & NarrowTimerState;
 }
 
 it('checks the forwarding class for missing and incompatible members', () => {
   type QueueWithoutRevisionMark = Omit<QueueContext, 'bumpRevision'>;
   type QueueWithWrongSignature = QueueWithoutRevisionMark & QueueWithRequiredRevisionMark;
-  type QueueWithGetter = Omit<QueueContext, 'observeTimer'> & QueueWithObserveTimerGetter;
+  type QueueWithWrongState = Omit<QueueContext, 'state'> & QueueWithNarrowTimerState;
 
   expectTypeOf<QueueContextMismatches<OfflineQueue>>().toBeNever();
   expectTypeOf<QueueContextMismatches<QueueWithoutRevisionMark>>().toEqualTypeOf<'bumpRevision'>();
   expectTypeOf<QueueContextMismatches<QueueWithWrongSignature>>().toEqualTypeOf<'bumpRevision'>();
-  expectTypeOf<QueueContextMismatches<QueueWithGetter>>().toEqualTypeOf<'observeTimer'>();
+  expectTypeOf<QueueContextMismatches<QueueWithWrongState>>().toEqualTypeOf<'state'>();
 });
 
 it('keeps the queue contract internal to the 0.4 client', () => {

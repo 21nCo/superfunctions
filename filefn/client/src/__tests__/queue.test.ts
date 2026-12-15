@@ -158,7 +158,7 @@ afterEach(() => {
 
 describe('numeric queue options', () => {
   const invalidNumbers = [NaN, -1, Infinity, -Infinity];
-  const invalidIntegers = [...invalidNumbers, 1.5];
+  const invalidIntegers = [...invalidNumbers, 1.5, Number.MAX_SAFE_INTEGER + 1];
 
   it.each<[string, (value: number) => Partial<OfflineQueueOptions>, number[]]>([
     ['limits.maxEntries', (value) => ({ limits: { maxEntries: value } }), invalidIntegers],
@@ -185,7 +185,11 @@ describe('numeric queue options', () => {
       observeIntervalMs: 0,
     })).toBeInstanceOf(OfflineQueue);
     expect(tab('fractions', { terminalRetentionMs: 1.5, observeIntervalMs: 1.5 })).toBeInstanceOf(OfflineQueue);
-    expect(tab('max interval', { observeIntervalMs: 2_147_483_647 })).toBeInstanceOf(OfflineQueue);
+    expect(tab('maximums', {
+      limits: { maxEntries: Number.MAX_SAFE_INTEGER, maxBytes: Number.MAX_SAFE_INTEGER },
+      maxUploadAttempts: Number.MAX_SAFE_INTEGER,
+      observeIntervalMs: 2_147_483_647,
+    })).toBeInstanceOf(OfflineQueue);
   });
 });
 

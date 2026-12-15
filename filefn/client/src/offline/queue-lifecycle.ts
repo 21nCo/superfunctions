@@ -32,16 +32,16 @@ import {
 } from './queue-support.js';
 
 export function dispose(this: QueueContext): void {
-  if (this.disposed) return;
-  this.disposed = true;
+  if (this.state.disposed) return;
+  this.state.disposed = true;
   this.lifetime.abort();
-  if (this.observeTimer !== undefined) clearInterval(this.observeTimer);
-  this.observeTimer = undefined;
+  if (this.state.observeTimer !== undefined) clearInterval(this.state.observeTimer);
+  this.state.observeTimer = undefined;
   // Entries this instance was driving are left to the other tabs.
   if (this.entryControllers.size > 0) this.announceWork();
   for (const { controller } of this.entryControllers.values()) controller.abort();
   this.entryControllers.clear();
-  void this.posting.then(async () => (await this.channelPromise)?.close()).catch(() => {});
+  void this.state.posting.then(async () => (await this.state.channelPromise)?.close()).catch(() => {});
   const error = new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
   for (const waiters of this.waiters.values()) {
     for (const waiter of waiters) waiter.reject(error);
@@ -71,7 +71,7 @@ export function subscribe(this: QueueContext, listener: (event: OfflineQueueEven
 }
 
 export function onDispose(this: QueueContext, listener: () => void): () => void {
-  if (this.disposed) {
+  if (this.state.disposed) {
     listener();
     return () => {};
   }
@@ -110,7 +110,7 @@ export async function readPendingDescriptor(this: QueueContext, fileId: string):
     async (root) => {
       const partitionDir = await this.partitionDir(root);
       // Read-only: the revision this transaction read is its place in partition order.
-      const revision = revisionToken(this.txRevision!);
+      const revision = revisionToken(this.state.txRevision!);
       const records = (await this.readAllIn(partitionDir)).filter(
         (record) =>
           record.current.fileId === fileId && record.current.phase !== 'published' && !record.current.dataRemoved,
@@ -139,7 +139,7 @@ export function deliverPendingDescriptor(
   this: QueueContext,
   read: PendingRead,
 ): PendingLocalDescriptor | null | typeof STALE {
-  if (read.revision !== this.seenRevision) return STALE;
+  if (read.revision !== this.state.seenRevision) return STALE;
   if (read.found && (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function')) {
     const error = new Error('Local preview unavailable') as Error & { code?: string };
     error.code = 'FILEFN_OFFLINE_PREVIEW_UNSUPPORTED';
@@ -165,7 +165,7 @@ export function deliverPendingDescriptor(
 }
 
 export function assertUsable(this: QueueContext): void {
-  if (this.disposed) {
+  if (this.state.disposed) {
     throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
   }
   const capability = this.capabilities();
@@ -329,14 +329,14 @@ export async function assertPrincipal(this: QueueContext, signal: AbortSignal): 
  * or the queue is disposed, before or during the check.
  */
 export async function guardPrincipal(this: QueueContext, signal: AbortSignal): Promise<void> {
-  if (signal.aborted || this.disposed) throw abortError();
+  if (signal.aborted || this.state.disposed) throw abortError();
   await this.assertPrincipal(signal);
-  if (signal.aborted || this.disposed) throw abortError();
+  if (signal.aborted || this.state.disposed) throw abortError();
 }
 
 /** The partition's work channel, opened on first use (to listen or to announce). */
 export function workChannel(this: QueueContext): Promise<OfflineQueueChannel | undefined> {
-  this.channelPromise ??= this.partitionLockName()
+  this.state.channelPromise ??= this.partitionLockName()
     .then((name) => {
       const channel = (this.options.channel ?? defaultChannel)(`${name}:work`);
       channel?.addEventListener('message', (event) => {
@@ -346,12 +346,12 @@ export function workChannel(this: QueueContext): Promise<OfflineQueueChannel | u
       return channel;
     })
     .catch(() => undefined);
-  return this.channelPromise;
+  return this.state.channelPromise;
 }
 
 /** Tells the other tabs' queues of the partition that work may be runnable. Carries no entry data. */
 export function announceWork(this: QueueContext): void {
-  this.posting = this.posting.then(async () => {
+  this.state.posting = this.state.posting.then(async () => {
     const channel = await this.workChannel();
     try {
       channel?.postMessage({ type: 'work', from: this.instanceId });
@@ -362,13 +362,13 @@ export function announceWork(this: QueueContext): void {
 }
 
 export function notifyWork(this: QueueContext): void {
-  if (this.disposed) return;
+  if (this.state.disposed) return;
   this.notifyLocal();
   this.announceWork();
 }
 
 export function notifyLocal(this: QueueContext): void {
-  if (this.disposed) return;
+  if (this.state.disposed) return;
   for (const listener of [...this.workListeners]) {
     try {
       listener();
@@ -423,9 +423,9 @@ export async function read(
 export function settleAfterReturn(this: QueueContext, settle: () => void): void {
   queueMicrotask(() => {
     void (async () => {
-      if (this.disposed) return;
+      if (this.state.disposed) return;
       if (!(await this.principalMatches(this.lifetime.signal))) return;
-      if (this.disposed) return;
+      if (this.state.disposed) return;
       settle();
     })().catch(() => {});
   });
@@ -438,15 +438,15 @@ export function settleAfterReturn(this: QueueContext, settle: () => void): void 
  * queue) ends the fan-out: no later listener sees the old principal's entry.
  */
 export async function emitFor(this: QueueContext, record: JournalRecord, signal?: AbortSignal): Promise<void> {
-  if (this.disposed || signal?.aborted) return;
+  if (this.state.disposed || signal?.aborted) return;
   const entry = snapshot(record);
   const event: OfflineQueueEvent =
     entry.state === 'published' ? { type: 'published', entry } : { type: 'provisional', entry };
   if (event.type === 'provisional' && !entry.pending && !isTerminalPhase(entry.phase)) return;
   for (const listener of [...this.listeners]) {
     if (!this.listeners.has(listener)) continue;
-    if (this.disposed || signal?.aborted || !(await this.principalMatches(signal ?? this.lifetime.signal))) return;
-    if (this.disposed || signal?.aborted) return;
+    if (this.state.disposed || signal?.aborted || !(await this.principalMatches(signal ?? this.lifetime.signal))) return;
+    if (this.state.disposed || signal?.aborted) return;
     try {
       listener(event);
     } catch {
@@ -468,7 +468,7 @@ export async function observeFenced(
   tombstones?: Tombstone[],
   signal?: AbortSignal,
 ): Promise<void> {
-  if (this.disposed) return;
+  if (this.state.disposed) return;
   // Raced with the pass signal and the lifetime (`principalMatches`).
   if (await this.principalMatches(signal ?? this.lifetime.signal)) this.observe(record, tombstones);
 }
@@ -479,7 +479,7 @@ export async function observeFenced(
  * it as the newest. Its caller delivers in the same synchronous block.
  */
 export function admit(this: QueueContext, entryId: string, position: Position): boolean {
-  if (this.disposed || isBefore(position, this.applied.get(entryId))) return false;
+  if (this.state.disposed || isBefore(position, this.applied.get(entryId))) return false;
   this.applied.set(entryId, position);
   return true;
 }
@@ -601,12 +601,12 @@ export function forgetAbsent(
  * generation another tab publishes, rejects or removes settles them too.
  */
 export function startObserving(this: QueueContext): void {
-  if (this.observeTimer !== undefined || this.disposed || !(this.observeIntervalMs > 0)) return;
+  if (this.state.observeTimer !== undefined || this.state.disposed || !(this.observeIntervalMs > 0)) return;
   let running = false;
-  this.observeTimer = setInterval(() => {
-    if (this.disposed || this.waiters.size === 0) {
-      clearInterval(this.observeTimer);
-      this.observeTimer = undefined;
+  this.state.observeTimer = setInterval(() => {
+    if (this.state.disposed || this.waiters.size === 0) {
+      clearInterval(this.state.observeTimer);
+      this.state.observeTimer = undefined;
       return;
     }
     if (running) return;
@@ -616,7 +616,7 @@ export function startObserving(this: QueueContext): void {
       running = false;
     });
   }, this.observeIntervalMs);
-  (this.observeTimer as { unref?: () => void }).unref?.();
+  (this.state.observeTimer as { unref?: () => void }).unref?.();
 }
 
 export function revokeAllObjectUrls(this: QueueContext): void {

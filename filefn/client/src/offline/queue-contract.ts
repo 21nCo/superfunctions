@@ -50,9 +50,9 @@ export interface OfflineQueueFileHandle {
 }
 
 export interface OfflineQueueLimits {
-  /** Entries (journals) the partition may hold, as a non-negative integer. */
+  /** Entries (journals) the partition may hold, as a non-negative safe integer. */
   maxEntries?: number;
-  /** Bytes of staged data the partition may hold, as a non-negative integer. */
+  /** Bytes of staged data the partition may hold, as a non-negative safe integer. */
   maxBytes?: number;
 }
 
@@ -222,7 +222,7 @@ export interface OfflineQueueOptions {
   limits?: OfflineQueueLimits;
   /** How long published entries are retained, in non-negative finite milliseconds. */
   terminalRetentionMs?: number;
-  /** Upload attempts allowed per generation, as a non-negative integer. */
+  /** Upload attempts allowed per generation, as a non-negative safe integer. */
   maxUploadAttempts?: number;
   /**
    * Milliseconds between reads of entries with `whenSettled` waiters.

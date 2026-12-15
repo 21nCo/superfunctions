@@ -42,6 +42,28 @@ import type { PendingLocalDescriptor } from '../types.js';
 import type { OPFSStore, PendingUpload } from './opfs-store.js';
 import type { PendingLocalSourceMetadata } from '../preprocessing/types.js';
 
+// Check module writes against the concrete field declarations. A structural
+// comparison alone cannot detect an accessor with a narrower setter type.
+export class QueueState {
+  declare private readonly queueStateBrand: never;
+  observeTimer: ReturnType<typeof setInterval> | undefined;
+  /** The fence of the transaction this instance is running (the partition lock serializes them). */
+  txFence: Fence | undefined;
+  /** The partition revision of the transaction this instance is running (see `PartitionMeta.revision`). */
+  txRevision: TxRevision | undefined;
+  /**
+   * The partition revision of the last transaction this instance ran (the
+   * partition lock orders them): what its newest read of the partition saw.
+   * A preview read made at another revision was overtaken by a later read of
+   * this instance, whatever entries either saw, and is read again.
+   */
+  seenRevision: string | undefined;
+  partitionIdPromise: Promise<string> | undefined;
+  channelPromise: Promise<OfflineQueueChannel | undefined> | undefined;
+  posting: Promise<void> = Promise.resolve();
+  disposed = false;
+}
+
 export interface QueueContext {
   readonly options: OfflineQueueOptions;
   readonly partition: OfflineQueuePartition;
@@ -57,7 +79,7 @@ export interface QueueContext {
   readonly terminalRetentionMs: number;
   readonly maxUploadAttempts: number;
   readonly observeIntervalMs: number;
-  observeTimer: ReturnType<typeof setInterval> | undefined;
+  readonly state: QueueState;
   readonly lifetime: AbortController;
   readonly entryControllers: Map<string, { operationId: string; controller: AbortController }>;
   readonly stepAdmissions: WeakMap<GenerationState, { active: number; passed: boolean; mark?: number }>;
@@ -65,15 +87,8 @@ export interface QueueContext {
   readonly listeners: Set<(event: OfflineQueueEvent) => void>;
   readonly workListeners: Set<() => void>;
   readonly disposeListeners: Set<() => void>;
-  txFence: Fence | undefined;
-  txRevision: TxRevision | undefined;
-  seenRevision: string | undefined;
   readonly objectUrls: Map<string, { operationId: string; url: string }>;
   readonly applied: Map<string, Position>;
-  partitionIdPromise: Promise<string> | undefined;
-  channelPromise: Promise<OfflineQueueChannel | undefined> | undefined;
-  posting: Promise<void>;
-  disposed: boolean;
   capabilities(): OfflineQueueCapabilities;
   principalIsCurrent(signal?: AbortSignal): Promise<boolean>;
   dispose(): void;
