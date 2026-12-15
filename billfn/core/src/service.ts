@@ -654,7 +654,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     try {
       read = await readProviderSubscription(subscription.id, event.selection, event.eventChargeId);
       if (!read.price && read.chargeUnconfirmed) {
-        if (!readMutationStartedAt(read.subscription)) {
+        // A mutation may have committed while the provider was being read.
+        const latest = await getSubscriptionById(deps, subscription.id);
+        if (!readMutationStartedAt(latest ?? read.subscription)) {
           // Outside a window another charge is current, so a notice for this one needs no action.
           deps.metrics.track('reconciliation.event.skipped', { provider: subscription.provider, providerEventId: event.providerEventId, reason: 'not_current_charge' });
           return;

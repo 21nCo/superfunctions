@@ -24,7 +24,7 @@ interface SubscribedOptions {
 
 async function subscribed(options: SubscribedOptions = {}) {
   let appAccountToken = '';
-  const live: { status: number; appAccountToken?: string; transactionId?: string; expiresDate?: number; purchaseDate?: number; chargeRevoked?: boolean; seats?: number } = { status: 1 };
+  const live: { status: number; appAccountToken?: string; transactionId?: string; expiresDate?: number; purchaseDate?: number; chargeRevoked?: boolean; seats?: number; beforeAnswer?: () => Promise<void> } = { status: 1 };
   const storedExpiresDate = Date.now() + 29 * DAY_MS;
   // One fixed purchase date for the environment, so a read never depends on when it runs.
   const purchasedAt = Date.now() - DAY_MS;
@@ -54,6 +54,7 @@ async function subscribed(options: SubscribedOptions = {}) {
       });
     }
     if (!options.oneTime && path === '/inApps/v1/subscriptions/orig_refund') {
+      await live.beforeAnswer?.();
       return Response.json({
         data: [
           {
@@ -332,6 +333,18 @@ describe('Apple refund settlement', () => {
     clock.current += 3000;
     await expect(env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5, signedDate: clock.current - 1000 })).rejects.toBeDefined();
     spy.mockRestore();
+  });
+
+  it('retries a retired-price refund whose read cannot confirm the charge when a mutation window opens while StoreKit is read', async () => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock, retirePrice: true });
+    env.live.transactionId = 'txn_current';
+    env.live.beforeAnswer = async () => {
+      env.live.beforeAnswer = undefined;
+      await openMutationWindow(env, clock.current);
+    };
+    clock.current += 3000;
+    await expect(env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5, signedDate: clock.current - 1000 })).rejects.toBeDefined();
   });
 
   it('revokes access for a refund of a renewal on a row with no stored charge', async () => {
