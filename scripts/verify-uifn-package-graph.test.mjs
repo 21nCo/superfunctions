@@ -17,7 +17,7 @@ test('TV-SCOPE-001-P validates the live stable/private/experimental DAG', () => 
   assert.equal(result.ok, true, JSON.stringify(result.failures, null, 2));
   assert.deepEqual(result.stableFrameworks, ['react', 'svelte', 'solid']);
   assert.equal(result.packages.stable.length, 16);
-  assert.deepEqual(result.packages.experimental, ['@uifn/patterns', '@uifn/sf', '@uifn/shell']);
+  assert.deepEqual(result.packages.experimental, ['@uifn/patterns', '@uifn/sf', '@uifn/shell', '@uifn/shell-svelte']);
   assert.deepEqual(result.cycles, []);
 });
 

@@ -17,13 +17,11 @@ Rather than bundling all framework integrations into `@datafn/client`, each fram
 
 ## Available Adapters
 
-| Package | Framework | Status | Converts Signal To |
-|---|---|---|---|
-| `@datafn/svelte` | Svelte 3/4/5 | **Available** | `Readable` store |
-| `@datafn/react` | React 18+ | Planned | Hook (`useDatafnSignal`) |
-| `@datafn/vue` | Vue 3 | Planned | Composable (`useDatafnSignal`) |
-| `@datafn/solid` | Solid.js | Planned | Solid reactive signal |
-| `@datafn/angular` | Angular 16+ | Planned | Observable / Angular Signal |
+| Package | Framework | Converts Signal To |
+|---|---|---|
+| `@datafn/svelte` | Svelte 3/4/5 | `Readable` store |
+
+Other frameworks have no adapter package (`@datafn/react`, `@datafn/vue`, `@datafn/solid` and `@datafn/angular` are not available). Subscribe to the signal directly, as shown in [The Adapter Pattern](#the-adapter-pattern).
 
 ---
 
@@ -159,42 +157,23 @@ This pattern is simple enough that community adapters for any framework can be b
 
 ---
 
-## Future Framework Packages
+## React without an adapter
 
-### `@datafn/react` (Planned)
+Create the signal once per client and read it with `useSyncExternalStore`: `get()` returns the current value (`undefined` until the first result arrives), `subscribe` returns the cleanup, and the server snapshot is `undefined` so the list renders empty on the server. This uses the `tasks` schema from [Getting Started](/docs/getting-started):
 
-A `useDatafnSignal` hook that returns reactive state:
+```tsx
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import type { DatafnClient } from "@datafn/client";
+import { schema } from "./schema";
 
-```typescript
-// Planned API (not yet available)
-import { useDatafnSignal } from "@datafn/react";
-
-function TodoList() {
-  const { data: todos, loading } = useDatafnSignal(
-    client.todos.signal({ sort: ["-createdAt"] })
+function TaskList({ client }: { client: DatafnClient<typeof schema> }) {
+  const signal = useMemo(
+    () => client.table("tasks").signal({ select: ["id", "title"], sort: ["createdAt:desc"] }),
+    [client],
   );
-  if (loading) return <p>Loading...</p>;
-  return todos.map(t => <p key={t.id}>{t.title}</p>);
+  const subscribe = useCallback((onChange: () => void) => signal.subscribe(onChange), [signal]);
+  const tasks = useSyncExternalStore(subscribe, () => signal.get(), () => undefined);
+  // The signal has no value until its first result arrives.
+  return (tasks ?? []).map((task) => <p key={String(task.id)}>{task.title}</p>);
 }
 ```
-
-### `@datafn/vue` (Planned)
-
-A `useDatafnSignal` composable that returns reactive refs:
-
-```typescript
-// Planned API (not yet available)
-import { useDatafnSignal } from "@datafn/vue";
-
-const { data: todos, loading } = useDatafnSignal(
-  client.todos.signal({ sort: ["-createdAt"] })
-);
-```
-
-### `@datafn/solid` (Planned)
-
-Wraps `DatafnSignal<T>` into Solid's fine-grained reactive system.
-
-### `@datafn/angular` (Planned)
-
-Wraps `DatafnSignal<T>` into an RxJS Observable or Angular Signal.

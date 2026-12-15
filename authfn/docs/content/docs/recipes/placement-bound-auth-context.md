@@ -44,7 +44,7 @@ const issuer = createAuthFnPlacementContextIssuer({
   placementDirectory,
   identityKeyForUserId: identityKeys.fromUserId,
   subjectSecret: await secrets.resolve('authfn-placement-subject'),
-  audiences: ['nucleum-datafn'],
+  audiences: ['example-datafn'],
   keyring, // optional; required only for the signed private-service form
   ttlSeconds: 60,
 });
@@ -69,7 +69,7 @@ await issuer.withContext(request, async (context) => {
 // every verifier as a trusted co-issuer. Do not reuse gateway-routing keys.
 const { assertion } = await issuer.issueSigned(request);
 const remote = createAuthFnPlacementContextVerifier({
-  audiences: ['nucleum-datafn'],
+  audiences: ['example-datafn'],
   publicAuthority: 'https://account.example.com',
   keyring, // dedicated placement-context keys only
 });
@@ -89,14 +89,14 @@ issuer = create_placement_context_issuer(
     placement_directory=directory,
     identity_key_for_user_id=identity_keys.from_user_id,
     subject_secret=subject_secret,
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
     keyring=keyring,
 )
 
 context = await issuer.derive(request)
 issued = await issuer.issue_signed(request)
 remote = create_placement_context_verifier(
-    audiences=["nucleum-datafn"],
+    audiences=["example-datafn"],
     public_authority="https://account.example.com",
     keyring=keyring,
 )
@@ -120,7 +120,7 @@ The context is frozen and contains:
 | `sessionVersion` | HMAC of the credential record `id` and `createdAt`. Stable across last-seen updates; changes when the session or API-key row is replaced. |
 | `authenticatedAt` | Stored last-authentication time (`lastAuthenticatedAt` / `lastUsedAt`, else `createdAt`). Derivation does not refresh this claim. |
 | `issuedAt` / `expiresAt` | Context lifetime. Capped by both `ttlSeconds` and session expiry. |
-| `audience` | Consumer allowlist entry such as `nucleum-datafn`. |
+| `audience` | Consumer allowlist entry such as `example-datafn`. |
 | `assurance` | AuthFn methods on the session (`password`, `email-otp`, …). |
 | `scopes` | API-key contexts only; absent for interactive user sessions. TypeScript issuer (`authfn` 0.6.0+, `@authfn/multi-region` 0.2.0+ only): always present for user-owned API keys and holds the key's stored scopes that the host [scope registry](../plugins/api-keys#scopes) can grant, the same list as the API-key session's `scopes`. The Python issuer does not filter yet: it signs every stored string scope, including unregistered ones such as `legacy:*`, and omits the claim when the key has no stored scope list. Verifiers must not treat a Python-signed `scopes` claim as registry-filtered. |
 | `requestId` | Correlation id. |

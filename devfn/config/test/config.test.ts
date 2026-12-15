@@ -31,7 +31,9 @@ describe("DevFn configuration", () => {
     expect(() => base({ kind: "database", targets: { local: { ...local, path: "/app" } } })).toThrow("cannot name a database");
     expect(() => base({ kind: "database", targets: { remote: { url: "postgres://db.example.test/app" } } })).toThrow("explicit port");
     expect(() => base({ kind: "database", targets: { remote: { url: "postgres://db.example.test:5432/app" } } })).toThrow("cannot name a database");
-    expect(() => base({ kind: "service", targets: { remote: { url: "https://user@api.example.test" } } })).toThrow("must not embed credentials");
+    const authenticatedService = new URL("https://api.example.test");
+    authenticatedService.username = "test-user";
+    expect(() => base({ kind: "service", targets: { remote: { url: authenticatedService.href } } })).toThrow("must not embed credentials");
     expect(() => base({ kind: "service", targets: { local: { node: "db", port: "db", host: "0.0.0.0" } } })).toThrow("not a local target field");
     expect(() => base({ kind: "service", targets: { local } }, { processes: { app: { adapter: "command", command: ["app"], resources: ["data", "data"] } } })).toThrow("each entry once");
   });

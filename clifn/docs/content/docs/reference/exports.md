@@ -40,7 +40,7 @@ const result = await auth.login({
   issuer: "https://auth.example.com",
   clientId: "my-app-cli",
   resource: "https://api.example.com",
-  scopes: ["memotron:read"],
+  scopes: ["notes:read"],
   flow: "device",
 });
 ```

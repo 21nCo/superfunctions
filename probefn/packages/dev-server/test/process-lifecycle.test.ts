@@ -39,7 +39,8 @@ const gone = (pid: number) => { try { process.kill(pid, 0); return zombie(pid); 
 describe.skipIf(process.platform === 'win32')('POSIX spawned-process ownership', () => {
   it('does not accept a readiness URL printed by a failed server', async () => {
     await fixture("console.error(\"SyntaxError near console.log('Local: http://127.0.0.1:1');\"); process.exit(23);", async (manager, options, root) => {
-      await expect(manager.startSession(options)).rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
+      // Generous startup deadline: only the early exit may end this start, even on a loaded runner.
+      await expect(manager.startSession({ ...options, devServer: { ...options.devServer, timeoutMs: 30_000 } })).rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
       expect(gone(Number(await readFile(path.join(root, 'pid'), 'utf8')))).toBe(true);
       expect(JSON.parse(await readFile(path.join(root, '.artifacts/runs/run/session.json'), 'utf8')).status).toBe('failed');
     });
