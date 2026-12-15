@@ -130,7 +130,6 @@ export function supportsProcessor(processor: { supportedMimeTypes: string[] }, m
     return true;
   }
   if (processor.supportedMimeTypes.includes(mimeType)) return true;
-  // An entry naming a bare lowercase type also matches the declared type with other case or parameters.
-  const essence = mimeType.split(';')[0].trim().toLowerCase();
-  return processor.supportedMimeTypes.some((supported) => supported === essence && !supported.includes(';'));
+  // SVG alone also matches by essence (case and parameters aside); every other type is exact.
+  return processor.supportedMimeTypes.includes('image/svg+xml') && mimeType.split(';')[0].trim().toLowerCase() === 'image/svg+xml';
 }

@@ -579,15 +579,16 @@ function emptyWrites(): ProcessingWrites {
   return { artifactsRecorded: 0, uploadedKeys: new Set<string>() };
 }
 
+const SVG_MIME_TYPE = 'image/svg+xml';
+
 function supportsProcessor(processor: Processor, mimeType: string): boolean {
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
-  // An entry is matched exactly, or, when it names a bare lowercase type, by the declared type's essence
-  // (so `IMAGE/SVG+XML` reaches a processor for `image/svg+xml`); an entry with parameters never widens.
-  const type = normalizeMimeType(mimeType);
+  // Exact matching stays the rule. SVG alone also matches by essence, so `IMAGE/SVG+XML` reaches an
+  // SVG processor; other processors check their input exactly and would only fail on a widened match.
   return processor.supportedMimeTypes.some((supported) =>
-    supported === mimeType || (supported === normalizeMimeType(supported) && supported === type));
+    supported === mimeType || (supported === SVG_MIME_TYPE && normalizeMimeType(mimeType) === SVG_MIME_TYPE));
 }
 
 /**

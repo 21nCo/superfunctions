@@ -162,13 +162,16 @@ describe('generated artifact storage', () => {
     expect([...app.objects.keys()].filter((key) => key.startsWith('filefn/'))).toEqual([]);
   });
 
-  it('routes a declared type with other case or parameters to a processor that names the bare type, and keeps parameter-specific routing', async () => {
+  it('routes an SVG declared with other case or parameters to an SVG processor, and keeps other routing exact', async () => {
     const seen: ProcessorInput[] = [];
     const exact = { ...emitting(['text/plain; charset=utf-16'], () => [{ kind: 'utf16', mimeType: 'text/plain' }]), name: 'utf16' };
+    const png = { ...emitting(['image/png'], () => [{ kind: 'png' }]), name: 'png' };
     const bare = { ...emitting(['image/svg+xml'], () => [{ kind: 'svg', mimeType: 'image/png' }], seen), name: 'svg' };
-    const app = build([exact, bare]);
+    const app = build([exact, bare, png]);
 
     expect((await process(app, await importFile(app, 'src/one.svg', 'IMAGE/SVG+XML; charset=utf-8'))).map((row) => row.kind)).toEqual(['svg']);
+    // An exact declaration still reaches the PNG processor.
+    expect((await process(app, await importFile(app, 'src/four.png', 'image/png'))).map((row) => row.kind)).toEqual(['png']);
     expect((await process(app, await importFile(app, 'src/three.txt', 'text/plain; charset=utf-16'))).map((row) => row.kind)).toEqual(['utf16']);
     expect(seen.map((input) => input.mimeType)).toEqual(['image/svg+xml']);
   });
