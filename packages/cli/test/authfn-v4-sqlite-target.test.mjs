@@ -208,6 +208,9 @@ test('Kysely references resolve as Kysely parses them, and the token needs a map
   assert.equal((await resolveSQLiteAuthFnTarget(db, kysely('main.qualified tracker'), later, 4)).tracker.schema, 'main');
   await assert.rejects(resolveSQLiteAuthFnTarget(db, kysely(' spaced tracker '), later, 4), /TEMP table temp\. spaced tracker  shadows/);
 
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, kysely(`missing.${tracker}`), later, 0),
+    new RegExp(`tracker missing\\.${tracker} is in database missing, which is not attached`));
+
   const v3 = fixture(t);
   await assert.rejects(resolveSQLiteAuthFnTarget(v3.db, kysely(tracker), auth, 3),
     /missing physical mapping for oauth_provider_tokens: the Kysely CLI config has no model-to-table mapping/);

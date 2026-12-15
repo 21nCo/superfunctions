@@ -50,7 +50,9 @@ export async function resolveSQLiteAuthFnTarget(
   // A qualified reference (Prisma always uses main) is not shadowed by TEMP.
   const resolve = (label: string, name: string, schema?: string): SQLiteLocation => {
     const matches = relations.filter((relation) => foldSQLite(relation.name) === foldSQLite(name));
-    const requested = schema === undefined ? undefined : order.find((entry) => foldSQLite(entry) === foldSQLite(schema)) ?? schema;
+    const requested = schema === undefined ? undefined : order.find((entry) => foldSQLite(entry) === foldSQLite(schema));
+    // A reference to a database that is not attached can never be read, by the adapter or here.
+    if (schema !== undefined && requested === undefined) refuse(`the ${label} ${schema}.${name} is in database ${schema}, which is not attached`);
     const shadow = requested === undefined && matches.find((relation) => relation.schema === 'temp');
     if (shadow) refuse(`TEMP ${shadow.type} temp.${shadow.name} shadows the ${label} ${name}`);
     const hit = (requested ? [requested] : order).flatMap((database) => matches.filter((relation) => relation.schema === database))[0];
