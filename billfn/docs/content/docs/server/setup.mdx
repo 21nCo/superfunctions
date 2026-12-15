@@ -482,9 +482,11 @@ recorded no failure, BillFn emits `billfn.reconciliation.job.cleanup_failed`
 and retries the message after 15 minutes instead, at any delivery count, so
 the dead letter is never left with a marker a backfill would dispatch. A
 legacy `webhook-replay` message without a job ID is the exception: BillFn marks
-the job it created `stopped` and dead-letters the message, which is never
-retried because that would create another job. If that write fails, the
-follow-up message queued with the job's ID runs it again after 15 seconds.
+the job it created `stopped` and dead-letters the message without scheduling a
+retry of it, because a retry would create another job. If the dead-letter call
+itself fails, the queue can still redeliver that message once its lease
+expires, and it creates another job. If the stop write fails, the follow-up
+message queued with the job's ID runs the job again after 15 seconds.
 A job's retry budget and that mark are kept by BillFn: the payload of a job
 enqueued through the API cannot set them. After that window an event matching one refund settles it, and
 one matching none or several changes nothing (each pass, including the one that
