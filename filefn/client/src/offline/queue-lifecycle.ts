@@ -468,9 +468,11 @@ export async function observeFenced(
   tombstones?: Tombstone[],
   signal?: AbortSignal,
 ): Promise<void> {
-  if (this.state.disposed) return;
+  if (this.state.disposed || signal?.aborted) return;
   // Raced with the pass signal and the lifetime (`principalMatches`).
-  if (await this.principalMatches(signal ?? this.lifetime.signal)) this.observe(record, tombstones);
+  if (!(await this.principalMatches(signal ?? this.lifetime.signal))) return;
+  if (this.state.disposed || signal?.aborted) return;
+  this.observe(record, tombstones);
 }
 
 /**
