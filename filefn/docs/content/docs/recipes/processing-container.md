@@ -12,7 +12,7 @@ description: Run FileFn processing jobs in a container image with sharp, ffmpeg 
 docker build --platform linux/amd64 -f filefn/processing/container/Dockerfile -t filefn-processing .
 ```
 
-The image (`node:22-trixie-slim`) has `ffmpeg`, `tesseract` with English language data, and `sharp` compiled against Debian's libvips, which reads PDFs through poppler. It runs the `thumbnail`, `pdf-preview` and `ocr` processors (`FILEFN_PROCESSORS`); OCR calls the native `tesseract` command, and PDF previews are the rasterized first page (`metadata.renderMode: "page-rasterized"`). Audio and video processors are not offered yet.
+The image (`node:22-trixie-slim`) has `ffmpeg`, `tesseract` with English language data, and `sharp` compiled against Debian's libvips, which reads PDFs through poppler. It runs `thumbnail`, `svg-raster`, `pdf-preview` and `ocr` by default. Selecting `thumbnail` in `FILEFN_PROCESSORS` also enables `svg-raster`. OCR calls the native `tesseract` command. PDF previews contain the rasterized first page (`metadata.renderMode: "page-rasterized"`). Audio and video processors are not offered yet.
 
 ## Routes
 

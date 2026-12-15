@@ -18,6 +18,13 @@ import {
   normalizeMimeType,
   type ClientArtifactProcessingMetadata,
 } from './client-artifacts.js';
+import {
+  MAX_ARTIFACT_KIND_LENGTH,
+  RASTER_ARTIFACT_KINDS,
+  RASTER_ARTIFACT_MIME_TYPES,
+  generatedArtifactKey,
+  isNormalizedMediaType,
+} from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
 
@@ -407,6 +414,15 @@ function invalidProcessorResult(result: unknown): string | undefined {
     if (!isNonEmptyString(kind) || !isNonEmptyString(storageKey) || typeof mimeType !== 'string' || !(data instanceof Uint8Array)) {
       return 'processor returned an invalid artifact';
     }
+    if (kind.length > MAX_ARTIFACT_KIND_LENGTH) {
+      return `processor emitted an artifact kind over ${MAX_ARTIFACT_KIND_LENGTH} characters`;
+    }
+    const type = normalizeMimeType(mimeType);
+    if (!isNormalizedMediaType(type)) return `processor emitted an invalid media type for ${kind}`;
+    // The same media types a client may supply for these kinds, so an image the render resolver reads is never active content.
+    if (RASTER_ARTIFACT_KINDS.includes(kind) && !RASTER_ARTIFACT_MIME_TYPES.includes(type)) {
+      return `processor emitted ${type} for ${kind}, which must be one of ${RASTER_ARTIFACT_MIME_TYPES.join(', ')}`;
+    }
   }
   return undefined;
 }
@@ -419,7 +435,8 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
-    const result = await processor.process(input, getData);
+    // The declared type is matched case-insensitively and without parameters, as upload policies match it.
+    const result = await processor.process({ ...input, mimeType: normalizeMimeType(input.mimeType) || input.mimeType }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
     // An invalid result is a processor failure, never a skip or a success.
     const invalid = invalidProcessorResult(result);
@@ -562,7 +579,8 @@ function supportsProcessor(processor: Processor, mimeType: string): boolean {
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
-  return processor.supportedMimeTypes.includes(mimeType);
+  const type = normalizeMimeType(mimeType);
+  return processor.supportedMimeTypes.some((supported) => normalizeMimeType(supported) === type);
 }
 
 /**
@@ -1298,7 +1316,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * a kind the client supplied keeps the client's artifact and nothing is
    * uploaded for it.
    *
-   * The object goes to the processor's own key, as it always has. Each row
+   * The object goes to a key the server derives for this version and kind
+   * (see `generatedArtifactKey`), never the processor's own. Each row
    * write is conditional on the row it read (see `replaceIfUnchanged`); when
    * the row changed in between, it is read again and the decision is made
    * afresh. An object the row stops naming, and a server object this run
@@ -1317,10 +1336,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<void> {
     const keepsClientArtifact = (row: FileArtifactRecord) => !force && artifactSourceOf(row) === 'client';
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
-    const { storageKey } = artifact;
+    // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
+    const storageKey = generatedArtifactKey(artifactId, artifact.kind, artifact.storageKey);
     const fields = {
       storageKey,
-      mimeType: artifact.mimeType,
+      mimeType: normalizeMimeType(artifact.mimeType),
       size: artifact.data.length,
       metadata: { ...(artifact.metadata ?? {}), processing },
     };
@@ -1337,7 +1357,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       if (!uploaded) {
         writes.uploadedKeys.add(storageKey);
-        await writeObject({ key: storageKey, target, contentType: artifact.mimeType }, artifact.data);
+        await writeObject({ key: storageKey, target, contentType: fields.mimeType }, artifact.data);
         uploaded = true;
       }
       if (!current) {

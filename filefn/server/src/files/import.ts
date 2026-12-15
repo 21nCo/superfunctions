@@ -8,6 +8,7 @@ import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
 import { storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
+import { isGeneratedArtifactKey } from '../processing/artifact-keys.js';
 import type { FileRecord, FileVersionRecord } from './service.js';
 
 /** Policy recorded on an imported file when the caller names none. */
@@ -102,6 +103,9 @@ function parseImportInput(input: ImportObjectInput): ParsedImport {
     throw errors.invalidRequest('import input must be an object');
   }
   const storageKey = requireText(input.storageKey, 'storageKey');
+  if (isGeneratedArtifactKey(storageKey)) {
+    throw errors.invalidRequest('storageKey is in the namespace FileFn keeps for generated artifacts', { field: 'storageKey' });
+  }
   const principalId = requireText(input.principalId, 'principalId');
   const fileName = requireText(input.fileName, 'fileName');
   const mimeType = requireText(input.mimeType, 'mimeType');

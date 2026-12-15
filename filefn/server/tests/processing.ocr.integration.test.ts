@@ -187,7 +187,7 @@ describe('OCR Processing Integration', () => {
       expect(artifacts).toHaveLength(1);
       expect(artifacts[0].kind).toBe('ocr-text');
       expect(artifacts[0].mimeType).toBe('text/plain');
-      expect(artifacts[0].storageKey).toBe('tenant/file_001/ver_001-ocr.txt');
+      expect(artifacts[0].storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.txt$/);
     }, 15000);
 
     it('should create multiple OCR output formats when format is "all"', async () => {
@@ -311,7 +311,7 @@ describe('OCR Processing Integration', () => {
       expect(artifacts).toHaveLength(1);
       expect(artifacts[0].kind).toBe('transform-medium');
       expect(artifacts[0].mimeType).toBe('image/jpeg');
-      expect(artifacts[0].storageKey).toBe('tenant/file_004/ver_001-medium.jpg');
+      expect(artifacts[0].storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.jpg$/);
     });
 
     it('should process crop operation and create artifact', async () => {
@@ -539,7 +539,7 @@ describe('OCR Processing Integration', () => {
 
       const { url } = await service.getArtifactDownloadUrl(artifactId, { principalId: 'user_123' });
 
-      expect(url).toContain('tenant/file_009/ver_001-ocr.txt');
+      expect(url).toMatch(/filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.txt/);
       expect(url).toMatch(/^https:\/\/storage\.test\/download\//);
     });
   });

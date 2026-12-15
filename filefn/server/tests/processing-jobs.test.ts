@@ -699,7 +699,8 @@ describe('processing jobs', () => {
       const { fileFn, first: kept } = await dropJobSharingKey('kept');
 
       const [artifact] = await listArtifacts(fileFn, kept.fileId);
-      expect(artifact.storageKey).toBe('artifacts/shared-stamp');
+      // The processor's key is only a suggestion: each version's artifact has a key of its own.
+      expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
       await expect(readArtifact(fileFn, kept.fileId, artifact.artifactId)).resolves.toBeTypeOf('string');
     });
   });
@@ -1226,30 +1227,6 @@ describe('processing jobs', () => {
       expect(await database.findMany({ model: 'fileArtifacts', where: [], namespace: 'jobs_test' })).toEqual([]);
       await expectNotStored(storage);
     });
-  });
-
-  it("deletes an artifact object whose key equals another file's run row key", async () => {
-    let runKey: string | undefined;
-    const storage = createMemoryStorage();
-    const { fileFn, queue, database } = setup([returning('stamp', () => ({
-      success: true,
-      artifacts: runKey ? [badArtifact({ kind: 'stamp', storageKey: runKey })] : [],
-    }))], { storage });
-    await uploadNote(fileFn, 'first');
-    const second = await uploadNote(fileFn, 'second');
-    const handler = createProcessingJobHandler(fileFn);
-    expect(await handler.handle(queue.jobs[0])).toMatchObject({ status: 'completed', artifactsCreated: 0 });
-    const [run] = await database.findMany<{ storageKey: string }>({
-      model: 'fileArtifacts', where: [{ field: 'kind', operator: 'eq', value: PROCESSING_RUN_KIND }], namespace: 'jobs_test',
-    });
-    runKey = run.storageKey;
-    expect(await handler.handle(queue.jobs[1])).toMatchObject({ status: 'completed', artifactsCreated: 1 });
-    await expect(storage.statObject({ key: runKey, target: 'durable' })).resolves.toBeDefined();
-
-    await fileFn.deleteFile({ fileId: second.fileId }, owner);
-
-    // The first file's run row stores no object, so it does not keep this one.
-    await expect(storage.statObject({ key: runKey, target: 'durable' })).rejects.toThrow('object not found');
   });
 
   it('counts the artifacts recorded before a later artifact write fails', async () => {

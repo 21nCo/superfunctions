@@ -42,6 +42,8 @@ export {
   THUMBNAIL_SUPPORTED_MIME_TYPES,
 } from './processors/thumbnail.js';
 
+export { createSvgRasterProcessor } from './processors/svg-raster.js';
+
 export {
   createPdfPreviewProcessor,
   PDF_PREVIEW_SUPPORTED_MIME_TYPES,

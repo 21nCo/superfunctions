@@ -626,7 +626,8 @@ describe('@filefn/server files', () => {
 
       expect(result.artifactsCreated).toBe(1);
       expect(storageCalls).toContain('durable-bucket:download-stream:uploads/file_001/ver_001-image.png');
-      expect(storageCalls).toContain('temporary-bucket:upload-stream:uploads/file_001/ver_001-image.png.thumb.png');
+      expect(storageCalls.some((call) => /^temporary-bucket:upload-stream:filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.png$/.test(call))).toBe(true);
+      expect(storageCalls.some((call) => call.startsWith('temporary-bucket:upload-stream:uploads/'))).toBe(false);
     });
   });
 

@@ -1334,11 +1334,14 @@ interface FileArtifactRecord {
 }
 ```
 
-`kind` is whatever the processor declares. Bundled processors use a stable taxonomy:
+A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<artifact id>-<kind>.<extension>`, where the artifact ID belongs to one file, version and kind. Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a key in that prefix so an imported object is never overwritten. The extension is the one the processor's key ends with.
+
+`kind` is whatever the processor declares, up to 64 characters. The kinds the render resolver reads (`thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, `render-full`) must be `image/webp`, `image/png` or `image/jpeg`; a result with any other type for them is refused whole. Every artifact's `mimeType` must be a valid `type/subtype`, and FileFn stores it lowercased and without parameters. Bundled processors use a stable taxonomy:
 
 | Processor | Kinds emitted |
 | --- | --- |
 | `createThumbnailProcessor` | `thumbnail-<name>` (one per `sizes[].name`) |
+| `createSvgRasterProcessor` | `thumbnail-small` (150 px), `thumbnail-medium` (300 px), `thumbnail-large` (600 px), `render-full` (2048 px) |
 | `createPdfPreviewProcessor` | `pdf-preview-<name>` |
 | `createOCRProcessor` | `ocr-text`, `ocr-hocr`, `ocr-json` |
 | `createImageTransformProcessor` | `image-transform-<suffix>` |
@@ -1347,6 +1350,8 @@ interface FileArtifactRecord {
 | `createCompressionProcessor` | `compressed-<algorithm>` |
 
 Custom processors can declare any string as long as it's stable.
+
+The SVG artifact sizes are maximum long edges. Each artifact is a PNG that preserves transparency and records its actual pixel `width` and `height`, `format: "png"`, and `sourceFormat: "svg"` in metadata.
 
 ## Lifecycle
 
@@ -4038,7 +4043,7 @@ filefn ships an opt-in processing pipeline backed by `@filefn/processing`. Proce
 
 ```ts
 import { createFileFn } from "@filefn/server";
-import { createThumbnailProcessor, createPdfPreviewProcessor } from "@filefn/processing";
+import { createThumbnailProcessor, createSvgRasterProcessor, createPdfPreviewProcessor } from "@filefn/processing";
 
 const fileFn = createFileFn({
   database: db, storage,
@@ -4053,6 +4058,7 @@ const fileFn = createFileFn({
         format: "jpeg",
         quality: 80,
       }),
+      createSvgRasterProcessor(),
       createPdfPreviewProcessor({
         sizes: [{ name: "preview", width: 1024, height: 1024 }],
       }),
@@ -4063,11 +4069,14 @@ const fileFn = createFileFn({
 
 `enabled: false` (default) means the routes and events still exist, but uploads don't trigger processors.
 
+`createSvgRasterProcessor` requires `@filefn/processing` 0.4.3 or later. The FileFn docs workspace uses the 0.4.2 registry package until the dependency update tracked in SFNS-133.
+
 ## Bundled processors
 
 | Function | What it produces | Notes |
 | --- | --- | --- |
 | `createThumbnailProcessor` | One artifact per size in `sizes` (`thumbnail-<name>`) | Uses the runtime's image library; `sharp` on Node, native primitives on Bun. |
+| `createSvgRasterProcessor` | `thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, and `render-full` | Accepts `image/svg+xml` and emits transparent PNGs. |
 | `createPdfPreviewProcessor` | One raster artifact per size (`pdf-preview-<name>`) | Renders the first page. |
 | `createCompressionProcessor` | A `gzip` or `deflate` artifact (`compressed-<algorithm>`) | For text-heavy files. |
 | `createOCRProcessor` | `ocr-text` (and optionally `ocr-hocr`, `ocr-json`) | Pluggable provider via `OCRProcessorProvider`. Bundled `createTesseractJsOCRProvider` works in Node. |
@@ -4076,6 +4085,10 @@ const fileFn = createFileFn({
 | `createAudioProcessor` | `audio-waveform`, `audio-transcoded-<codec>`, `audio-metadata` | Pluggable provider via `AudioProcessorProvider`. Bundled `createCommandAudioProvider` shells out to `ffmpeg`. |
 
 Each processor declares `supportedMimeTypes` — the kernel only invokes processors that match the upload's MIME.
+
+The processing container also enables `svg-raster` whenever `FILEFN_PROCESSORS` includes `thumbnail`. SVG rendering fits the image inside each output size, preserving aspect ratio. It lowers the render density when needed to keep the decoded canvas within 4096 × 4096 pixels and fails if the canvas still exceeds that limit.
+
+The SVG renderer uses in-memory input, ignores script and event handlers, and has no base URL for loading resources outside the file. In an image-specific upload policy, add `image/svg+xml` explicitly because `image/*` excludes SVG. A policy that includes `*/*` or omits `contentTypes` allows SVG. The original SVG remains an attachment download.
 
 ## Anatomy of a processor
 
@@ -4092,6 +4105,8 @@ interface ProcessorResult {
   error?: string;
 }
 ```
+
+A version's declared media type is matched to `supportedMimeTypes` ignoring case and parameters, and a processor receives it lowercased without parameters, so an upload declared `IMAGE/SVG+XML` reaches the SVG processor.
 
 `getData()` lazily loads the file bytes. Processors that only need metadata can skip the call.
 
@@ -7316,7 +7331,7 @@ Run FileFn processing jobs in a container image with sharp, ffmpeg and tesseract
 docker build --platform linux/amd64 -f filefn/processing/container/Dockerfile -t filefn-processing .
 ```
 
-The image (`node:22-trixie-slim`) has `ffmpeg`, `tesseract` with English language data, and `sharp` compiled against Debian's libvips, which reads PDFs through poppler. It runs the `thumbnail`, `pdf-preview` and `ocr` processors (`FILEFN_PROCESSORS`); OCR calls the native `tesseract` command, and PDF previews are the rasterized first page (`metadata.renderMode: "page-rasterized"`). Audio and video processors are not offered yet.
+The image (`node:22-trixie-slim`) has `ffmpeg`, `tesseract` with English language data, and `sharp` compiled against Debian's libvips, which reads PDFs through poppler. It runs `thumbnail`, `svg-raster`, `pdf-preview` and `ocr` by default. Selecting `thumbnail` in `FILEFN_PROCESSORS` also enables `svg-raster`. OCR calls the native `tesseract` command. PDF previews contain the rasterized first page (`metadata.renderMode: "page-rasterized"`). Audio and video processors are not offered yet.
 
 ## Routes
 
@@ -7912,7 +7927,7 @@ In a `remote` environment, `ProcessingContainer` (below) starts the region's pro
 | `FILEFN_R2_ACCESS_KEY_ID`, `FILEFN_R2_SECRET_ACCESS_KEY` | A token that can read and write this bucket. |
 | `FILEFN_DATABASE`, `DATABASE_URL` | `./db.mjs` in the image, and the Worker's `CONTAINER_DATABASE_URL`: the same regional Postgres. |
 | `FILEFN_NAMESPACE` | The FileFn namespace of `createFiles` below (FileFn's default here, so leave both unset). |
-| `FILEFN_PROCESSORS` | The names in `containerProcessors` below (`thumbnail,pdf-preview,ocr`). |
+| `FILEFN_PROCESSORS` | Use the names in `containerProcessors` below (`thumbnail,svg-raster,pdf-preview,ocr`). The container automatically adds `svg-raster` whenever this list includes `thumbnail`. |
 | `FILEFN_PROCESSING_MAX_RETRIES` | The consumer's `max_retries` (3). |
 | `FILEFN_CONTAINER_MAX_CONCURRENT_JOBS` | At least the consumer's `max_concurrency` (2); otherwise extra deliveries wait, get 503 and use up their attempts. |
 | `FILEFN_CONTAINER_TOKEN` | The Worker's `FILEFN_CONTAINER_TOKEN` secret. |
@@ -8013,9 +8028,9 @@ import type { AuthFnServer } from "authfn";
 import { resolveFileFnPrincipal } from "./auth";
 import type { Env } from "./env";
 
-// The processors the container runs (its FILEFN_PROCESSORS). The Worker only enqueues jobs
-// for them; the container decides which apply to a file and runs them.
-const containerProcessors: Processor[] = ["thumbnail", "pdf-preview", "ocr"].map((name) => ({
+// Worker stubs accept any MIME type (*/*) to enqueue a job. The container selects processors
+// for the file from FILEFN_PROCESSORS, which automatically includes svg-raster with thumbnail.
+const containerProcessors: Processor[] = ["thumbnail", "svg-raster", "pdf-preview", "ocr"].map((name) => ({
   name,
   supportedMimeTypes: ["*/*"],
   async process() {
@@ -8057,7 +8072,7 @@ export function createFiles(env: Env, ctx: ExecutionContext, database: Adapter, 
 
 FileFn is created per request so that `runtime.defer` uses that request's `ctx.waitUntil`; see [Cloudflare Workers](./cloudflare-workers) for the base path, background work and rate-limit rules that come with that.
 
-With `FILEFN_PROCESSING: "remote"`, every completed upload enqueues one `filefn.processing` job. Keep the processor names equal to the container's `FILEFN_PROCESSORS` and its `FILEFN_NAMESPACE` equal to this FileFn's namespace (the table above lists every container variable that must match). With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
+With `FILEFN_PROCESSING: "remote"`, the Worker stubs accept any MIME type (`*/*`) and enqueue one `filefn.processing` job per completed upload. The container decides which processors run for each file using its own `FILEFN_PROCESSORS`. It adds `svg-raster` whenever `thumbnail` is listed, even with `FILEFN_PROCESSORS=thumbnail`. List `svg-raster` explicitly on both sides for clarity, as shown above. Set the container's `FILEFN_NAMESPACE` to this FileFn's namespace. With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
 
 ## Processing container
 
@@ -8102,7 +8117,7 @@ function containerEnv(env: Env): Record<string, string> {
     FILEFN_R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
     FILEFN_DATABASE: "./db.mjs",
     DATABASE_URL: env.CONTAINER_DATABASE_URL,
-    FILEFN_PROCESSORS: "thumbnail,pdf-preview,ocr",
+    FILEFN_PROCESSORS: "thumbnail,svg-raster,pdf-preview,ocr",
     FILEFN_PROCESSING_MAX_RETRIES: "3",
     FILEFN_CONTAINER_MAX_CONCURRENT_JOBS: "2",
     FILEFN_CONTAINER_TOKEN: env.FILEFN_CONTAINER_TOKEN,
@@ -8279,6 +8294,8 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- `@filefn/server` 0.7.6 stores every artifact a processor generates under a key of its own, `filefn/generated-artifacts/<artifact id>-<kind>.<extension>`, unique to the file, version and kind. Before, it used the processor's key, which the bundled processors derive from the source key alone: deduplicated versions shared artifact objects, a long source key could produce a key too long to store, and a key could name an object imported earlier, which processing overwrote. `importObject` now refuses a key in that prefix. An artifact row written before this change keeps its key until the version is processed again, which records the new key and leaves the old object for cleanup. Processing also refuses a result whose artifact kind is over 64 characters or whose `mimeType` is not a valid media type, or whose `thumbnail-*` or `render-full` artifact is not `image/webp`, `image/png` or `image/jpeg`. It stores `mimeType` lowercased without parameters. A version's declared media type is matched to a processor's `supportedMimeTypes` ignoring case and parameters, and the processor receives it normalized.
+- `@filefn/processing` 0.4.3 adds `createSvgRasterProcessor`. It produces three PNG thumbnails and a `render-full` PNG from SVG uploads. The processing container enables it alongside `thumbnail`. The original SVG remains an attachment download.
 - **Breaking (Python `filefn` 0.3.0):** the Python package needs Python 3.11 or later and Pillow 13.0.0 or later, the first Pillow release without known image decoder advisories. Python processing refuses a source over `max_file_bytes` (50 MiB by default) while reading it, an image over 100,000,000 pixels from its header, and a PDF over `PdfPreviewConfig.maxPages` (100 by default), or one whose page count needs more work than the bounded preflight allows, before rasterizing it. An encrypted PDF reaches that opener only when FileFn has checked that it uses the `/Standard` security handler with supported crypt filters for both its streams and its strings and opens with an empty user password (revisions 2 to 5 with the standard library; revision 6, AES-256, only with the optional `filefn[pdf]` extra, which installs `cryptography` and also checks a revision 5 or 6 file's `/Perms`). Every other encrypted PDF gets a placeholder preview and is never opened. The opener's own work to count such a PDF's pages is bounded by the opener, not by FileFn; the source size cap, the page ceiling before any page loads and the pixel ceiling still apply. A job's artifacts are held in memory until every processor has run; together their data may hold at most `max_artifact_bytes` (alias `maxArtifactBytes`, 200 MiB by default), and a job over it is refused the same way. A refusal reports `FILEFN_PROCESSING_INPUT_TOO_LARGE`, stores no artifact from any processor of the job, and is terminal: `run_processing` lists it under `rejections` with `retryable` false and emits `processing.failed`. Artifact `metadata` a processor returns must now be plain JSON (a `dict` with string keys, `list` or `tuple`, `str`, `int`, finite `float`, `bool` or `None`), nested at most 32 levels, with at most 10,000 values, 1,048,576 characters and `int`s of at most 4,300 digits; before, it was stored as given. Other metadata, such as a `datetime`, `Decimal`, `set` or `bytes` value, fails that processor alone: it is listed under `errors` and none of its artifacts is stored. Like any other processor failure it leaves the job retryable only when nothing refused the input: a refusal by any processor or by the source read still makes the job terminal. Convert such values in the processor (for example a `datetime` to an ISO 8601 string).
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.

@@ -3,7 +3,7 @@ import type { R2StorageConfig } from '@superfunctions/storage-r2';
 export type ContainerEnv = Record<string, string | undefined>;
 
 /** Processors the image can run. Audio and video are not offered yet. */
-export const CONTAINER_PROCESSORS = ['thumbnail', 'pdf-preview', 'ocr'] as const;
+export const CONTAINER_PROCESSORS = ['thumbnail', 'svg-raster', 'pdf-preview', 'ocr'] as const;
 export type ContainerProcessorName = (typeof CONTAINER_PROCESSORS)[number];
 
 export interface ContainerConfig {
@@ -50,8 +50,8 @@ function integer(env: ContainerEnv, key: string, fallback: number | undefined, m
   return parsed;
 }
 
-function processors(env: ContainerEnv): ContainerProcessorName[] {
-  const names = (text(env, 'FILEFN_PROCESSORS') ?? CONTAINER_PROCESSORS.join(','))
+export function resolveContainerProcessors(value?: string): ContainerProcessorName[] {
+  const names = (value?.trim() || CONTAINER_PROCESSORS.join(','))
     .split(',')
     .map((name) => name.trim())
     .filter(Boolean);
@@ -61,6 +61,7 @@ function processors(env: ContainerEnv): ContainerProcessorName[] {
       throw new ContainerConfigError(`FILEFN_PROCESSORS: unknown processor "${name}" (use ${CONTAINER_PROCESSORS.join(', ')})`);
     }
   }
+  if (names.includes('thumbnail')) names.push('svg-raster');
   return [...new Set(names)] as ContainerProcessorName[];
 }
 
@@ -113,7 +114,7 @@ export function readContainerConfig(env: ContainerEnv): ContainerConfig {
     storage,
     database: required(env, 'FILEFN_DATABASE'),
     namespace: text(env, 'FILEFN_NAMESPACE'),
-    processors: processors(env),
+    processors: resolveContainerProcessors(env.FILEFN_PROCESSORS),
     maxRetries: integer(env, 'FILEFN_PROCESSING_MAX_RETRIES', undefined, 0, 1_000),
     maxConcurrentJobs: integer(env, 'FILEFN_CONTAINER_MAX_CONCURRENT_JOBS', 2, 1, 64)!,
     maxJobWaitMs: integer(env, 'FILEFN_CONTAINER_JOB_WAIT_MS', 60_000, 0, 600_000)!,

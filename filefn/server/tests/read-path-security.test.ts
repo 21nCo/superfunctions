@@ -239,8 +239,6 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
           return {
             success: true,
             artifacts: [
-              // An SVG artifact is never a preview, whatever its kind says.
-              { kind: 'thumbnail-small', data: new Uint8Array([1]), mimeType: 'image/svg+xml', storageKey: `${input.storageKey}-thumb-small.svg` },
               { kind: 'thumbnail-medium', data: new Uint8Array([1]), mimeType: 'image/jpeg', storageKey: `${input.storageKey}-thumb-medium.jpg` },
             ],
           };
@@ -255,6 +253,33 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
     expect(thumb.source.mode).toBe('artifact');
     expect(thumb.mimeType).toBe('image/jpeg');
+  });
+
+  it('refuses a processor result that gives an image kind a non-raster type, so no SVG artifact is stored', async () => {
+    const fileFn = makeFileFn({
+      processors: [{
+        name: 'thumb',
+        supportedMimeTypes: ['image/tiff'],
+        async process(input) {
+          return {
+            success: true,
+            artifacts: [
+              { kind: 'thumbnail-small', data: new Uint8Array([1]), mimeType: 'image/svg+xml', storageKey: `${input.storageKey}-thumb-small.svg` },
+              { kind: 'render-full', data: new Uint8Array([1]), mimeType: 'text/html', storageKey: `${input.storageKey}-render-full.html` },
+            ],
+          };
+        },
+      }],
+    });
+    const alice = { principalId: 'alice', tenantId: 't1' };
+    const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
+    const settled = Promise.race(['processing.completed', 'processing.failed'].map((name) =>
+      new Promise<void>((resolve) => fileFn.events.once(name, () => resolve()))));
+    await fileFn.services.processing.triggerProcessingForFile(tiff.fileId, alice, tiff.versionId);
+    await settled;
+    expect(await fileFn.services.processing.listArtifactsForFile(tiff.fileId, alice)).toEqual([]);
+    const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
+    expect(thumb.source.mode).not.toBe('artifact');
   });
 
   it('gives SVG no image preview, so a render URL never depends on rendering it', async () => {
