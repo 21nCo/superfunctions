@@ -41,6 +41,7 @@ import type {
 import type { PendingLocalDescriptor } from '../types.js';
 import type { OPFSStore, PendingUpload } from './opfs-store.js';
 import type { PendingLocalSourceMetadata } from '../preprocessing/types.js';
+import type { TransactionOptions } from './queue-storage.js';
 
 // Check module writes against the concrete field declarations. A structural
 // comparison alone cannot detect an accessor with a narrower setter type.
@@ -110,7 +111,7 @@ export interface QueueContext {
   ): Promise<'released' | 'cancelled' | 'gone'>;
   admissionLockName(holdId: string): Promise<string>;
   admissionLive(holdId: string): Promise<boolean>;
-  stageWith(input: OfflineQueueStageInput, admissionHoldId: string | undefined): Promise<OfflineQueueStageResult>;
+  stageWith(input: OfflineQueueStageInput, admissionHoldId: string | undefined, admissionSignal?: AbortSignal): Promise<OfflineQueueStageResult>;
   hold(entryId: string, generation: number): Promise<OfflineQueueHoldResult>;
   release(entryId: string, generation: number, holdId: string): Promise<boolean>;
   list(): Promise<OfflineQueueEntry[]>;
@@ -177,7 +178,7 @@ export interface QueueContext {
   entryKey(entryId: string): Promise<string>;
   transact<T>(
     fn: (root: OfflineQueueDirectoryHandle) => Promise<T>,
-    options?: { signal?: AbortSignal; disclose?: boolean; anyPrincipal?: boolean },
+    options?: TransactionOptions,
   ): Promise<T>;
   partitionDir(root: OfflineQueueDirectoryHandle): Promise<OfflineQueueDirectoryHandle>;
   readJournal(dir: OfflineQueueDirectoryHandle): Promise<JournalRecord | null>;
@@ -229,6 +230,7 @@ export interface QueueContext {
     bytes: ArrayBuffer,
     migration: { source: string; key?: string; keyShared?: boolean; admissionId?: string } | undefined,
     after: AfterReturn,
+    admissionSignal?: AbortSignal,
   ): Promise<OfflineQueueStageResult>;
   stageIn(
     partitionDir: OfflineQueueDirectoryHandle,

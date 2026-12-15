@@ -260,6 +260,63 @@ describe('two tabs sharing one storage and lock manager', () => {
     expect(dataFiles()).toEqual([]);
   });
 
+  it.each(['partition lock', 'initial principal check'] as const)(
+    'aborts admission during the %s before reserving a replacement',
+    async (blockedOn) => {
+      const a = tab('a');
+      const prior = (await stage(a, 'old')).entry;
+      const partitionLock = locks.requests[0]!;
+      const release = deferred<void>();
+      const lockAcquired = deferred<void>();
+      const waiting = vi.fn();
+      const uploader = recordingUploader();
+      const inner = locks.forTab('b');
+      const b = tab('b', {
+        uploader,
+        coordinator: {
+          request(name, options, callback) {
+            if (blockedOn === 'partition lock' && name === partitionLock) waiting();
+            return inner.request(name, options, callback);
+          },
+        },
+        currentPrincipal: async () => {
+          if (blockedOn === 'initial principal check') {
+            waiting();
+            await release.promise;
+          }
+          return ALICE.principal;
+        },
+      });
+      const blocker = blockedOn === 'partition lock'
+        ? locks.forTab('a').request(partitionLock, {}, async () => {
+            lockAcquired.resolve();
+            await release.promise;
+          })
+        : undefined;
+      const controller = new AbortController();
+      try {
+        if (blocker) await lockAcquired.promise;
+        const admitted = b.stageAdmitted({ policy: 'p', file: new Blob(['new']), fileId: FILE_ID }, controller.signal);
+        const settled = vi.fn();
+        void admitted.then(settled, settled);
+        await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+        expect(locks.isHeld(partitionLock)).toBe(true);
+        controller.abort();
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' })));
+        expect(locks.isHeld(partitionLock)).toBe(Boolean(blocker));
+        if (!blocker) expect(await a.get(FILE_ID)).toEqual(prior);
+      } finally {
+        controller.abort();
+        release.resolve();
+        await blocker;
+      }
+      expect(await a.get(FILE_ID)).toEqual(prior);
+      expect(dataFiles()).toEqual([expect.stringMatching(/\/g1\.bin$/)]);
+      expect(uploader.calls).toEqual([]);
+      expect((await stage(a, 'later')).entry.generation).toBe(prior.generation + 1);
+    },
+  );
+
   it('runs one upload when both tabs process an entry, and resumes in the other tab with the same key after the first closes', async () => {
     const hanging = deferred<{ fileId: string; versionId: string }>();
     const uploadA = vi.fn(() => hanging.promise);
