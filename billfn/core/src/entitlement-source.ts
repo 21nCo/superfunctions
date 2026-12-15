@@ -21,13 +21,20 @@ export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: r
     const kind = storedPriceKind(subscription) ?? plan?.prices.find(
       (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
     )?.kind;
+    const status = plan ? entitlementStatus(subscription.status) : 'inactive' as const;
+    // A recurring period that stopped renewing and ended before another subscription of the account began is
+    // superseded, whatever happened to that subscription since. Grace and billing retry are left alone.
+    const end = periodEnd(subscription.currentPeriodEnd);
+    const superseded = kind === 'subscription' && subscription.autoRenew === false &&
+      (status === 'active' || status === 'trialing') && end !== Number.MIN_SAFE_INTEGER &&
+      subscriptions.some((other) => other !== subscription && Date.parse(other.currentPeriodStart ?? '') > end);
     return {
       subscription,
       plan,
-      status: plan ? entitlementStatus(subscription.status) : 'inactive' as const,
+      status: superseded ? 'inactive' as const : status,
       renewing: kind === 'subscription',
       planRank: index === -1 ? catalog.plans.length : index,
-      periodEnd: periodEnd(subscription.currentPeriodEnd)
+      periodEnd: end
     };
   });
   // A legacy purchase with no exact match has the same precedence as a known lifetime purchase.

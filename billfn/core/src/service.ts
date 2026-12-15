@@ -2922,6 +2922,9 @@ async function fetchLiveSubscription(
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
+    if (state.providerChargeId && state.providerChargeId !== subscription.providerChargeId && await chargeWasReplaced(deps, subscription, state.providerChargeId)) {
+      throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider read names a charge that is no longer current' });
+    }
     const checkCharge = appleReadRequiresCharge(subscription, state);
     // The charge a signed notice names, when it is not the stored one, is confirmed by a read that returns it.
     const namedCharge = Boolean(eventChargeId) && eventChargeId !== subscription.providerChargeId && state.providerChargeId === eventChargeId;
@@ -2946,6 +2949,10 @@ async function fetchLiveSubscription(
       if (state && (live || selection === stored)) {
         // The charge a signed notice names, or a renewal whose period runs later than the stored one, replaces the stored charge.
         const otherCharge = state.providerChargeId !== subscription.providerChargeId;
+        if (otherCharge && state.providerChargeId && await chargeWasReplaced(deps, subscription, state.providerChargeId)) {
+          // A stale read of a charge this subscription already replaced is never the current charge.
+          throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider read names a charge that is no longer current' });
+        }
         const verifiedRenewal = otherCharge && Boolean(state.providerChargeId) && matchesProviderStateReference(subscription, state, 'providerSubscriptionId') && (
           (Boolean(eventChargeId) && state.providerChargeId === eventChargeId) ||
           (!reducesAccess(state) && Date.parse(state.currentPeriodEnd ?? '') > Date.parse(subscription.currentPeriodEnd ?? ''))
@@ -2977,6 +2984,20 @@ async function fetchLiveSubscription(
     throw failures[0];
   }
   return null;
+}
+
+/** Whether the subscription itself dropped the charge for a later one, so a read naming it is stale. */
+async function chargeWasReplaced(deps: ServiceDeps, subscription: BillFnSubscription, charge: string) {
+  if (pendingReplacedReferencesOf(subscription).includes(charge)) return true;
+  const replaced = await deps.db.findOne<BillFnReplacedProviderReference>({
+    model: TABLES.replacedProviderReferences,
+    where: [
+      { field: 'provider', operator: 'eq', value: subscription.provider },
+      { field: 'providerReference', operator: 'eq', value: charge }
+    ],
+    namespace: deps.namespace
+  });
+  return replaced?.subscriptionId === subscription.id;
 }
 
 async function getOrCreateBillingAccount(
@@ -7012,7 +7033,10 @@ function matchesProviderStateReference(
     state[field] === subscription[field] ||
     // A configured-price event can complete a charge-only binding, as long as the charge still matches.
     (allowChargeLink && field === 'providerSubscriptionId' && !subscription.providerSubscriptionId &&
-      state.providerChargeId && state.providerChargeId === subscription.providerChargeId)
+      state.providerChargeId && state.providerChargeId === subscription.providerChargeId) ||
+    // An Apple row with no stored charge has only its original transaction, which is also its first charge.
+    (field === 'providerChargeId' && subscription.provider === 'apple' && !subscription.providerChargeId &&
+      state.providerChargeId === subscription.providerSubscriptionId)
   ));
 }
 
@@ -8487,7 +8511,13 @@ async function reconcileMutationWindowEvent(
   subscription: BillFnSubscription,
   input: ApplyVerificationStateInput | RetiredPriceStateInput
 ) {
-  const linked = input.price ? await linkSkippedEventReferences(deps, subscription, input.state) : subscription;
+  // A signed notice can link its charge for retained replay; an Apple charge stays unpinned until StoreKit confirms it.
+  const linked = input.price
+    ? await linkSkippedEventReferences(deps, subscription, input.state)
+    : subscription.provider !== 'apple' && readMutationStartedAt(subscription) &&
+        matchesProviderStateReference(subscription, input.state, 'providerSubscriptionId')
+      ? await linkSkippedEventReferences(deps, subscription, { providerChargeId: input.state.providerChargeId }, true)
+      : subscription;
   const provider = deps.providers[linked.provider];
   const readable = Boolean(deps.reconcileProviderState) && (input.price
     ? typeof provider?.fetchSubscription === 'function'

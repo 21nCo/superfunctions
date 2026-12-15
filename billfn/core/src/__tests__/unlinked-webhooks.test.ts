@@ -2726,6 +2726,22 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await env.processed(`evt_${name}_inside`)).toBe(true);
   });
 
+  it('links the charge a signed window notice names on a retired chargeless subscription, so a retained revocation is replayed', async () => {
+    const name = 'retired_link';
+    const chargeId = `pay_${name}`;
+    const env: Awaited<ReturnType<typeof committedMutation>> = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: async ({ subscription }) => (
+        { subscriptionStatus: 'active', checkoutStatus: 'succeeded', providerSubscriptionId: subscription.providerSubscriptionId, autoRenew: true }
+      )
+    });
+    await deliver(env.billfn, [at(name, 'revoked', 'canceled', '02.500', { chargeId, withSubscription: false })]);
+    await deliver(env.billfn, [at(name, 'inside', 'active', '02.000', { chargeId })]);
+
+    expect(await env.stored()).toMatchObject({ providerChargeId: chargeId });
+    const retained = await env.db.findMany<BillFnUnlinkedWebhookEvent>({ model: 'unlinkedWebhookEvents', where: [], namespace: 'billfn' });
+    expect(retained.map((row) => [row.providerEventId, row.status !== 'unlinked'])).toEqual([[`evt_${name}_revoked`, true]]);
+  });
+
   it('keeps the committed state over events inside its window when the provider cannot be read', async () => {
     const env = await committedMutation('unread');
 

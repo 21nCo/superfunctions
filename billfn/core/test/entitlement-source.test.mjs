@@ -18,6 +18,18 @@ function source(id, fields = {}) {
 const firstPlan = source('first-plan', { planKey: 'first' });
 const lifetime = source('lifetime-purchase', { priceId: lifetimePrice.priceId });
 
+test('an ended non-renewing period does not win once a later-started subscription is refunded, while grace keeps access', () => {
+  const ended = source('ended', { planKey: 'first', autoRenew: false, currentPeriodStart: '2026-10-01T00:00:00.000Z', currentPeriodEnd: '2026-11-01T00:00:00.000Z' });
+  const refunded = source('refunded', { status: 'canceled', autoRenew: false, currentPeriodStart: '2026-11-05T00:00:00.000Z', currentPeriodEnd: '2026-12-05T00:00:00.000Z' });
+  for (const input of [[ended, refunded], [refunded, ended]]) {
+    assert.equal(selectEntitlementSource(catalog, input)?.status, 'inactive');
+    // The same period in a billing grace period still counts, whatever started after it.
+    assert.equal(selectEntitlementSource(catalog, [{ ...ended, status: 'grace' }, ...input.filter((entry) => entry !== ended)])?.subscription.id, 'ended');
+  }
+  // A non-renewing period with no later subscription is left to its provider's expiry notice.
+  assert.equal(selectEntitlementSource(catalog, [ended])?.status, 'active');
+});
+
 for (const [description, sources, expected] of [
   ['entitled monthly beats expired lifetime', [firstPlan, { ...lifetime, status: 'expired' }], firstPlan.id],
   ['legacy lifetime beats a monthly plan ranked higher', [firstPlan, lifetime], lifetime.id],
