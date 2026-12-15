@@ -558,8 +558,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // the nonces of the earlier retakes whose stitched objects may remain
   // (comma-separated), so every one of them stays known until deleted.
   async function claimCompletion(session: UploadSession): Promise<{ claim: string } | { current: UploadSession | null }> {
-    // An ended session is never claimed, whatever this process's clock says.
-    if (isAbortedStatus(session.status)) return { current: session };
     const nonce = randomBytes(6).toString('hex');
     let claim = `${new Date().toISOString()} ${nonce}`;
     if (session.completionClaim) {
@@ -883,11 +881,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  // Records an unfinished session past its expiry (pending, in_progress, or
-  // completing under a stale claim) as expired, conditional on its status
-  // and claim. Both server versions refuse to claim the terminal row. A
-  // stale holder's move to 'publishing' also checks its claim. If the write
-  // loses to another transition, the caller decides from the new row.
+  // A conditional expiry and a competing transition to 'publishing' cannot
+  // both succeed. The losing caller decides from the current row.
   function expireSession(session: UploadSession) {
     return updateSessionIf(
       session.uploadSessionId,
@@ -2904,16 +2899,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             } catch {
                 continue;
             }
-            if (adopted?.status === 'publishing') toFinish.push(adopted);
-            if (adopted !== undefined) continue;
-            if (session.status !== 'completing') {
+            if (adopted === undefined && session.status === 'completing') {
+                // Fence a stale completion before deleting its object.
+                const ended = await expireSession(session).catch(() => null);
+                if (ended?.applied) expiredSessions.push({ ...session, ...EXPIRED_ADMISSION });
+            } else if (adopted === undefined) {
                 expiredSessions.push(session);
-                continue;
+            } else if (adopted?.status === 'publishing') {
+                toFinish.push(adopted);
             }
-            // An unfinished stale claim can still finalize. Fence it before
-            // selecting its object for deletion, even when no retry arrives.
-            const ended = await expireSession(session).catch(() => null);
-            if (ended?.applied) expiredSessions.push({ ...session, ...EXPIRED_ADMISSION });
         }
         // Nobody finished it: the sweep finishes it, as its owner's completion
         // call would (a failure leaves it for the next sweep).
@@ -2978,8 +2972,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // If a part object or a refused session's final object cannot be
             // deleted, keep the session and its part rows for the next sweep.
             const partsDeleted = await deleteProxyTempPartObjects(session);
-            const objectDeleted = !unpublishable(session) ||
-                ((await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session)));
+            const objectDeleted = unpublishable(session)
+                ? (await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session))
+                : true;
             if (!partsDeleted || !objectDeleted) {
                 continue;
             }
