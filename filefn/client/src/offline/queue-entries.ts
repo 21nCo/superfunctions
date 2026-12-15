@@ -741,7 +741,9 @@ export async function stageIn(
   if (previous?.migratedKey) meta.migratedKeys = [...new Set([...meta.migratedKeys, previous.migratedKey])];
   const retires = previous?.current.phase === 'published' ? { retires: snapshot(previous) } : {};
   const action: QueueAction = (meta.action = { kind: 'create', key, entryId: input.entryId, operationId, generation, ...retires });
-  await this.writeMeta(partitionDir, meta);
+  // From the reservation on, a failure is reported as it is only after a verified rollback; otherwise
+  // (a principal switch or abort aside) as unfinished, with the identity an admission abort needs.
+  const settle = (error: unknown) => (isPrincipalMismatch(error) || isAbort(error) ? error : unfinished(input.entryId, generation));
   const dataFile = `g${generation}.bin`;
   const hooks = this.options.hooks;
   const now = new Date().toISOString();
@@ -781,6 +783,7 @@ export async function stageIn(
   };
   let dir = existingDir;
   try {
+    await this.writeMeta(partitionDir, meta);
     // Data first: a crash before the journal write leaves an orphan file, never a journal without data.
     dir ??= await partitionDir.getDirectoryHandle(key, { create: true });
     await writeFile(dir, dataFile, bytes, this.txFence);
@@ -788,18 +791,16 @@ export async function stageIn(
   } catch (error) {
     // Rolled back under an abort action only while the journal is still the replaced one (or none);
     // otherwise the create action stays for recovery. The previous generation and its bytes stay.
-    const kept = dir ? await this.inspectJournal(dir) : ({ state: 'missing' } as const);
-    if (kept.state === 'ok' ? kept.record.current.operationId !== previous?.current.operationId : Boolean(previous) || kept.state !== 'missing')
-      throw isPrincipalMismatch(error) || isAbort(error) ? error : unfinished(input.entryId, generation);
-    try {
+    const rolledBack = await (async () => {
+      const kept = dir ? await this.inspectJournal(dir) : ({ state: 'missing' } as const);
+      if (kept.state === 'ok' ? kept.record.current.operationId !== previous?.current.operationId : Boolean(previous) || kept.state !== 'missing') return false;
       await markAction.call(this, partitionDir, { ...action, kind: 'abort' });
       if (dir) await this.removePath(dir, dataFile);
       if (!existingDir && dir) await this.removePath(partitionDir, key, true);
       await clearAction.call(this, partitionDir, action, !existingDir);
-    } catch {
-      throw unfinished(input.entryId, generation); // rollback not verified: the action stays for recovery
-    }
-    throw error;
+      return true;
+    })().catch(() => false);
+    throw rolledBack ? error : settle(error);
   }
   // A replaced published or migrated generation is retired (tombstone, migration marks) once the new
   // journal is committed, before its create action clears.
@@ -808,8 +809,7 @@ export async function stageIn(
     if (previous && (previous.current.phase === 'published' || previous.migratedFrom)) await this.noteRemoval(partitionDir, [previous]);
     ({ tombstones } = await clearAction.call(this, partitionDir, action));
   } catch (error) {
-    // Committed, with its action left for recovery: never reported as a capacity refusal.
-    throw isQuotaError(error) ? unfinished(input.entryId, generation) : error;
+    throw settle(error); // committed, with its action left for recovery
   }
   if (previous && previous.current.dataFile !== dataFile) {
     // Best effort: a leftover file is an orphan the next reclaim removes.

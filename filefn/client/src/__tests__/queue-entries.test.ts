@@ -464,6 +464,69 @@ describe('offline queue staging under the recovery protocol', () => {
     expect(metaAction(fs)).toBeUndefined();
   });
 
+  describe('every unverified outcome after the reservation is unfinished, with its identity', () => {
+    const quota = () => Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
+    const unfinishedAt = (generation: number) => ({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE', details: { generation, reason: 'unfinished' } });
+
+    it('a non-quota error retiring the replaced generation after the journal commits', async () => {
+      const { fs, queue } = makeQueue();
+      await staged(queue, 'old');
+      await publish(fs, queue);
+      queue.noteRemoval = async () => {
+        throw new Error('test-io-failure');
+      };
+      await expect(queue.stage(stageInput('new'))).rejects.toMatchObject(unfinishedAt(2));
+      expect(metaAction(fs)).toMatchObject({ kind: 'create', generation: 2 });
+    });
+
+    it('a failed journal readback during rollback', async () => {
+      const { fs, queue } = makeQueue();
+      await staged(queue, 'old');
+      let failed = false;
+      fs.fault = (op) => {
+        if (op === `write /part/${KEY}/g2.bin`) failed = true;
+        if (failed) throw new Error('test-io-failure');
+      };
+      const inspect = queue.inspectJournal;
+      queue.inspectJournal = async function (this: QueueContext, dir) {
+        if (failed) throw new Error('test-readback-failure');
+        return inspect.call(this, dir);
+      };
+      await expect(queue.stage(stageInput('new'))).rejects.toMatchObject(unfinishedAt(2));
+    });
+
+    it('a reservation write that commits and then fails is rolled back before any refusal', async () => {
+      const { fs, queue } = makeQueue();
+      await staged(queue, 'old');
+      const writeMeta = queue.writeMeta;
+      let failed = false;
+      queue.writeMeta = async function (this: QueueContext, dir, meta) {
+        await writeMeta.call(this, dir, meta);
+        if (!failed && meta.action?.kind === 'create') {
+          failed = true;
+          throw quota();
+        }
+      };
+      await expect(queue.stage(stageInput('new'))).resolves.toMatchObject({ status: 'refused', reason: 'capacity' });
+      expect(metaAction(fs)).toBeUndefined();
+      expect(bytesOf(fs, 'g1.bin')).toBe('old');
+    });
+
+    it('an admission abort removes a staging whose finalization failed with any error', async () => {
+      const { fs, queue } = makeQueue();
+      const controller = new AbortController();
+      const write = queue.writeRecord;
+      queue.writeRecord = async function (this: QueueContext, dir, record) {
+        await write.call(this, dir, record);
+        controller.abort();
+        throw new Error('test-io-failure');
+      };
+      await expect(queue.stageAdmitted(stageInput('new'), controller.signal)).resolves.toMatchObject({ status: 'cancelled', generation: 1 });
+      expect(entryDir(fs)).toBeUndefined();
+      expect(metaAction(fs)).toBeUndefined();
+    });
+  });
+
   it('refuses a reservation the counter cannot hold, before writing anything', async () => {
     const { fs, queue } = makeQueue();
     await staged(queue, 'old');
