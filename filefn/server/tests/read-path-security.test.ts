@@ -5,6 +5,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import type { StorageAdapter } from '@superfunctions/storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { nextProcessingSettled } from './helpers/processing-settled.js';
 import { buildDownloadHeaders, createFileFn, createProcessingService, matchesContentType, signedDownloadConstraints, type Processor } from '../src/index.js';
 
 type Ctx = { principalId: string; tenantId?: string };
@@ -41,10 +42,10 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     await rm(rootDir, { recursive: true, force: true });
   });
 
-  function makeFileFn(options: { denyReads?: { value: boolean }; storage?: StorageAdapter; processors?: Processor[] } = {}) {
+  function makeFileFn(options: { denyReads?: { value: boolean }; storage?: StorageAdapter; processors?: Processor[]; database?: ReturnType<typeof memoryAdapter> } = {}) {
     const denyReads = options.denyReads ?? { value: false };
     return createFileFn({
-      database: memoryAdapter(),
+      database: options.database ?? memoryAdapter(),
       storage: options.storage ?? createLocalStorageAdapter({ rootDir }),
       namespace: 'read_path_test',
       policies: [
@@ -273,13 +274,29 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     });
     const alice = { principalId: 'alice', tenantId: 't1' };
     const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
-    const settled = Promise.race(['processing.completed', 'processing.failed'].map((name) =>
-      new Promise<void>((resolve) => fileFn.events.once(name, () => resolve()))));
+    const settled = nextProcessingSettled(fileFn.events);
     await fileFn.services.processing.triggerProcessingForFile(tiff.fileId, alice, tiff.versionId);
     await settled;
     expect(await fileFn.services.processing.listArtifactsForFile(tiff.fileId, alice)).toEqual([]);
     const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
     expect(thumb.source.mode).not.toBe('artifact');
+  });
+
+  it('skips an SVG thumbnail row from before 0.7.6 and previews the raster one', async () => {
+    const database = memoryAdapter();
+    const fileFn = makeFileFn({ database });
+    const alice = { principalId: 'alice', tenantId: 't1' };
+    const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
+    const row = (kind: string, mimeType: string, id: string) => ({
+      artifactId: id, fileId: tiff.fileId, versionId: tiff.versionId, kind, storageKey: `legacy/${id}`, mimeType, size: 1,
+      metadata: { processing: { source: 'server' } }, createdAt: new Date().toISOString(),
+    });
+    for (const data of [row('thumbnail-small', 'image/svg+xml', 'art_legacy_svg'), row('thumbnail-medium', 'image/jpeg', 'art_legacy_jpeg')]) {
+      await database.create({ model: 'fileArtifacts', data, namespace: 'read_path_test' });
+    }
+    const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
+    expect(thumb.source.mode).toBe('artifact');
+    expect(thumb.mimeType).toBe('image/jpeg');
   });
 
   it('gives SVG no image preview, so a render URL never depends on rendering it', async () => {

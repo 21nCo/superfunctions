@@ -36,12 +36,13 @@ function processSvg(
     versionId: 'test-version',
     storageKey: 'uploads/test.svg',
   },
+  mimeType = SVG_MIME,
 ) {
   const bytes = Buffer.from(source);
   return target.process({
     fileId: 'test-file',
     ...identity,
-    mimeType: SVG_MIME,
+    mimeType,
     size: bytes.length,
     fileName: 'test.svg',
   }, async () => bytes);
@@ -121,11 +122,7 @@ it('keeps SVG artifact keys distinct per version and bounded for any source key'
 });
 
 it.each(['IMAGE/SVG+XML', 'image/svg+xml; charset=utf-8'])('accepts the declared type %s', async (mimeType) => {
-  const bytes = Buffer.from(svg());
-  const result = await processor.process(
-    { fileId: 'test-file', versionId: 'test-version', storageKey: 'uploads/test.svg', mimeType, size: bytes.length, fileName: 'test.svg' },
-    async () => bytes,
-  );
+  const result = await processSvg(svg(), processor, undefined, mimeType);
   expect(result.success).toBe(true);
 });
 

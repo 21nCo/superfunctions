@@ -1,44 +1,14 @@
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
-import type { StorageAdapter } from '@superfunctions/storage';
 import { describe, expect, it } from 'vitest';
+import { createInspectableMemoryStorage } from './workers/memory-storage.js';
+import { nextProcessingSettled } from './helpers/processing-settled.js';
 import { createFileFn, type Processor, type ProcessorInput, type ProcessorOutputArtifact } from '../src/index.js';
 
 const owner = { principalId: 'owner', tenantId: 'tenant' };
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
 
-/** In-memory storage that keeps each object's bytes and knows which keys exist. */
-function createStorage() {
-  const objects = new Map<string, Uint8Array>();
-  const storage: StorageAdapter = {
-    name: 'memory-test',
-    capabilities: {
-      signedUploadUrls: false, signedDownloadUrls: false, multipart: false, proxyStreamingUpload: true, proxyStreamingDownload: true,
-    },
-    async statObject(input) {
-      const bytes = objects.get(input.key);
-      if (!bytes) throw Object.assign(new Error('Object not found'), { code: 'STORAGE_NOT_FOUND' });
-      return { key: input.key, size: bytes.byteLength };
-    },
-    async deleteObject(input) {
-      objects.delete(input.key);
-    },
-    async openUploadStream(input) {
-      const chunks: Uint8Array[] = [];
-      return new WritableStream<Uint8Array>({
-        write(chunk) { chunks.push(chunk); },
-        close() { objects.set(input.key, Buffer.concat(chunks)); },
-      });
-    },
-    async openDownloadStream(input) {
-      const bytes = objects.get(input.key) ?? new Uint8Array();
-      return new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
-    },
-  };
-  return { storage, objects };
-}
-
 function build(processors: Processor[]) {
-  const { storage, objects } = createStorage();
+  const { storage, objects } = createInspectableMemoryStorage();
   const fileFn = createFileFn({
     database: memoryAdapter(),
     storage,
@@ -82,8 +52,7 @@ async function importFile(
 }
 
 async function process(app: ReturnType<typeof build>, imported: Awaited<ReturnType<typeof importFile>>) {
-  const settled = Promise.race(['processing.completed', 'processing.failed'].map((name) =>
-    new Promise<void>((resolve) => app.fileFn.events.once(name, () => resolve()))));
+  const settled = nextProcessingSettled(app.fileFn.events);
   await app.fileFn.services.processing.triggerProcessingForFile(imported.file.fileId, owner, imported.version.versionId);
   await settled;
   return app.fileFn.services.processing.listArtifactsForFile(imported.file.fileId, owner);
@@ -159,7 +128,7 @@ describe('generated artifact storage', () => {
     const rows = await process(app, await importFile(app, 'src/one.png', 'image/png'));
 
     expect(rows).toEqual([]);
-    expect([...app.objects.keys()].filter((key) => key.startsWith('filefn/'))).toEqual([]);
+    expect(app.objects.keys().filter((key) => key.startsWith('filefn/'))).toEqual([]);
   });
 
   it('routes an SVG declared with other case or parameters to an SVG processor, and keeps other routing exact', async () => {
@@ -196,6 +165,18 @@ describe('generated artifact storage', () => {
     expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);
   });
 
+  it('stores a raster kind under its bare media type, even when declared with a quoted Latin-1 parameter', async () => {
+    const app = build([emitting(['image/png'], () => [{ kind: 'thumbnail-small', mimeType: 'Image/PNG; name="caf\u00e9"' }])]);
+    const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
+    expect(row.mimeType).toBe('image/png');
+  });
+
+  it('accepts a quoted Latin-1 parameter on another kind and keeps the declaration', async () => {
+    const app = build([emitting(['image/png'], () => [{ kind: 'notes', mimeType: 'text/plain; name="caf\u00e9"' }])]);
+    const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
+    expect(row.mimeType).toBe('text/plain; name="caf\u00e9"');
+  });
+
   it('accepts a raster kind declared with other case or parameters', async () => {
     const app = build([emitting(['image/png'], () => [{ kind: 'thumbnail-small', mimeType: 'IMAGE/PNG' }])]);
     expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toHaveLength(1);
@@ -211,8 +192,6 @@ describe('generated artifact storage', () => {
     ['text/plain; broken'],
     ['text/plain; charset=utf-8\r\nx-evil: 1'],
     ['image/png, text/html'],
-    // Upload validation accepts a quoted Latin-1 parameter, but the download parser refuses it.
-    ['text/plain; name="caf\u00e9"'],
     [`image/${'x'.repeat(1100)}`],
   ])('refuses an invalid generated media type (%#)', async (mimeType) => {
     const app = build([emitting(['image/png'], () => [{ kind: 'other', mimeType }])]);

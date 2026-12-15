@@ -250,7 +250,7 @@ async function dropJobSharingKey(text: string, policy?: string) {
   hooked.beforeNextUpload(() => fileFn.deleteFile({ fileId: removed.fileId }, owner));
 
   expect(await handler.handle(queue.jobs[1])).toEqual({ status: 'dropped', reason: 'version-deleted' });
-  return { fileFn, storage, first };
+  return { fileFn, storage, first, uploads: hooked.uploads };
 }
 
 /** A listener that throws. */
@@ -260,9 +260,9 @@ function throwing() {
   });
 }
 
-/** `artifacts/bad` was never stored. */
-async function expectNotStored(storage: StorageAdapter) {
-  await expect(storage.statObject({ key: 'artifacts/bad', target: 'durable' })).rejects.toThrow('object not found');
+/** No generated artifact object was uploaded (the source file's own upload is not one). */
+function expectNotStored(uploads: { key: string; target?: string }[]) {
+  expect(uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'))).toEqual([]);
 }
 
 function nextTurn() {
@@ -686,7 +686,10 @@ describe('processing jobs', () => {
     });
 
     it("drops only the deleted version's object and keeps another file's artifact in a different storage target", async () => {
-      const { fileFn, storage, first: archived } = await dropJobSharingKey('archived', 'archived-note');
+      const { fileFn, storage, first: archived, uploads } = await dropJobSharingKey('archived', 'archived-note');
+      const generated = uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
+      expect(generated).toHaveLength(2);
+      await expect(storage.statObject(generated[1])).rejects.toThrow('object not found');
 
       const [artifact] = await listArtifacts(fileFn, archived.fileId);
       expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
@@ -696,7 +699,10 @@ describe('processing jobs', () => {
     });
 
     it("keeps another file's artifact object when a version deleted during its run is dropped", async () => {
-      const { fileFn, storage, first: kept } = await dropJobSharingKey('kept');
+      const { fileFn, storage, first: kept, uploads } = await dropJobSharingKey('kept');
+      const generated = uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
+      expect(generated).toHaveLength(2);
+      await expect(storage.statObject(generated[1])).rejects.toThrow('object not found');
 
       const [artifact] = await listArtifacts(fileFn, kept.fileId);
       // The processor's key is only a suggestion: each version's artifact has a key of its own.
@@ -1065,6 +1071,7 @@ describe('processing jobs', () => {
 
   it('removes the completion row of a job whose version is deleted while the row is written', async () => {
     const storage = createMemoryStorage();
+    const hooked = hookUploads(storage);
     let deleteDuringCompletion: (() => Promise<void>) | undefined;
     const database = new Proxy(withUniqueArtifactIds(memoryAdapter()), {
       get(target, property, receiver) {
@@ -1081,9 +1088,8 @@ describe('processing jobs', () => {
         };
       },
     });
-    const { fileFn, queue } = setup([textProcessor('uppercase')], { storage, database });
-    const { fileId, versionId } = await uploadNote(fileFn);
-    const version = await fileFn.services.files.getVersion(fileId, versionId, owner);
+    const { fileFn, queue } = setup([textProcessor('uppercase')], { storage: hooked.storage, database });
+    const { fileId } = await uploadNote(fileFn);
     deleteDuringCompletion = () => fileFn.deleteFile({ fileId }, owner);
 
     expect(await createProcessingJobHandler(fileFn).handle(queue.jobs[0])).toEqual({
@@ -1091,8 +1097,10 @@ describe('processing jobs', () => {
     });
 
     expect(await database.findMany({ model: 'fileArtifacts', where: [], namespace: 'jobs_test' })).toEqual([]);
-    await expect(storage.statObject({ key: `${version.storageKey}.uppercase`, target: 'durable' }))
-      .rejects.toThrow('object not found');
+    // The artifact object the job uploaded under its generated key is gone too.
+    const [artifactUpload] = hooked.uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
+    expect(artifactUpload).toBeDefined();
+    await expect(storage.statObject(artifactUpload)).rejects.toThrow('object not found');
   });
 
   it.each([
@@ -1196,18 +1204,18 @@ describe('processing jobs', () => {
     ];
 
     it.each(invalidResults)('records %s as an error and stores nothing when processing inline', async (_case, result, error) => {
-      const storage = createMemoryStorage();
+      const hooked = hookUploads(createMemoryStorage());
       const service = createProcessingService({
-        db: memoryAdapter(), storage, events: createEventEmitter(), processors: [returning('bad', result)], enabled: true,
+        db: memoryAdapter(), storage: hooked.storage, events: createEventEmitter(), processors: [returning('bad', result)], enabled: true,
       });
 
       expect(await service.runProcessing(inlineInput, owner)).toEqual({ artifactsCreated: 0, errors: [`bad: ${error}`] });
-      await expectNotStored(storage);
+      expectNotStored(hooked.uploads);
     });
 
     it.each(invalidResults)('retries %s with nothing recorded and fails it once retries run out', async (_case, result, error) => {
-      const storage = createMemoryStorage();
-      const { fileFn, queue, database } = setup([returning('bad', result)], { storage });
+      const hooked = hookUploads(createMemoryStorage());
+      const { fileFn, queue, database } = setup([returning('bad', result)], { storage: hooked.storage });
       const failed = vi.fn();
       const completed = vi.fn();
       fileFn.events.on('processing.failed', failed);
@@ -1226,7 +1234,7 @@ describe('processing jobs', () => {
       expect(failed).toHaveBeenCalledWith(expect.objectContaining({ fileId, error: `bad: ${error}` }));
       expect(completed).not.toHaveBeenCalled();
       expect(await database.findMany({ model: 'fileArtifacts', where: [], namespace: 'jobs_test' })).toEqual([]);
-      await expectNotStored(storage);
+      expectNotStored(hooked.uploads);
     });
   });
 

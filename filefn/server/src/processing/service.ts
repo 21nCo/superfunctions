@@ -1346,9 +1346,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
     // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
     const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
+    // A raster artifact is stored under its bare media type, as a client's is, so it is always served inline as an image.
+    const mimeType = RASTER_ARTIFACT_KINDS.includes(artifact.kind) ? normalizeMimeType(artifact.mimeType) : artifact.mimeType;
     const fields = {
       storageKey,
-      mimeType: artifact.mimeType,
+      mimeType,
       size: artifact.data.length,
       metadata: { ...(artifact.metadata ?? {}), processing },
     };
@@ -1365,7 +1367,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       if (!uploaded) {
         writes.uploadedKeys.add(storageKey);
-        await writeObject({ key: storageKey, target, contentType: artifact.mimeType }, artifact.data);
+        await writeObject({ key: storageKey, target, contentType: mimeType }, artifact.data);
         uploaded = true;
       }
       if (!current) {
