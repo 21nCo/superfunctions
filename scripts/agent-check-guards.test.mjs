@@ -9,6 +9,8 @@ import { test } from 'node:test';
 const text = readFileSync(new URL('../.depot/workflows/agent-check.yml', import.meta.url), 'utf8');
 const steps = text.split(/^ {6}- /m).slice(1).map((block) => ({
   name: block.match(/^name: (.*)$/m)?.[1]?.trim(),
+  id: block.match(/^ {8}id: (.*)$/m)?.[1]?.trim(),
+  run: [...block.matchAll(/^ {10}(?!#)(.*)$/gm), ...block.matchAll(/^ {8}run: (?!\|)(.*)$/gm)].map((line) => line[1].trim()),
   condition: block.match(/^ {8}if: (.*)$/m)?.[1] ?? '',
 }));
 const PRESENT_FALSE = "steps.exact.outputs.present == 'false'";
@@ -41,6 +43,9 @@ test('every step is named and its condition is the reviewed one', () => {
 });
 
 test('the shared script steps are wired', () => {
-  assert.ok(text.includes('exec bash "$script" read'));
-  assert.ok(text.includes('exec bash "$SHARED_SCRIPT" run'));
+  const reader = steps.find((step) => step.name === 'Verify the shared script and read the command');
+  const runner = steps.find((step) => step.name === 'Run the exact command as an isolated user');
+  assert.equal(reader.id, 'exact', 'later steps read steps.exact.outputs');
+  assert.ok(reader.run.includes('exec bash "$script" read'));
+  assert.ok(runner.run.includes('exec bash "$SHARED_SCRIPT" run'));
 });
