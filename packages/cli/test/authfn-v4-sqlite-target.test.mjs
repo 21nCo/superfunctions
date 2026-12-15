@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { register } from 'node:module';
+import { register, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { Kysely, SqliteDialect } from 'kysely';
 import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
 import { tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
@@ -20,7 +21,7 @@ register('data:text/javascript,' + encodeURIComponent(`
 `), import.meta.url);
 const { refuseSQLiteAuthFnUpgrade, resolveSQLiteAuthFnTarget } = await import('../src/utils/authfn-v4-sqlite-target.ts');
 const { createMigrationPlan, diffTables } = await import('../src/utils/schema-diff.ts');
-const { generateDrizzleMigration } = await import('../src/utils/generators.ts');
+const { generateDrizzleMigration, generateKyselyMigration } = await import('../src/utils/generators.ts');
 
 const namespace = 'tenant_auth';
 const tracker = '_superfunctions_schema_versions';
@@ -221,4 +222,38 @@ test('a database already at v4 is not resolved for the marker upgrade', async (t
   const target = await resolveSQLiteAuthFnTarget(db, { type: 'drizzle', drizzle: { dialect: 'sqlite', schemaVersionsTable: drizzleTracker } },
     { ...auth, version: 5 }, 4);
   assert.deepEqual([target.version, target.token], [4, undefined]);
+});
+
+test('a fresh install reverted by its generated Kysely down step plans a fresh install again', async (t) => {
+  const { db, read } = fixture(t, { version: 0 });
+  db.exec(`CREATE TABLE ${tracker} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT)`);
+  const adapter = { type: 'kysely', kysely: { dialect: 'sqlite', schemaVersionsTable: tracker } };
+  const freshPlan = async () => {
+    const target = await resolveSQLiteAuthFnTarget(db, adapter, auth, read());
+    assert.equal(target.version, 0);
+    return createMigrationPlan(namespace, target.version, auth.version, diffTables(auth.tables, [], namespace));
+  };
+  const { content } = generateKyselyMigration(await freshPlan(), auth.tables, 'sqlite');
+  const source = stripTypeScriptTypes(content.replace("'kysely'", JSON.stringify(import.meta.resolve('kysely'))));
+  const migration = await import('data:text/javascript,' + encodeURIComponent(source));
+  const database = {
+    // Kysely's driver passes a parameter array; node:sqlite takes positional values and no Date.
+    prepare: (sql) => {
+      const statement = db.prepare(sql);
+      const values = (params) => params.map((value) => value instanceof Date ? value.toISOString() : value);
+      return { reader: /^\s*(select|with)\b/i.test(sql), all: (params) => statement.all(...values(params)), run: (params) => statement.run(...values(params)) };
+    },
+    close: () => {},
+  };
+  const kysely = new Kysely({ dialect: new SqliteDialect({ database }) });
+  t.after(() => kysely.destroy());
+  await kysely.transaction().execute(migration.up);
+  assert.equal(read(), 4);
+  await kysely.transaction().execute(migration.down);
+  assert.deepEqual(db.prepare(`SELECT version FROM ${tracker}`).all().map(({ version }) => version), [0]);
+  const replan = generateKyselyMigration(await freshPlan(), auth.tables, 'sqlite');
+  assert.equal(replan.content.replace(/\d{8,}/g, ''), content.replace(/\d{8,}/g, ''));
+
+  db.exec(`UPDATE ${tracker} SET version = -1`);
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, auth, -1), /records an invalid version \(-1\)/);
 });

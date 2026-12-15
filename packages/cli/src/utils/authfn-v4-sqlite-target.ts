@@ -103,7 +103,8 @@ export async function resolveSQLiteAuthFnTarget(
     const stored = rows[0]?.version;
     version = rows.length ? Number(stored) : 0;
     // Only an INTEGER value is a version: Number() would also turn a NULL, text or BLOB into one.
-    if (rows.length && ((typeof stored !== 'number' && typeof stored !== 'bigint') || !Number.isSafeInteger(version) || version < 1)) {
+    // A row at 0, as a reverted fresh install leaves it, means not installed.
+    if (rows.length && ((typeof stored !== 'number' && typeof stored !== 'bigint') || !Number.isSafeInteger(version) || version < 0)) {
       refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records an invalid version (${String(rows[0].version)})`);
     }
   }
