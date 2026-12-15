@@ -9,6 +9,7 @@ import {
   type OfflineQueuePrincipal,
   type OfflineQueueUploader,
 } from '../offline/queue.js';
+import type { QueueContext } from '../offline/queue-context.js';
 import { UPLOAD_SESSION_ENDED_ERROR, createUploadSessionEndedError } from '../upload-manager.js';
 import {
   ChannelBus,
@@ -289,28 +290,80 @@ describe('two tabs sharing one storage and lock manager', () => {
     expect(await b.get(FILE_ID)).toMatchObject({ phase: 'published', upload: { versionId: 'ver_1' } });
   });
 
-  it('never applies an older generation’s upload, verification or publication to a newer one', async () => {
-    const upload = deferred<{ fileId: string; versionId: string }>();
-    const verify = vi.fn(async () => ({ verified: true as const }));
-    const publish = vi.fn(async () => ({}));
-    const uploadOld = vi.fn(() => upload.promise);
-    const a = tab('a', { uploader: { upload: uploadOld }, hooks: { verify, publish: { run: publish } } });
+  it.each([
+    ['replaced', 'succeeds'],
+    ['removed', 'succeeds'],
+    ['replaced', 'fails'],
+  ] as const)('replans a %s generation in the same batch after its upload %s', async (change, outcome) => {
+    const oldUpload = deferred<{ fileId: string; versionId: string }>();
+    const started = deferred<string>();
+    const uploader = recordingUploader();
+    const upload = vi.fn(uploader.upload).mockImplementationOnce(async (input) => {
+      await input.assertPrincipal();
+      started.resolve(input.idempotencyKey);
+      return oldUpload.promise;
+    });
+    const a = tab('a', { uploader: { upload } });
     const b = tab('b');
-    await stage(a, 'old');
-    const running = a.process(FILE_ID);
-    await vi.waitFor(() => expect(uploadOld).toHaveBeenCalledTimes(1));
-    await stage(b, 'new');
+    const nextFileId = 'file_00000000entry02';
+    const old = await stage(a, 'old');
+    await stage(a, 'next', { fileId: nextFileId });
+    const running = a.processAll();
+    const oldKey = await started.promise;
+    const replacement = change === 'replaced'
+      ? (await stage(b, 'new', { expectedGeneration: old.entry.generation })).entry
+      : undefined;
+    if (!replacement) expect(await b.cancel(FILE_ID, old.entry.generation)).toBe(true);
 
-    upload.resolve({ fileId: FILE_ID, versionId: 'ver_old' });
-    expect(await running).toEqual({ status: 'superseded' });
-    expect(verify).not.toHaveBeenCalled();
-    expect(publish).not.toHaveBeenCalled();
-    expect(await b.get(FILE_ID)).toMatchObject({ generation: 2, phase: 'staged', state: 'provisional' });
-    expect(dataFiles()).toEqual([expect.stringMatching(/\/g2\.bin$/)]);
+    if (outcome === 'succeeds') oldUpload.resolve({ fileId: FILE_ID, versionId: 'ver_old' });
+    else oldUpload.reject(new Error('test upload failure'));
+    expect(await running).toMatchObject([
+      {
+        entryId: FILE_ID,
+        result: replacement
+          ? { status: 'published', entry: { generation: replacement.generation, upload: { versionId: 'ver_1' } } }
+          : { status: 'not-found' },
+      },
+      { entryId: nextFileId, result: { status: 'published' } },
+    ]);
+    expect(uploader.calls.map(({ body }) => body)).toEqual(replacement ? ['new', 'next'] : ['next']);
+    expect(uploader.calls.map(({ idempotencyKey }) => idempotencyKey)).not.toContain(oldKey);
   });
 });
 
 describe('late hook results', () => {
+  it('leaves waiters pending if a pass aborts after the observation principal check resolves', async () => {
+    const controller = new AbortController();
+    const a = tab('a', {
+      hooks: { publish: { run: async () => ({}) } },
+      observeIntervalMs: 0,
+    });
+    const staged = await stage(a);
+    const waiter = a.whenSettled(FILE_ID, staged.entry.generation);
+    const delivered = vi.fn();
+    void waiter.then(delivered, delivered);
+    await a.get(FILE_ID);
+
+    const context = a as unknown as Pick<QueueContext, 'principalMatches'>;
+    const check = vi.spyOn(context, 'principalMatches');
+    a.subscribe((event) => {
+      if (event.type !== 'published') return;
+      check.mockImplementationOnce(() => {
+        const match = deferred<boolean>();
+        queueMicrotask(() => {
+          match.resolve(true);
+          controller.abort();
+        });
+        return match.promise;
+      });
+    });
+
+    await expect(a.process(FILE_ID, { signal: controller.signal })).resolves.toEqual({ status: 'stopped', reason: 'aborted' });
+    expect(delivered).not.toHaveBeenCalled();
+    await expect(a.get(FILE_ID)).resolves.toMatchObject({ state: 'published' });
+    await expect(waiter).resolves.toMatchObject({ generation: staged.entry.generation, state: 'published' });
+  });
+
   it('never applies a verification that finishes after its generation was replaced', async () => {
     const verifying = deferred<{ verified: true }>();
     const verify = vi.fn(() => verifying.promise);
