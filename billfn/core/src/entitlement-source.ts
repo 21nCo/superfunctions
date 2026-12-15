@@ -13,27 +13,21 @@ export function storedPriceKind(subscription: BillFnSubscription): BillingPriceK
   return kind === 'one_time' || kind === 'subscription' ? kind : undefined;
 }
 
-/**
- * Selects from the account's accepted subscriptions, independently of their write order. With `now`, a recurring
- * period that has ended without renewing no longer counts as entitled, though its expiry notice has not arrived.
- */
-export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: readonly BillFnSubscription[], now?: number) {
+/** Selects from the account's accepted subscriptions, independently of their write order. */
+export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: readonly BillFnSubscription[]) {
   const sources = subscriptions.map((subscription) => {
     const index = catalog.plans.findIndex((plan) => plan.planKey === subscription.planKey);
     const plan = catalog.plans[index];
     const kind = storedPriceKind(subscription) ?? plan?.prices.find(
       (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
     )?.kind;
-    const end = periodEnd(subscription.currentPeriodEnd);
-    const lapsed = now !== undefined && kind === 'subscription' && subscription.autoRenew === false && end < now &&
-      end !== Number.MIN_SAFE_INTEGER;
     return {
       subscription,
       plan,
-      status: plan && !lapsed ? entitlementStatus(subscription.status) : 'inactive' as const,
+      status: plan ? entitlementStatus(subscription.status) : 'inactive' as const,
       renewing: kind === 'subscription',
       planRank: index === -1 ? catalog.plans.length : index,
-      periodEnd: end
+      periodEnd: periodEnd(subscription.currentPeriodEnd)
     };
   });
   // A legacy purchase with no exact match has the same precedence as a known lifetime purchase.

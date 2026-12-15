@@ -18,14 +18,6 @@ function source(id, fields = {}) {
 const firstPlan = source('first-plan', { planKey: 'first' });
 const lifetime = source('lifetime-purchase', { priceId: lifetimePrice.priceId });
 
-test('a lapsed non-renewing recurring period no longer counts as entitled once now is known', () => {
-  const lapsed = source('lapsed', { planKey: 'first', autoRenew: false, currentPeriodEnd: '2026-01-01T00:00:00.000Z' });
-  const current = source('current', { autoRenew: true, currentPeriodEnd: '2027-01-01T00:00:00.000Z' });
-  const now = Date.parse('2026-06-01T00:00:00.000Z');
-  assert.equal(selectEntitlementSource(catalog, [lapsed, current], now)?.subscription.id, 'current');
-  assert.equal(selectEntitlementSource(catalog, [lapsed, current])?.subscription.id, 'lapsed');
-});
-
 for (const [description, sources, expected] of [
   ['entitled monthly beats expired lifetime', [firstPlan, { ...lifetime, status: 'expired' }], firstPlan.id],
   ['legacy lifetime beats a monthly plan ranked higher', [firstPlan, lifetime], lifetime.id],

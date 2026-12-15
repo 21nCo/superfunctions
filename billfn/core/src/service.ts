@@ -4714,11 +4714,7 @@ async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): 
       where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
       namespace: deps.namespace
     });
-    const source = selectEntitlementSource(
-      deps.catalog,
-      subscriptions.filter((subscription) => !isImportPending(subscription)),
-      deps.now().getTime()
-    );
+    const source = selectEntitlementSource(deps.catalog, subscriptions.filter((subscription) => !isImportPending(subscription)));
     const subscription = source?.subscription;
     const planKey = subscription?.planKey ?? existing?.planKey;
     if (planKey === undefined) {

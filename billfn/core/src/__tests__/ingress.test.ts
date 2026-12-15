@@ -96,7 +96,7 @@ function createSignedDodoProvider(seenMetadata: Array<Record<string, unknown> | 
             checkoutStatus: 'succeeded',
             providerSubscriptionId: payload.data.subscription_id,
             currentPeriodStart: '2026-11-13T00:00:00.000Z',
-            currentPeriodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            currentPeriodEnd: '2026-12-13T00:00:00.000Z',
             raw: payload.data
           },
           raw: payload
