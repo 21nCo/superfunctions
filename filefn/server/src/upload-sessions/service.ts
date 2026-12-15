@@ -276,7 +276,8 @@ const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
 // the field) running during a rolling upgrade gives an identical retry this
 // same session rather than a conflict or a second session.
 const PENDING_ADMISSION = 'pending';
-const WITHDRAWN_ADMISSION = { status: 'aborted', admission: 'withdrawn' } as const;
+// Keep the allocation for the sweep without linking it to file deletion.
+const WITHDRAWN_ADMISSION = { status: 'aborted', admission: 'withdrawn', fileId: null } as const;
 
 function scopeIdempotencyKey(idempotencyKey: string, ctx: FileProviderContext): string {
   const scope = JSON.stringify([ctx.principalId || 'anonymous', ctx.tenantId || null, idempotencyKey]);
@@ -1648,9 +1649,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const keyInFlight = () =>
         new errors.FileFnError(errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
       // Writes `data` only while the session is still pending admission.
-      // Return the row after the write, never infer its state
-      // from the write's result: an adapter that reselects the row with the
-      // original condition throws or returns nothing for a write that landed.
       const updateKeyIf = async (
         uploadSessionId: string,
         data: Partial<UploadSession>,
@@ -1972,14 +1970,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // Releases the multipart upload of an init whose key another process
       // admitted (only an insert across processes can lose after allocating).
       const releaseUnusedStorage = async () => {
-        if (!storageUploadId || !storage.abortMultipartUpload) return;
-        try {
-          await storage.abortMultipartUpload({ key: storageKey, target: storageTarget, uploadId: storageUploadId });
-          return;
-        } catch {
-          // Kept for the sweep below.
+        if (storageUploadId && storage.abortMultipartUpload) {
+          try {
+            await storage.abortMultipartUpload({ key: storageKey, target: storageTarget, uploadId: storageUploadId });
+            return;
+          } catch {
+            // Kept for the sweep below.
+          }
         }
-        await insertRow(null, WITHDRAWN_ADMISSION);
+        if (storageUploadId) await insertRow(null, WITHDRAWN_ADMISSION);
       };
       // An adapter's unique-constraint claim does not prove the store enforces
       // the key (a generated schema may lack the index), so a keyed session is
