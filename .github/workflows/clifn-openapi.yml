@@ -76,7 +76,7 @@ jobs:
   openapi:
     name: CliFn OpenAPI (${{ matrix.os }})
     needs: inputs
-    if: github.repository == '21nCo/superfunctions' && needs.inputs.outputs.run == 'true'
+    if: github.repository == '21nCo/superfunctions' && (needs.inputs.outputs.run == 'true')
     strategy:
       fail-fast: false
       matrix:
