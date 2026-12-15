@@ -311,6 +311,29 @@ describe('Apple refund settlement', () => {
     expect(await env.db.findOne({ model: 'subscriptions', namespace: 'billfn', where })).toMatchObject({ providerChargeId: expect.not.stringMatching(/^txn_old$/) });
   });
 
+  it('retries a retired-price refund whose read cannot confirm the charge when a mutation window opened after the notice was matched', async () => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock, retirePrice: true });
+    const { id, metadata } = env.verified.subscription;
+    const where = [{ field: 'id', operator: 'eq' as const, value: id }];
+    env.live.transactionId = 'txn_current';
+    const findOne = env.db.findOne.bind(env.db);
+    let opened = false;
+    const spy = vi.spyOn(env.db, 'findOne').mockImplementation(async (params: any) => {
+      const byId = params.model === 'subscriptions' && params.where?.some((w: any) => w.field === 'id' && w.value === id);
+      if (byId && !opened) {
+        opened = true;
+        await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: { metadata: {
+          ...metadata, billfnProviderMutationStartedAt: new Date(clock.current).toISOString()
+        } } });
+      }
+      return findOne(params);
+    });
+    clock.current += 3000;
+    await expect(env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5, signedDate: clock.current - 1000 })).rejects.toBeDefined();
+    spy.mockRestore();
+  });
+
   it('revokes access for a refund of a renewal on a row with no stored charge', async () => {
     const env = await subscribed();
     const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
