@@ -1,29 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import * as entries from '../offline/queue-entries.js';
-import * as lifecycle from '../offline/queue-lifecycle.js';
-import * as storage from '../offline/queue-storage.js';
-import * as migration from '../offline/queue-migration.js';
-import * as replay from '../offline/queue-replay.js';
 import type { QueueContext } from '../offline/queue-context.js';
-import {
-  OfflineQueueError,
-  type OfflineQueueDirectoryHandle,
-  type OfflineQueuePrincipal,
-  type OfflineQueueUploader,
-} from '../offline/queue-contract.js';
-import {
-  CREDENTIALS_UNAVAILABLE_ERROR,
-  normalizeOfflineQueuePartition,
-  partitionIdentity,
-  type GenerationState,
-  type JournalRecord,
-} from '../offline/queue-support.js';
+import { OfflineQueueError, type OfflineQueueDirectoryHandle, type OfflineQueueUploader } from '../offline/queue-contract.js';
+import { CREDENTIALS_UNAVAILABLE_ERROR, type GenerationState, type JournalRecord } from '../offline/queue-support.js';
 import { createHttpClient } from '../client.js';
 import { UploadManager } from '../upload-manager.js';
-import { MemFs, lockManager } from './helpers/queue-memfs.js';
+import { ALICE, BOB, makeRealQueue } from './helpers/queue-harness.js';
 
-const ALICE: OfflineQueuePrincipal = { kind: 'user', principalId: 'test-alice', tenantId: 'test-tenant' };
-const BOB: OfflineQueuePrincipal = { kind: 'user', principalId: 'test-bob', tenantId: 'test-tenant' };
 const ENTRY = 'test-entry';
 const SCOPE = 'rs_test-replay-scope';
 const OTHER_SCOPE = 'rs_test-other-scope';
@@ -35,51 +17,34 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
-/** A queue whose staging, lifecycle, storage, migration and replay functions are all the real ones. */
-function makeQueue(uploader: OfflineQueueUploader, maxUploadAttempts = 3) {
-  const fs = new MemFs();
-  let principal = ALICE;
-  const partition = normalizeOfflineQueuePartition({ serviceId: 'test-file-service', principal: ALICE });
-  const coordinator = lockManager();
-  const queue = {
-    ...entries,
-    ...lifecycle,
-    ...storage,
-    ...migration,
-    ...replay,
-    options: { currentPrincipal: async () => principal, uploader },
-    partition,
-    identity: partitionIdentity(partition),
-    instanceId: 'test-instance',
-    rootDirName: 'test-queue',
-    legacyRootDirName: 'test-legacy',
-    coordinator,
-    getRoot: async () => fs.root,
-    limits: { maxEntries: 100, maxBytes: 1 << 20 },
-    terminalRetentionMs: 1e9,
-    maxUploadAttempts,
-    observeIntervalMs: 0,
-    observeTimer: undefined,
-    lifetime: new AbortController(),
-    entryControllers: new Map(),
-    stepAdmissions: new WeakMap(),
-    waiters: new Map(),
-    listeners: new Set(),
-    workListeners: new Set(),
-    disposeListeners: new Set(),
-    txFence: undefined,
-    txRevision: undefined,
-    seenRevision: undefined,
-    objectUrls: new Map(),
-    applied: new Map(),
-    partitionIdPromise: undefined,
-    channelPromise: undefined,
-    posting: Promise.resolve(),
-    disposed: false,
-    capabilities: () => ({ durable: true }),
-    workChannel: async () => undefined,
-  } as unknown as QueueContext;
-  return { fs, queue, switchTo: (next: OfflineQueuePrincipal) => (principal = next) };
+const makeQueue = (uploader: OfflineQueueUploader, maxUploadAttempts = 3) => makeRealQueue({ uploader, maxUploadAttempts });
+
+/**
+ * Pauses every principal guard that starts after a journal write marked the
+ * generation dispatched (the last check before a request goes out) until
+ * `resume`; `paused` resolves once `count` guards wait.
+ */
+function pauseAfterDispatchMark(queue: QueueContext, count: number) {
+  let marked = false;
+  let waiting = 0;
+  let onPaused!: () => void;
+  let resume!: () => void;
+  const paused = new Promise<void>((r) => (onPaused = r));
+  const resumed = new Promise<void>((r) => (resume = r));
+  const writeRecord = queue.writeRecord;
+  queue.writeRecord = async function (this: QueueContext, dir: OfflineQueueDirectoryHandle, record: JournalRecord) {
+    await writeRecord.call(this, dir, record);
+    if (record.current.dispatched) marked = true;
+  };
+  const guardPrincipal = queue.guardPrincipal;
+  queue.guardPrincipal = async function (this: QueueContext, signal: AbortSignal) {
+    if (marked) {
+      if (++waiting === count) onPaused();
+      await resumed;
+    }
+    return guardPrincipal.call(this, signal);
+  };
+  return { paused, resume };
 }
 
 const current = (queue: QueueContext): Promise<GenerationState | null> =>
@@ -164,37 +129,18 @@ describe('offline replay admission', () => {
         await returnGate.promise;
         return outcome;
       };
-      // Pause every guard that starts after the dispatch mark committed: the last check before a request goes out.
-      let marked = false;
-      let pausedGuards = 0;
-      const paused = deferred();
-      const resume = deferred();
-      const writeRecord = queue.writeRecord;
-      queue.writeRecord = async function (this: QueueContext, dir: OfflineQueueDirectoryHandle, record: JournalRecord) {
-        await writeRecord.call(this, dir, record);
-        if (record.current.dispatched) marked = true;
-      };
-      const guardPrincipal = queue.guardPrincipal;
-      queue.guardPrincipal = async function (this: QueueContext, signal: AbortSignal) {
-        if (marked) {
-          pausedGuards += 1;
-          if (pausedGuards === admissions) paused.resolve();
-          await resume.promise;
-        }
-        return guardPrincipal.call(this, signal);
-      };
-
+      const { paused, resume } = pauseAfterDispatchMark(queue, admissions);
       const admission = new AbortController();
       const staging = queue.stageAdmitted(stageInput, admission.signal);
       await released.promise;
       const pass = new AbortController();
       const processing = queue.process(ENTRY, { signal: pass.signal });
-      await paused.promise;
+      await paused;
       expect((await current(queue))?.dispatched).toBe(true);
 
       if (refusal === 'abort') pass.abort();
       else switchTo(BOB);
-      resume.resolve();
+      resume();
       await Promise.all(settledUploads);
       expect(await processing).toEqual({
         status: 'stopped',
@@ -220,26 +166,11 @@ describe('offline replay admission', () => {
     const { queue } = makeQueue(parallelUploader(sent));
     const staged = await queue.stage(stageInput);
     if (staged.status !== 'staged') throw new Error(staged.status);
-    const resume = deferred();
-    const paused = deferred();
-    let marked = false;
-    const writeRecord = queue.writeRecord;
-    queue.writeRecord = async function (this: QueueContext, dir: OfflineQueueDirectoryHandle, record: JournalRecord) {
-      await writeRecord.call(this, dir, record);
-      if (record.current.dispatched) marked = true;
-    };
-    const guardPrincipal = queue.guardPrincipal;
-    queue.guardPrincipal = async function (this: QueueContext, signal: AbortSignal) {
-      if (marked) {
-        paused.resolve();
-        await resume.promise;
-      }
-      return guardPrincipal.call(this, signal);
-    };
+    const { paused, resume } = pauseAfterDispatchMark(queue, 1);
     const processing = queue.process(ENTRY);
-    await paused.promise;
+    await paused;
     await expect(queue.abortStaged(ENTRY, 1)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_UPLOAD_STARTED' });
-    resume.resolve();
+    resume();
     expect(await processing).toMatchObject({ status: 'published', entry: { generation: 1 } });
     expect(sent).toHaveLength(2);
   });
