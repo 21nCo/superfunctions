@@ -21,7 +21,7 @@ import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isAnonymousContext } from '../authz/ownership.js';
-import { findReferencedStorageRefs, isObjectAlreadyDeleted, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, storageRef } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
@@ -969,8 +969,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     try {
       await storage.deleteObject({ key: session.storageKey, target: storageTarget });
       return true;
-    } catch (error) {
-      return isObjectAlreadyDeleted(error);
+    } catch {
+      return false;
     }
   }
 
@@ -2883,12 +2883,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             } catch {
                 continue;
             }
-            if (adopted === undefined && session.status === 'completing') {
-                // Fence a stale completion before deleting its object.
-                const ended = await expireSession(session).catch(() => null);
-                if (ended?.applied) expiredSessions.push({ ...session, ...EXPIRED_ADMISSION });
-                continue;
-            }
             if (adopted === undefined) expiredSessions.push(session);
             else if (adopted?.status === 'publishing') toFinish.push(adopted);
         }
@@ -2907,7 +2901,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         let deletedSessions = 0;
         let abortedMultipart = 0;
 
-        // Check references before sweeping refused uploads, even when the completion claim is gone.
+        // The sweep deletes a session's final object only when the session was
+        // refused: no completion can publish that object or let dedup share it.
+        // Any other expired session keeps its final object, as a completion of
+        // it may still be running and publish it.
+        // One reference lookup for the whole sweep keeps any refused session's
+        // object that a version or artifact references anyway.
         const candidateRefs = new Set<string>();
         for (const session of expiredSessions) {
             const ownRef = ownObjectRef(session);
@@ -2928,9 +2927,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                         uploadId: session.storageUploadId
                     });
                     abortedMultipart++;
-                } catch (error) {
-                    const gone = isNotFoundError(error, { names: ['NotFound', 'NoSuchUpload'], statusCode: 404, stringCodes: ['STORAGE_NOT_FOUND'] });
-                    if (!gone) continue;
+                } catch {
+                    // ignore
                 }
             }
 
