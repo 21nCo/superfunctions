@@ -22,13 +22,15 @@ export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: r
       (price) => price.priceId === subscription.priceId && price.provider === subscription.provider
     )?.kind;
     const status = plan ? entitlementStatus(subscription.status) : 'inactive' as const;
-    // A recurring period that stopped renewing and ended before another subscription of the account began, or before one was canceled, is
+    // A recurring period that stopped renewing and ended before another subscription of the account began, or before one was canceled or expired, is
     // superseded, whatever happened to that subscription since. Grace and billing retry are left alone.
     const end = periodEnd(subscription.currentPeriodEnd);
     const superseded = kind === 'subscription' && subscription.autoRenew === false &&
       (status === 'active' || status === 'trialing') && end !== Number.MIN_SAFE_INTEGER &&
       subscriptions.some((other) => other !== subscription &&
-        (Date.parse(other.currentPeriodStart ?? '') > end || Date.parse(other.canceledAt ?? '') > end));
+        (Date.parse(other.currentPeriodStart ?? '') > end || Date.parse(other.canceledAt ?? '') > end ||
+          // An overlapping subscription that expired after this period's end shows time passed it.
+          (other.status === 'expired' && Date.parse(other.currentPeriodEnd ?? '') > end)));
     return {
       subscription,
       plan,

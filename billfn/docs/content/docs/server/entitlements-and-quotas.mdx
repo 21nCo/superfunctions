@@ -39,7 +39,7 @@ BillFn selects one source from the account's accepted subscriptions using the fo
 4. Later period ends first. Missing or invalid period ends come last.
 5. Subscription IDs in ascending order.
 
-A recurring `active` or `trialing` subscription with auto-renew off is treated as ended, and does not entitle the account, once another subscription of the account has begun or been canceled after its period end. A `grace` subscription is never treated this way.
+A recurring `active` or `trialing` subscription with auto-renew off is treated as ended, and does not entitle the account, once another subscription of the account has begun, been canceled, or expired after its period end. A `grace` subscription is never treated this way.
 
 BillFn records the verified price kind on the subscription. For older rows without that kind, it looks up the exact price by plan, provider, and price ID. If the price is unavailable, the legacy row ranks with lifetime purchases. A subscription whose plan is missing from the catalog provides no active entitlement. The selected plan supplies the snapshot's features and limits.
 
