@@ -361,6 +361,40 @@ describe('pending actions are resolved when a transaction starts', () => {
     await expect(queue.whenSettled('test-entry', entry.generation)).resolves.toMatchObject({ phase: 'published' });
   });
 
+  it('finishes a pending removal with no bytes of its own on a full disk by freeing bytes no record needs', async () => {
+    const { fs, queue } = makeQueue();
+    const gone = await stageOne(queue, 'test-entry-gone');
+    await publish(queue, 'test-entry-gone');
+    (await entryDirOf(fs, queue, 'test-entry-gone'))!.files.delete('g1.bin'); // reclaimed earlier
+    await stageOne(queue, 'test-entry-kept');
+    await publish(queue, 'test-entry-kept');
+    const meta = rawMeta(fs)!;
+    meta.action = { kind: 'remove', key: await queue.entryKey('test-entry-gone'), entryId: 'test-entry-gone', operationId: gone.operationId, generation: gone.generation };
+    part(fs).files.set(PARTITION_META_FILE, new TextEncoder().encode(await frameRecord(meta)));
+    fs.fault = (op) => {
+      if (isMetaWrite(op) && queuedFiles(fs).length > 0) throw quota();
+    };
+    expect(await queue.list()).toMatchObject([{ entryId: 'test-entry-kept', phase: 'published' }]);
+    fs.fault = undefined;
+    expect(rawMeta(fs)?.action).toBeUndefined();
+    expect(rawMeta(fs)?.tombstones.map((t) => t.entryId)).toEqual(['test-entry-gone']);
+    expect(queuedFiles(fs)).toEqual([]);
+  });
+
+  it('fails closed on unexpected files in a recovered entry and removes nothing', async () => {
+    const { fs, queue } = makeQueue();
+    await stageOne(queue, 'test-entry');
+    const meta = rawMeta(fs)!;
+    meta.action = { kind: 'create', key: await queue.entryKey('test-entry-new'), entryId: 'test-entry-new', operationId: 'op_test-new', generation: 2 };
+    meta.lastGeneration = 2;
+    part(fs).files.set(PARTITION_META_FILE, new TextEncoder().encode(await frameRecord(meta)));
+    const dir = await part(fs).getDirectoryHandle(await queue.entryKey('test-entry-new'), { create: true });
+    dir.files.set('test-unrelated.txt', new TextEncoder().encode('keep'));
+    await expect(queue.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    expect(dir.files.has('test-unrelated.txt')).toBe(true);
+    expect(part(fs).dirs.has(await queue.entryKey('test-entry-new'))).toBe(true);
+  });
+
   it('fails closed on a pending action whose key is not its entry key', async () => {
     const { fs, queue } = makeQueue();
     await stageOne(queue, 'test-entry');

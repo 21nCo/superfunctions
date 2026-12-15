@@ -105,11 +105,12 @@ export async function transact<T>(
   const name = await this.partitionLockName();
   const root = await this.getRoot!();
   const signal = options.signal;
+  let recovering = true; // recovery always runs behind the principal check
   const fence: Fence = async () => {
     this.assertUsable();
     if (signal?.aborted) throw abortError();
     // Only `withdrawDispatch` skips the principal (see there).
-    if (!options.anyPrincipal) await this.assertPrincipal(signal ?? this.lifetime.signal);
+    if (!options.anyPrincipal || recovering) await this.assertPrincipal(signal ?? this.lifetime.signal);
     this.assertUsable();
     if (signal?.aborted) throw abortError();
   };
@@ -128,7 +129,7 @@ export async function transact<T>(
         this.txFence = fence;
         this.txRevision = tx;
         try {
-          await recoverAction.call(this, partitionDir, !options.anyPrincipal); // before `fn` reads anything (docs/queue-recovery.md)
+          await recoverAction.call(this, partitionDir).then(() => (recovering = false)); // before `fn` reads anything (docs/queue-recovery.md)
           const value = await fn(root);
           if (options.disclose) await fence();
           return value;
@@ -649,12 +650,11 @@ async function clearAction(this: QueueContext, partitionDir: Dir, action: QueueA
  * rolls any other create or abort back, keeping a replaced journal and the reservation;
  * finishes a remove once its journal is verified. Anything else fails closed.
  */
-async function recoverAction(this: QueueContext, partitionDir: Dir, principal: boolean): Promise<void> {
+async function recoverAction(this: QueueContext, partitionDir: Dir): Promise<void> {
+  await this.txFence!();
   const meta = await this.loadMeta(partitionDir);
   const action = meta.action;
   if (!action) return;
-  // A transaction exempt from the principal check (withdrawing a dispatch) never finishes a pending action.
-  if (!principal) await this.assertPrincipal(this.lifetime.signal);
   if (action.key !== (await this.entryKey(action.entryId))) throw unrecoverable('A pending action names another entry key');
   const dir = await getDir(partitionDir, action.key);
   const read: JournalRead = dir ? await this.inspectJournal(dir) : { state: 'missing' };
@@ -667,14 +667,22 @@ async function recoverAction(this: QueueContext, partitionDir: Dir, principal: b
         (retires.entryId !== action.entryId || retires.phase !== 'published' || !(retires.generation < action.generation)))) throw unrecoverable('A committed staging cannot be verified');
     const tombstones = retires ? [...meta.tombstones.filter((t) => t.entryId !== retires.entryId || t.generation !== retires.generation),
       { entryId: retires.entryId, generation: retires.generation, removedAt: new Date().toISOString(), entry: retires }] : meta.tombstones;
+    for (const name of await listNames(dir!, 'file')) if (/^g\d+\.bin$/.test(name) && name !== file) await this.removePath(dir!, name); // the replaced bytes make room
     delete meta.action;
     return this.writeMeta(partitionDir, { ...meta, tombstones });
   }
   if (rollback ? exact || (read.state === 'ok' ? !(cur && cur.generation < action.generation) : read.state !== 'missing')
       : action.kind !== 'remove' || (read.state === 'ok' ? !exact : read.state !== 'missing')) throw unrecoverable(`A pending ${action.kind} action does not match its journal`);
+  const names = dir ? await listNames(dir, 'file') : [];
+  if (dir && ((await listNames(dir, 'directory')).length || names.some((name) => name !== JOURNAL_FILE && !/^g\d+\.bin$/.test(name) && name !== cancelMarker(action.operationId)))) throw unrecoverable('Unexpected files in a recovered entry');
   // Bytes no exact journal can publish (the lock is held) go before any metadata write: on a full disk that write then fits.
-  for (const name of dir ? await listNames(dir, 'file') : []) if (rollback ? name === file : name !== JOURNAL_FILE) await this.removePath(dir!, name);
-  if (action.kind === 'remove' && record) await this.noteRemoval(partitionDir, [record]);
+  for (const name of names) if (rollback ? name === file : name !== JOURNAL_FILE) await this.removePath(dir!, name);
+  if (action.kind === 'remove' && record) await this.noteRemoval(partitionDir, [record]).catch(async (error) => {
+    if (!isQuotaError(error)) throw error; // its own bytes were not enough: bytes no record needs (published, cancelled, unnamed) go, then one retry
+    for (const key of await listNames(partitionDir, 'directory')) { const other = (await getDir(partitionDir, key))!, read = await this.inspectJournal(other);
+      if (read.state === 'ok') for (const name of await listNames(other, 'file')) if (/^g\d+\.bin$/.test(name) && (read.cancelled || read.record.current.phase === 'published' || name !== read.record.current.dataFile)) await this.removePath(other, name); }
+    await this.noteRemoval(partitionDir, [record]);
+  });
   const kept = rollback && record ? dir! : undefined;
   if (!kept && dir) await this.removePath(partitionDir, action.key, true);
   await clearAction.call(this, partitionDir, action, kept);
