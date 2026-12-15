@@ -68,5 +68,16 @@ try {
   // Both resolution modes: import (.d.mts) and require (.d.ts).
   for (const extension of ['mts', 'cts']) writeFileSync(join(temporary, 'consumer.' + extension), typed);
   execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--strict', '--skipLibCheck', '--noEmit', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'consumer.mts', 'consumer.cts'], { cwd: temporary, stdio: 'inherit', timeout: 30000 });
+  writeFileSync(join(temporary, 'legacy.ts'), `
+    import { AwsSesAdapter, awsSesAdapter, ValidationError } from 'sendfn';
+    const adapter: AwsSesAdapter = awsSesAdapter({
+      region: 'us-east-1', accessKeyId: 'local', secretAccessKey: 'local',
+    });
+    void adapter;
+    void new ValidationError('test-error');
+  `);
+  execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--strict',
+    '--skipLibCheck', '--noEmit', '--target', 'ES2022', '--module', 'CommonJS', '--moduleResolution',
+    'node10', 'legacy.ts'], { cwd: temporary, stdio: 'inherit', timeout: 30000 });
   console.log('Fresh five-tarball SES typed ESM/CJS consumers passed; SDK ' + (process.env.SENDFN_SES_VERSION ?? 'resolved declared range'));
 } finally { rmSync(temporary, { recursive: true, force: true }); }

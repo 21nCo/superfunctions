@@ -3,10 +3,20 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    alias: {
-      'sendfn/errors': fileURLToPath(new URL('./src/errors.ts', import.meta.url)),
-      'sendfn/adapters/aws-ses': fileURLToPath(new URL('./src/email/aws-ses-adapter.ts', import.meta.url)),
-    },
+    alias: [
+      {
+        find: /^#sendfn-sdk\/(.+)$/,
+        replacement: fileURLToPath(new URL('./src/utils/provider-sdks/$1.cjs', import.meta.url)),
+      },
+      {
+        find: 'sendfn/errors',
+        replacement: fileURLToPath(new URL('./src/errors.ts', import.meta.url)),
+      },
+      {
+        find: 'sendfn/adapters/aws-ses',
+        replacement: fileURLToPath(new URL('./src/email/aws-ses-adapter.ts', import.meta.url)),
+      },
+    ],
   },
   test: {
     environment: 'node',

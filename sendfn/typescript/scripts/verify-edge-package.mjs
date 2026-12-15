@@ -83,6 +83,17 @@ try {
     execFileSync(process.execPath, [entry], { cwd: temporary, stdio: 'inherit', timeout: 30_000 });
   }
 
+  const mixed = join(temporary, 'mixed.mjs');
+  writeFileSync(mixed, `
+    import assert from 'node:assert/strict';
+    import { createRequire } from 'node:module';
+    import { SendFnProviderDependencyError } from 'sendfn/errors';
+    const require = createRequire(import.meta.url);
+    const { apnsAdapter } = require('sendfn/adapters/apns');
+    assert.throws(() => apnsAdapter({ bundleId: 'example.test' }), SendFnProviderDependencyError);
+  `);
+  execFileSync(process.execPath, [mixed], { cwd: temporary, stdio: 'inherit', timeout: 30_000 });
+
   console.log('Fresh SendFn edge install, types, bundle and missing provider checks passed.');
 } finally {
   rmSync(temporary, { recursive: true, force: true });

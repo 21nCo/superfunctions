@@ -67,14 +67,8 @@
       }
     },
     "./errors": {
-      "import": {
-        "types": "./dist/errors.d.mts",
-        "default": "./dist/errors.mjs"
-      },
-      "require": {
-        "types": "./dist/errors.d.ts",
-        "default": "./dist/errors.js"
-      }
+      "types": "./dist/errors.d.ts",
+      "default": "./dist/errors.js"
     }
   },
   "scripts": {
@@ -162,7 +156,14 @@
     "vitest": "^3.2.4",
     "zod": "^3.25.0"
   },
-  "imports": {
-    "#sendfn-sdk/*": "./src/utils/provider-sdks/*.cjs"
+  "typesVersions": {
+    "*": {
+      "errors": [
+        "dist/errors.d.ts"
+      ],
+      "adapters/*": [
+        "dist/adapters/*.d.ts"
+      ]
+    }
   }
 }
