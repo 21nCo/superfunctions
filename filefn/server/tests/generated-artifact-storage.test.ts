@@ -145,10 +145,16 @@ describe('generated artifact storage', () => {
     expect(seen.map((input) => input.mimeType)).toEqual(['image/svg+xml']);
   });
 
-  it('stores a valid generated media type as declared, including parameters', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'notes', mimeType: 'text/plain; charset=utf-16' }])]);
+  it.each([
+    ['another kind keeps its declared parameters', 'notes', 'text/plain; charset=utf-16', 'text/plain; charset=utf-16'],
+    ['another kind keeps a quoted Latin-1 parameter', 'notes', 'text/plain; name="caf\u00e9"', 'text/plain; name="caf\u00e9"'],
+    ['a raster kind is stored under its bare type', 'thumbnail-small', 'IMAGE/PNG', 'image/png'],
+    ['a raster kind drops a quoted Latin-1 parameter, as a client artifact does', 'thumbnail-small', 'Image/PNG; name="caf\u00e9"', 'image/png'],
+    ['the whole RFC token alphabet is accepted', 'other', 'application/x-example~v1', 'application/x-example~v1'],
+  ])('stores a generated media type: %s', async (_case, kind, declared, stored) => {
+    const app = build([emitting(['image/png'], () => [{ kind, mimeType: declared }])]);
     const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
-    expect(row.mimeType).toBe('text/plain; charset=utf-16');
+    expect(row.mimeType).toBe(stored);
   });
 
   it.each([
@@ -163,28 +169,6 @@ describe('generated artifact storage', () => {
   it('refuses a result that repeats a kind', async () => {
     const app = build([emitting(['image/png'], () => [{ kind: 'other' }, { kind: 'other' }])]);
     expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);
-  });
-
-  it('stores a raster kind under its bare media type, even when declared with a quoted Latin-1 parameter', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'thumbnail-small', mimeType: 'Image/PNG; name="caf\u00e9"' }])]);
-    const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
-    expect(row.mimeType).toBe('image/png');
-  });
-
-  it('accepts a quoted Latin-1 parameter on another kind and keeps the declaration', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'notes', mimeType: 'text/plain; name="caf\u00e9"' }])]);
-    const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
-    expect(row.mimeType).toBe('text/plain; name="caf\u00e9"');
-  });
-
-  it('accepts a raster kind declared with other case or parameters', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'thumbnail-small', mimeType: 'IMAGE/PNG' }])]);
-    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toHaveLength(1);
-  });
-
-  it('accepts the whole RFC token alphabet in a generated media type', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'other', mimeType: 'application/x-example~v1' }])]);
-    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toHaveLength(1);
   });
 
   it.each([

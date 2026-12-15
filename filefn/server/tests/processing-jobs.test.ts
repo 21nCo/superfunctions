@@ -685,30 +685,23 @@ describe('processing jobs', () => {
       await expectNothingLeft(paused.adapter, storage, hooked.uploads);
     });
 
-    it("drops only the deleted version's object and keeps another file's artifact in a different storage target", async () => {
-      const { fileFn, storage, first: archived, uploads } = await dropJobSharingKey('archived', 'archived-note');
+    it.each([
+      ['in a different storage target', 'archived', 'archived-note', 'archive', 'stamp:ARCHIVED'],
+      ['in the same storage target', 'kept', undefined, 'durable', 'stamp:KEPT'],
+    ])("drops only the deleted version's object and keeps another file's artifact %s", async (_case, text, policy, target, expectedText) => {
+      const { fileFn, storage, first, uploads } = await dropJobSharingKey(text, policy);
+      // Each version's artifact has a key of its own, whatever key the processor suggests.
       const generated = uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
       expect(generated).toHaveLength(2);
       await expect(storage.statObject(generated[1])).rejects.toThrow('object not found');
 
-      const [artifact] = await listArtifacts(fileFn, archived.fileId);
+      const [artifact] = await listArtifacts(fileFn, first.fileId);
       expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
-      await expect(storage.statObject({ key: artifact.storageKey, target: 'archive' })).resolves.toBeDefined();
-      await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).rejects.toThrow('object not found');
-      await expect(readArtifact(fileFn, archived.fileId, artifact.artifactId)).resolves.toBe('stamp:ARCHIVED');
-    });
-
-    it("keeps another file's artifact object when a version deleted during its run is dropped", async () => {
-      const { fileFn, storage, first: kept, uploads } = await dropJobSharingKey('kept');
-      const generated = uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
-      expect(generated).toHaveLength(2);
-      await expect(storage.statObject(generated[1])).rejects.toThrow('object not found');
-
-      const [artifact] = await listArtifacts(fileFn, kept.fileId);
-      // The processor's key is only a suggestion: each version's artifact has a key of its own.
-      expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
-      await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).resolves.toBeDefined();
-      await expect(readArtifact(fileFn, kept.fileId, artifact.artifactId)).resolves.toBe('stamp:KEPT');
+      await expect(storage.statObject({ key: artifact.storageKey, target })).resolves.toBeDefined();
+      if (target === 'archive') {
+        await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).rejects.toThrow('object not found');
+      }
+      await expect(readArtifact(fileFn, first.fileId, artifact.artifactId)).resolves.toBe(expectedText);
     });
   });
 
