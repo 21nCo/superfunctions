@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.3 (unreleased)
+## 0.4.3
 
 Add `findRelatedPage` to Memory and Drizzle on PostgreSQL for indexed,
 namespace-scoped keyset reads with direct predicates or related-row existence.

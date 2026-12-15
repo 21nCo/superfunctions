@@ -557,6 +557,39 @@ describe('CommandPalette', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('marks Escape on the document it is mounted in, where its dialog listens, not the portal target\'s', async () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    const frameDocument = frame.contentDocument!;
+    const host = document.body.appendChild(document.createElement('div'));
+    const captures = (target: Document) => {
+      const spy = vi.spyOn(target, 'addEventListener');
+      return () => spy.mock.calls.filter(([type, , options]) => type === 'keydown' && options === true).map(([, listener]) => listener);
+    };
+    try {
+      // Mounted in the frame's document and portalled into the top one: the marker listens on the frame's document.
+      const commands = createCommands<Context>();
+      const frameCaptures = captures(frameDocument);
+      const topCaptures = captures(document);
+      const { rerender } = render(PaletteHarness, { props: { commands, container: host }, target: frameDocument.body });
+      await settle();
+      expect(frameCaptures()).toHaveLength(0);
+      await rerender({ open: true });
+      await settle();
+      expect(host.querySelector('[data-uifn-shell-part="command-palette"]')).not.toBeNull();
+      expect(frameCaptures()).toHaveLength(1);
+      expect(topCaptures()).toHaveLength(0);
+      const removed = vi.spyOn(frameDocument, 'removeEventListener');
+      await rerender({ open: false });
+      await settle();
+      expect(removed.mock.calls.some(([type, listener, options]) => type === 'keydown' && listener === frameCaptures()[0] && options === true)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      cleanup();
+      frame.remove();
+      host.remove();
+    }
+  });
+
   it('runs the highlighted result once on Mod+Enter when that is its own key, and stays closed', async () => {
     const { runs } = setup({ keys: 'Mod+Enter' });
     before().focus();
