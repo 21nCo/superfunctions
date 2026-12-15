@@ -978,6 +978,43 @@ describe('refused completion cleanup', () => {
       namespace: 'filefn',
     });
 
+  it.each(['present', 'missing'] as const)('retries cleanup of a released multipart completion (object %s on retry)', async (objectState) => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    const session = await app.stage('user_a', CLIENT_ID, 'finalized bytes need cleanup');
+    const key = (await rawSession(database, session.uploadSessionId))!.storageKey;
+    const stat = storageFixture.storage.statObject!;
+    let failOnce = true;
+    storageFixture.storage.statObject = async (input) => {
+      if (failOnce && input.key === key && storageFixture.objects.has(key)) {
+        failOnce = false;
+        throw new Error('test-finalized-object-stat-failed');
+      }
+      return stat(input);
+    };
+    expect((await session.complete()).status).toBe(500);
+    expect(storageFixture.objects.has(key)).toBe(true);
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'in_progress', completionClaim: null });
+
+    await expireSession(database, session.uploadSessionId);
+    expect((await session.complete()).status).toBe(410);
+    const expired = { status: 'refused', admission: 'expired', completionClaim: null };
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject(expired);
+    storageFixture.deleteFailures.set(key, 1);
+    expect(await app.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject(expired);
+    expect(storageFixture.objects.has(key)).toBe(true);
+
+    if (objectState === 'missing') {
+      storageFixture.objects.delete(key);
+      vi.spyOn(storageFixture.storage, 'deleteObject').mockRejectedValueOnce(createNotFoundError('test-object-missing'));
+    }
+    expect(await app.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+    expect(storageFixture.objects.has(key)).toBe(false);
+  });
+
   /**
    * user_b's completion is refused after user_a created CLIENT_ID; the first
    * `failures` deletes of the loser's own key fail. A commit-time refusal puts

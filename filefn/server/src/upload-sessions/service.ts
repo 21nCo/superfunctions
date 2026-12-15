@@ -934,11 +934,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     });
   }
 
-  // A session whose final object no completion can publish any more.
-  function unpublishable(session: UploadSession): boolean {
-    return session.status === 'refused' && (!isRecordedExpiry(session) || session.completionClaim != null);
-  }
-
   function ownObjectRef(session: UploadSession): string | undefined {
     if (!storage.deleteObject || !session.completionVersionId) {
       return undefined;
@@ -974,8 +969,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     try {
       await storage.deleteObject({ key: session.storageKey, target: storageTarget });
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return isMissingStorageObject(error);
     }
   }
 
@@ -2912,18 +2907,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         let deletedSessions = 0;
         let abortedMultipart = 0;
 
-        // The sweep deletes a session's final object only when the session was
-        // refused, or expired under a completion claim (a stale completion may
-        // have finalized it): no completion can publish that object or let
-        // dedup share it.
-        // Any other expired session keeps its final object, as a completion of
-        // it may still be running and publish it.
+        // Refused sessions include recorded expiries. A failed completion can
+        // release its claim after finalizing storage, so sweep those objects
+        // even when the claim is gone. A completion of an unfenced session
+        // may still be running and publish its object.
         // One reference lookup for the whole sweep keeps any refused session's
         // object that a version or artifact references anyway.
         const candidateRefs = new Set<string>();
         for (const session of expiredSessions) {
             const ownRef = ownObjectRef(session);
-            if (ownRef !== undefined && unpublishable(session)) candidateRefs.add(ownRef);
+            if (ownRef !== undefined && session.status === 'refused') candidateRefs.add(ownRef);
         }
         const referencedRefs = await findReferencedStorageRefs({ db, namespace, policies }, candidateRefs);
 
@@ -2956,7 +2949,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // If a part object or a refused session's final object cannot be
             // deleted, keep the session and its part rows for the next sweep.
             const partsDeleted = await deleteProxyTempPartObjects(session);
-            const objectDeleted = unpublishable(session)
+            const objectDeleted = session.status === 'refused'
                 ? (await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session))
                 : true;
             if (!partsDeleted || !objectDeleted) {
