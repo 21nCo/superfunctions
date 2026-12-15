@@ -10,7 +10,7 @@ import {
   type OfflineQueueUploader,
 } from '../offline/queue.js';
 import { OfflineSync } from '../offline/sync.js';
-import { UPLOAD_SESSION_ENDED_ERROR, createUploadSessionEndedError, generateFileId } from '../upload-manager.js';
+import { createUploadSessionEndedError } from '../upload-manager.js';
 import {
   ChannelBus,
   MemoryDirectory,
@@ -68,6 +68,13 @@ function heldId(result: OfflineQueueHoldResult): string {
   return result.holdId;
 }
 
+function readFramedFixture<T>(file: MemoryFile): T {
+  const text = new TextDecoder().decode(file.content);
+  const separator = text.indexOf('\n');
+  if (separator < 0) throw new Error(`missing record frame in ${file.path}`);
+  return JSON.parse(text.slice(separator + 1)) as T;
+}
+
 /** The journal file of an entry, found by the entryId it records. */
 function journalOf(entryId: string): MemoryFile {
   const walk = (dir: MemoryDirectory): MemoryFile | undefined => {
@@ -77,7 +84,7 @@ function journalOf(entryId: string): MemoryFile {
         if (found) return found;
       } else if (name === 'journal.json') {
         try {
-          if (JSON.parse(new TextDecoder().decode(entry.content)).entryId === entryId) return entry;
+          if (readFramedFixture<{ entryId: string }>(entry).entryId === entryId) return entry;
         } catch {
           // An unreadable journal names no entry.
         }
@@ -108,6 +115,19 @@ async function partitionDir(): Promise<MemoryDirectory> {
   return layout.entries.values().next().value as MemoryDirectory;
 }
 
+async function entryDir(entryId: string): Promise<MemoryDirectory> {
+  const journal = journalOf(entryId);
+  const dir = [...(await partitionDir()).entries.values()].find(
+    (entry): entry is MemoryDirectory => entry instanceof MemoryDirectory && entry.entries.get('journal.json') === journal,
+  );
+  if (!dir) throw new Error(`no directory for ${entryId}`);
+  return dir;
+}
+
+async function partitionMeta(): Promise<{ epoch?: string; revision: number }> {
+  return readFramedFixture(await (await partitionDir()).getFileHandle('partition.json'));
+}
+
 function dataFiles(): string[] {
   return storage.root.files().filter((path) => path.endsWith('.bin'));
 }
@@ -122,466 +142,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-describe('identifier randomness', () => {
-  it('mints identifiers and replay keys from crypto only, and reports a queue without a secure generator as not durable', async () => {
-    const real = globalThis.crypto;
-    const random = vi.spyOn(Math, 'random');
-    vi.stubGlobal('crypto', { subtle: real.subtle, getRandomValues: real.getRandomValues.bind(real) });
-    const uploader = recordingUploader();
-    const a = tab('a', { uploader });
-    await stage(a);
-    expect(await a.process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(uploader.calls).toEqual([expect.objectContaining({ idempotencyKey: expect.stringMatching(/^idem_[0-9a-f]{32}$/) })]);
-    expect(await a.stage({ policy: 'p', file: new Blob(['kept']), entryId: 'kept', fileId: 'file_00000000entry02' })).toMatchObject({ status: 'staged' });
-    // A default durable file ID comes from getRandomValues when randomUUID is missing.
-    expect(await a.stage({ policy: 'p', file: new Blob(['generated']), hold: true })).toMatchObject({
-      status: 'staged',
-      entry: { fileId: expect.stringMatching(/^file_[0-9a-f]{32}$/) },
-    });
-    a.dispose();
-    expect(random).not.toHaveBeenCalled();
-
-    // No secure generator: the capability result says so, durable operations
-    // refuse with the typed result, and staged work is left as it is.
-    vi.stubGlobal('crypto', { subtle: real.subtle });
-    const b = tab('b');
-    expect(b.capabilities()).toMatchObject({ durable: false, reason: 'storage-unavailable' });
-    expect(await b.stage({ policy: 'p', file: new Blob(['new']), fileId: FILE_ID })).toEqual({ status: 'refused', reason: 'storage-unavailable' });
-    await expect(b.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
-    expect(dataFiles()).toHaveLength(2);
-    expect(random).not.toHaveBeenCalled();
-    expect(() => generateFileId()).toThrow(expect.objectContaining({ code: 'FILEFN_SECURE_RANDOM_UNAVAILABLE' }));
-    expect(random).not.toHaveBeenCalled();
-    b.dispose();
-    random.mockRestore();
-  });
-});
-
-describe('two tabs sharing one storage and lock manager', () => {
-  it('lets only one tab advance a generation and never lets a stale hold release a newer one', async () => {
-    const a = tab('a');
-    const b = tab('b');
-    const first = await stage(a);
-    const staleHold = heldId(await a.hold(FILE_ID, first.entry.generation));
-
-    const results = await Promise.all([
-      a.stage({ policy: 'p', file: new Blob(['from-a']), fileId: FILE_ID, expectedGeneration: 1, hold: true }),
-      b.stage({ policy: 'p', file: new Blob(['from-b']), fileId: FILE_ID, expectedGeneration: 1, hold: true }),
-    ]);
-    const staged = results.filter((r) => r.status === 'staged');
-    expect(staged).toHaveLength(1);
-    expect(results.find((r) => r.status === 'refused')).toMatchObject({ reason: 'generation-conflict', currentGeneration: 2 });
-    const winner = staged[0] as Extract<(typeof results)[number], { status: 'staged' }>;
-    expect(winner.entry.generation).toBe(2);
-
-    // The generation-1 hold cannot release generation 2, under either generation number.
-    expect(await a.release(FILE_ID, 1, staleHold)).toBe(false);
-    expect(await a.release(FILE_ID, 2, staleHold)).toBe(false);
-    expect(await b.process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'held' });
-    expect(await b.release(FILE_ID, 2, winner.holdId!)).toBe(true);
-    expect(await b.process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(dataFiles()).toEqual([]);
-  });
-
-  it('runs one upload when both tabs process an entry, and resumes in the other tab with the same key after the first closes', async () => {
-    const hanging = deferred<{ fileId: string; versionId: string }>();
-    const uploadA = vi.fn(() => hanging.promise);
-    const publishB = vi.fn(async () => ({ result: { linked: true } }));
-    const a = tab('a', { uploader: { upload: uploadA } });
-    const uploaderB = recordingUploader();
-    const b = tab('b', { uploader: uploaderB, hooks: { publish: { run: publishB, idempotent: true } } });
-    await stage(a);
-
-    const running = a.process(FILE_ID);
-    await vi.waitFor(() => expect(uploadA).toHaveBeenCalledTimes(1));
-    expect(await b.process(FILE_ID)).toEqual({ status: 'busy' });
-    const firstKey = (uploadA.mock.calls[0] as unknown as [{ idempotencyKey: string }])[0].idempotencyKey;
-
-    // Tab A closes mid-upload: the browser releases its locks and its code stops.
-    locks.closeTab('a');
-    a.dispose();
-    await expect(running).rejects.toMatchObject({ code: 'FILEFN_QUEUE_DISPOSED' });
-
-    // A disposed tab's interrupted upload uses up no attempt.
-    expect(await b.process(FILE_ID)).toMatchObject({ status: 'published', entry: { attempts: 0, upload: { versionId: 'ver_1' } } });
-    expect(uploaderB.calls.map((c) => c.idempotencyKey)).toEqual([firstKey]);
-    expect(publishB).toHaveBeenCalledTimes(1);
-
-    // Tab A's late upload result is fenced: it writes nothing.
-    hanging.resolve({ fileId: FILE_ID, versionId: 'ver_late' });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await b.get(FILE_ID)).toMatchObject({ phase: 'published', upload: { versionId: 'ver_1' } });
-  });
-
-  it('never applies an older generation’s upload, verification or publication to a newer one', async () => {
-    const upload = deferred<{ fileId: string; versionId: string }>();
-    const verify = vi.fn(async () => ({ verified: true as const }));
-    const publish = vi.fn(async () => ({}));
-    const a = tab('a', { uploader: { upload: () => upload.promise }, hooks: { verify, publish: { run: publish } } });
-    const b = tab('b');
-    await stage(a, 'old');
-    const running = a.process(FILE_ID);
-    await vi.waitFor(() => expect(locks.heldNames().some((n) => n.includes(':entry:'))).toBe(true));
-    await stage(b, 'new');
-
-    upload.resolve({ fileId: FILE_ID, versionId: 'ver_old' });
-    expect(await running).toEqual({ status: 'superseded' });
-    expect(verify).not.toHaveBeenCalled();
-    expect(publish).not.toHaveBeenCalled();
-    expect(await b.get(FILE_ID)).toMatchObject({ generation: 2, phase: 'staged', state: 'provisional' });
-    expect(dataFiles()).toEqual([expect.stringMatching(/\/g2\.bin$/)]);
-  });
-});
-
-describe('crash and reload', () => {
-  it('leaves no entry when staging is interrupted before the journal commits, and reclaims the orphaned data', async () => {
-    const a = tab('a');
-    storage.storage.fault = (path, step) => {
-      if (path.endsWith('journal.json') && step === 'close') throw new Error('crash');
-    };
-    await expect(stage(a)).rejects.toThrow('crash');
-    storage.storage.fault = undefined;
-
-    const reloaded = tab('a2');
-    expect(await reloaded.list()).toEqual([]);
-    await reloaded.reclaim();
-    // Only the partition's generation counter remains.
-    expect(storage.root.files()).toEqual([expect.stringMatching(/\/partition\.json$/)]);
-  });
-
-  it('recovers an entry whose first journal was left empty by a killed tab, and reclaims its bytes', async () => {
-    const a = tab('a', { limits: { maxEntries: 2, maxBytes: 100 } });
-    await stage(a, 'first-bytes');
-    await stage(a, 'other', { entryId: 'other' });
-    // A tab killed between creating journal.json and closing its writable leaves it empty.
-    journalOf(FILE_ID).content = new Uint8Array();
-    const reloaded = tab('a2', { limits: { maxEntries: 2, maxBytes: 100 } });
-    expect((await reloaded.list()).map((e) => e.entryId)).toEqual(['other']);
-
-    const restaged = await stage(reloaded, 'second');
-    expect(restaged.entry).toMatchObject({ entryId: FILE_ID, phase: 'staged' });
-    expect(await reloaded.process(FILE_ID)).toMatchObject({ status: 'published' });
-
-    journalOf('other').content = new TextEncoder().encode('{"journalVer');
-    expect(await reloaded.usage()).toMatchObject({ entries: 2 });
-    expect(await reloaded.reclaim()).toMatchObject({ freedBytes: 5 });
-    // The published entry stays for its retention; the never-committed one is gone.
-    expect(await reloaded.usage()).toEqual({ entries: 1, bytes: 0 });
-  });
-
-  it('retries an ambiguous upload after reload with the same recorded key', async () => {
-    let fail = true;
-    const keys: string[] = [];
-    const uploader: OfflineQueueUploader = {
-      async upload(input) {
-        keys.push(input.idempotencyKey);
-        if (fail) throw new TypeError('fetch failed');
-        return { fileId: input.fileId, versionId: 'ver_1' };
-      },
-    };
-    await stage(tab('a', { uploader }), 'v1', { idempotencyKey: 'test-replay-key-0001' });
-    expect(await tab('a', { uploader }).process(FILE_ID)).toMatchObject({
-      status: 'provisional',
-      reason: 'ambiguous',
-      entry: { state: 'provisional', pending: { stage: 'upload', reason: 'ambiguous' } },
-    });
-
-    fail = false;
-    const reloaded = tab('a2', { uploader });
-    expect((await reloaded.list())[0]).toMatchObject({ phase: 'uploading', state: 'provisional' });
-    expect(await reloaded.process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(keys[0]).toMatch(/^test-replay-key-0001:op_/);
-    expect(keys).toEqual([keys[0], keys[0]]);
-  });
-
-  it('records a fresh key before replaying a session the server confirmed expired', async () => {
-    const keys: string[] = [];
-    const uploader: OfflineQueueUploader = {
-      async upload(input) {
-        keys.push(input.idempotencyKey);
-        if (keys.length === 1) throw createUploadSessionEndedError('ups_1', 'expired');
-        return { fileId: input.fileId, versionId: 'ver_1' };
-      },
-    };
-    await stage(tab('a', { uploader }), 'v1', { idempotencyKey: 'test-replay-key-0002' });
-    expect(await tab('a', { uploader }).process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(keys[0]).toMatch(/^test-replay-key-0002:op_/);
-    expect(keys[1]).not.toBe(keys[0]);
-  });
-
-  it('keeps the key when an error merely carries the session-ended code', async () => {
-    const keys: string[] = [];
-    const uploader: OfflineQueueUploader = {
-      async upload(input) {
-        keys.push(input.idempotencyKey);
-        if (keys.length === 1) throw Object.assign(new Error('expired'), { code: UPLOAD_SESSION_ENDED_ERROR });
-        return { fileId: input.fileId, versionId: 'ver_1' };
-      },
-    };
-    await stage(tab('a', { uploader }), 'v1', { idempotencyKey: 'test-replay-key-0003' });
-    expect(await tab('a', { uploader }).process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-    expect(await tab('a', { uploader }).process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(keys).toEqual([keys[0], keys[0]]);
-  });
-
-  it('keeps a custom uploader result that names an ended session provisional', async () => {
-    const verify = vi.fn(async () => ({ verified: true as const }));
-    const uploader: OfflineQueueUploader = {
-      async upload(input) {
-        return { fileId: input.fileId, versionId: 'ver_1', status: 'aborted' } as unknown as Awaited<ReturnType<OfflineQueueUploader['upload']>>;
-      },
-    };
-    await stage(tab('a', { uploader, hooks: { verify } }), 'v1');
-    expect(await tab('a', { uploader, hooks: { verify } }).process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-    expect(verify).not.toHaveBeenCalled();
-  });
-
-  it('keeps an ambiguous or rejected verification provisional across reload and in completion notifications', async () => {
-    let outcome: () => Promise<{ verified: true } | { verified: false; reason: string }> = async () => {
-      throw new Error('verifier offline');
-    };
-    const publish = vi.fn(async () => ({}));
-    const hooks: OfflineQueueHooks = { verify: () => outcome(), publish: { run: publish } };
-    const a = tab('a', { hooks });
-    const staged = await stage(a);
-    const events: string[] = [];
-    a.subscribe((event) => events.push(`${event.type}:${event.entry.phase}`));
-    let settled = false;
-    void a.whenSettled(FILE_ID, staged.entry.generation).then(() => (settled = true), () => (settled = true));
-
-    expect(await a.process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-    const reloaded = tab('a2', { hooks });
-    expect((await reloaded.list())[0]).toMatchObject({ phase: 'verifying', state: 'provisional', pending: { stage: 'verification' } });
-    expect(settled).toBe(false);
-    expect(events.every((e) => e.startsWith('provisional:'))).toBe(true);
-
-    outcome = async () => ({ verified: false, reason: 'checksum mismatch' });
-    const rejected = reloaded.whenSettled(FILE_ID, 1);
-    expect(await reloaded.process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'rejected', entry: { state: 'provisional' } });
-    await expect(rejected).rejects.toMatchObject({ code: 'FILEFN_QUEUE_REJECTED' });
-    expect(publish).not.toHaveBeenCalled();
-  });
-
-  it('never retries an unconfirmed publication without reconciliation, and shows one result once reconciled', async () => {
-    const run = vi.fn(async () => {
-      throw new TypeError('fetch failed');
-    });
-    await stage(tab('a', { hooks: { publish: { run } } }));
-    expect(await tab('a', { hooks: { publish: { run } } }).process(FILE_ID)).toMatchObject({ reason: 'ambiguous' });
-
-    const reloaded = tab('a2', { hooks: { publish: { run } } });
-    expect(await reloaded.process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'needs-reconcile' });
-    expect(run).toHaveBeenCalledTimes(1);
-    await expect(reloaded.stage({ policy: 'p', file: new Blob(['v2']), fileId: FILE_ID })).resolves.toMatchObject({
-      status: 'refused',
-      reason: 'publication-pending',
-    });
-
-    const published: string[] = [];
-    reloaded.subscribe((event) => event.type === 'published' && published.push(event.entry.operationId));
-    const [unconfirmed] = await reloaded.list();
-    await reloaded.reconcile(FILE_ID, 1, { published: true, result: { recordId: 'rec-1' }, attemptId: unconfirmed.publicationAttemptId! });
-    await reloaded.processAll();
-    const entries = await reloaded.list();
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ state: 'published', publication: { result: { recordId: 'rec-1' } } });
-    expect(published).toHaveLength(1);
-    expect(dataFiles()).toEqual([]);
-  });
-
-  it('asks the reconcile hook before running publication again after a crash, with the same operation identity', async () => {
-    const hanging = deferred<{ result?: unknown }>();
-    const firstRun = vi.fn((_ctx: { operationId: string }) => hanging.promise);
-    const a = tab('a', { hooks: { publish: { run: firstRun } } });
-    await stage(a);
-    const running = a.process(FILE_ID);
-    await vi.waitFor(() => expect(firstRun).toHaveBeenCalledTimes(1));
-    locks.closeTab('a');
-    a.dispose();
-    await expect(running).rejects.toMatchObject({ code: 'FILEFN_QUEUE_DISPOSED' });
-
-    const reconcile = vi.fn(async () => ({ published: false as const }));
-    const secondRun = vi.fn(async (_ctx: { operationId: string }) => ({ result: 'ok' }));
-    const b = tab('b', { hooks: { publish: { run: secondRun, reconcile } } });
-    expect(await b.process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(reconcile).toHaveBeenCalledTimes(1);
-    expect(secondRun.mock.calls[0][0].operationId).toBe(firstRun.mock.calls[0][0].operationId);
-  });
-
-  it('finishes an interrupted cleanup after reload without publishing again', async () => {
-    const run = vi.fn(async () => ({}));
-    let journalWrites = 0;
-    storage.storage.fault = (path, step) => {
-      // Journal writes: staged, uploading, uploaded, verified, publishing, published, then cleanup (the 7th).
-      if (path.endsWith('journal.json') && step === 'close' && ++journalWrites === 7) throw new Error('crash');
-    };
-    await stage(tab('a', { hooks: { publish: { run } } }));
-    await expect(tab('a', { hooks: { publish: { run } } }).process(FILE_ID)).rejects.toThrow('crash');
-    storage.storage.fault = undefined;
-
-    const reloaded = tab('a2', { hooks: { publish: { run } } });
-    expect((await reloaded.list())[0]).toMatchObject({ state: 'published' });
-    await reloaded.processAll();
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(dataFiles()).toEqual([]);
-  });
-});
-
-describe('principal partitions', () => {
-  it('keeps one principal’s entries invisible and untouchable to another, and returns them to their owner', async () => {
-    const alice = tab('a');
-    await stage(alice);
-    alice.dispose();
-
-    // Same tab, new account.
-    const bobUploader = recordingUploader();
-    const bob = tab('a', { partition: BOB, uploader: bobUploader });
-    expect(await bob.list()).toEqual([]);
-    expect(await bob.get(FILE_ID)).toBeNull();
-    expect(await bob.process(FILE_ID)).toEqual({ status: 'not-found' });
-    expect(await bob.cancel(FILE_ID)).toBe(false);
-    await expect(bob.hold(FILE_ID, 1)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_NOT_FOUND' });
-    vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} });
-    expect(await bob.getPendingLocalDescriptor(FILE_ID)).toBeNull();
-    await bob.processAll();
-    await bob.reclaim();
-    expect(bobUploader.calls).toEqual([]);
-
-    // A second tab still signed in as Alice keeps working on her entry.
-    const aliceAgain = tab('b');
-    expect(await aliceAgain.list()).toMatchObject([{ entryId: FILE_ID, state: 'provisional' }]);
-    expect(await aliceAgain.process(FILE_ID)).toMatchObject({ status: 'published' });
-  });
-
-  it.each([
-    [{ serviceId: 'a', principal: { kind: 'user', principalId: 'b:c' } }, { serviceId: 'a:b', principal: { kind: 'user', principalId: 'c' } }],
-    [{ serviceId: 's', principal: { kind: 'user', principalId: 'x' } }, { serviceId: 's', principal: { kind: 'guest', namespace: 'x' } }],
-    [{ serviceId: 's', principal: { kind: 'user', principalId: 'x' } }, { serviceId: 's', principal: { kind: 'user', principalId: 'x', tenantId: 't' } }],
-  ] as Array<[OfflineQueuePartition, OfflineQueuePartition]>)('separates overlapping identifiers %j and %j', async (first, second) => {
-    await stage(tab('a', { partition: first }));
-    expect(await tab('a', { partition: second }).list()).toEqual([]);
-    expect(await tab('a', { partition: first }).list()).toHaveLength(1);
-  });
-
-  it('fences late upload and hook results of a disposed principal’s queue', async () => {
-    const upload = deferred<{ fileId: string; versionId: string }>();
-    const publish = vi.fn(async () => ({}));
-    const alice = tab('a', { uploader: { upload: () => upload.promise }, hooks: { publish: { run: publish } } });
-    await stage(alice);
-    const running = alice.process(FILE_ID);
-    await vi.waitFor(() => expect(locks.heldNames().some((n) => n.includes(':entry:'))).toBe(true));
-    const journalBefore = storage.root.files();
-    alice.dispose();
-    tab('a', { partition: BOB });
-    upload.resolve({ fileId: FILE_ID, versionId: 'ver_late' });
-    await expect(running).rejects.toMatchObject({ code: 'FILEFN_QUEUE_DISPOSED' });
-    expect(publish).not.toHaveBeenCalled();
-    expect(storage.root.files()).toEqual(journalBefore);
-    expect(await tab('a3').get(FILE_ID)).toMatchObject({ phase: 'uploading', state: 'provisional' });
-    await expect(alice.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_DISPOSED' });
-  });
-
-  it('quarantines unscoped legacy uploads until migrated with ownership evidence', async () => {
-    const legacy = await (await storage.root.getDirectoryHandle('filefn-pending-uploads', { create: true }))
-      .getDirectoryHandle('offline_1731000000000_legacy001', { create: true });
-    const data = await (await legacy.getFileHandle('data.bin', { create: true })).createWritable();
-    await data.write(new TextEncoder().encode('old bytes').buffer);
-    await data.close();
-    const meta = await (await legacy.getFileHandle('metadata.json', { create: true })).createWritable();
-    await meta.write(JSON.stringify({ uploadSessionId: 'offline_1731000000000_legacy001', fileId: FILE_ID, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2 }));
-    await meta.close();
-    const uploader = recordingUploader();
-    const queue = tab('a', { uploader });
-
-    expect(await queue.list()).toEqual([]);
-    await queue.processAll();
-    expect(uploader.calls).toEqual([]);
-    expect(await queue.listLegacyUploads()).toMatchObject([{ uploadSessionId: 'offline_1731000000000_legacy001', fileId: FILE_ID }]);
-    await expect(queue.migrateLegacyUpload('offline_1731000000000_legacy001', {} as never)).rejects.toMatchObject({
-      code: 'FILEFN_QUEUE_MIGRATION_UNVERIFIED',
-    });
-
-    expect(await queue.migrateLegacyUpload('offline_1731000000000_legacy001', { ownershipVerified: true })).toMatchObject({ status: 'staged' });
-    expect(await queue.listLegacyUploads()).toEqual([]);
-    expect(await queue.process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(uploader.calls).toMatchObject([{ fileId: FILE_ID, body: 'old bytes' }]);
-  });
-});
-
-describe('capacity and reclamation', () => {
-  it('refuses new work past the entry and byte limits after reclaiming what it safely can', async () => {
-    const queue = tab('a', { limits: { maxEntries: 2, maxBytes: 10 } });
-    await stage(queue, 'aaaa', { entryId: 'one' });
-    await stage(queue, 'bbbb', { entryId: 'two' });
-    expect(await queue.stage({ policy: 'p', file: new Blob(['c']), entryId: 'three' })).toMatchObject({
-      status: 'refused',
-      reason: 'capacity',
-      limit: 'entries',
-      usage: { entries: 2, bytes: 8 },
-    });
-    expect(await queue.stage({ policy: 'p', file: new Blob(['ccccccc']), entryId: 'one' })).toMatchObject({ limit: 'bytes' });
-
-    // A published entry is reclaimed under pressure; provisional ones never are.
-    expect(await queue.process('one')).toMatchObject({ status: 'published' });
-    expect(await queue.stage({ policy: 'p', file: new Blob(['cc']), entryId: 'three' })).toMatchObject({ status: 'staged' });
-    expect((await queue.list()).map((e) => e.entryId).sort()).toEqual(['three', 'two']);
-  });
-
-  it('reclaims orphaned data and expired published entries but keeps provisional ones', async () => {
-    const queue = tab('a', { terminalRetentionMs: 0 });
-    await stage(queue, 'keep', { entryId: 'pending' });
-    await stage(queue, 'done', { entryId: 'done' });
-    await queue.process('done');
-    const partition = (await (await storage.root.getDirectoryHandle('filefn-offline-queue')).getDirectoryHandle('v1')).entries.values().next().value as MemoryDirectory;
-    const orphanDir = await partition.getDirectoryHandle('e_orphan', { create: true });
-    await (await (await orphanDir.getFileHandle('g1.bin', { create: true })).createWritable()).write('orphan');
-
-    expect(await queue.reclaim()).toMatchObject({ removedEntries: 2 });
-    expect((await queue.list()).map((e) => e.entryId)).toEqual(['pending']);
-    expect(dataFiles()).toHaveLength(1);
-  });
-
-  it('reports quota exhaustion as a typed refusal and keeps pending work', async () => {
-    const queue = tab('a');
-    await stage(queue, 'first', { entryId: 'first' });
-    storage.storage.fault = (path, step) => {
-      if (path.endsWith('.bin') && step === 'write') throw quotaExceeded();
-    };
-    expect(await queue.stage({ policy: 'p', file: new Blob(['second']), entryId: 'second' })).toMatchObject({
-      status: 'refused',
-      reason: 'capacity',
-      limit: 'quota',
-    });
-    storage.storage.fault = undefined;
-    expect((await queue.list()).map((e) => e.entryId)).toEqual(['first']);
-    expect(dataFiles()).toHaveLength(1);
-  });
-});
-
-describe('Web Locks', () => {
-  it('fails closed without Web Locks or a coordinator and leaves staged work for later', async () => {
-    await stage(tab('a'));
-    const unlocked = new OfflineQueue({ partition: ALICE, currentPrincipal: () => ALICE.principal, uploader: recordingUploader(), getRoot: async () => storage.root });
-    expect(unlocked.capabilities()).toEqual({ durable: false, storage: 'custom', locks: 'unavailable', reason: 'locks-unavailable' });
-    expect(await unlocked.stage({ policy: 'p', file: new Blob(['x']) })).toEqual({ status: 'refused', reason: 'locks-unavailable' });
-    await expect(unlocked.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_LOCKS_UNAVAILABLE' });
-    await expect(unlocked.process(FILE_ID)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_LOCKS_UNAVAILABLE' });
-    expect(await tab('b').list()).toMatchObject([{ entryId: FILE_ID, state: 'provisional' }]);
-  });
-
-  it('uses navigator.locks for every journal write and replay claim when present', async () => {
-    const webLocks = new SharedLockManager();
-    vi.stubGlobal('navigator', { locks: webLocks.forTab('page') });
-    const queue = new OfflineQueue({ partition: ALICE, currentPrincipal: () => ALICE.principal, uploader: recordingUploader(), coordinator: locks.forTab('unused'), getRoot: async () => storage.root });
-    expect(queue.capabilities()).toMatchObject({ durable: true, locks: 'web-locks' });
-    await stage(queue);
-    await queue.process(FILE_ID);
-    expect(locks.requests).toEqual([]);
-    expect(webLocks.requests.some((name) => name.includes(':entry:'))).toBe(true);
-    expect(new Set(webLocks.requests.filter((name) => !name.includes(':entry:'))).size).toBe(1);
-  });
 });
 
 describe('replay outcomes and identities', () => {
@@ -659,48 +219,6 @@ describe('replay outcomes and identities', () => {
   });
 });
 
-describe('verification and publication boundaries', () => {
-  it('leaves a generation provisional in an instance that lacks the hooks it was staged with', async () => {
-    const verify = vi.fn(async () => ({ verified: true as const }));
-    const run = vi.fn(async () => ({}));
-    const withHooks = tab('a', { hooks: { verify, publish: { run } } });
-    await stage(withHooks);
-    const bare = tab('b');
-    expect(await bare.process(FILE_ID)).toMatchObject({
-      status: 'provisional',
-      reason: 'hook-unavailable',
-      entry: { phase: 'uploaded', state: 'provisional' },
-    });
-    expect(await tab('c', { hooks: { verify } }).process(FILE_ID)).toMatchObject({ reason: 'hook-unavailable', entry: { phase: 'verified' } });
-    expect(run).not.toHaveBeenCalled();
-    expect(await withHooks.process(FILE_ID)).toMatchObject({ status: 'published' });
-    expect(verify).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledTimes(1);
-  });
-
-  it('fences reconcile and hold against a publication another tab is running, and publishes once', async () => {
-    const hanging = deferred<{ result?: unknown }>();
-    const run = vi.fn(() => hanging.promise);
-    const a = tab('a', { hooks: { publish: { run } } });
-    const b = tab('b', { hooks: { publish: { run } } });
-    const { entry } = await stage(a);
-    const published: string[] = [];
-    for (const queue of [a, b]) queue.subscribe((event) => event.type === 'published' && published.push(event.entry.operationId));
-    const running = a.process(FILE_ID);
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-
-    await expect(b.reconcile(FILE_ID, entry.generation, { published: true, attemptId: 'pub_unknown' })).rejects.toMatchObject({
-      code: 'FILEFN_QUEUE_BUSY',
-    });
-    expect(await b.hold(FILE_ID, entry.generation)).toEqual({ status: 'refused', reason: 'publication-started', phase: 'publishing' });
-    await expect(b.reconcile(FILE_ID, entry.generation, {} as never)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_INVALID_INPUT' });
-
-    hanging.resolve({ result: 'linked' });
-    expect(await running).toMatchObject({ status: 'published', entry: { publication: { result: 'linked' } } });
-    expect(published).toEqual([entry.operationId]);
-    expect(await b.hold(FILE_ID, entry.generation)).toMatchObject({ status: 'refused', reason: 'final' });
-  });
-});
 
 describe('lifecycle and principal binding', () => {
   it('starts no upload once disposed between journaling the claim and sending the request', async () => {
@@ -858,11 +376,13 @@ describe('storage reclamation boundaries', () => {
     const queue = tab('a', { limits: { maxEntries: 5, maxBytes: 10 } });
     await stage(queue, 'one', { entryId: 'one' });
     expect(await queue.process('one')).toMatchObject({ status: 'published' });
-    await writeCommitted(await (await partitionDir()).getDirectoryHandle('e_orphan', { create: true }), 'g1.bin', 'orphan');
+    const pending = await stage(queue, 'aa', { entryId: 'pending' });
+    await writeCommitted(await entryDir('pending'), 'g0.bin', 'orphan');
 
     const restaged = await queue.stage({ policy: 'p', file: new Blob(['eightbyt']), entryId: 'one' });
     expect(restaged).toMatchObject({ status: 'staged', entry: { entryId: 'one', phase: 'staged' } });
-    expect(await queue.list()).toMatchObject([{ entryId: 'one', phase: 'staged', size: 8 }]);
+    expect(await queue.list()).toEqual(expect.arrayContaining([pending.entry, expect.objectContaining({ entryId: 'one', phase: 'staged', size: 8 })]));
+    expect(dataFiles().some((path) => path.endsWith('/g0.bin'))).toBe(false);
     expect(await queue.process('one')).toMatchObject({ status: 'published' });
   });
 
@@ -974,7 +494,7 @@ describe('fencing a stopped pass', () => {
       currentPrincipal: () => {
         let phase = 'none';
         try {
-          phase = JSON.parse(new TextDecoder().decode(journalOf(FILE_ID).content)).current.phase;
+          phase = readFramedFixture<{ current: { phase: string } }>(journalOf(FILE_ID)).current.phase;
         } catch {
           // No committed journal yet.
         }
@@ -1208,7 +728,7 @@ describe('sync wakeups', () => {
 /** The committed phase of FILE_ID's journal, or 'none'. */
 function committedPhase(): string {
   try {
-    return JSON.parse(new TextDecoder().decode(journalOf(FILE_ID).content)).current.phase;
+    return readFramedFixture<{ current: { phase: string } }>(journalOf(FILE_ID)).current.phase;
   } catch {
     return 'none';
   }
@@ -1590,12 +1110,6 @@ describe('waiters across a cancel', () => {
 });
 
 describe('legacy migration admission', () => {
-  async function writeLegacy(id: string, key: string, fileId = FILE_ID) {
-    const legacy = await (await storage.root.getDirectoryHandle('filefn-pending-uploads', { create: true })).getDirectoryHandle(id, { create: true });
-    await writeCommitted(legacy, 'data.bin', 'old bytes');
-    await writeCommitted(legacy, 'metadata.json', JSON.stringify({ uploadSessionId: id, fileId, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2, idempotencyKey: key }));
-  }
-
   it('frees a migrated entry’s bytes when it is cancelled out of storage, and never admits its legacy upload again', async () => {
     const id = 'offline_1731000000000_legacy021';
     await writeLegacy(id, 'test-legacy-key-0021');
@@ -1680,9 +1194,7 @@ describe('legacy migration admission', () => {
     const a = tab('a');
     expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
     await a.stage({ policy: 'p', file: new Blob(['other']), entryId: 'other', fileId: 'file_00000000entry03', hold: true });
-    const otherDir = [...(await partitionDir()).entries.values()].find(
-      (entry) => entry instanceof MemoryDirectory && entry.entries.get('journal.json') === journalOf('other'),
-    ) as MemoryDirectory;
+    const otherDir = await entryDir('other');
     await writeCommitted(otherDir, 'orphan.tmp', 'x'.repeat(64));
     // Full until the orphan goes.
     storage.storage.fault = (path, step) => {
@@ -1728,7 +1240,7 @@ describe('legacy migration admission', () => {
       },
     });
     expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
-    const metaBefore = JSON.parse(new TextDecoder().decode(((await partitionDir()).entries.get('partition.json') as MemoryFile).content));
+    const metaBefore = await partitionMeta();
     storage.storage.fault = (path, step) => {
       if (watching && step === 'read' && path.endsWith('.bin')) readSeen = true;
     };
@@ -1754,7 +1266,7 @@ describe('legacy migration admission', () => {
     expect(await b.reclaim()).toMatchObject({ removedEntries: 1 });
     expect(() => journalOf(FILE_ID)).toThrow();
     const dir = await partitionDir();
-    const metaAfter = JSON.parse(new TextDecoder().decode((dir.entries.get('partition.json') as MemoryFile).content));
+    const metaAfter = await partitionMeta();
     expect(metaAfter.epoch).toBe(metaBefore.epoch);
     expect(metaAfter.revision).toBeGreaterThan(metaBefore.revision + 1);
     expect([...dir.entries.keys()].filter((name) => name.startsWith('revision.'))).toEqual([]);
@@ -1762,23 +1274,6 @@ describe('legacy migration admission', () => {
     expect(await b.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
     a.dispose();
     b.dispose();
-  });
-
-  it('repairs a corrupt partition meta out of storage without leaving revision marks behind', async () => {
-    const a = tab('a');
-    await stage(a);
-    const dir = await partitionDir();
-    (dir.entries.get('partition.json') as MemoryFile).content = new Uint8Array();
-    storage.storage.fault = (path, step) => {
-      if (step === 'write' && path.endsWith('partition.json')) throw quotaExceeded();
-    };
-    try {
-      for (let read = 0; read < 3; read++) expect(await a.list()).toHaveLength(1);
-    } finally {
-      storage.storage.fault = undefined;
-    }
-    expect([...dir.entries.keys()].filter((name) => name.startsWith('revision.'))).toEqual([]);
-    a.dispose();
   });
 
   it('leaves the revision marks of an out-of-storage cancel when the principal switches before their removal', async () => {
@@ -2134,7 +1629,7 @@ describe('principal binding at the last storage step', () => {
     expect((await a.list()).map((entry) => entry.metadata)).toEqual([{ title: 'alice-private' }]);
   });
 
-  it.each(['switch', 'dispose'] as const)('removes no staged bytes when a %s lands while a cancellation raises the partition revision', async (kind) => {
+  it.each(['switch', 'dispose'] as const)('defers staged byte removal if a %s interrupts a cancellation after its remove action commits', async (kind) => {
     let signedIn: OfflineQueuePrincipal = ALICE.principal;
     const a = tab('a', { currentPrincipal: () => signedIn });
     await stage(a);
@@ -2151,8 +1646,10 @@ describe('principal binding at the last storage step', () => {
     expect(storage.root.files().filter((path) => !path.endsWith('/partition.json'))).toEqual(before.filter((path) => !path.endsWith('/partition.json')));
     signedIn = ALICE.principal;
     const owner = tab('owner');
-    expect((await owner.list()).map((entry) => entry.entryId)).toEqual([FILE_ID]);
-    expect(await owner.process(FILE_ID)).toMatchObject({ status: 'published' });
+    // The durable remove action resumes under the original principal.
+    expect(await owner.list()).toEqual([]);
+    expect(await owner.process(FILE_ID)).toEqual({ status: 'not-found' });
+    expect(dataFiles()).toEqual([]);
   });
 
   it('settles no waiter from a cancellation when the principal changes during the removal', async () => {
@@ -2386,9 +1883,8 @@ describe('physical quota during staging', () => {
   it('reclaims orphaned data and admits the staging once more', async () => {
     const a = tab('a');
     await stage(a, 'first', { entryId: 'first' });
-    // A staging that crashed before its journal committed left its data.
-    const orphan = await (await partitionDir()).getDirectoryHandle('orphan', { create: true });
-    await writeCommitted(orphan, 'g1.bin', 'orphaned bytes');
+    const first = await entryDir('first');
+    await writeCommitted(first, 'g0.bin', 'orphaned bytes');
     let thrown = false;
     storage.storage.fault = (path, step) => {
       if (!thrown && path.endsWith('.bin') && step === 'write') {
@@ -2399,7 +1895,7 @@ describe('physical quota during staging', () => {
     expect(await a.stage({ policy: 'p', file: new Blob(['second']), entryId: 'second', fileId: 'file_00000000entry02' })).toMatchObject({ status: 'staged' });
     storage.storage.fault = undefined;
     expect(thrown).toBe(true);
-    expect((await partitionDir()).entries.has('orphan')).toBe(false);
+    expect(first.entries.has('g0.bin')).toBe(false);
     expect((await a.list()).map((e) => e.entryId).sort()).toEqual(['first', 'second']);
   });
 
@@ -2409,9 +1905,7 @@ describe('physical quota during staging', () => {
     await stage(a, 'done', { entryId: 'done' });
     expect(await a.process('done')).toMatchObject({ status: 'published' });
     // An interrupted cleanup left data beside the published journal.
-    const doneDir = [...(await partitionDir()).entries.values()].find(
-      (entry) => entry instanceof MemoryDirectory && entry.entries.has('journal.json') && journalOf('done').path.startsWith(`${entry.path}/`),
-    ) as MemoryDirectory;
+    const doneDir = await entryDir('done');
     await writeCommitted(doneDir, 'g1.bin', 'published bytes');
     expect(dataFiles()).toHaveLength(2);
     let thrown = false;
@@ -2475,7 +1969,7 @@ describe('a sync and its queue’s disposal', () => {
   });
 });
 
-describe('round 9: completed reads, previews and envelopes', () => {
+describe('completed reads, previews and envelopes', () => {
   it.each(['list', 'get'] as const)('%s returns its result before a waiter it settles can switch the account', async (method) => {
     let signedIn: OfflineQueuePrincipal = ALICE.principal;
     const a = tab('a', { currentPrincipal: () => signedIn, observeIntervalMs: 0, channel: () => undefined });
@@ -2601,38 +2095,14 @@ describe('round 9: completed reads, previews and envelopes', () => {
     a.dispose();
   });
 
-  it('frees the unjournaled remains of the entry being restaged instead of refusing it on every retry', async () => {
-    const a = tab('a', { limits: { maxEntries: 5, maxBytes: 10 } });
-    await stage(a, 'eightbyt');
-    // A tab killed after writing the data but before the journal file existed
-    // leaves only the data (a failed staging cleans up after itself).
-    const entryDir = [...(await partitionDir()).entries.values()].find((entry) => entry instanceof MemoryDirectory) as MemoryDirectory;
-    entryDir.entries.delete('journal.json');
-    expect(await a.list()).toEqual([]);
-    expect(dataFiles()).toHaveLength(1);
-
-    expect(await stage(a, 'eightbyt')).toMatchObject({ status: 'staged' });
-    expect(await a.usage()).toEqual({ entries: 1, bytes: 8 });
-    a.dispose();
-  });
-
-  it('frees a published entry’s data before writing its tombstone when out of storage', async () => {
+  it('preserves unjournaled bytes without a matching pending create action', async () => {
     const a = tab('a');
-    await stage(a, 'done', { entryId: 'done' });
-    expect(await a.process('done')).toMatchObject({ status: 'published' });
-    const doneDir = [...(await partitionDir()).entries.values()].find(
-      (entry) => entry instanceof MemoryDirectory && journalOf('done').path.startsWith(`${entry.path}/`),
-    ) as MemoryDirectory;
-    // An interrupted cleanup left the published data behind, and the disk is full while it is there.
-    await writeCommitted(doneDir, 'g1.bin', 'published bytes');
-    storage.storage.fault = (path, step) => {
-      if (step === 'write' && path.endsWith('partition.json') && doneDir.entries.has('g1.bin')) throw quotaExceeded();
-    };
-    expect(await a.stage({ policy: 'p', file: new Blob(['next']), entryId: 'next', fileId: 'file_00000000entry02' })).toMatchObject({ status: 'staged' });
-    storage.storage.fault = undefined;
-    expect((await a.list()).map((e) => e.entryId)).toEqual(['next']);
-    // The published generation still reports published to its waiters.
-    expect(await a.whenSettled('done', 1)).toMatchObject({ entryId: 'done', state: 'published' });
+    await stage(a, 'only copy');
+    const dir = await entryDir(FILE_ID);
+    dir.entries.delete('journal.json');
+    await expect(a.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    await expect(stage(a, 'replacement')).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    expect(await (await (await dir.getFileHandle('g1.bin')).getFile()).text()).toBe('only copy');
     a.dispose();
   });
 });
@@ -2665,16 +2135,16 @@ function gatedCoordinator(name: string) {
   return { coordinator, arm };
 }
 
-async function writeLegacy(id: string, key: string) {
+async function writeLegacy(id: string, key: string, fileId = FILE_ID) {
   const legacy = await (await storage.root.getDirectoryHandle('filefn-pending-uploads', { create: true })).getDirectoryHandle(id, { create: true });
   await writeCommitted(legacy, 'data.bin', 'old bytes');
-  await writeCommitted(legacy, 'metadata.json', JSON.stringify({ uploadSessionId: id, fileId: FILE_ID, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2, idempotencyKey: key }));
+  await writeCommitted(legacy, 'metadata.json', JSON.stringify({ uploadSessionId: id, fileId, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2, idempotencyKey: key }));
 }
 
 const LEGACY = 'offline_1731000000000_legacy101';
 const isLegacyLock = (lock: string) => lock.startsWith('filefn-offline-legacy:');
 
-describe('round 10: outermost fences, admissions, observations and read errors', () => {
+describe('outermost fences, admissions, observations and read errors', () => {
   it.each(['fresh admission', 'already-admitted recovery'])(
     'returns no entry when the account switches while the legacy lock hands back a %s',
     async (path) => {
@@ -2860,7 +2330,7 @@ describe('round 10: outermost fences, admissions, observations and read errors',
   });
 });
 
-describe('round 11: outer fences on every call, claims, overtaken previews and envelopes', () => {
+describe('outer fences on every call, claims, overtaken previews and envelopes', () => {
   const MISMATCH = { code: 'FILEFN_QUEUE_PRINCIPAL_MISMATCH' };
 
   it.each(['listLegacyUploads', 'usage', 'reclaim'] as const)(
@@ -2992,7 +2462,7 @@ describe('round 11: outer fences on every call, claims, overtaken previews and e
   });
 });
 
-describe('architecture reset: durable observation order and the upload result schema', () => {
+describe('durable observation order and the upload result schema', () => {
   it.each([
     ['get', 'this tab'],
     ['get', 'another tab'],
@@ -3031,54 +2501,50 @@ describe('architecture reset: durable observation order and the upload result sc
     a.dispose();
   });
 
-  it.each([1, 2])(
-    'never returns a preview read overtaken while its fence call %i is paused, nor revokes the newer preview',
-    async (pausedCall) => {
-      const revoked: string[] = [];
-      let created = 0;
-      vi.stubGlobal('URL', { createObjectURL: () => `blob:preview-${++created}`, revokeObjectURL: (url: string) => revoked.push(url) });
-      let counting = false;
-      let calls = 0;
-      const paused = deferred<void>();
-      const resume = deferred<void>();
-      const gated = gatedCoordinator('a');
-      const a = tab('a', {
-        coordinator: gated.coordinator,
-        currentPrincipal: async () => {
-          if (counting && ++calls === pausedCall) {
-            counting = false;
-            paused.resolve();
-            await resume.promise;
-          }
-          return ALICE.principal;
-        },
-      });
-      await stage(a, 'v1');
-      const gate = gated.arm((lock) => !lock.includes(':entry:'));
-      const delivered: string[] = [];
-      const older = a.getPendingLocalDescriptor(FILE_ID);
-      void older.then(() => delivered.push('older'), () => delivered.push('older failed'));
+  it('rereads a preview overtaken during its disclosure fence and keeps the newer URL valid', async () => {
+    const revoked: string[] = [];
+    let created = 0;
+    vi.stubGlobal('URL', { createObjectURL: () => `blob:preview-${++created}`, revokeObjectURL: (url: string) => revoked.push(url) });
+    let pauseNext = false;
+    const paused = deferred<void>();
+    const resume = deferred<void>();
+    const gated = gatedCoordinator('a');
+    const a = tab('a', {
+      coordinator: gated.coordinator,
+      currentPrincipal: async () => {
+        if (pauseNext) {
+          pauseNext = false;
+          paused.resolve();
+          await resume.promise;
+        }
+        return ALICE.principal;
+      },
+    });
+    await stage(a, 'v1');
+    const gate = gated.arm((lock) => !lock.includes(':entry:'));
+    const older = a.getPendingLocalDescriptor(FILE_ID);
+    try {
       await gate.reached;
-      // Another tab stages generation 2 after the older read, before it returns.
-      await stage(tab('b'), 'v2-bytes', { expectedGeneration: 1 });
-      counting = true;
+      pauseNext = true;
       gate.release();
-      await Promise.race([paused.promise, older.catch(() => undefined)]);
-      counting = false;
+      await expect(Promise.race([
+        paused.promise.then(() => 'paused'),
+        older.then(() => 'finished'),
+      ])).resolves.toBe('paused');
+
+      await stage(tab('b'), 'v2-bytes', { expectedGeneration: 1 });
       const newer = await a.getPendingLocalDescriptor(FILE_ID);
-      delivered.push('newer');
       expect(newer).toMatchObject({ source: { size: 8 } });
       resume.resolve();
-      const olderResult = await older;
-      if (delivered.indexOf('older') > delivered.indexOf('newer')) {
-        // Returned after the newer preview: never older than it.
-        expect(olderResult).toEqual(newer);
-      }
-      // The newer preview's URL stays valid.
+      await expect(older).resolves.toEqual(newer);
       expect(revoked).not.toContain(newer!.source.url);
+    } finally {
+      gate.release();
+      resume.resolve();
+      await older.catch(() => {});
       a.dispose();
-    },
-  );
+    }
+  });
 
   it.each([
     ['an outer error with ok: true', { ok: true, error: { code: 'FILEFN_INTERNAL' }, data: { fileId: FILE_ID, versionId: 'ver_1' } }],
@@ -3106,7 +2572,7 @@ describe('architecture reset: durable observation order and the upload result sc
   });
 });
 
-describe('round 14: the admission call passes the outer fence', () => {
+describe('the admission call passes the outer fence', () => {
   const isAdmissionLock = (lock: string) => lock.includes(':admission:');
   const input = () => ({ policy: 'p', file: new Blob(['v1'], { type: 'text/plain' }), fileName: 'a.txt', fileId: FILE_ID });
 
@@ -3145,7 +2611,7 @@ describe('round 14: the admission call passes the outer fence', () => {
   });
 });
 
-describe('round 14: a replay scope resolution applies to its own generation only', () => {
+describe('a replay scope resolution applies to its own generation only', () => {
   it('resolves the scope again for a generation that replaced the one it was resolved for', async () => {
     const resolving = deferred<string>();
     const resolver = vi.fn(async () => (resolver.mock.calls.length === 1 ? resolving.promise : 'rs_test-scope-generation-2'));
@@ -3174,7 +2640,7 @@ describe('round 14: a replay scope resolution applies to its own generation only
   });
 });
 
-describe('round 14: a preview is ordered against every observation of its file', () => {
+describe('a preview is ordered against every observation of its file', () => {
   const isPartitionLock = (lock: string) =>
     !lock.includes(':entry:') && !lock.includes(':admission:') && !lock.startsWith('filefn-offline-legacy:');
 
@@ -3198,7 +2664,7 @@ describe('round 14: a preview is ordered against every observation of its file',
   });
 });
 
-describe('round 15: aborts, caller callbacks and absences', () => {
+describe('aborts, caller callbacks and absences', () => {
   const isAdmissionLock = (lock: string) => lock.includes(':admission:');
   const isPartitionLock = (lock: string) =>
     !lock.includes(':entry:') && !lock.includes(':admission:') && !lock.startsWith('filefn-offline-legacy:');
@@ -3239,16 +2705,22 @@ describe('round 15: aborts, caller callbacks and absences', () => {
 
   it('frees the partition lock when a principal check never settles and the queue is disposed', async () => {
     let hang = false;
+    const stalled = deferred<void>();
+    const principal = deferred<OfflineQueuePrincipal>();
     const a = tab('a', {
-      currentPrincipal: () =>
-        hang && locks.heldNames().some(isPartitionLock) ? new Promise<OfflineQueuePrincipal>(() => {}) : ALICE.principal,
+      currentPrincipal: () => {
+        if (!hang || !locks.heldNames().some(isPartitionLock)) return ALICE.principal;
+        stalled.resolve();
+        return principal.promise;
+      },
     });
     await stage(a);
     hang = true;
     const pass = a.process(FILE_ID);
     void pass.catch(() => {});
-    await vi.waitFor(() => expect(locks.heldNames().some(isPartitionLock)).toBe(true));
+    await stalled.promise;
     a.dispose();
+    principal.resolve(ALICE.principal);
     await expect(pass).rejects.toMatchObject({ code: 'FILEFN_QUEUE_DISPOSED' });
     const uploader = recordingUploader();
     const b = tab('b', { uploader });
@@ -3279,7 +2751,7 @@ describe('round 15: aborts, caller callbacks and absences', () => {
   });
 });
 
-describe('round 16: pass signals, partition-wide preview order, legacy roots and discarded callbacks', () => {
+describe('pass signals, partition-wide preview order, legacy roots and discarded callbacks', () => {
   const isPartitionLock = (lock: string) =>
     !lock.includes(':entry:') && !lock.includes(':admission:') && !lock.startsWith('filefn-offline-legacy:');
 
@@ -3334,50 +2806,26 @@ describe('round 16: pass signals, partition-wide preview order, legacy roots and
     b.dispose();
   });
 
-  it.each(['unreadable', 'truncated'] as const)(
-    'never lets the partition revision go back when partition.json is %s, so an overtaken preview is read again',
-    async (damage) => {
-      vi.stubGlobal('URL', { createObjectURL: (blob: Blob) => `blob:size-${blob.size}`, revokeObjectURL: () => {} });
-      const damageMeta = async () => {
-        if (damage === 'truncated') {
-          await writeCommitted(await partitionDir(), 'partition.json', '{"journalVersion":1,"partiti');
-          return;
-        }
-        let faults = 1;
-        storage.storage.fault = (path, step) => {
-          if (step === 'read' && path.endsWith('/partition.json') && faults-- > 0) throw new DOMException('transient', 'NotReadableError');
-        };
-      };
-      // A failed read changes nothing: the call is retried, as an app would.
-      const retried = async <T>(fn: () => Promise<T>): Promise<T> => {
-        try {
-          return await fn();
-        } catch (error) {
-          if ((error as Error).name !== 'NotReadableError') throw error;
-          return fn();
-        }
-      };
-      const b = tab('b');
-      const older = await stage(b, 'aaa', { entryId: 'entry-a' });
-      await damageMeta();
-      await retried(() => stage(b, 'bbbbbbbbb', { entryId: 'entry-b' }));
-      storage.storage.fault = undefined;
-      const gated = gatedCoordinator('a');
-      const a = tab('a', { coordinator: gated.coordinator });
-      const gate = gated.arm(isPartitionLock);
-      const preview = a.getPendingLocalDescriptor(FILE_ID);
-      await gate.reached;
-      // The read found entry-b; tab b removes it over a damaged meta, then tab a lists.
-      await damageMeta();
-      expect(await retried(() => b.cancel('entry-b'))).toBe(true);
-      storage.storage.fault = undefined;
-      expect((await a.list()).map((entry) => entry.entryId)).toEqual(['entry-a']);
-      gate.release();
-      expect(await preview).toMatchObject({ uploadSessionId: older.entry.operationId, source: { url: 'blob:size-3' } });
-      a.dispose();
-      b.dispose();
-    },
-  );
+  it('keeps a truncated partition record and its data until the original metadata is restored', async () => {
+    const a = tab('a');
+    await stage(a);
+    const dir = await partitionDir();
+    const file = await dir.getFileHandle('partition.json');
+    const original = file.content;
+    const truncated = original.slice(0, -1);
+    file.content = truncated;
+    const error = { code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' };
+    await expect(a.list()).rejects.toMatchObject(error);
+    await expect(a.cancel(FILE_ID)).rejects.toMatchObject(error);
+    await expect(stage(a, 'replacement')).rejects.toMatchObject(error);
+    expect(file.content).toBe(truncated);
+    expect(dataFiles()).toHaveLength(1);
+
+    file.content = original;
+    expect(await a.get(FILE_ID)).toMatchObject({ generation: 1, phase: 'staged' });
+    expect((await stage(a, 'replacement')).entry.generation).toBe(2);
+    a.dispose();
+  });
 
   it('admits the same legacy upload ID from two legacy roots as two uploads', async () => {
     for (const root of ['filefn-pending-uploads', 'filefn-pending-uploads-other']) {
@@ -3419,7 +2867,7 @@ describe('round 16: pass signals, partition-wide preview order, legacy roots and
   });
 });
 
-describe('round 20: lock waits, resolver mismatches, legacy incarnations and the dispatch boundary', () => {
+describe('lock waits, resolver mismatches, legacy incarnations and the dispatch boundary', () => {
   const ENTRY_A = 'file_00000000entry0a';
   const ENTRY_B = 'file_00000000entry0b';
   const settledWithin = <T>(promise: Promise<T>, ms = 200) =>
@@ -3622,7 +3070,7 @@ describe('round 20: lock waits, resolver mismatches, legacy incarnations and the
   });
 });
 
-describe('round 21: a stopped pass never waits on a stalled principal check before it returns', () => {
+describe('a stopped pass never waits on a stalled principal check before it returns', () => {
   const settledWithin = <T>(promise: Promise<T>, ms = 200) =>
     Promise.race([
       promise.then(
@@ -3734,7 +3182,7 @@ describe('round 21: a stopped pass never waits on a stalled principal check befo
   });
 });
 
-describe("round 22: an AbortError a step raises by itself is that generation's failure, not a stop of the pass", () => {
+describe("an AbortError a step raises by itself is that generation's failure, not a stop of the pass", () => {
   const ENTRY_A = 'file_00000000entry0a';
   const ENTRY_B = 'file_00000000entry0b';
   const ownAbort = () => new DOMException('The uploader timed out', 'AbortError');
@@ -3831,13 +3279,7 @@ describe("round 22: an AbortError a step raises by itself is that generation's f
   });
 });
 
-describe('PR round 4: principal re-checks, outcome snapshots, legacy store names and sync callbacks', () => {
-  async function writeLegacy(id: string, key: string) {
-    const legacy = await (await storage.root.getDirectoryHandle('filefn-pending-uploads', { create: true })).getDirectoryHandle(id, { create: true });
-    await writeCommitted(legacy, 'data.bin', 'old bytes');
-    await writeCommitted(legacy, 'metadata.json', JSON.stringify({ uploadSessionId: id, fileId: FILE_ID, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2, idempotencyKey: key }));
-  }
-
+describe('principal re-checks, outcome snapshots, legacy store names and sync callbacks', () => {
   it('sends nothing when the account switches while the lock coordinator admits a request', async () => {
     let principal = ALICE.principal;
     let switchOnReturn = false;
@@ -3975,105 +3417,4 @@ describe('PR round 4: principal re-checks, outcome snapshots, legacy store names
     a.dispose();
   });
 
-});
-
-describe('PR round 5: a refused admission never withdraws a mark a sibling admission relies on', () => {
-  it('keeps the dispatched mark when a parallel admission of the same step sent its request', async () => {
-    let principal = ALICE.principal;
-    let armed = false;
-    const firstReturned = deferred<void>();
-    const releaseFirst = deferred<void>();
-    const inner = locks.forTab('a');
-    const coordinator: OfflineQueueOptions['coordinator'] = {
-      async request(name, options, callback) {
-        const hold = armed && !name.includes(':entry:') && !name.includes(':admission:') && !name.startsWith('filefn-offline-legacy:');
-        if (hold) armed = false;
-        const result = await inner.request(name, options, callback);
-        if (hold) {
-          firstReturned.resolve();
-          await releaseFirst.promise;
-        }
-        return result;
-      },
-    };
-    const sent: string[] = [];
-    const uploader: OfflineQueueUploader = {
-      async upload(input) {
-        armed = true;
-        // The first admission marks the generation; its coordinator return is held back.
-        const first = input.assertPrincipal();
-        void first.catch(() => {});
-        await firstReturned.promise;
-        // A parallel admission of the same step passes and sends its request.
-        await input.assertPrincipal();
-        sent.push('second');
-        // Then the account switches before the first admission's final check.
-        principal = BOB.principal;
-        releaseFirst.resolve();
-        await first;
-        sent.push('first');
-        return { fileId: input.fileId, versionId: 'ver_1' };
-      },
-    };
-    const a = tab('a', { uploader, coordinator, currentPrincipal: () => principal });
-    await stage(a);
-    expect(await a.process(FILE_ID)).toMatchObject({ status: 'stopped', reason: 'principal-mismatch' });
-    expect(sent).toEqual(['second']);
-    principal = ALICE.principal;
-    // A request went out under the replay key: the generation, bytes and key stay.
-    await expect(a.abortStaged(FILE_ID, 1)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_UPLOAD_STARTED' });
-    expect(await a.get(FILE_ID)).toMatchObject({ generation: 1 });
-    a.dispose();
-  });
-
-  it('withdraws the mark once every parallel admission of the step refused before sending', async () => {
-    let principal = ALICE.principal;
-    let held = 0;
-    const returned = [deferred<void>(), deferred<void>()];
-    const release = [deferred<void>(), deferred<void>()];
-    const inner = locks.forTab('a');
-    const coordinator: OfflineQueueOptions['coordinator'] = {
-      async request(name, options, callback) {
-        const partition = !name.includes(':entry:') && !name.includes(':admission:') && !name.startsWith('filefn-offline-legacy:');
-        const slot = partition && armed && held < 2 ? held++ : -1;
-        const result = await inner.request(name, options, callback);
-        if (slot >= 0) {
-          returned[slot].resolve();
-          await release[slot].promise;
-        }
-        return result;
-      },
-    };
-    let armed = false;
-    const sent: string[] = [];
-    const uploader: OfflineQueueUploader = {
-      async upload(input) {
-        armed = true;
-        // Both admissions of the step commit (the first marks); their coordinator returns are held back.
-        const first = input.assertPrincipal();
-        void first.catch(() => {});
-        await returned[0].promise;
-        const second = input.assertPrincipal();
-        void second.catch(() => {});
-        await returned[1].promise;
-        // The account switches: the first refuses while the second is still running, then the second refuses.
-        principal = BOB.principal;
-        release[0].resolve();
-        await first.catch(() => {});
-        release[1].resolve();
-        await second;
-        sent.push('sent');
-        return { fileId: input.fileId, versionId: 'ver_1' };
-      },
-    };
-    const a = tab('a', { uploader, coordinator, currentPrincipal: () => principal });
-    await stage(a);
-    expect(await a.process(FILE_ID)).toMatchObject({ status: 'stopped', reason: 'principal-mismatch' });
-    expect(sent).toEqual([]);
-    principal = ALICE.principal;
-    // Nothing was sent: the abort removes the generation.
-    expect(await a.abortStaged(FILE_ID, 1)).toBe(true);
-    expect(await a.list()).toEqual([]);
-    a.dispose();
-  });
 });

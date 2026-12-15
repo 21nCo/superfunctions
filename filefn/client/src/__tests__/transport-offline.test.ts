@@ -43,6 +43,8 @@ describe('offline replay transport', () => {
     throw new Error('global fetch must not be used when a fetch is injected');
   });
 
+  const reloadClients: ReturnType<typeof createFileFnClient>[] = [];
+
   beforeEach(() => {
     storage = createStorage();
     locks = new SharedLockManager();
@@ -55,6 +57,7 @@ describe('offline replay transport', () => {
   });
 
   afterEach(() => {
+    for (const client of reloadClients.splice(0)) client.dispose();
     vi.unstubAllGlobals();
   });
 
@@ -81,8 +84,11 @@ describe('offline replay transport', () => {
         queue: { coordinator: locks.forTab('before') },
       },
     });
+    reloadClients.push(beforeReload);
     beforeReload.uploadFile({ policy: 'p', file: new Blob(['hello'], { type: 'text/plain' }), fileName: 'a.txt', fileId: 'file_00000001' });
-    await vi.waitFor(() => expect(persistedText()).toContain('g1.bin'));
+    await vi.waitFor(async () => {
+      expect(await beforeReload.getOfflineQueue().get('file_00000001')).toMatchObject({ phase: 'staged' });
+    });
     expect(stagingFetch).not.toHaveBeenCalled();
     // Auth material is resolved at replay time and never written to OPFS.
     expect(journals()).not.toContain('csrf-before-reload');
@@ -122,6 +128,7 @@ describe('offline replay transport', () => {
       },
     });
 
+    reloadClients.push(afterReload);
     // Touching offline state starts the client's sync loop, which replays the staged upload.
     await afterReload.getPendingLocalDescriptor('file_00000001');
     await vi.waitFor(async () => expect((await afterReload.getOfflineQueue().get('file_00000001'))?.state).toBe('published'));

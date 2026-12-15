@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, it } from 'vitest';
 import * as client from '../index.js';
-import type { OfflineQueue } from '../offline/queue.js';
+import { OfflineQueue } from '../offline/queue.js';
 import type { QueueContext, QueueContextMismatches, QueueState } from '../offline/queue-context.js';
 import {
   DEFAULT_MAX_UPLOAD_ATTEMPTS,

@@ -250,7 +250,7 @@ describe('client-replay-response-validation-lax: a contradictory answer moves no
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/complete']);
   });
 
-  it('keeps the successful empty-body FileFn proxy-part answer (its ETag header) for this release', async () => {
+  it('refuses an empty FileFn proxy-part response even if it carries an ETag header', async () => {
     const http = createHttpClient({ baseUrl: 'https://api.test/files' });
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -261,12 +261,10 @@ describe('client-replay-response-validation-lax: a contradictory answer moves no
       text: () => Promise.resolve(''),
     });
 
-    const part = await http.uploadPartToSignedUrl('/upload/ups_1/parts/1', {}, blob(10), 'test-upload-session-token', undefined, {
+    await expect(http.uploadPartToSignedUrl('/upload/ups_1/parts/1', {}, blob(10), 'test-upload-session-token', undefined, {
       uploadSessionId: 'ups_1',
       partNumber: 1,
-    });
-
-    expect(part).toEqual({ etag: '"etag-1"' });
+    })).rejects.toMatchObject({ code: UPLOAD_RESULT_INVALID_ERROR });
     expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe('error');
   });
 });
