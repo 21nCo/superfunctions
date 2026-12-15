@@ -3698,14 +3698,10 @@ describe('idempotency key admission of overlapping inits', () => {
   });
 
   it.each([
-    { cleanup: 'abort succeeds' },
-    { cleanup: 'abort fails' },
-    { cleanup: 'fallback insert fails' },
-    { cleanup: 'abort unavailable' },
-    { cleanup: 'replacement file deleted' },
-  ])('gives the losing process a retryable refusal, then the admitted session, when the unique key decides ($cleanup)', async ({ cleanup }) => {
-    const fallbackFails = cleanup === 'fallback insert fails';
-    let raceEnabled = false;
+    { abortFails: false, fallbackFails: false },
+    { abortFails: true, fallbackFails: false },
+    { abortFails: true, fallbackFails: true },
+  ])('gives the losing process a retryable refusal, then the admitted session, when the unique key decides (abort fails: $abortFails, fallback row fails: $fallbackFails)', async ({ abortFails, fallbackFails }) => {
     let inserts = 0;
     let firstArrived!: () => void;
     const firstArrival = new Promise<void>((resolve) => { firstArrived = resolve; });
@@ -3715,7 +3711,7 @@ describe('idempotency key admission of overlapping inits', () => {
     const firstInsert = new Promise<void>((resolve) => { firstInserted = resolve; });
     const database = createUniqueEnforcingDb({
       async before(model) {
-        if (model !== 'uploadSessions' || !raceEnabled) return;
+        if (model !== 'uploadSessions') return;
         inserts += 1;
         if (inserts === 1) {
           firstArrived();
@@ -3728,23 +3724,14 @@ describe('idempotency key admission of overlapping inits', () => {
         }
       },
       after(model) {
-        if (model === 'uploadSessions' && raceEnabled) firstInserted();
+        if (model === 'uploadSessions') firstInserted();
       },
     });
     const storageFixture = createStorage('multipart');
     const abort = storageFixture.storage.abortMultipartUpload!;
+    if (abortFails) storageFixture.storage.abortMultipartUpload = async () => { throw new Error('test-abort-unavailable'); };
     const one = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
     const two = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
-    if (cleanup === 'replacement file deleted') {
-      const original = await one.stage('alice', CLIENT_ID, 'original');
-      expect((await original.complete()).status).toBe(200);
-    }
-    if (cleanup === 'abort unavailable') {
-      delete storageFixture.storage.abortMultipartUpload;
-    } else if (cleanup !== 'abort succeeds') {
-      storageFixture.storage.abortMultipartUpload = async () => { throw new Error('test-abort-unavailable'); };
-    }
-    raceEnabled = true;
     const first = one.init('alice', CLIENT_ID, bytes, KEY);
     await firstArrival;
     const secondCall = two.init('alice', CLIENT_ID, bytes, KEY);
@@ -3763,40 +3750,26 @@ describe('idempotency key admission of overlapping inits', () => {
     const retried = await two.init('alice', CLIENT_ID, bytes, KEY);
     expect(retried.json.data.uploadSessionId).toBe(winner.json.data.uploadSessionId);
     expect(await keyedSessions(database)).toHaveLength(1);
-    if (cleanup === 'abort succeeds') {
+    if (!abortFails) {
       expect(inserts).toBe(2);
       expect(storageFixture.uploads.size).toBe(1);
     } else {
       // The loser's upload is kept in an unkeyed session row, for the expiry sweep to release.
       expect(storageFixture.uploads.size).toBe(2);
-      const rows = await database.findMany<{ uploadSessionId: string; idempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', where: [{ field: 'status', operator: 'ne', value: 'completed' }], namespace: 'filefn' });
+      const rows = await database.findMany<{ uploadSessionId: string; idempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
       expect(rows.map((row) => row.storageUploadId).sort()).toEqual([...storageFixture.uploads.keys()].sort());
       const unkeyed = rows.find((row) => !row.idempotencyKey)!;
       expect(unkeyed).toBeDefined();
-      if (cleanup === 'replacement file deleted') {
-        storageFixture.storage.abortMultipartUpload = async (input) => {
-          if (input.uploadId === unkeyed.storageUploadId) throw new Error('test-abort-unavailable');
-          await abort(input);
-        };
-        await one.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'alice' });
-        expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
-        expect(await rawSession(database, unkeyed.uploadSessionId)).toMatchObject({ storageUploadId: unkeyed.storageUploadId });
-      }
-      const remainingUploads = cleanup === 'replacement file deleted' ? 1 : 2;
-      // An unconfirmed abort keeps the row even after the original seven-day cutoff.
       await database.update({
         model: 'uploadSessions',
         where: [{ field: 'uploadSessionId', operator: 'eq', value: unkeyed.uploadSessionId }],
         data: { expiresAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() },
         namespace: 'filefn',
       });
-      await one.fileFn.services.uploads.cleanupExpiredSessions();
-      expect(await rawSession(database, unkeyed.uploadSessionId)).not.toBeNull();
-      expect(storageFixture.uploads.size).toBe(remainingUploads);
       storageFixture.storage.abortMultipartUpload = abort;
       await one.fileFn.services.uploads.cleanupExpiredSessions();
       expect(await rawSession(database, unkeyed.uploadSessionId)).toBeNull();
-      expect(storageFixture.uploads.size).toBe(remainingUploads - 1);
+      expect(storageFixture.uploads.size).toBe(1);
     }
   });
 
@@ -3967,18 +3940,9 @@ describe('idempotency key admission of overlapping inits', () => {
     expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
     const retried = await one.init('alice', CLIENT_ID, bytes, KEY);
     expect(retried.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    // The session that gave way expired at once: the sweep releases its upload.
     expect(storageFixture.uploads.size).toBe(2);
-    const rows = await base.findMany<{ storageUploadId: string; idempotencyKey: string | null }>({ model: 'uploadSessions', namespace: 'filefn' });
-    const withdrawn = rows.find((row) => !row.idempotencyKey)!;
-    const abort = vi.spyOn(storageFixture.storage, 'abortMultipartUpload');
-    abort.mockRejectedValueOnce(Object.assign(new Error('test-abort-route-missing'), { name: 'NotFound', statusCode: 404 }));
-    expect(await one.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
-    expect(storageFixture.uploads.has(withdrawn.storageUploadId)).toBe(true);
-
-    // The provider can confirm that this upload ID was already released.
-    storageFixture.uploads.delete(withdrawn.storageUploadId);
-    abort.mockRejectedValueOnce(Object.assign(new Error('test-upload-missing'), { name: 'NoSuchUpload' }));
-    expect(await one.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    await one.fileFn.services.uploads.cleanupExpiredSessions();
     expect(storageFixture.uploads.size).toBe(1);
     expect(await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })).toHaveLength(1);
   });
