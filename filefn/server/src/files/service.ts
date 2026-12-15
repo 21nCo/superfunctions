@@ -1,4 +1,4 @@
-import type { Adapter, WhereClause } from '@superfunctions/db';
+import type { Adapter, RelatedPageFilter, WhereClause } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import type { FileProviderContext } from '@superfunctions/files';
 import type { FileFnEventEmitter } from '../events.js';
@@ -261,7 +261,12 @@ const MAX_CURSOR_FILE_ID_LENGTH = 256;
  * the start, as a cursor naming no file always has.
  */
 function isCursorFileId(value: string): boolean {
-  return value.length <= MAX_CURSOR_FILE_ID_LENGTH && !/\p{Cc}/u.test(value);
+  return value.length <= MAX_CURSOR_FILE_ID_LENGTH && !/\p{Cc}/u.test(value) && !hasLoneSurrogate(value);
+}
+
+/** Whether `value` holds a UTF-16 surrogate without its pair, which no store binds as text. */
+function hasLoneSurrogate(value: string): boolean {
+  return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value);
 }
 
 function fileSortComparator(a: FileRecord, b: FileRecord): number {
@@ -303,7 +308,7 @@ function tryParseCursor(cursor: string): CursorTuple | null {
  * lists from the start.
  */
 function isCursorUpdatedAt(value: string): boolean {
-  return value.length <= 64 && !/\p{Cc}/u.test(value);
+  return value.length <= 64 && !/\p{Cc}/u.test(value) && !hasLoneSurrogate(value);
 }
 
 /** The cursor at a decoded position whose values a store query can bind, or null. */
@@ -656,7 +661,7 @@ export function createFileService(config: FileServiceConfig) {
   async function resolveListCursor(
     raw: string | undefined,
     ctx: FileProviderContext,
-    grants: ListGrants,
+    grants: ListGrants | null,
   ): Promise<ListCursor | null> {
     if (!raw) return null;
     if (isSealedListCursor(raw)) {
@@ -673,14 +678,20 @@ export function createFileService(config: FileServiceConfig) {
     });
     // A store comparing file IDs case-insensitively may return another file.
     if (!anchor || anchor.fileId !== raw) return null;
-    if (!isListedByBuiltInRules(anchor, ctx) && !await confirmListGrant(ctx, grants, anchor)) return null;
+    if (!isListedByBuiltInRules(anchor, ctx)) {
+      // Without the request's grant lookup (related paging), read the anchor's grants.
+      const granted = grants
+        ? await confirmListGrant(ctx, grants, anchor)
+        : !isAnonymousContext(ctx) && (await readListGrants(ctx, [anchor.fileId])).has(anchor.fileId);
+      if (!granted) return null;
+    }
     return toBoundListCursor(anchor.updatedAt, anchor.fileId);
   }
 
-  async function pageAfterRejectedRow(files: FileRecord[], rejected: FileRecord, ctx: FileProviderContext) {
+  async function pageAfterRejectedRow(files: FileRecord[], rejected: CursorTuple, ctx: FileProviderContext) {
     const lastListed = files[files.length - 1];
     const nextCursor = listCursorSealer
-      ? await listCursorSealer.seal(positionOf(rejected), listCursorBinding(ctx))
+      ? await listCursorSealer.seal(rejected, listCursorBinding(ctx))
       : lastListed && encodeCursor(positionOf(lastListed));
     return { files, nextCursor };
   }
@@ -848,13 +859,123 @@ export function createFileService(config: FileServiceConfig) {
         if (!revoked.has(file)) {
           kept.push(file);
         } else if (++skipped >= listScanLimit) {
-          return pageAfterRejectedRow(kept, file, ctx);
+          return pageAfterRejectedRow(kept, positionOf(file), ctx);
         }
       }
       files = kept;
     }
-    if (stop) return pageAfterRejectedRow(files, stop, ctx);
+    if (stop) return pageAfterRejectedRow(files, positionOf(stop), ctx);
     return listPage(files, limit);
+  }
+
+
+  /** Whether an adapter refused `findRelatedPage` before reading: no such method for the store, or no declared indexes for it. */
+  function refusesRelatedPaging(error: unknown): boolean {
+    return typeof error === 'object' && error !== null
+      && (error as { code?: unknown }).code === 'ADAPTER_OPERATION_NOT_SUPPORTED';
+  }
+
+  /**
+   * The built-in read rules as one related-page filter: the files matching a
+   * primary group (public and, with a tenant, shared files of the caller's
+   * tenant, and the caller's own files in it), or having a grant the caller
+   * holds, directly or through their tenant, that reads and has no end or an
+   * end `now` has not passed. `expiresAt` is compared as stored text here, so
+   * the store's match is a first cut: `confirmRelatedGrants` applies
+   * `isGrantExpired` to the granted rows it returns.
+   */
+  function relatedPageFilter(
+    ctx: FileProviderContext,
+    now: string,
+  ): { primary: RelatedPageFilter; related?: { model: string; field: string; foreignField: string; where: RelatedPageFilter } } {
+    const tenant = { field: 'tenantId', operator: 'eq', value: ctx.tenantId || null } as const;
+    const primary: Array<Array<{ field: string; operator: 'eq'; value: string | null }>> = [
+      [tenant, { field: 'visibility', operator: 'eq', value: 'public' }],
+    ];
+    if (isAnonymousContext(ctx)) return { primary };
+    if (ctx.tenantId) primary.push([tenant, { field: 'visibility', operator: 'eq', value: 'shared' }]);
+    primary.push([{ field: 'ownerId', operator: 'eq', value: ctx.principalId ?? null }, tenant]);
+    const holders = [{ field: 'userId', value: ctx.principalId as string }];
+    if (ctx.tenantId) holders.push({ field: 'tenantId', value: ctx.tenantId });
+    const where = holders.flatMap((holder) => {
+      const reads = [
+        { field: holder.field, operator: 'eq', value: holder.value },
+        { field: 'canRead', operator: 'eq', value: true },
+      ] as const;
+      return [
+        [...reads, { field: 'expiresAt', operator: 'eq', value: null }],
+        [...reads, { field: 'expiresAt', operator: 'eq', value: '' }],
+        [...reads, { field: 'expiresAt', operator: 'gt', value: now }],
+      ] as const;
+    });
+    return { primary, related: { model: 'filePermissions', field: 'fileId', foreignField: 'fileId', where } };
+  }
+
+  /** The IDs among the granted-only `rows` whose grants, read now, let the caller read them. */
+  async function confirmRelatedGrants(ctx: FileProviderContext, rows: FileRecord[]): Promise<Set<string>> {
+    const ids = [...new Set(rows.filter((file) => !isListedByBuiltInRules(file, ctx)).map((file) => file.fileId))];
+    const confirmed = new Set<string>();
+    for (let i = 0; i < ids.length; i += LIST_GRANT_CHUNK) {
+      for (const id of await readListGrants(ctx, ids.slice(i, i + LIST_GRANT_CHUNK))) confirmed.add(id);
+    }
+    return confirmed;
+  }
+
+  /**
+   * One page of the built-in rules from the store's related-page read
+   * (`@superfunctions/db` 0.4.3): the store selects the rows the rules allow,
+   * through the caller's grants, in list order after the cursor, a bounded
+   * slice at a time, so a request's work follows the page and not the size of
+   * the store or the number of the caller's grants. A read may end short with
+   * a position to resume from; reads go on until the page is full, the store
+   * has no more, or `listScanLimit` rows have been looked at, when the page
+   * ends as for a rejected row (`pageAfterRejectedRow`). Undefined when the
+   * adapter does not serve the read (no method, or no declared indexes); the
+   * caller then uses the portable merge.
+   */
+  async function listByRelatedPage(
+    ctx: FileProviderContext,
+    cursor: ListCursor | null,
+    limit: number,
+  ): Promise<{ files: FileRecord[]; nextCursor?: string } | undefined> {
+    const { primary, related } = relatedPageFilter(ctx, new Date().toISOString());
+    const files: FileRecord[] = [];
+    let after: readonly string[] | undefined = cursor ? [cursor.updatedAt, cursor.fileId] : undefined;
+    let looked = 0;
+    for (let first = true; ; first = false) {
+      const want = limit - files.length;
+      let page;
+      try {
+        page = await db.findRelatedPage!<FileRecord>({
+          model: 'files',
+          namespace,
+          primary,
+          related,
+          orderBy: [
+            { field: 'updatedAt', direction: 'desc' },
+            { field: 'fileId', direction: 'asc' },
+          ],
+          after,
+          limit: want,
+        });
+      } catch (error) {
+        if (first && refusesRelatedPaging(error)) return undefined;
+        throw error;
+      }
+      // The store looks at up to ten positions per row asked for.
+      looked += want * 10;
+      const confirmed = await confirmRelatedGrants(ctx, page.rows);
+      for (const file of page.rows) {
+        if (isListedByBuiltInRules(file, ctx) || confirmed.has(file.fileId)) files.push(file);
+      }
+      if (!page.next) return { files };
+      if (files.length >= limit) {
+        return { files, nextCursor: encodeCursor(positionOf(files[limit - 1])) };
+      }
+      const [updatedAt, fileId] = page.next.map(String);
+      if (looked >= listScanLimit) return pageAfterRejectedRow(files, { updatedAt, fileId }, ctx);
+      after = [updatedAt, fileId];
+    }
   }
 
   /** Preserve the custom authorizer's list and cursor semantics. */
@@ -1075,6 +1196,10 @@ export function createFileService(config: FileServiceConfig) {
       const limit = Math.min(100, Math.max(1, requested));
       if (!usesBuiltInReadRules) {
         return listWithAuthorizer(ctx, options.cursor, limit);
+      }
+      if (typeof db.findRelatedPage === 'function') {
+        const related = await listByRelatedPage(ctx, await resolveListCursor(options.cursor, ctx, null), limit);
+        if (related) return related;
       }
       // The built-in rules list no granted file to a guest.
       const grants = listGrants(isAnonymousContext(ctx) ? new Set<string>() : await getReadableGrantFileIds(ctx));

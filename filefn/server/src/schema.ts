@@ -2,10 +2,22 @@ import type { TableSchema, TableSchemaMap } from '@superfunctions/db';
 
 export interface FileFnSchemaOptions {
   namespace?: string;
+  /**
+   * Declare what `@superfunctions/db` needs to serve the built-in list with
+   * `findRelatedPage` (Memory, or Drizzle on PostgreSQL): the `filePermissions`
+   * to `files` relation (a foreign key in generated migrations) and the
+   * ordered indexes of both tables. Pass the same option to the adapter's
+   * `adapterSchema` and to `superfunctions generate`. The files list index
+   * (`updatedAt` descending, `fileId` ascending, unique) is declared but not
+   * generated: create it by hand, as the listing docs show. Without this
+   * option, or on another adapter, listing uses the portable reads.
+   */
+  relatedPaging?: boolean;
 }
 
 export function getSchema(options: FileFnSchemaOptions = {}): { version: number; schemas: TableSchema[] } {
   const ns = options.namespace || 'filefn';
+  const relatedPaging = options.relatedPaging === true;
 
   const files: TableSchema = {
     modelName: 'files',
@@ -33,6 +45,12 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       { name: `${ns}_files_tenant_list_idx`, fields: ['tenantId', 'visibility', 'updatedAt', 'fileId'] },
       { name: `${ns}_files_owner_list_idx`, fields: ['ownerId', 'tenantId', 'updatedAt', 'fileId'] },
     ],
+    ...(relatedPaging && {
+      relatedPageIndexes: [{
+        fields: [{ field: 'updatedAt', direction: 'desc' }, { field: 'fileId', direction: 'asc' }],
+        unique: true,
+      }],
+    }),
   };
 
   const fileVersions: TableSchema = {
@@ -108,7 +126,11 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     modelName: 'filePermissions',
     fields: {
       permissionId: { type: 'string', required: true, unique: true },
-      fileId: { type: 'string', required: true },
+      fileId: {
+        type: 'string',
+        required: true,
+        ...(relatedPaging && { references: { model: 'files', field: 'fileId', onDelete: 'cascade' as const } }),
+      },
       userId: { type: 'string', required: false },
       role: { type: 'string', required: false },
       tenantId: { type: 'string', required: false },
@@ -122,7 +144,16 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     indexes: [
       { name: `${ns}_perms_file_idx`, fields: ['fileId'] },
       { name: `${ns}_perms_user_idx`, fields: ['userId'] },
+      ...(relatedPaging ? [
+        { name: `${ns}_perms_user_read_idx`, fields: ['userId', 'canRead', 'fileId', 'expiresAt'] },
+        { name: `${ns}_perms_tenant_read_idx`, fields: ['tenantId', 'canRead', 'fileId', 'expiresAt'] },
+      ] : []),
     ],
+    ...(relatedPaging && {
+      relatedPageIndexes: ['userId', 'tenantId'].map((holder) => ({
+        fields: [holder, 'canRead', 'fileId', 'expiresAt'].map((field) => ({ field, direction: 'asc' as const })),
+      })),
+    }),
   };
 
   const fileShares: TableSchema = {
