@@ -87,8 +87,11 @@ describe('generated artifact storage', () => {
     const app = build([emitting(['image/png'], () => [{}])]);
     const imported = await importFile(app, 'src/one.png', 'image/png');
     const [firstRun] = await process(app, imported);
-    const [secondRun] = await process(app, imported);
+    const rerun = await process(app, imported);
+    const [secondRun] = rerun;
+    expect(rerun).toHaveLength(1);
     expect(secondRun.storageKey).toBe(firstRun.storageKey);
+    expect(app.objects.keys().filter((key) => key.startsWith('filefn/'))).toEqual([firstRun.storageKey]);
 
     const other = await importFile(app, 'src/two.png', 'image/png');
     const [otherRow] = await process(app, other);

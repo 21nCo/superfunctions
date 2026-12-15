@@ -223,7 +223,7 @@ describe('ProcessingService', () => {
     };
     const ctx = { requestId: 'req1' };
 
-    // Found, naming the object the server stores this artifact under.
+    // Found: the row names a key unlike the one the server derives for this version and kind.
     const existingKey = 'filefn/generated-artifacts/art_existing.png';
     db.findOne.mockImplementation(async ({ where }: { where: { field: string; value: string }[] }) =>
       where.some((clause) => clause.field === 'kind' && clause.value === 'thumbnail-small')

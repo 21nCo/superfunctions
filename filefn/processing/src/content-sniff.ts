@@ -126,7 +126,7 @@ const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 export function svgPrologEnd(bytes: Buffer): number {
   // Latin-1 preserves byte offsets, including those of the optional UTF-8 BOM.
   const xml = bytes.toString('latin1');
-  const prolog = /^(?:\xef\xbb\xbf)?(?:[ \t\r\n]+|<\?xml[ \t\r\n][\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[ \t\r\n](?:[^"'[>]|"[^"]*"|'[^']*')*(?:\[[\s\S]*?\][ \t\r\n]*)?>)*/;
+  const prolog = /^(?:\xef\xbb\xbf)?(?:[ \t\r\n]+|<\?[A-Za-z_][\w.-]*(?:[ \t\r\n][\s\S]*?)?\?>|<!--[\s\S]*?-->|<!DOCTYPE[ \t\r\n](?:[^"'[>]|"[^"]*"|'[^']*')*(?:\[(?:[^\]"']|"[^"]*"|'[^']*')*\][ \t\r\n]*)?>)*/;
   return prolog.exec(xml)![0].length;
 }
 

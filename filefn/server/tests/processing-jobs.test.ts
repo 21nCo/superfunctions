@@ -237,7 +237,7 @@ function hookUploads(storage: StorageAdapter, suffix = '') {
 
 /**
  * Completes the job of a first file, then drops a second file's job by
- * deleting that file during its upload. Both jobs write the same key.
+ * deleting that file during its upload. The processor proposes one key for both, which the server ignores: each version gets an object of its own.
  */
 async function dropJobSharingKey(text: string, policy?: string) {
   const storage = createMemoryStorage();
@@ -261,9 +261,10 @@ function throwing() {
   });
 }
 
-/** No generated artifact object was uploaded (the source file's own upload is not one). */
+/** No artifact object of the invalid result was uploaded (the source file's own upload is not one). */
 function expectNotStored(uploads: { key: string; target?: string }[]) {
-  expect(uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'))).toEqual([]);
+  // Neither under a generated key nor under the processor's own proposed key.
+  expect(uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/') || upload.key === 'artifacts/bad')).toEqual([]);
 }
 
 function nextTurn() {

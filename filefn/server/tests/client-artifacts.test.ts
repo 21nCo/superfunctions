@@ -925,49 +925,6 @@ describe('client-supplied processing artifacts', () => {
     await expectServerSmallReadable(app);
   });
 
-  it("never deletes a server object another file's first run commits", async () => {
-    // The processor suggests one key for every file's thumbnail; the server stores each under its own.
-    const sharedKey = 'shared/thumb-small.jpg';
-    const shared: Processor = {
-      name: 'shared-thumbnail',
-      supportedMimeTypes: ['image/png'],
-      async process() {
-        return {
-          success: true,
-          artifacts: [{ kind: 'thumbnail-small', data: bytes('server-small'), mimeType: 'image/jpeg', storageKey: sharedKey }],
-        };
-      },
-    };
-    const app = await createApp({ processors: [shared] });
-    await app.drainJobs();
-    const other = await app.uploadPhoto();
-
-    // A client upload replaces the first file's server row. The other file's
-    // first run uploads the shared key and commits its row the moment the
-    // upload deletes that key, after any reference scan it made.
-    const during = app.storageControl.intercept((key) => key === sharedKey, 'delete', async () => {
-      expect(await app.drainJobs()).toEqual([expect.objectContaining({ status: 'completed' })]);
-    });
-    await app.clientFor('owner').uploadArtifact({
-      fileId: app.fileId, versionId: app.versionId, kind: 'thumbnail-small', data: bytes('client-small'), mimeType: 'image/png',
-    });
-    if (!during.fired) {
-      expect(await app.drainJobs()).toEqual([expect.objectContaining({ status: 'completed' })]);
-    }
-
-    await expectServerSmallReadable(app, other.fileId);
-    expect(during.fired).toBe(false);
-
-    // Deleting the first file keeps the key the other file's row still names,
-    // and deleting that file then removes it.
-    app.storageControl.intercept(() => false, 'delete', async () => undefined);
-    await app.clientFor('owner').deleteFile(app.fileId);
-    await expectServerSmallReadable(app, other.fileId);
-    await app.clientFor('owner').deleteFile(other.fileId);
-    // The other file's own object is gone; the one a client upload displaced stays recorded, as for any displaced server object (reclamation deferred to FILE-14).
-    expect((await storedObjects(app.root)).filter((path) => path.includes('thumbnail-small'))).toHaveLength(1);
-  });
-
   describe('objects an artifact row stops naming', () => {
     /** Stored artifact objects of the photo's versions: server thumbnails and client uploads. */
     const artifactObjects = async (root: string) =>

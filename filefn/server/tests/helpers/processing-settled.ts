@@ -1,18 +1,35 @@
 import type { FileFn } from '../../src/index.js';
 
+/** The ids a processing event carries. */
+interface ProcessingRunRef {
+  fileId: string;
+  versionId: string;
+}
+
+const SETTLE_TIMEOUT_MS = 10_000;
+
 /**
- * Resolves when the next processing run completes or fails, and removes both
- * listeners then, so repeated calls on one instance do not pile them up.
+ * Resolves when the next processing run completes or fails (for `run` only, when given), and removes both
+ * listeners then. Rejects after a timeout, so a run that emits neither event fails the test clearly.
  */
-export function nextProcessingSettled(events: FileFn['events']): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const done = () => {
-      events.off('processing.completed', done);
-      events.off('processing.failed', done);
+export function nextProcessingSettled(events: FileFn['events'], run?: ProcessingRunRef): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      events.off('processing.completed', onEvent);
+      events.off('processing.failed', onEvent);
+    };
+    const onEvent = (payload: Partial<ProcessingRunRef>) => {
+      if (run && (payload.fileId !== run.fileId || payload.versionId !== run.versionId)) return;
+      cleanup();
       resolve();
     };
-    events.on('processing.completed', done);
-    events.on('processing.failed', done);
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('processing emitted neither processing.completed nor processing.failed'));
+    }, SETTLE_TIMEOUT_MS);
+    events.on('processing.completed', onEvent);
+    events.on('processing.failed', onEvent);
   });
 }
 
@@ -23,7 +40,7 @@ export async function processAndSettle(
   context: Parameters<FileFn['services']['processing']['triggerProcessingForFile']>[1],
   versionId: string,
 ): Promise<void> {
-  const settled = nextProcessingSettled(fileFn.events);
+  const settled = nextProcessingSettled(fileFn.events, { fileId, versionId });
   await fileFn.services.processing.triggerProcessingForFile(fileId, context, versionId);
   await settled;
 }

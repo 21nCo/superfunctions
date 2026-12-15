@@ -129,6 +129,8 @@ it.each(['IMAGE/SVG+XML', 'image/svg+xml; charset=utf-8'])('accepts the declared
 it.each([
   ['viewBox only', svg(RECT, 'viewBox="0 0 40 20"'), [160, 80]],
   ['XML declaration, comment and doctype', `<?xml version="1.0"?><!-- mark --><!DOCTYPE svg>${svg()}`, [2048, 1024]],
+  ['a stylesheet processing instruction before the root', `<?xml version="1.0"?><?xml-stylesheet href="a.css"?>${svg()}`, [2048, 1024]],
+  ['a doctype subset whose entity value holds a bracket', `<!DOCTYPE svg [<!ENTITY note "a ] b">]>${svg()}`, [2048, 1024]],
   ['script and onload', svg(
     `<script>document.getElementById('shape').setAttribute('fill', 'blue')</script>${RECT}`,
     `width="24" height="24" onload="document.getElementById('shape').remove()"`,

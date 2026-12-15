@@ -37,7 +37,7 @@ const fileFn = createFileFn({
 
 `enabled: false` (default) means the routes and events still exist, but uploads don't trigger processors.
 
-`createSvgRasterProcessor` requires `@filefn/processing` 0.4.3 or later. The FileFn docs workspace uses the 0.4.2 registry package until the dependency update tracked in SFNS-133.
+`createSvgRasterProcessor` requires `@filefn/processing` 0.4.3 or later.
 
 ## Bundled processors
 
@@ -74,7 +74,7 @@ interface ProcessorResult {
 }
 ```
 
-`supportedMimeTypes` entries match a version's declared type exactly, except `image/svg+xml`, which also matches it ignoring case and parameters, so an upload declared `IMAGE/SVG+XML` reaches an SVG processor. A processor matched that way receives the lowercase type without parameters; `createSvgRasterProcessor` ignores case and parameters itself.
+`supportedMimeTypes` entries match a version's declared type exactly, except the `*/*` wildcard, which matches every type, and `image/svg+xml`, which also matches it ignoring case and parameters, so an upload declared `IMAGE/SVG+XML` reaches an SVG processor. A processor matched that way receives the lowercase type without parameters; `createSvgRasterProcessor` ignores case and parameters itself.
 
 `getData()` lazily loads the file bytes. Processors that only need metadata can skip the call.
 
