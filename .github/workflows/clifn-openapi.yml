@@ -5,18 +5,78 @@ on:
     branches: [dev]
     paths:
       - "clifn/core/**"
-      - "devfn/cli/**"
+      # The Windows job runs DevFn CLI fixtures and builds the sibling workspaces.
+      - "devfn/cli/*.json"
+      - "devfn/cli/scripts/postbuild.mjs"
+      - "devfn/cli/src/**"
+      - "devfn/cli/test/cli.test.ts"
+      - "devfn/cli/test/leak-guard.setup.ts"
+      - "devfn/cli/vitest.config.ts"
+      - "devfn/compose/*.json"
+      - "devfn/compose/src/**"
+      - "devfn/config/*.json"
+      - "devfn/config/src/**"
+      - "devfn/core/*.json"
+      - "devfn/core/src/**"
+      - "devfn/ports/*.json"
+      - "devfn/ports/src/**"
+      - "devfn/processes/*.json"
+      - "devfn/processes/src/**"
+      - "devfn/proxy/*.json"
+      - "devfn/proxy/src/**"
+      - "devfn/test-support/leak-guard.mjs"
+      - "devfn/test-support/leak-guard-preload.mjs"
+      - "devfn/test-support/temp-directories.mjs"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
       - "package-lock.json"
+      - "scripts/ci-plan.mjs"
+      - "scripts/ci-utils.mjs"
+      - "turbo.json"
 
 permissions:
   contents: read
 
 jobs:
+  inputs:
+    name: Check compatibility inputs
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.inputs.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check affected inputs
+        id: inputs
+        run: |
+          # A workspace-only lockfile edit can be scoped. Shared dependency resolutions still need platform coverage.
+          plan=$(env -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY node scripts/ci-plan.mjs)
+          run=$(jq -er '
+            def fixture_workspace: test("^devfn/(cli|compose|config|core|ports|processes|proxy)$");
+            # Match the trigger paths above apart from the shared lockfile.
+            def direct_input:
+              . == ".github/workflows/clifn-openapi.yml" or . == "package.json" or . == "turbo.json"
+              or . == "scripts/ci-plan.mjs" or . == "scripts/ci-utils.mjs"
+              or startswith("clifn/core/")
+              or test("^devfn/(cli|compose|config|core|ports|processes|proxy)/(src/|[^/]+\\.json$)")
+              or test("^devfn/cli/(scripts/postbuild\\.mjs|test/(cli\\.test|leak-guard\\.setup)\\.ts|vitest\\.config\\.ts)$")
+              or test("^devfn/test-support/(leak-guard(-preload)?|temp-directories)\\.mjs$");
+            (any(.changedFiles[]; direct_input)
+              or .lockfile.global == true
+              or any(.lockfile.workspaceDirs[]?; . == "clifn/core" or fixture_workspace)) | tostring
+          ' <<< "$plan")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   openapi:
     name: CliFn OpenAPI (${{ matrix.os }})
-    if: github.repository == '21nCo/superfunctions'
+    needs: inputs
+    if: github.repository == '21nCo/superfunctions' && (needs.inputs.outputs.run == 'true')
     strategy:
       fail-fast: false
       matrix:

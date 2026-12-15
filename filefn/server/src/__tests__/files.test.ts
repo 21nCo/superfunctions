@@ -5,6 +5,7 @@ import { createPolicyRegistry } from '../policies.js';
 import { createProcessingService } from '../processing/service.js';
 import { createFakeStorageAdapter, createRoutedStorageAdapter, type StorageAdapter, type StorageAdapterCapabilities } from '@superfunctions/storage';
 import type { Adapter, AdapterCapabilities } from '@superfunctions/db';
+import { generatedArtifactKeyPattern } from '../../tests/helpers/processing-settled.js';
 
 const FAKE_CAPABILITIES: AdapterCapabilities = {
   types: { json: true, dates: true, booleans: true, bigint: false, uuid: false, enum: false },
@@ -626,7 +627,8 @@ describe('@filefn/server files', () => {
 
       expect(result.artifactsCreated).toBe(1);
       expect(storageCalls).toContain('durable-bucket:download-stream:uploads/file_001/ver_001-image.png');
-      expect(storageCalls).toContain('temporary-bucket:upload-stream:uploads/file_001/ver_001-image.png.thumb.png');
+      expect(storageCalls.some((call) => call.startsWith('temporary-bucket:upload-stream:') && generatedArtifactKeyPattern('\\.png').test(call.slice('temporary-bucket:upload-stream:'.length)))).toBe(true);
+      expect(storageCalls.some((call) => call.startsWith('temporary-bucket:upload-stream:uploads/'))).toBe(false);
     });
   });
 

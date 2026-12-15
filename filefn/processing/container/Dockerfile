@@ -64,11 +64,50 @@ RUN npm install --prefix /opt/sharp-build --ignore-scripts --no-save --no-packag
   && cd node_modules/sharp/src \
   && NODE_PATH=/opt/sharp-build/node_modules \
     node /usr/local/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir=/usr/local \
-  && rm -rf build/Release/obj.target build/Release/.deps \
-  && cd /app \
-  && node -e "const s=require('sharp'); \
-      if (!s.format.pdf.input.buffer) { console.error('sharp has no PDF loader'); process.exit(1); } \
-      console.log('sharp', s.versions.sharp, 'libvips', s.versions.vips, 'pdf input');"
+  && rm -rf build/Release/obj.target build/Release/.deps
+
+RUN <<'JS' node
+const assert = require('node:assert/strict');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const sharp = require('sharp');
+
+async function verifyLoaders() {
+  assert.ok(sharp.format.pdf?.input?.buffer, 'sharp has no PDF buffer loader');
+  assert.ok(sharp.format.svg?.input?.buffer, 'sharp has no SVG buffer loader');
+
+  const dir = await mkdtemp(join(tmpdir(), 'filefn-svg-'));
+  try {
+    await sharp({ create: { width: 1, height: 1, channels: 4, background: 'blue' } })
+      .png().toFile(join(dir, 'image.png'));
+    const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1">
+      <rect width="1" height="1" fill="red"/>
+      <image href="image.png" x="1" width="1" height="1"/>
+    </svg>`);
+    const svgPath = join(dir, 'sample.svg');
+    await writeFile(svgPath, svg);
+
+    const namedPixels = await sharp(svgPath).ensureAlpha().raw().toBuffer();
+    assert.deepEqual([...namedPixels], [255, 0, 0, 255, 0, 0, 255, 255],
+      'the named SVG should render both the red rectangle and the blue image');
+
+    const png = await sharp(svg).png().toBuffer();
+    assert.equal((await sharp(png).metadata()).format, 'png');
+    const bufferPixels = await sharp(png).ensureAlpha().raw().toBuffer();
+    assert.deepEqual([...bufferPixels], [255, 0, 0, 255, 0, 0, 0, 0],
+      'the SVG buffer should render the red rectangle and leave the other pixel transparent');
+    console.log('sharp', sharp.versions.sharp, 'libvips', sharp.versions.vips, 'PDF and SVG buffer loaders verified');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+verifyLoaders().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+JS
 
 FROM base AS build
 COPY --from=manifests / ./
