@@ -187,6 +187,23 @@ INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at)
   WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = 'filefn');
 ```
 
+### List indexes
+
+Schema version 2 also adds the indexes that bounded listing reads (see [Listing](/docs/core-concepts/visibility#listing)). Add them to an existing PostgreSQL database with the same transaction style, before the version record above:
+
+```sql
+CREATE INDEX IF NOT EXISTS filefn_files_tenant_list_idx ON filefn_files ("tenantId", visibility, "updatedAt", "fileId");
+CREATE INDEX IF NOT EXISTS filefn_files_owner_list_idx ON filefn_files ("ownerId", "tenantId", "updatedAt", "fileId");
+```
+
+A host that declares related paging (`getSchemaMap({ relatedPaging: true })`) also needs these, with the same collation as the columns:
+
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_files_page_idx ON filefn_files ("updatedAt" DESC, "fileId" ASC);
+CREATE INDEX IF NOT EXISTS filefn_perms_user_read_idx ON filefn_file_permissions ("userId", "canRead", "fileId", "expiresAt");
+CREATE INDEX IF NOT EXISTS filefn_perms_tenant_read_idx ON filefn_file_permissions ("tenantId", "canRead", "fileId", "expiresAt");
+```
+
 ## `filefn_upload_parts`
 
 | Column | Type | Notes |
