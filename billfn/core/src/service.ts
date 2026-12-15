@@ -177,9 +177,6 @@ function reconciliationLeaseConflict(message: string, retryable?: boolean) {
   return error;
 }
 
-/** A read whose period ends this much later than the stored one is a renewal, not clock noise. */
-const RENEWAL_MIN_PERIOD_GAIN_MS = 24 * 60 * 60 * 1000;
-
 function isReconciliationLeaseConflict(error: unknown): boolean {
   return typeof error === 'object' && error !== null && reconciliationLeaseConflicts.has(error);
 }
@@ -655,6 +652,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     try {
       read = await readProviderSubscription(subscription.id, event.selection, event.eventChargeId);
       if (!read.price && read.chargeUnconfirmed) {
+        if (!readMutationStartedAt(subscription)) {
+          // Outside a window another charge is current, so a notice for this one needs no action.
+          deps.metrics.track('reconciliation.event.skipped', { provider: subscription.provider, providerEventId: event.providerEventId, reason: 'not_current_charge' });
+          return;
+        }
         throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the current charge state' });
       }
     } catch (error_) {
@@ -935,7 +937,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       subscriptionId: input.subscriptionId,
       providerEventId: input.providerEventId,
       cursor: input.cursor,
-      ...(input.payload ? { payload: withoutWebhookJobState(input.payload) } : {})
+      // A signed charge is evidence only a webhook's own sync may carry.
+      ...(input.payload ? { payload: { ...withoutWebhookJobState(input.payload), eventChargeId: undefined } } : {})
     }, { delayMs });
   }
 
@@ -2942,7 +2945,7 @@ async function fetchLiveSubscription(
         const otherCharge = state.providerChargeId !== subscription.providerChargeId;
         const verifiedRenewal = otherCharge && (
           (Boolean(eventChargeId) && state.providerChargeId === eventChargeId) ||
-          (!reducesAccess(state) && Date.parse(state.currentPeriodEnd ?? '') - Date.parse(subscription.currentPeriodEnd ?? '') >= RENEWAL_MIN_PERIOD_GAIN_MS)
+          (!reducesAccess(state) && Date.parse(state.currentPeriodEnd ?? '') > Date.parse(subscription.currentPeriodEnd ?? ''))
         );
         const requiredReference = readMutationStartedAt(subscription) && !verifiedRenewal && appleReadRequiresCharge(subscription, state)
           ? 'providerChargeId' as const
@@ -6925,7 +6928,7 @@ async function applyParsedWebhookEvent(
     ) {
       // The notice may name a renewal BillFn has not linked yet; the provider read shows whether that charge is current.
       await reconcileMutationWindowEvent(deps, subscription, projection.price
-        ? { billingAccount, ...requireProjectionSelection(deps, projection), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId }
+        ? { billingAccount, ...((await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ?? requireProjectionSelection(deps, projection)), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId }
         : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId });
     }
     return null;
@@ -8476,8 +8479,9 @@ async function reconcileMutationWindowEvent(
 ) {
   const linked = input.price ? await linkSkippedEventReferences(deps, subscription, input.state) : subscription;
   const provider = deps.providers[linked.provider];
-  const readable = Boolean(deps.reconcileProviderState) && typeof provider?.fetchSubscription === 'function' &&
-    (Boolean(input.price) || (provider.capabilities.syncLinkedSubscription === true && typeof provider.fetchLinkedSubscription === 'function'));
+  const readable = Boolean(deps.reconcileProviderState) && (input.price
+    ? typeof provider?.fetchSubscription === 'function'
+    : provider?.capabilities.syncLinkedSubscription === true && typeof provider.fetchLinkedSubscription === 'function');
   deps.metrics.track(readable ? 'subscription.mutation.window_event' : 'subscription.mutation.window_event_unreconciled', {
     provider: linked.provider,
     subscriptionId: linked.id

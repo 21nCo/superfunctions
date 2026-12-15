@@ -25,13 +25,14 @@ interface SubscribedOptions {
 async function subscribed(options: SubscribedOptions = {}) {
   let appAccountToken = '';
   const live: { status: number; appAccountToken?: string; transactionId?: string; expiresDate?: number; chargeRevoked?: boolean; seats?: number } = { status: 1 };
+  const storedExpiresDate = Date.now() + 29 * DAY_MS;
   const transaction = () => ({
     originalTransactionId: 'orig_refund',
     transactionId: 'txn_refund',
     productId: 'apple.pro.month',
     appAccountToken,
     purchaseDate: Date.now() - DAY_MS,
-    ...(options.oneTime ? {} : { expiresDate: Date.now() + 29 * DAY_MS })
+    ...(options.oneTime ? {} : { expiresDate: storedExpiresDate })
   });
   const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
     const path = new URL(String(url)).pathname;
@@ -213,12 +214,20 @@ describe('Apple refund settlement', () => {
     expect(await env.billfn.recomputeEntitlements(accountId)).toMatchObject({ status: 'inactive' });
   });
 
+  it('acknowledges a retired-price refund of a charge that is no longer current', async () => {
+    const env = await subscribed({ retirePrice: true });
+    env.live.transactionId = 'txn_current';
+
+    expect((await env.deliver('notif_old_refund', 'REFUND', 'txn_old', undefined, { status: 5 })).ok).toBe(true);
+    expect(await env.billfn.recomputeEntitlements(env.verified.subscription.billingAccountId)).toMatchObject({ status: 'active' });
+  });
+
   it('applies a renewal a read finds with a later period when no notice names its charge', async () => {
     const clock = { current: Date.now() };
     const env = await subscribed({ clock });
     const where = await openMutationWindow(env, clock.current);
     env.live.transactionId = 'txn_new_renewal';
-    env.live.expiresDate = Date.now() + 60 * DAY_MS; // stored period ends in 29 days
+    env.live.expiresDate = Date.now() + 60 * DAY_MS;
 
     expect((await env.billfn.syncSubscription({ subject: env.subject })).ok).toBe(true);
     expect(await env.db.findOne({ model: 'subscriptions', namespace: 'billfn', where }))
