@@ -31,6 +31,7 @@ const FILE_ID = 'file_testlegacy0001';
 
 /** A queue whose staging, lifecycle, storage and migration functions are all the real ones. */
 function makeQueue(fs = new MemFs(), retentionMs = 1e9) {
+  let principal = ALICE;
   const partition = normalizeOfflineQueuePartition({ serviceId: 'test-file-service', principal: ALICE });
   const coordinator = lockManager();
   const queue = {
@@ -38,7 +39,7 @@ function makeQueue(fs = new MemFs(), retentionMs = 1e9) {
     ...lifecycle,
     ...storage,
     ...migration,
-    options: { currentPrincipal: async () => ALICE },
+    options: { currentPrincipal: async () => principal },
     partition,
     identity: partitionIdentity(partition),
     instanceId: 'test-instance',
@@ -70,7 +71,7 @@ function makeQueue(fs = new MemFs(), retentionMs = 1e9) {
     capabilities: () => ({ durable: true }),
     workChannel: async () => undefined,
   } as unknown as QueueContext;
-  return { fs, queue };
+  return { fs, queue, switchTo: (next: OfflineQueuePrincipal) => (principal = next) };
 }
 
 const part = (fs: MemFs) => [...fs.root.dirs.get(QUEUE_ROOT)!.dirs.get('v1')!.dirs.values()][0]!;
@@ -393,6 +394,54 @@ describe('pending actions are resolved when a transaction starts', () => {
     await expect(queue.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
     expect(dir.files.has('test-unrelated.txt')).toBe(true);
     expect(part(fs).dirs.has(await queue.entryKey('test-entry-new'))).toBe(true);
+  });
+
+  it('keeps the principal exemption with nothing to recover and never recovers without the principal', async () => {
+    const { fs, queue, switchTo } = makeQueue();
+    const entry = await stageOne(queue, 'test-entry');
+    switchTo({ kind: 'user', principalId: 'test-bob', tenantId: 'test-tenant' });
+    await expect(queue.transact(async () => 'withdrawn', { anyPrincipal: true })).resolves.toBe('withdrawn');
+    const meta = rawMeta(fs)!;
+    meta.action = { kind: 'remove', key: await queue.entryKey('test-entry'), entryId: 'test-entry', operationId: entry.operationId, generation: entry.generation };
+    part(fs).files.set(PARTITION_META_FILE, new TextEncoder().encode(await frameRecord(meta)));
+    await expect(queue.transact(async () => 'withdrawn', { anyPrincipal: true })).rejects.toMatchObject({ code: 'FILEFN_QUEUE_PRINCIPAL_MISMATCH' });
+    expect(rawMeta(fs)?.action).toMatchObject({ kind: 'remove' });
+    expect(queuedFiles(fs)).toEqual(['g1.bin']);
+  });
+
+  it('publishes a committed first staging on a full disk by freeing bytes no record needs', async () => {
+    const { fs, queue } = makeQueue();
+    await stageOne(queue, 'test-entry-old');
+    await publish(queue, 'test-entry-old');
+    let metaWrites = 0;
+    fs.fault = (op) => {
+      if (isMetaWrite(op) && ++metaWrites === 2) throw new Error('test-crash');
+    };
+    await expect(stageOne(queue, 'test-entry-new')).rejects.toMatchObject({ details: { reason: 'unfinished', generation: 2 } });
+    const oldDir = (await entryDirOf(fs, queue, 'test-entry-old'))!;
+    fs.fault = (op) => {
+      if (isMetaWrite(op) && oldDir.files.has('g1.bin')) throw quota();
+    };
+    const listed = await queue.list();
+    expect(listed.map(({ entryId, phase }) => [entryId, phase]).sort()).toEqual([['test-entry-new', 'staged'], ['test-entry-old', 'published']]);
+    fs.fault = undefined;
+    expect(rawMeta(fs)?.action).toBeUndefined();
+    expect(oldDir.files.has('g1.bin')).toBe(false);
+  });
+
+  it('fails closed on bytes of a generation no record established, before publishing a committed staging', async () => {
+    const { fs, queue } = makeQueue();
+    let metaWrites = 0;
+    fs.fault = (op) => {
+      if (isMetaWrite(op) && ++metaWrites === 2) throw new Error('test-crash');
+    };
+    await expect(stageOne(queue, 'test-entry')).rejects.toMatchObject({ details: { reason: 'unfinished', generation: 1 } });
+    fs.fault = undefined;
+    const dir = (await entryDirOf(fs, queue, 'test-entry'))!;
+    dir.files.set('g3.bin', new TextEncoder().encode('unrelated'));
+    await expect(queue.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    expect([...dir.files.keys()].sort()).toEqual(['g1.bin', 'g3.bin', JOURNAL_FILE]);
+    expect(rawMeta(fs)?.action).toMatchObject({ kind: 'create' });
   });
 
   it('fails closed on a pending action whose key is not its entry key', async () => {
