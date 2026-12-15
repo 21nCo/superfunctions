@@ -103,9 +103,6 @@ function parseImportInput(input: ImportObjectInput): ParsedImport {
     throw errors.invalidRequest('import input must be an object');
   }
   const storageKey = requireText(input.storageKey, 'storageKey');
-  if (isGeneratedArtifactKey(storageKey)) {
-    throw errors.invalidRequest('storageKey is in the namespace FileFn keeps for generated artifacts', { field: 'storageKey' });
-  }
   const principalId = requireText(input.principalId, 'principalId');
   const fileName = requireText(input.fileName, 'fileName');
   const mimeType = requireText(input.mimeType, 'mimeType');
@@ -396,6 +393,10 @@ export function createImportObject(deps: ImportObjectDeps) {
 
     const imported = await findVersion(versionId);
     if (imported) return existingImport(request, fileId, imported);
+    // A new import never binds an object in the generated-artifact namespace; a retry of an earlier import still resolves above.
+    if (isGeneratedArtifactKey(request.storageKey)) {
+      throw errors.invalidRequest('storageKey is in the namespace FileFn keeps for generated artifacts', { field: 'storageKey' });
+    }
 
     let stat: StorageObjectStat;
     try {

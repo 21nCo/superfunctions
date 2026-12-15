@@ -1,8 +1,10 @@
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { describe, expect, it } from 'vitest';
 import { createInspectableMemoryStorage } from './workers/memory-storage.js';
-import { nextProcessingSettled } from './helpers/processing-settled.js';
+import { generatedArtifactKeyPattern, processAndSettle } from './helpers/processing-settled.js';
 import { MAX_MIME_TYPE_LENGTH } from '../src/upload-sessions/input.js';
+import { createHash } from 'node:crypto';
+import { DEFAULT_STORAGE_TARGET } from '../src/policies.js';
 import { createFileFn, type Processor, type ProcessorInput, type ProcessorOutputArtifact } from '../src/index.js';
 
 const owner = { principalId: 'owner', tenantId: 'tenant' };
@@ -54,13 +56,11 @@ async function importFile(
 }
 
 async function process(app: ReturnType<typeof build>, imported: Awaited<ReturnType<typeof importFile>>) {
-  const settled = nextProcessingSettled(app.fileFn.events);
-  await app.fileFn.services.processing.triggerProcessingForFile(imported.file.fileId, owner, imported.version.versionId);
-  await settled;
+  await processAndSettle(app.fileFn, imported.file.fileId, owner, imported.version.versionId);
   return app.fileFn.services.processing.listArtifactsForFile(imported.file.fileId, owner);
 }
 
-const GENERATED_KEY = /^filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/;
+const GENERATED_KEY = generatedArtifactKeyPattern('(\\.[A-Za-z0-9]+)?');
 
 describe('generated artifact storage', () => {
   it('gives each file, version and kind its own object even when a processor suggests one key for all', async () => {
@@ -107,9 +107,7 @@ describe('generated artifact storage', () => {
     await app.database.create({ model: 'fileVersions', data: { ...versionRow, id: undefined, versionId: secondVersionId }, namespace: 'filefn' });
 
     await process(app, imported);
-    const settled = nextProcessingSettled(app.fileFn.events);
-    await app.fileFn.services.processing.triggerProcessingForFile(imported.file.fileId, owner, secondVersionId);
-    await settled;
+    await processAndSettle(app.fileFn, imported.file.fileId, owner, secondVersionId);
     const rows = await app.fileFn.services.processing.listArtifactsForFile(imported.file.fileId, owner);
 
     expect(rows.map((row) => row.versionId).sort()).toEqual([firstVersionId, secondVersionId].sort());
@@ -137,6 +135,29 @@ describe('generated artifact storage', () => {
     const app = build([]);
     await expect(importFile(app, 'filefn/generated-artifacts/art_x-thumbnail-small.png', 'image/png'))
       .rejects.toThrow(/generated artifacts/);
+  });
+
+  it('still resolves a retry of an import made under the namespace before it was reserved', async () => {
+    const app = build([]);
+    const existing = await importFile(app, 'src/one.png', 'image/png');
+    const key = 'filefn/generated-artifacts/art_legacy-thumbnail-small.png';
+    // The ID scheme of `importObject`, to place an earlier import's rows under the reserved key.
+    const importId = (prefix: string) => {
+      const digest = createHash('sha256').update(`filefn-import\u0000${prefix}\u0000${DEFAULT_STORAGE_TARGET}\u0000${key}`).digest();
+      const alphabet = '0123456789abcdefghjkmnpqrstvwxyz';
+      return `${prefix}_${Array.from(digest.subarray(0, 20), (byte) => alphabet[byte & 31]).join('')}`;
+    };
+    const find = (model: string, field: string, value: string) =>
+      app.database.findOne<Record<string, unknown>>({ model, where: [{ field, operator: 'eq', value }], namespace: 'filefn' });
+    const version = await find('fileVersions', 'versionId', existing.version.versionId);
+    const file = await find('files', 'fileId', existing.file.fileId);
+    await app.database.create({ model: 'fileVersions', data: { ...version, id: undefined, versionId: importId('ver'), storageKey: key }, namespace: 'filefn' });
+
+    const retried = await app.fileFn.services.files.importObject({
+      storageKey: key, principalId: 'owner', tenantId: 'tenant', fileId: file!.fileId as string, fileName: 'source.bin', mimeType: 'image/png', size: 3,
+    });
+
+    expect(retried.created).toBe(false);
   });
 
   it('stores a long suggested key under a bounded one', async () => {

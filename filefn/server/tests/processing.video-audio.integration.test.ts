@@ -1,3 +1,4 @@
+import { generatedArtifactKeyPattern } from './helpers/processing-settled.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { createProcessingService } from '../src/processing/service.js';
 import {
@@ -312,7 +313,7 @@ describe('Video Processing Integration', () => {
       expect(artifacts).toHaveLength(1);
       expect(artifacts[0].kind).toBe('video-poster');
       expect(artifacts[0].mimeType).toBe('image/jpeg');
-      expect(artifacts[0].storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.jpg$/);
+      expect(artifacts[0].storageKey).toMatch(generatedArtifactKeyPattern('\\.jpg'));
     });
 
     it('should transcode video and create transcoded artifact', async () => {
@@ -356,7 +357,7 @@ describe('Video Processing Integration', () => {
       const artifacts = await service.listArtifacts('file_002', {});
       expect(artifacts[0].kind).toBe('video-transcoded-720p');
       expect(artifacts[0].mimeType).toBe('video/mp4');
-      expect(artifacts[0].storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.mp4$/);
+      expect(artifacts[0].storageKey).toMatch(generatedArtifactKeyPattern('\\.mp4'));
     });
 
     it('should extract video metadata', async () => {
@@ -537,7 +538,7 @@ describe('Audio Processing Integration', () => {
       expect(artifacts).toHaveLength(1);
       expect(artifacts[0].kind).toBe('audio-transcoded-aac');
       expect(artifacts[0].mimeType).toBe('audio/mp4');
-      expect(artifacts[0].storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.m4a$/);
+      expect(artifacts[0].storageKey).toMatch(generatedArtifactKeyPattern('\\.m4a'));
     });
 
     it('should extract audio metadata', async () => {
@@ -821,9 +822,9 @@ describe('Combined Video and Audio Processing', () => {
     const { url: videoUrl } = await service.getArtifactDownloadUrl(videoArtifactId, { principalId: 'user_123' });
     const { url: audioUrl } = await service.getArtifactDownloadUrl(audioArtifactId!, { principalId: 'user_123' });
 
-    expect(videoUrl).toMatch(/filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.jpg/);
+    expect(videoUrl).toMatch(generatedArtifactKeyPattern('\\.jpg', { anchored: false }));
     expect(videoUrl).toMatch(/^https:\/\/storage\.test\/download\//);
-    expect(audioUrl).toMatch(/filefn\/generated-artifacts\/art_[a-z0-9]+-[A-Za-z0-9_-]+\.m4a/);
+    expect(audioUrl).toMatch(generatedArtifactKeyPattern('\\.m4a', { anchored: false }));
     expect(audioUrl).toMatch(/^https:\/\/storage\.test\/download\//);
   });
 });

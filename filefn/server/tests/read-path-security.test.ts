@@ -5,7 +5,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import type { StorageAdapter } from '@superfunctions/storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { nextProcessingSettled } from './helpers/processing-settled.js';
+import { processAndSettle } from './helpers/processing-settled.js';
 import { buildDownloadHeaders, createFileFn, createProcessingService, matchesContentType, signedDownloadConstraints, type Processor } from '../src/index.js';
 
 type Ctx = { principalId: string; tenantId?: string };
@@ -274,9 +274,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     });
     const alice = { principalId: 'alice', tenantId: 't1' };
     const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
-    const settled = nextProcessingSettled(fileFn.events);
-    await fileFn.services.processing.triggerProcessingForFile(tiff.fileId, alice, tiff.versionId);
-    await settled;
+    await processAndSettle(fileFn, tiff.fileId, alice, tiff.versionId);
     expect(await fileFn.services.processing.listArtifactsForFile(tiff.fileId, alice)).toEqual([]);
     const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
     expect(thumb.source.mode).not.toBe('artifact');

@@ -13,6 +13,7 @@ import {
   PROCESSING_RUN_KIND,
 } from '../src/index.js';
 import { createMemoryStorage } from './workers/memory-storage.js';
+import { generatedArtifactKeyPattern } from './helpers/processing-settled.js';
 import { createEventEmitter } from '../src/events.js';
 import { createProcessingService } from '../src/processing/service.js';
 
@@ -696,7 +697,7 @@ describe('processing jobs', () => {
       await expect(storage.statObject(generated[1])).rejects.toThrow('object not found');
 
       const [artifact] = await listArtifacts(fileFn, first.fileId);
-      expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
+      expect(artifact.storageKey).toMatch(generatedArtifactKeyPattern());
       await expect(storage.statObject({ key: artifact.storageKey, target })).resolves.toBeDefined();
       if (target === 'archive') {
         await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).rejects.toThrow('object not found');
