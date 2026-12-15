@@ -71,7 +71,14 @@ export async function stageAdmitted(
       try {
         return await this.coordinator!.request(lockName, { signal: this.lifetime.signal }, async () => {
           // An abort before the staging's transaction acts leaves the previous generation and its bytes.
-          const staged = await this.stageWith({ ...input, admissionSignal: signal } as OfflineQueueStageInput, holdId);
+          const staged = await this.stageWith({ ...input, admissionSignal: signal } as OfflineQueueStageInput, holdId).catch(async (error) => {
+            // An abort of a possibly committed staging is applied while this call still holds its admission lock.
+            const { entryId, generation, reason } = (error as OfflineQueueError).details ?? {};
+            if (reason !== 'unfinished' || !signal.aborted) throw error;
+            await this.abortStagedIn(entryId as string, generation as number, (settle) => removals.push(settle)).catch(() => Promise.reject(error));
+            return { status: 'cancelled', entryId: entryId as string, generation: generation as number } as const;
+          });
+          if (staged.status === 'cancelled') return staged;
           if (staged.status !== 'staged') return staged;
           const { entryId, generation } = staged.entry;
           // From the committed staging until this call has returned (its
@@ -694,6 +701,7 @@ export async function stageIn(
   if (refusal) return refusal;
 
   const meta = await this.loadMeta(partitionDir);
+  if (meta.action) throw pendingAction(input.entryId); // left by the reclamation above
   const generation = Math.max(meta.lastGeneration, currentGeneration) + 1;
   meta.lastGeneration = generation;
   const operationId = randomId('op');
@@ -781,7 +789,8 @@ export async function stageIn(
     // Rolled back under an abort action only while the journal is still the replaced one (or none);
     // otherwise the create action stays for recovery. The previous generation and its bytes stay.
     const kept = dir ? await this.inspectJournal(dir) : ({ state: 'missing' } as const);
-    if (kept.state === 'ok' ? kept.record.current.operationId !== previous?.current.operationId : Boolean(previous) || kept.state !== 'missing') throw error;
+    if (kept.state === 'ok' ? kept.record.current.operationId !== previous?.current.operationId : Boolean(previous) || kept.state !== 'missing')
+      throw isQuotaError(error) ? unfinished(input.entryId, generation) : error;
     await markAction.call(this, partitionDir, { ...action, kind: 'abort' });
     if (dir) await this.removePath(dir, dataFile);
     if (!existingDir && dir) await this.removePath(partitionDir, key, true);
@@ -796,8 +805,7 @@ export async function stageIn(
     ({ tombstones } = await clearAction.call(this, partitionDir, action));
   } catch (error) {
     // Committed, with its action left for recovery: never reported as a capacity refusal.
-    if (!isQuotaError(error)) throw error;
-    throw new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Staged but unfinished', { entryId: input.entryId, generation });
+    throw isQuotaError(error) ? unfinished(input.entryId, generation) : error;
   }
   if (previous && previous.current.dataFile !== dataFile) {
     // Best effort: a leftover file is an orphan the next reclaim removes.
@@ -821,6 +829,10 @@ async function finishUnderAction(this: QueueContext, partitionDir: Dir, dir: Dir
   await this.finishCancelled(partitionDir, dir, key, record);
   await clearAction.call(this, partitionDir, action);
 }
+
+// Committed (or possibly) with its create action left for recovery: never a capacity refusal.
+const unfinished = (entryId: string, generation: number) =>
+  new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Staged but unfinished', { entryId, generation, reason: 'unfinished' });
 
 const pendingAction = (entryId: string) =>
   new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Queue recovery is pending or generations are exhausted', { entryId });

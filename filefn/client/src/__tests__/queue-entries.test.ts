@@ -408,6 +408,33 @@ describe('offline queue staging under the recovery protocol', () => {
     expect((await persisted(fs)).meta.state).toBe('ok');
   });
 
+  it('reports a journal write that committed and then failed on quota as unfinished', async () => {
+    const { fs, queue } = makeQueue();
+    await staged(queue, 'old');
+    const write = queue.writeRecord;
+    queue.writeRecord = async function (this: QueueContext, dir, record) {
+      await write.call(this, dir, record);
+      throw Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
+    };
+    await expect(queue.stage(stageInput('new'))).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE', details: { generation: 2, reason: 'unfinished' } });
+    expect(metaAction(fs)).toMatchObject({ kind: 'create', generation: 2 });
+  });
+
+  it('an admission abort of an unfinished staging removes it while the admission lock is held', async () => {
+    const { fs, queue } = makeQueue();
+    const controller = new AbortController();
+    const write = queue.writeRecord;
+    queue.writeRecord = async function (this: QueueContext, dir, record) {
+      await write.call(this, dir, record);
+      controller.abort();
+      throw Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
+    };
+    const result = await queue.stageAdmitted(stageInput('new'), controller.signal);
+    expect(result).toMatchObject({ status: 'cancelled', entryId: ENTRY, generation: 1 });
+    expect(entryDir(fs)).toBeUndefined();
+    expect(metaAction(fs)).toBeUndefined();
+  });
+
   it('refuses a reservation the counter cannot hold, before writing anything', async () => {
     const { fs, queue } = makeQueue();
     await staged(queue, 'old');
@@ -578,8 +605,10 @@ describe('admission aborts and principal fences', () => {
       () => (settled = true),
     );
     await flush();
-    switchTo(BOB);
+    // The account switches once the removal is committed, before the call returns.
+    fs.fault = (op) => op === `rmdir /part/${KEY}` && switchTo(BOB);
     await expect(queue.cancel(ENTRY)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_PRINCIPAL_MISMATCH' });
+    fs.fault = undefined;
     await flush();
     expect(settled).toBe(false);
     expect(entryDir(fs)).toBeUndefined();
