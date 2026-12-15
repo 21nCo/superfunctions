@@ -265,8 +265,8 @@ describe('listFiles through related paging (FILE-99)', () => {
       expect(page.files.map((file) => file.fileId)).toEqual(owned);
     });
 
-    it('reaches all of them with a key, one bounded read per request', async () => {
-      const { db, counts, owned } = await sparseStore();
+    it('lists all of them in one page with a key too, by the portable reads', async () => {
+      const { db, owned } = await sparseStore();
       const svc = createFileService({
         db,
         storage: { capabilities: { signedDownloadUrls: true } } as any,
@@ -274,18 +274,9 @@ describe('listFiles through related paging (FILE-99)', () => {
         namespace: NAMESPACE,
         listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       });
-      const seen: string[] = [];
-      let cursor: string | undefined;
-      let requests = 0;
-      do {
-        const before = counts.relatedPage;
-        const page = await svc.listFiles(alice, { limit: 20, cursor });
-        expect(counts.relatedPage - before).toBeLessThanOrEqual(3);
-        seen.push(...page.files.map((file) => file.fileId));
-        cursor = page.nextCursor;
-        requests += 1;
-      } while (cursor && requests < 50);
-      expect(seen).toEqual(owned);
+      const page = await svc.listFiles(alice, { limit: 20 });
+      expect(page.files.map((file) => file.fileId)).toEqual(owned);
+      expect(page.nextCursor).toBeUndefined();
     });
   });
 

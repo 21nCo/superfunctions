@@ -927,9 +927,7 @@ export function createFileService(config: FileServiceConfig) {
    * the store or the number of the caller's grants. A read may end short with
    * a position to resume from; reads go on until the page is full, the store
    * has no more, or `listScanLimit` rows have been looked at, when the page
-   * ends as for a rejected row (`pageAfterRejectedRow`) when a `listCursorKey`
-   * can seal the position, and is served by the portable reads otherwise.
-   * Undefined also when the adapter does not serve the read (no method, or no
+   * is left to the portable reads. Undefined also when the adapter does not serve the read (no method, or no
    * declared FileFn models and indexes); the caller then uses the portable reads.
    */
   async function listByRelatedPage(
@@ -972,13 +970,11 @@ export function createFileService(config: FileServiceConfig) {
         return { files, nextCursor: encodeCursor(positionOf(files[limit - 1])) };
       }
       const [updatedAt, fileId] = page.next.map(String);
-      if (looked >= listScanLimit) {
-        // The store walks the whole store's order, so rows of others use up the
-        // budget. A key lets the page end here and resume past those rows;
-        // without one the position can't be given out, so the portable reads
-        // (which seek the caller's rows) serve the request.
-        return listCursorSealer ? pageAfterRejectedRow(files, { updatedAt, fileId }, ctx) : undefined;
-      }
+      // The store walks the whole store's order, so rows of others use up the
+      // budget. A page it can't fill within it is left to the portable reads,
+      // which seek the caller's rows: no request ends short, or empty, because
+      // of rows the caller has no part in.
+      if (looked >= listScanLimit) return undefined;
       after = [updatedAt, fileId];
     }
   }
