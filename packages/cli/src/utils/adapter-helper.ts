@@ -26,9 +26,11 @@ export function sqlitePhysicalModel(config: AdapterConfig, model: string): SQLit
     const client = config.prisma?.prisma;
     const delegate = tracker ? config.prisma?.schemaVersionsTable : config.prisma?.modelMap?.[model];
     if (!delegate) return undefined;
-    const entry = Object.entries<{ dbName?: string | null; fields?: Array<{ name: string; dbName?: string | null }> }>(
-      client?._runtimeDataModel?.models ?? {},
-    ).find(([name]) => name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
+    // Prisma resolves a delegate to its uppercase-initial model name first, then to the exact name.
+    const models: Record<string, { dbName?: string | null; fields?: Array<{ name: string; dbName?: string | null }> }> =
+      client?._runtimeDataModel?.models ?? {};
+    const entry = [delegate[0].toUpperCase() + delegate.slice(1), delegate]
+      .filter((name) => Object.hasOwn(models, name)).map((name) => [name, models[name]] as const)[0];
     if (!client?.[delegate] || !Array.isArray(entry?.[1].fields)) {
       throw new Error(`Cannot resolve the SQLite table for ${model}: the Prisma client has no model for delegate ${delegate}. Regenerate the Prisma client and retry.`);
     }

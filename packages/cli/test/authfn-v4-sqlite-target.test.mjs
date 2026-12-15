@@ -98,6 +98,12 @@ test('2. Prisma @@map and @map resolve the physical token table, marker and trac
     { schema: 'main', name: 'oauth_tokens_physical', marker: 'retired_marker' });
   assert.deepEqual([target.tracker.name, target.tracker.namespace, target.tracker.version], ['schema_versions_physical', 'ns', 'schema_version']);
 
+  // Prisma resolves the schemaVersion delegate to SchemaVersion before an exact schemaVersion model.
+  const decoyFirst = { ...prisma, _runtimeDataModel: { models: {
+    schemaVersion: { dbName: 'decoy_tracker', fields: [{ name: 'namespace' }, { name: 'version' }] }, ...prisma._runtimeDataModel.models } } };
+  assert.equal((await resolveSQLiteAuthFnTarget(decoyFirst, { ...adapter, prisma: { ...adapter.prisma, prisma: decoyFirst } }, auth, 3)).tracker.name,
+    'schema_versions_physical');
+
   await assert.rejects(resolveSQLiteAuthFnTarget(prisma, { ...adapter, prisma: { ...adapter.prisma, modelMap: {} } }, auth, 3),
     /missing physical mapping for oauth_provider_tokens: adapter\.prisma\.modelMap has no oauth_provider_tokens delegate/);
   const unmarked = { ...prisma, _runtimeDataModel: { models: { ...prisma._runtimeDataModel.models,
