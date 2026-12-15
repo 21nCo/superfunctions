@@ -1,11 +1,15 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
 import { integer, pgSchema, pgTable, text } from 'drizzle-orm/pg-core';
+import { integer as sqliteInteger, sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { FileMigrationProvider, Kysely, Migrator, PostgresDialect, type KyselyPlugin } from 'kysely';
 import { createPendingMigration } from '../commands/generate.js';
 import type { AdapterConfig } from '../index.js';
@@ -52,6 +56,7 @@ const authFnApiKeyTable = {
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 const trackerName = '_superfunctions_schema_versions';
+const sqlite = await import('node:sqlite').catch(() => undefined);
 let postgresAdapter: AdapterConfig | undefined;
 vi.mock('../utils/config.js', async (importOriginal) => {
   const config = await importOriginal<typeof import('../utils/config.js')>();
@@ -345,6 +350,115 @@ describe('generate-migration AuthFn v4 preflight', () => {
     expect(stderr).toContain('❌ Error:\ntest disconnect failure');
     expect(close).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(1);
+  });
+
+  describe.skipIf(!sqlite)('SQLite AuthFn v4 upgrade target', () => {
+    const sqliteToken = sqliteTable(tokenTable, { id: sqliteText('id').primaryKey() });
+    const sqliteTracker = sqliteTable(trackerName, { namespace: sqliteText('namespace').primaryKey(), version: sqliteInteger('version') });
+
+    function sqliteFixture({ version = 3, adapterSeesTracker = true } = {}) {
+      const db = new sqlite!.DatabaseSync(':memory:');
+      if (version > 0) {
+        db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
+          INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', ${version});
+          CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY, grant_id TEXT, legacy_id TEXT);`);
+      }
+      const tracked = () => db.prepare('SELECT 1 FROM sqlite_schema WHERE name = ?').get(trackerName);
+      const read = () => tracked()
+        ? Number(db.prepare(`SELECT version FROM ${trackerName} WHERE namespace = ?`).get(authNamespace)?.version ?? 0) : 0;
+      authFnCliTables = [tokenSchema];
+      postgresAdapter = {
+        type: 'drizzle',
+        drizzle: { dialect: 'sqlite', schema: { oauth_provider_tokens: sqliteToken }, schemaVersionsTable: sqliteTracker },
+      };
+      connect.mockResolvedValue({
+        dialect: 'sqlite',
+        adapter: { initialize, getSchemaVersion: async (namespace: string) => namespace === authNamespace && adapterSeesTracker ? read() : 0 },
+        rawConnection: { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) },
+        close,
+      });
+      return { db, read, catalog: () => JSON.stringify(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()) };
+    }
+
+    it.each([
+      { scenario: 'a cleanly resolved v3 database', diagnostic: /verified SQLite AuthFn upgrade of tenant_auth from v3 to v4 is not yet available/ },
+      { scenario: 'a v3 tracker row hidden from the adapter', adapterSeesTracker: false, diagnostic: /records v3, but the adapter reads v0/ },
+      { scenario: 'a TEMP shadow of the token table', setup: `CREATE TEMP TABLE ${tokenTable} (id TEXT)`, diagnostic: /TEMP table temp\.\S+ shadows the token table/ },
+      { scenario: 'a Drizzle registry without the token key', registry: {}, diagnostic: /missing physical mapping for oauth_provider_tokens/ },
+    ])('refuses $scenario with no files and no dry-run content', async ({ adapterSeesTracker, setup, registry, diagnostic }) => {
+      const { db, read, catalog } = sqliteFixture({ adapterSeesTracker });
+      try {
+        if (setup) db.exec(setup);
+        if (registry && postgresAdapter?.drizzle) postgresAdapter.drizzle.schema = registry;
+        const before = catalog();
+        for (const args of [[], ['--dry-run']]) {
+          const { stdout, stderr } = await runCli({ mixed: false, args });
+          expect(process.exitCode).toBe(1);
+          expect(stderr).toMatch(diagnostic);
+          expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|Introspecting/);
+          expect(fs.existsSync(migrationsDir)).toBe(false);
+          expect(read()).toBe(3);
+          expect(catalog()).toBe(before);
+          process.exitCode = undefined;
+        }
+      } finally {
+        db.close();
+      }
+    });
+
+    it('generates the fresh-install migration for a genuine fresh install', async () => {
+      const { db, read } = sqliteFixture({ version: 0 });
+      try {
+        const { stdout, stderr } = await runCli({ mixed: false });
+        expect(stderr).toBe('');
+        expect(process.exitCode).toBeUndefined();
+        expect(stdout).toContain('Current version: not installed');
+        const files = fs.readdirSync(migrationsDir);
+        expect(files).toHaveLength(1);
+        const content = fs.readFileSync(path.join(migrationsDir, files[0]), 'utf8');
+        expect(content).toContain(`CREATE TABLE IF NOT EXISTS ${tokenTable} (`);
+        db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT)`);
+        db.exec(content);
+        expect(read()).toBe(4);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('refuses a fresh plan when an AuthFn install commits before introspection', async () => {
+      const { db, read } = sqliteFixture({ version: 0 });
+      try {
+        const connection = await connect.getMockImplementation()!();
+        const all = connection.rawConnection.all;
+        let installed = false;
+        connection.rawConnection.all = (sql: string, params?: unknown[]) => {
+          if (!installed) {
+            installed = true;
+            db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
+              INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', 3);
+              CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY);`);
+          }
+          return all(sql, params);
+        };
+        connect.mockResolvedValue(connection);
+        const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(process.exitCode).toBe(1);
+        expect(stderr).toMatch(/records v3, but the adapter reads v0/);
+        expect(stdout).not.toMatch(/File:|From version/);
+        expect(read()).toBe(3);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('passes the SQLite target regressions on the platform SQLite runtime', async () => {
+      const suite = fileURLToPath(new URL('../../test/authfn-v4-sqlite-target.test.mjs', import.meta.url));
+      try {
+        await promisify(execFile)(process.execPath, ['--experimental-strip-types', '--test', '--test-timeout=10000', suite], { timeout: 30_000 });
+      } catch (error) {
+        throw new Error((error as Error & { stdout?: string }).stdout || String(error), { cause: error });
+      }
+    }, 35_000);
   });
 
   describe('PostgreSQL retirement marker', () => {
