@@ -1680,12 +1680,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         return readSession(uploadSessionId);
       };
       // Unkeys a session pending admission that no upload or completion has
-      // touched and expires it now for the sweep. One that was touched stays keyed: a 0.7
+      // touched, and aborts it so a completion that read it earlier cannot
+      // claim it (its claim is conditional on the status it read), and expires
+      // it now for the sweep. One that was touched stays keyed: a 0.7
       // server may have given it to a retry (it ignores the admission mark).
       const withdrawKey = async (uploadSessionId: string) =>
         !(await updateKeyIf(
           uploadSessionId,
-          { idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
+          { status: 'aborted', idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           true,
         ))?.idempotencyKey;
       const touched = (row: UploadSession) => row.status !== 'pending' || row.completionClaim != null;

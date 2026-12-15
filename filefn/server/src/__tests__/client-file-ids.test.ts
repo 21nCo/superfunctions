@@ -4084,6 +4084,12 @@ describe('idempotency key admission of overlapping inits', () => {
       vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 2);
       const admitted = await three.init('alice', CLIENT_ID, bytes, KEY);
       expect(admitted.status).toBe(200);
+      // The withdrawn session is aborted, so a completion that read it while
+      // pending cannot claim it and publish beside the admitted one.
+      const rows = (await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })) as Array<{ uploadSessionId: string; status: string; idempotencyKey?: string | null }>;
+      expect(rows.filter((row) => row.uploadSessionId !== admitted.json.data.uploadSessionId)).toEqual([
+        expect.objectContaining({ status: 'aborted', idempotencyKey: null }),
+      ]);
       aAdmit.open();
       bAdmit.open();
       const resumed = { a: await a, b: await b };
