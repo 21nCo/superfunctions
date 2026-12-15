@@ -64,12 +64,20 @@ jobs:
         id: exact
         shell: bash
         run: |
+          # No command file: a manual run (package selection), which needs no isolation. This also lets a branch that adds
+          # the script run manually before it is merged, because the pinned blob is read from the checked-out commit.
+          if [ ! -e .depot/agent-check.command ] && [ ! -L .depot/agent-check.command ]; then
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           script_commit='aff65726ae2dd7ef17ac2a44dbea70d42959b7b2'
           script_sha256='0b858b8c579b2edecf3c9e21b9824eee5f2be90408fb74c1dce3f12428d035c6'
           script=$(mktemp "$RUNNER_TEMP/depot-agent-check.XXXXXXXX")
-          git cat-file blob "HEAD:.depot/shared/$script_commit/depot-agent-check.sh" > "$script"
+          git cat-file blob "HEAD:.depot/shared/$script_commit/depot-agent-check.sh" > "$script" ||
+            { echo "::error::.depot/shared/$script_commit/depot-agent-check.sh is missing from the checked-out commit"; exit 1; }
           actual=$(sha256sum < "$script")
-          test "${actual%% *}" = "$script_sha256"
+          test "${actual%% *}" = "$script_sha256" ||
+            { echo "::error::shared script digest ${actual%% *} is not the pinned $script_sha256"; exit 1; }
           printf 'script=%s\n' "$script" >> "$GITHUB_OUTPUT"
           exec bash "$script" read
 
