@@ -789,7 +789,7 @@ export const fileFnClientContract = {
           status: {
             type: 'string',
             enum: ['pending', 'in_progress', 'completed', 'aborted', 'expired'],
-            description: 'Set only when an idempotency key replays an existing session. completed carries fileId and versionId; aborted and expired are final, so start again under a new key.',
+            description: 'Set only when an idempotency key replays an existing session. A completed replay includes fileId and versionId when the session recorded its version. Without them a legacy completion stays unconfirmed. Aborted and expired are final, so start again under a new key.',
           },
           fileId: { type: 'string', description: 'The file a completed replayed session stored.' },
           versionId: { type: 'string', description: 'The version a completed replayed session stored.' },

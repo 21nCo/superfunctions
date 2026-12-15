@@ -712,7 +712,7 @@ describe('session outcomes a replay settles under the same key', () => {
 
     const replay = await server.fileFn.createUploadSession({ ...init, idempotencyKey: key }, owner);
     expect(replay).toMatchObject({ uploadSessionId: session.uploadSessionId, status: 'expired' });
-    expect((await server.session(session.uploadSessionId)).status).toBe('expired');
+    expect(await server.session(session.uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired' });
 
     resume();
     await expect(completing).rejects.toMatchObject({ code: 'FILEFN_UPLOAD_EXPIRED' });
@@ -738,7 +738,7 @@ describe('session outcomes a replay settles under the same key', () => {
       uploadSessionId: first.uploadSessionId,
       status: 'expired',
     });
-    expect((await server.session(first.uploadSessionId)).status).toBe('expired');
+    expect(await server.session(first.uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired' });
     await expect(server.fileFn.completeUploadSession({ uploadSessionId: first.uploadSessionId }, owner)).rejects.toMatchObject({
       code: 'FILEFN_UPLOAD_EXPIRED',
     });
@@ -752,7 +752,7 @@ describe('session outcomes a replay settles under the same key', () => {
     await expect(server.fileFn.completeUploadSession({ uploadSessionId: second.uploadSessionId }, owner)).rejects.toMatchObject({
       code: 'FILEFN_UPLOAD_EXPIRED',
     });
-    expect((await server.session(second.uploadSessionId)).status).toBe('expired');
+    expect(await server.session(second.uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired' });
     expect(await server.fileFn.createUploadSession({ ...init, idempotencyKey: completeKey }, owner)).toMatchObject({
       uploadSessionId: second.uploadSessionId,
       status: 'expired',
@@ -788,21 +788,22 @@ describe('session outcomes a replay settles under the same key', () => {
     const session = await server.fileFn.createUploadSession(init, owner);
     await server.fileFn.services.uploads.uploadPartBytes(session.uploadSessionId, 1, body(4), 4, owner);
     // A replay ended it; this worker's clock still puts its expiry in the future.
-    await server.updateSession(session.uploadSessionId, { status: 'expired', expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+    await server.updateSession(session.uploadSessionId, { status: 'refused', admission: 'expired', expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
     const uploads = server.fileFn.services.uploads;
     const expired = { code: 'FILEFN_UPLOAD_EXPIRED' };
+    expect(await uploads.getSessionStatus(session.uploadSessionId, owner)).toMatchObject({ status: 'expired' });
     await expect(uploads.signPart(session.uploadSessionId, 1, 4, owner)).rejects.toMatchObject(expired);
     await expect(uploads.uploadPartBytes(session.uploadSessionId, 1, body(4), 4, owner)).rejects.toMatchObject(expired);
     await expect(uploads.completePart(session.uploadSessionId, 1, 'test-etag', 4, owner)).rejects.toMatchObject(expired);
     await expect(server.fileFn.completeUploadSession({ uploadSessionId: session.uploadSessionId }, owner)).rejects.toMatchObject(expired);
-    expect((await server.session(session.uploadSessionId)).status).toBe('expired');
+    expect(await server.session(session.uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired' });
     expect(await server.database.findMany({ model: 'fileVersions' })).toHaveLength(0);
 
     // A proxy part write that the replay's end overtakes is not recorded either.
     const other = await server.fileFn.createUploadSession({ ...init, fileId: 'file_00000000outcome3' }, owner);
     endNow = async () => {
       endNow = undefined;
-      await server.updateSession(other.uploadSessionId, { status: 'expired' });
+      await server.updateSession(other.uploadSessionId, { status: 'refused', admission: 'expired' });
     };
     await expect(uploads.uploadPartBytes(other.uploadSessionId, 1, body(4), 4, owner)).rejects.toMatchObject(expired);
     const parts = await server.database.findMany<Record<string, any>>({ model: 'uploadParts' });

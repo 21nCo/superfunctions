@@ -116,7 +116,7 @@ export interface UploadSession {
   // by one completion call (see claimCompletion); 'publishing' records the
   // version that call decided to publish (completionPublication), which any
   // completion call then finishes. Clients see both as 'in_progress'.
-  status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
+  status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused';
   policy: string;
   fileId: string | null;
   fileName: string;
@@ -306,11 +306,20 @@ function isExpiredAt(expiresAt: string): boolean {
   return expiresAtMs <= Date.now();
 }
 
-// A session that takes no more part work: recorded as 'expired' (a replay
-// reported it ended, so its client starts again under a new key: every
-// worker honours that, whatever its clock says), or past its expiry.
-function isSessionExpired(session: Pick<UploadSession, 'status' | 'expiresAt'>): boolean {
-  return session.status === 'expired' || isExpiredAt(session.expiresAt);
+// An expiry uses the terminal status understood by 0.7. The v2 marker
+// preserves its distinct public outcome without relying on a worker's clock.
+const EXPIRED_ADMISSION = { status: 'refused', admission: 'expired' } as const;
+
+function isRecordedExpiry(session: Pick<UploadSession, 'status' | 'admission'>): boolean {
+  return session.status === EXPIRED_ADMISSION.status && session.admission === EXPIRED_ADMISSION.admission;
+}
+
+function assertSessionTakesParts(session: UploadSession): void {
+  if (isRecordedExpiry(session)) throw errors.uploadExpired();
+  if (isAbortedStatus(session.status)) throw errors.uploadAborted();
+  if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
+  if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
+  if (isExpiredAt(session.expiresAt)) throw errors.uploadExpired();
 }
 
 async function forEachBodyChunk(
@@ -550,7 +559,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // (comma-separated), so every one of them stays known until deleted.
   async function claimCompletion(session: UploadSession): Promise<{ claim: string } | { current: UploadSession | null }> {
     // An ended session is never claimed, whatever this process's clock says.
-    if (session.status === 'expired') return { current: session };
+    if (isAbortedStatus(session.status)) return { current: session };
     const nonce = randomBytes(6).toString('hex');
     let claim = `${new Date().toISOString()} ${nonce}`;
     if (session.completionClaim) {
@@ -790,7 +799,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
    * file's current version may belong to a later upload, so the client cannot
    * confirm the replay and keeps it provisional. A client treats 'expired' and
    * 'aborted' as final and starts again under a new key, so 'expired' is
-   * reported only once the session was moved to 'expired' by a conditional
+   * reported only once expiry was recorded by a conditional
    * write, which no completion claim can follow (a claim also moves the row
    * from 'pending' or 'in_progress'). A session an earlier FileFn left partly
    * published is adopted and finished as a publication instead. Anything this
@@ -814,8 +823,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const recorded = { status: 'completed' as const, fileId: session.fileId, versionId: session.completionVersionId };
         return (await recordedVersionStored(session)) ? { ...recorded, versionConfirmed: true } : recorded;
       }
+      if (isRecordedExpiry(session)) return { status: 'expired' };
       if (isAbortedStatus(session.status)) return { status: 'aborted' };
-      if (session.status === 'expired') return { status: 'expired' };
       // 'publishing' and a live 'completing' claim hold a completion that is
       // still running; the session can finish even past its expiry. A stale
       // claim past the expiry is ended like any unfinished session below, so
@@ -875,17 +884,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Records an unfinished session past its expiry (pending, in_progress, or
-  // completing under a stale claim) as 'expired', conditional on its status
-  // and claim, so no completion claim can follow (claimCompletion refuses an
-  // expired row, and a stale holder's move to 'publishing' is conditional on
-  // its claim). Only an applied move may be reported as expired; otherwise
-  // the caller decides again from the row as it is now.
+  // completing under a stale claim) as expired, conditional on its status
+  // and claim. Both server versions refuse to claim the terminal row. A
+  // stale holder's move to 'publishing' also checks its claim. If the write
+  // loses to another transition, the caller decides from the new row.
   function expireSession(session: UploadSession) {
     return updateSessionIf(
       session.uploadSessionId,
       { status: session.status, completionClaim: session.completionClaim ?? null },
-      { status: 'expired' },
-      (row) => row.status === 'expired',
+      EXPIRED_ADMISSION,
+      isRecordedExpiry,
     );
   }
 
@@ -912,6 +920,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const session = current === undefined ? await readSession(uploadSessionId) : current;
     if (!session) throw errors.sessionNotFound();
     if (session.status === 'completed') return recordedResult(session);
+    if (isRecordedExpiry(session)) throw errors.uploadExpired();
     if (isAbortedStatus(session.status)) throw errors.uploadAborted();
     throw errors.uploadCompletionInProgress();
   }
@@ -938,7 +947,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // A session whose final object no completion can publish any more.
   function unpublishable(session: UploadSession): boolean {
-    return session.status === 'refused' || (session.status === 'expired' && session.completionClaim != null);
+    return session.status === 'refused' && (!isRecordedExpiry(session) || session.completionClaim != null);
   }
 
   function ownObjectRef(session: UploadSession): string | undefined {
@@ -994,7 +1003,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       uploadSessionId,
       { status: 'completing', completionClaim: claim },
       { status: 'refused' },
-      (row) => row.status === 'refused',
+      (row) => row.status === 'refused' && !isRecordedExpiry(row),
     );
     return fenced.applied;
   }
@@ -1710,7 +1719,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const isCallers = (row: UploadSession) =>
         row.ownerId === ctx.principalId && (row.tenantId || null) === (ctx.tenantId || null);
       const admittedUnder = (current: UploadSession | null, key: string): current is UploadSession =>
-        current?.idempotencyKey === key && !current.admission;
+        current?.idempotencyKey === key && current.admission !== PENDING_ADMISSION;
       // One arbitration admits a session, whether its own init admits it
       // (admitOwnKey) or a later init recovers an abandoned key (here): a
       // pending session is admitted only by a write conditional on still being
@@ -2018,6 +2027,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           if (admittedUnder(row, key) && row.idempotencyPayloadHash === expectedHash) {
             return touched(row) || isExpiredAt(row.expiresAt) ? asReplay() : undefined;
           }
+          // A 0.7 worker may already have returned this pending session.
+          if (row?.idempotencyKey === key && row.admission === PENDING_ADMISSION) throw keyInFlight();
         }
         if (await withdrawKey(own)) throw keyInFlight();
         return asReplay();
@@ -2140,8 +2151,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       return {
         uploadSessionId,
         fileId: session.fileId ?? undefined,
-        status: session.status === 'refused'
-          ? 'aborted'
+        status: isRecordedExpiry(session) ? 'expired' : session.status === 'refused' ? 'aborted'
           : session.status === 'completing' || session.status === 'publishing' ? 'in_progress' : session.status,
         totalParts: session.totalParts,
         recordedParts,
@@ -2167,11 +2177,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (isAbortedStatus(session.status)) throw errors.uploadAborted();
-      if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
-      // The completion has read the parts it publishes.
-      if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
-      if (isSessionExpired(session)) throw errors.uploadExpired();
+      assertSessionTakesParts(session);
       // Init refuses more than 10,000 parts; a session created before that
       // keeps its declared part range (cleanup of its unrecorded parts stops
       // at the cap).
@@ -2231,11 +2237,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (isAbortedStatus(session.status)) throw errors.uploadAborted();
-      if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
-      // The completion has read the parts it publishes.
-      if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
-      if (isSessionExpired(session)) throw errors.uploadExpired();
+      assertSessionTakesParts(session);
       // Init refuses more than 10,000 parts; a session created before that
       // keeps its declared part range (cleanup of its unrecorded parts stops
       // at the cap).
@@ -2322,7 +2324,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       if (
         afterWrite === null ||
         (afterWrite !== 'unknown' &&
-          (isAbortedStatus(afterWrite.status) || afterWrite.status === 'completed' || afterWrite.status === 'expired'))
+          (isAbortedStatus(afterWrite.status) || afterWrite.status === 'completed'))
       ) {
         if (storage.deleteObject) {
           await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
@@ -2331,7 +2333,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // completed, so a client replays it under the same key and reconciles
         // the stored version instead of starting over.
         if (afterWrite === null) throw errors.sessionNotFound();
-        if (afterWrite.status === 'expired') throw errors.uploadExpired();
+        if (isRecordedExpiry(afterWrite)) throw errors.uploadExpired();
         throw afterWrite.status === 'completed' ? errors.uploadAlreadyCompleted() : errors.uploadAborted();
       }
 
@@ -2370,11 +2372,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      if (isAbortedStatus(session.status)) throw errors.uploadAborted();
-      if (session.status === 'completed') throw errors.uploadAlreadyCompleted();
-      // The completion has read the parts it publishes.
-      if (session.status === 'completing' || session.status === 'publishing') throw errors.uploadCompletionInProgress();
-      if (isSessionExpired(session)) throw errors.uploadExpired();
+      assertSessionTakesParts(session);
       // Init refuses more than 10,000 parts; a session created before that
       // keeps its declared part range (cleanup of its unrecorded parts stops
       // at the cap).
@@ -2436,9 +2434,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       let claim: string | undefined;
       let parts: Array<{ partNumber: number; etag: string }> = [];
       while (claim === undefined) {
+        if (isRecordedExpiry(session)) throw errors.uploadExpired();
         if (isAbortedStatus(session.status)) throw errors.uploadAborted();
-        // Recorded as ended when a replay reported it so: never completed after.
-        if (session.status === 'expired') throw errors.uploadExpired();
         if (session.status === 'completed') return recordedResult(session);
         if (session.status === 'publishing') return publishSession(session, ctx);
         if (!(session.status === 'completing' && !isStaleClaim(session))) {
@@ -2907,8 +2904,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             } catch {
                 continue;
             }
-            if (adopted === undefined) expiredSessions.push(session);
-            else if (adopted?.status === 'publishing') toFinish.push(adopted);
+            if (adopted?.status === 'publishing') toFinish.push(adopted);
+            if (adopted !== undefined) continue;
+            if (session.status !== 'completing') {
+                expiredSessions.push(session);
+                continue;
+            }
+            // An unfinished stale claim can still finalize. Fence it before
+            // selecting its object for deletion, even when no retry arrives.
+            const ended = await expireSession(session).catch(() => null);
+            if (ended?.applied) expiredSessions.push({ ...session, ...EXPIRED_ADMISSION });
         }
         // Nobody finished it: the sweep finishes it, as its owner's completion
         // call would (a failure leaves it for the next sweep).
@@ -2973,9 +2978,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // If a part object or a refused session's final object cannot be
             // deleted, keep the session and its part rows for the next sweep.
             const partsDeleted = await deleteProxyTempPartObjects(session);
-            const objectDeleted = session.status === 'refused'
-                ? (await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session))
-                : unpublishable(session) ? await deleteOwnUnpublishedObject(session, referencedRefs) : true;
+            const objectDeleted = !unpublishable(session) ||
+                ((await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session)));
             if (!partsDeleted || !objectDeleted) {
                 continue;
             }

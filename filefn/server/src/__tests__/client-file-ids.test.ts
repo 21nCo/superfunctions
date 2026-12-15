@@ -1986,8 +1986,15 @@ describe('expiry cleanup of a session whose object another file shares', () => {
 
 describe('expiry cleanup while a completion of the expired session is running', () => {
   /** A's completion finalized its object and is held before publishing; then A's session expires. */
-  async function startHeldCompletion(completionTimeoutSeconds?: number) {
-    const database = memoryAdapter();
+  async function startHeldCompletion(completionTimeoutSeconds?: number, beforeExpiry?: () => Promise<void>) {
+    const base = memoryAdapter();
+    const database = {
+      ...base,
+      async update(params) {
+        if (params.model === 'uploadSessions' && params.data.admission === 'expired') await beforeExpiry?.();
+        return base.update(params);
+      },
+    } as Adapter;
     const storageFixture = createStorage('multipart');
     const app = createApp({ mode: 'multipart', database, storageFixture, dedup: true, completionTimeoutSeconds });
     const a = await app.stage('user_a', CLIENT_ID, 'shared bytes');
@@ -2008,21 +2015,15 @@ describe('expiry cleanup while a completion of the expired session is running', 
   it('keeps an object published and shared by dedup after the sweep read the session', async () => {
     // A's claim is stale by the time the sweep reads the session, so the sweep
     // takes it up; A still holds it and publishes.
-    const { storageFixture, app, keyA, resume, completion } = await startHeldCompletion(0.05);
+    const beforeExpiry = deferred<void>();
+    const proceed = deferred<void>();
+    const { storageFixture, app, keyA, resume, completion } = await startHeldCompletion(0.05, () => {
+      beforeExpiry.resolve();
+      return proceed.promise;
+    });
     await new Promise((resolve) => setTimeout(resolve, 60));
-    // Pause the sweep at its first storage call, after everything it reads up front.
-    let paused!: () => void;
-    const sweepPaused = new Promise<void>((resolve) => { paused = resolve; });
-    let resumeSweep!: () => void;
-    const sweepResumed = new Promise<void>((resolve) => { resumeSweep = resolve; });
-    const abort = storageFixture.storage.abortMultipartUpload!.bind(storageFixture.storage);
-    storageFixture.storage.abortMultipartUpload = async (input) => {
-      paused();
-      await sweepResumed;
-      return abort(input);
-    };
     const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
-    await sweepPaused;
+    await beforeExpiry.promise;
 
     // A publishes, then B's identical bytes dedup onto A's object.
     resume();
@@ -2030,7 +2031,7 @@ describe('expiry cleanup while a completion of the expired session is running', 
     const b = await app.stage('user_b', undefined, 'shared bytes');
     expect((await b.complete()).status).toBe(200);
 
-    resumeSweep();
+    proceed.resolve();
     await sweep;
     expect(storageFixture.objects.has(keyA)).toBe(true);
     expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('shared bytes');
@@ -2228,28 +2229,37 @@ describe('upload completion fencing (FILE-19)', () => {
     expect(row.completionClaim).not.toBe(crashedClaim);
   });
 
-  for (const via of ['completion', 'replay'] as const) {
-    it(`a stale claim past the expiry ended by ${via === 'completion' ? 'a completion call' : 'an init replay of its key'} leaves no finalized object behind`, async () => {
+  it.each(['completion', 'replay', 'replay then abort', 'sweep'] as const)(
+    'cleans up a finalized object when %s encounters an expired stale claim',
+    async (via) => {
       const database = memoryAdapter();
       const app = createApp({ mode: 'multipart', database });
-      const KEY = { 'x-idempotency-key': 'test-stale-claim-expiry-key' };
+      const headers = { 'x-idempotency-key': 'test-stale-claim-expiry-key' };
       const body = Buffer.from('finalized, never published');
-      const started = via === 'replay' ? await app.init('user_a', CLIENT_ID, body, KEY) : undefined;
-      const staged = via === 'completion' ? await app.stage('user_a', CLIENT_ID, 'finalized, never published') : undefined;
-      const uploadSessionId = started ? started.json.data.uploadSessionId : staged!.uploadSessionId;
+      const started = await app.init('user_a', CLIENT_ID, body, headers);
+      const uploadSessionId = started.json.data.uploadSessionId;
+      const route = `/upload/${uploadSessionId}`;
       const key = (await rawSession(database, uploadSessionId))!.storageKey;
-      // A completer finalized the object, then stalled before 'publishing' and lost its claim.
       app.fixture.objects.set(key, body);
       const staleClaim = `${new Date(Date.now() - 901_000).toISOString()} stalled`;
       await setSession(database, uploadSessionId, { status: 'completing', completionClaim: staleClaim, expiresAt: new Date(Date.now() - 1_000).toISOString() });
-      if (staged) expect((await staged.complete()).status).toBe(410);
-      else expect((await app.init('user_a', CLIENT_ID, body, KEY)).json.data).toMatchObject({ uploadSessionId, status: 'expired' });
-      expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'expired', completionClaim: staleClaim });
+
+      if (via === 'completion') {
+        expect((await app.call('POST', `${route}/complete`, { user: 'user_a' })).status).toBe(410);
+      } else if (via !== 'sweep') {
+        expect((await app.init('user_a', CLIENT_ID, body, headers)).json.data).toMatchObject({ uploadSessionId, status: 'expired' });
+        if (via === 'replay then abort') {
+          expect((await app.call('POST', `${route}/abort`, { user: 'user_a' })).status).toBe(200);
+        }
+      }
+      if (via !== 'sweep') {
+        expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired', completionClaim: staleClaim });
+      }
       await app.fileFn.services.uploads.cleanupExpiredSessions();
       expect(await rawSession(database, uploadSessionId)).toBeNull();
       expect(app.fixture.objects.has(key)).toBe(false);
-    });
-  }
+    },
+  );
 
   it('a completion behind a live claim of another process gets the retryable 409 after the wait bound, changing nothing', async () => {
     const database = memoryAdapter();
@@ -3969,6 +3979,34 @@ describe('idempotency key admission of overlapping inits', () => {
     const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
     expect(replay.json.data.uploadSessionId).toBe(first.json.data.uploadSessionId);
     expect(await keyedSessions(base)).toHaveLength(1);
+  });
+
+  it('retains the sole pending session when its admission write fails', async () => {
+    const base = memoryAdapter();
+    let failAdmission = true;
+    const database = {
+      ...base,
+      async update(params) {
+        if (failAdmission && params.model === 'uploadSessions' && params.data.admission === null) {
+          failAdmission = false;
+          throw new Error('test-admission-unavailable');
+        }
+        return base.update(params);
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      expect((await app.init('alice', CLIENT_ID, bytes, KEY)).status).toBe(409);
+      const [pending] = await keyedSessions(base);
+      expect(pending).toMatchObject({ admission: 'pending' });
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 1);
+      const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
+      expect(replay).toMatchObject({ status: 200, json: { data: { uploadSessionId: pending.uploadSessionId } } });
+      expect(app.fixture.uploads.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('drops an expired session whose multipart upload storage reports gone', async () => {

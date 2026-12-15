@@ -29,7 +29,7 @@ const defaultIds = { ...ids };
 
 const { createFileFn } = await import('../src/index.js');
 const { createFileFnClient } = await import('../../client/src/index.js');
-const { SharedLockManager, createStorage } = await import('../../client/src/__tests__/helpers/offline-fixtures.js');
+const { ALICE, createQueueTabs } = await import('../../client/src/__tests__/helpers/offline-fixtures.js');
 
 const BASE = 'https://filefn.test';
 const roots: string[] = [];
@@ -51,7 +51,7 @@ async function createApp() {
     database: memoryAdapter(),
     storage: createLocalStorageAdapter({ rootDir: root }),
     policies: [{ name: 'doc', contentTypes: ['text/plain'], maxSizeBytes: 1024, visibility: 'private' } as any],
-    auth: { required: true, resolveSession: async () => ({ principalId: 'user-owner' }) },
+    auth: { required: true, resolveSession: async () => ({ principalId: 'user-alice' }) },
   });
   const paths: string[] = [];
   let loseOnce: string | undefined;
@@ -68,9 +68,23 @@ async function createApp() {
     }
     return response;
   }) as typeof globalThis.fetch;
+  const offlineClient = () => {
+    const { storage, locks } = createQueueTabs();
+    return createFileFnClient({
+      baseUrl: BASE, fetch, retryOptions: { maxRetries: 0 },
+      offline: {
+        enabled: true, implicitReplay: false,
+        partition: ALICE,
+        currentPrincipal: () => ALICE.principal,
+        getAuthHeaders: () => ({}),
+        queue: { coordinator: locks.forTab('session-id'), getRoot: async () => storage.root },
+      },
+    });
+  };
   return {
     paths,
     fetch,
+    offlineClient,
     loseResponse(suffix: string) {
       loseOnce = suffix;
     },
@@ -93,22 +107,7 @@ describe('server-generated IDs with path characters, through the real FileFn rou
 
   it('replays an offline upload through status and complete under the same key', async () => {
     const app = await createApp();
-    const storage = createStorage();
-    const locks = new SharedLockManager();
-    const client = createFileFnClient({
-      baseUrl: BASE,
-      fetch: app.fetch,
-      retryOptions: { maxRetries: 0 },
-      offline: {
-        enabled: true,
-        partition: { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-owner' } },
-        currentPrincipal: () => ({ kind: 'user', principalId: 'user-owner' }),
-        getAuthHeaders: () => ({}),
-        implicitReplay: false,
-        queue: { coordinator: locks.forTab('tab-1'), getRoot: async () => storage.root },
-      },
-    });
-    const queue = client.getOfflineQueue();
+    const queue = app.offlineClient().getOfflineQueue();
     const staged = await queue.stage({ policy: 'doc', file: new Blob(['hello'], { type: 'text/plain' }), fileName: 'a.txt', fileId: 'file_00000000segment2' });
     expect(staged.status).toBe('staged');
     app.loseResponse('/parts/1');
@@ -136,21 +135,7 @@ describe('server-generated IDs with path characters, through the real FileFn rou
     expect(online.versionId).toMatch(/^ver=2026@\d+$/);
     expect(app.paths.some((p) => /^POST \/upload\/sess%41x\d+\[2\]\/complete$/.test(p))).toBe(true);
 
-    const storage = createStorage();
-    const replaying = createFileFnClient({
-      baseUrl: BASE,
-      fetch: app.fetch,
-      retryOptions: { maxRetries: 0 },
-      offline: {
-        enabled: true,
-        partition: { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-owner' } },
-        currentPrincipal: () => ({ kind: 'user', principalId: 'user-owner' }),
-        getAuthHeaders: () => ({}),
-        implicitReplay: false,
-        queue: { coordinator: new SharedLockManager().forTab('tab-1'), getRoot: async () => storage.root },
-      },
-    });
-    const queue = replaying.getOfflineQueue();
+    const queue = app.offlineClient().getOfflineQueue();
     expect((await queue.stage({ policy: 'doc', file: new Blob(['hello'], { type: 'text/plain' }), fileName: 'a.txt', fileId: 'file_00000000segment4' })).status).toBe('staged');
     app.loseResponse('/parts/1');
     let result = await queue.process('file_00000000segment4');
