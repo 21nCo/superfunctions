@@ -11,6 +11,7 @@
  * overwritten by a generated one.
  */
 
+import { INLINE_SAFE_CONTENT_TYPES, contentTypeEssence } from '../download-headers.js';
 import { isValidMimeTypeDeclaration } from '../upload-sessions/input.js';
 
 /** Reserved key prefix of generated artifact objects. */
@@ -20,11 +21,17 @@ export const GENERATED_ARTIFACT_KEY_PREFIX = 'filefn/generated-artifacts/';
 export const MAX_ARTIFACT_KIND_LENGTH = 64;
 
 /**
- * Raster kinds (the render resolver reads the thumbnail ones; `render-full` is stored for a later change) and the
- * media types such an artifact may have. A declaration is compared without case or parameters, and stored as that bare type.
+ * Kinds the render resolver reads as images (`render-full` is stored for a later change). Such an artifact must
+ * have an image type FileFn serves inline (see `INLINE_SAFE_CONTENT_TYPES`), so a result never stores active
+ * content such as SVG or HTML as an image. Case, aliases such as `image/jpg` and parameters are not compared.
  */
 export const RASTER_ARTIFACT_KINDS: readonly string[] = ['thumbnail-small', 'thumbnail-medium', 'thumbnail-large', 'render-full'];
-export const RASTER_ARTIFACT_MIME_TYPES: readonly string[] = ['image/webp', 'image/png', 'image/jpeg'];
+
+/** True when `mimeType` is an image type FileFn serves inline. */
+export function isInlineRasterMimeType(mimeType: string): boolean {
+  const essence = contentTypeEssence(mimeType);
+  return essence.startsWith('image/') && INLINE_SAFE_CONTENT_TYPES.has(essence);
+}
 
 /** True when `value` is a media type declaration with the grammar upload validation requires. */
 export function hasValidMediaType(value: string): boolean {

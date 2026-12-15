@@ -21,7 +21,7 @@ import {
 import {
   MAX_ARTIFACT_KIND_LENGTH,
   RASTER_ARTIFACT_KINDS,
-  RASTER_ARTIFACT_MIME_TYPES,
+  isInlineRasterMimeType,
   generatedArtifactKey,
   hasValidMediaType,
 } from './artifact-keys.js';
@@ -422,9 +422,9 @@ function invalidProcessorResult(result: unknown): string | undefined {
       return `processor emitted an artifact kind over ${MAX_ARTIFACT_KIND_LENGTH} characters`;
     }
     if (!hasValidMediaType(mimeType)) return `processor emitted an invalid media type for ${kind}`;
-    // The same media types a client may supply for these kinds, so an image the render resolver reads is never active content.
-    if (RASTER_ARTIFACT_KINDS.includes(kind) && !RASTER_ARTIFACT_MIME_TYPES.includes(normalizeMimeType(mimeType))) {
-      return `processor emitted ${mimeType} for ${kind}, which must be one of ${RASTER_ARTIFACT_MIME_TYPES.join(', ')}`;
+    // An image the render resolver reads is never active content (SVG, HTML).
+    if (RASTER_ARTIFACT_KINDS.includes(kind) && !isInlineRasterMimeType(mimeType)) {
+      return `processor emitted ${mimeType} for ${kind}, which must be an image type FileFn serves inline`;
     }
   }
   return undefined;
@@ -1346,11 +1346,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
     // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
     const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
-    // A raster artifact is stored under its bare media type, as a client's is, so it is always served inline as an image.
-    const mimeType = RASTER_ARTIFACT_KINDS.includes(artifact.kind) ? normalizeMimeType(artifact.mimeType) : artifact.mimeType;
     const fields = {
       storageKey,
-      mimeType,
+      mimeType: artifact.mimeType,
       size: artifact.data.length,
       metadata: { ...(artifact.metadata ?? {}), processing },
     };
@@ -1367,7 +1365,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       if (!uploaded) {
         writes.uploadedKeys.add(storageKey);
-        await writeObject({ key: storageKey, target, contentType: mimeType }, artifact.data);
+        await writeObject({ key: storageKey, target, contentType: artifact.mimeType }, artifact.data);
         uploaded = true;
       }
       if (!current) {

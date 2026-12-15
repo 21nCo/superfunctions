@@ -187,8 +187,10 @@ describe('generated artifact storage', () => {
   it.each([
     ['another kind keeps its declared parameters', 'notes', 'text/plain; charset=utf-16', 'text/plain; charset=utf-16'],
     ['another kind keeps a quoted Latin-1 parameter', 'notes', 'text/plain; name="caf\u00e9"', 'text/plain; name="caf\u00e9"'],
-    ['a raster kind is stored under its bare type', 'thumbnail-small', 'IMAGE/PNG', 'image/png'],
-    ['a raster kind drops a quoted Latin-1 parameter, as a client artifact does', 'thumbnail-small', 'Image/PNG; name="caf\u00e9"', 'image/png'],
+    ['a raster kind keeps its declared case', 'thumbnail-small', 'IMAGE/PNG', 'IMAGE/PNG'],
+    ['a raster kind keeps a quoted Latin-1 parameter', 'thumbnail-small', 'Image/PNG; name="caf\u00e9"', 'Image/PNG; name="caf\u00e9"'],
+    ['a raster kind may use the image/jpg alias', 'thumbnail-medium', 'image/jpg', 'image/jpg'],
+    ['a raster kind may use another inline image type', 'thumbnail-large', 'image/gif', 'image/gif'],
     ['the whole RFC token alphabet is accepted', 'other', 'application/x-example~v1', 'application/x-example~v1'],
   ])('stores a generated media type: %s', async (_case, kind, declared, stored) => {
     const app = build([emitting(['image/png'], () => [{ kind, mimeType: declared }])]);
