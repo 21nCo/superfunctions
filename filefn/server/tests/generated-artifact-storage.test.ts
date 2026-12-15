@@ -2,6 +2,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { describe, expect, it } from 'vitest';
 import { createInspectableMemoryStorage } from './workers/memory-storage.js';
 import { nextProcessingSettled } from './helpers/processing-settled.js';
+import { MAX_MIME_TYPE_LENGTH } from '../src/upload-sessions/input.js';
 import { createFileFn, type Processor, type ProcessorInput, type ProcessorOutputArtifact } from '../src/index.js';
 
 const owner = { principalId: 'owner', tenantId: 'tenant' };
@@ -9,13 +10,14 @@ const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
 
 function build(processors: Processor[]) {
   const { storage, objects } = createInspectableMemoryStorage();
+  const database = memoryAdapter();
   const fileFn = createFileFn({
-    database: memoryAdapter(),
+    database,
     storage,
     namespace: 'filefn',
     processing: { enabled: true, processors },
   });
-  return { fileFn, objects };
+  return { fileFn, objects, database };
 }
 
 /** A processor that emits the artifacts `emit` returns for each version it sees. */
@@ -93,6 +95,30 @@ describe('generated artifact storage', () => {
     expect(otherRow.storageKey).not.toBe(firstRun.storageKey);
   });
 
+  it('gives two versions of one file their own objects', async () => {
+    const app = build([emitting(['image/png'], (input) => [{ kind: 'thumbnail-small', data: new TextEncoder().encode(input.versionId) }])]);
+    const imported = await importFile(app, 'src/one.png', 'image/png');
+    const firstVersionId = imported.version.versionId;
+    // A second version of the same file, as a replacement upload leaves it, over the same source object.
+    const versionRow = await app.database.findOne<Record<string, unknown>>({
+      model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: firstVersionId }], namespace: 'filefn',
+    });
+    const secondVersionId = `${firstVersionId}-second`;
+    await app.database.create({ model: 'fileVersions', data: { ...versionRow, id: undefined, versionId: secondVersionId }, namespace: 'filefn' });
+
+    await process(app, imported);
+    const settled = nextProcessingSettled(app.fileFn.events);
+    await app.fileFn.services.processing.triggerProcessingForFile(imported.file.fileId, owner, secondVersionId);
+    await settled;
+    const rows = await app.fileFn.services.processing.listArtifactsForFile(imported.file.fileId, owner);
+
+    expect(rows.map((row) => row.versionId).sort()).toEqual([firstVersionId, secondVersionId].sort());
+    expect(new Set(rows.map((row) => row.storageKey)).size).toBe(2);
+    for (const row of rows) {
+      expect(new TextDecoder().decode(app.objects.get(row.storageKey))).toBe(row.versionId);
+    }
+  });
+
   it('never overwrites an imported object a processor names', async () => {
     const importedBytes = new Uint8Array([9, 9, 9]);
     const app = build([emitting(['image/png'], (input) => [{ storageKey: 'legacy/existing-object.png' }, { kind: 'render-full', storageKey: `${input.storageKey}-render-full.png` }])]);
@@ -121,14 +147,6 @@ describe('generated artifact storage', () => {
     expect(row.storageKey.length).toBeLessThan(100);
     expect(row.storageKey.split('/').every((segment) => segment.length <= 255)).toBe(true);
     expect(app.objects.has(row.storageKey)).toBe(true);
-  });
-
-  it('refuses an artifact kind longer than the limit and stores nothing from that result', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'thumbnail-small' }, { kind: `k${'x'.repeat(64)}` }])]);
-    const rows = await process(app, await importFile(app, 'src/one.png', 'image/png'));
-
-    expect(rows).toEqual([]);
-    expect(app.objects.keys().filter((key) => key.startsWith('filefn/'))).toEqual([]);
   });
 
   it('routes an SVG declared with other case or parameters to an SVG processor, and keeps other routing exact', async () => {
@@ -166,27 +184,29 @@ describe('generated artifact storage', () => {
     await expect(importFile(app, key, 'image/png')).rejects.toThrow(/generated artifacts/);
   });
 
-  it('refuses a result that repeats a kind', async () => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'other' }, { kind: 'other' }])]);
+  const longMime = `text/${'x'.repeat(MAX_MIME_TYPE_LENGTH - 'text/'.length)}`;
+  it.each<[string, Partial<ProcessorOutputArtifact>[]]>([
+    ['a kind over 64 characters', [{ kind: 'thumbnail-small' }, { kind: `k${'x'.repeat(64)}` }]],
+    ['a repeated kind', [{ kind: 'other' }, { kind: 'other' }]],
+    ['text that is not a media type', [{ kind: 'other', mimeType: 'not a media type' }]],
+    ['a broken parameter', [{ kind: 'other', mimeType: 'text/plain; broken' }]],
+    ['a header injection', [{ kind: 'other', mimeType: 'text/plain; charset=utf-8\r\nx-evil: 1' }]],
+    ['a list of types', [{ kind: 'other', mimeType: 'image/png, text/html' }]],
+    ['a type one character over the length limit', [{ kind: 'other', mimeType: `${longMime}x` }]],
+    ['thumbnail-large as image/svg+xml', [{ kind: 'thumbnail-large', mimeType: 'image/svg+xml' }]],
+    ['render-full as text/html', [{ kind: 'render-full', mimeType: 'text/html' }]],
+  ])('refuses a result with %s and stores nothing from it', async (_case, artifacts) => {
+    const app = build([emitting(['image/png'], () => artifacts)]);
     expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);
+    expect(app.objects.keys().filter((key) => key.startsWith('filefn/'))).toEqual([]);
   });
 
-  it.each([
-    ['not a media type'],
-    ['text/plain; broken'],
-    ['text/plain; charset=utf-8\r\nx-evil: 1'],
-    ['image/png, text/html'],
-    [`image/${'x'.repeat(1100)}`],
-  ])('refuses an invalid generated media type (%#)', async (mimeType) => {
-    const app = build([emitting(['image/png'], () => [{ kind: 'other', mimeType }])]);
-    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);
-  });
-
-  it.each([
-    ['thumbnail-large', 'image/svg+xml'],
-    ['render-full', 'text/html'],
-  ])('refuses %s as %s: an image the render resolver reads is raster', async (kind, mimeType) => {
-    const app = build([emitting(['image/png'], () => [{ kind, mimeType }])]);
-    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);
+  it.each<[string, Partial<ProcessorOutputArtifact>]>([
+    ['a kind of exactly 64 characters', { kind: `k${'x'.repeat(63)}` }],
+    ['a media type of exactly the length limit', { kind: 'other', mimeType: longMime }],
+  ])('accepts %s', async (_case, artifact) => {
+    const app = build([emitting(['image/png'], () => [artifact])]);
+    const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
+    expect(app.objects.has(row.storageKey)).toBe(true);
   });
 });
