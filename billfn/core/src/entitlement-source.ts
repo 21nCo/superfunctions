@@ -29,8 +29,8 @@ export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: r
       (status === 'active' || status === 'trialing') && end !== Number.MIN_SAFE_INTEGER &&
       subscriptions.some((other) => other !== subscription &&
         (Date.parse(other.currentPeriodStart ?? '') > end || Date.parse(other.canceledAt ?? '') > end ||
-          // An overlapping subscription that expired after this period's end shows time passed it.
-          (other.status === 'expired' && Date.parse(other.currentPeriodEnd ?? '') > end)));
+          // An overlapping subscription whose expiry was recorded after this period's end shows time passed it (its own period end may be a future date).
+          (other.status === 'expired' && Date.parse(other.updatedAt ?? '') > end)));
     return {
       subscription,
       plan,

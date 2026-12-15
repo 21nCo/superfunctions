@@ -2995,6 +2995,10 @@ async function readNamesStaleReplacedCharge(deps: ServiceDeps, subscription: Bil
   // A read a signed notice triggers is checked outside a window too: only a later period returns to an earlier charge.
   if (!state.providerChargeId || state.providerChargeId === subscription.providerChargeId || !(readMutationStartedAt(subscription) || eventChargeId)) return false;
   if (Date.parse(state.currentPeriodStart ?? '') > Date.parse(subscription.currentPeriodStart ?? '')) return false;
+  // An access-restoring read on a row that no longer grants access needs a later period, whichever charge it names.
+  if (eventChargeId && subscription.provider === 'apple' && !readMutationStartedAt(subscription) && subscription.status !== 'pending' && entitlementStatus(subscription.status) === 'inactive' && !reducesAccess(state)) return true;
+  // Apple's first charge is also the subscription reference, so it counts as replaced once another charge is stored.
+  if (subscription.provider === 'apple' && subscription.providerChargeId && !reducesAccess(state) && state.providerChargeId === subscription.providerSubscriptionId) return true;
   return chargeWasReplaced(deps, subscription, state.providerChargeId);
 }
 
@@ -8525,7 +8529,9 @@ async function reconcileMutationWindowEvent(
 ) {
   // A signed notice can link its charge for retained replay; an Apple charge stays unpinned until StoreKit confirms it.
   const linked = input.price
-    ? await linkSkippedEventReferences(deps, subscription, input.state)
+    ? (subscription.provider === 'apple' && input.requiredReference === 'providerChargeId'
+      ? subscription
+      : await linkSkippedEventReferences(deps, subscription, input.state))
     : subscription.provider !== 'apple' && readMutationStartedAt(subscription) &&
         matchesProviderStateReference(subscription, input.state, 'providerSubscriptionId')
       ? await linkSkippedEventReferences(deps, subscription, { providerChargeId: input.state.providerChargeId }, true)

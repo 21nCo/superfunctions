@@ -30,10 +30,10 @@ test('an ended non-renewing period does not win once a later-started subscriptio
   const overlapping = source('overlap', { status: 'canceled', autoRenew: false, currentPeriodStart: '2026-10-15T00:00:00.000Z', currentPeriodEnd: '2026-12-15T00:00:00.000Z', canceledAt: '2026-11-10T00:00:00.000Z' });
   assert.equal(selectEntitlementSource(catalog, [ended, overlapping])?.status, 'inactive');
   // An overlapping subscription that expired after the period ended proves the period over, even with its own expiry notice missing.
-  const expired = source('expired-overlap', { status: 'expired', autoRenew: false, currentPeriodStart: '2026-10-15T00:00:00.000Z', currentPeriodEnd: '2026-12-15T00:00:00.000Z' });
+  const expired = source('expired-overlap', { status: 'expired', autoRenew: false, currentPeriodStart: '2026-10-15T00:00:00.000Z', currentPeriodEnd: '2026-12-15T00:00:00.000Z', updatedAt: '2026-11-20T00:00:00.000Z' });
   assert.equal(selectEntitlementSource(catalog, [ended, expired])?.status, 'inactive');
-  // One that expired before the period ended says nothing about it.
-  assert.equal(selectEntitlementSource(catalog, [ended, { ...expired, currentPeriodEnd: '2026-10-25T00:00:00.000Z' }])?.subscription.id, 'ended');
+  // One whose expiry was recorded before the period ended, even with a future period end, says nothing about it.
+  assert.equal(selectEntitlementSource(catalog, [ended, { ...expired, updatedAt: '2026-10-25T00:00:00.000Z' }])?.subscription.id, 'ended');
   // A non-renewing period with no later subscription is left to its provider's expiry notice.
   assert.equal(selectEntitlementSource(catalog, [ended])?.status, 'active');
 });
