@@ -218,7 +218,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         : { ...state, subscriptionStatus: 'expired', checkoutStatus: 'failed', autoRenew: false };
     }
     return state;
-  
+
   };
 
   return {

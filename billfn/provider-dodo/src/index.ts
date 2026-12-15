@@ -309,7 +309,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       throw unusableDodoRead(`subscription ${providerSubscriptionId}`);
     }
     return mapDodoSubscriptionState(record);
-  
+
   };
 
   return {
