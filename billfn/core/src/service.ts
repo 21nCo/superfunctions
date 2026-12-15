@@ -6934,6 +6934,8 @@ async function applyParsedWebhookEvent(
         ? { billingAccount, ...((await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ?? requireProjectionSelection(deps, projection)), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId }
         : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId });
     }
+    // An earlier delivery may have saved the revocation before its snapshot write failed; a redelivery finishes it.
+    if (providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return null;
   }
   if (subscription && retired && requiredReference) {
@@ -6942,6 +6944,8 @@ async function applyParsedWebhookEvent(
     });
   }
   if (subscription && order === 'skip') {
+    // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
+    if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     if (projection.price) {
       await linkSkippedEventReferences(deps, subscription, state);
     } else if (retired && readMutationStartedAt(subscription) && matchesProviderStateReference(subscription, state, 'providerSubscriptionId')) {

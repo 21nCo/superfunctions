@@ -233,6 +233,25 @@ describe('Apple refund settlement', () => {
     expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
   });
 
+  it('finishes the snapshot on redelivery after a refund read saved the revocation of the stored charge', async () => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock });
+    const signedDate = clock.current + 1000;
+    clock.current += 5000; // the read starts after the notice was signed
+    env.live.status = 5;
+    const updateMany = env.db.updateMany.bind(env.db);
+    const spy = vi.spyOn(env.db, 'updateMany').mockImplementation(async (params) => {
+      if (params.model === 'entitlementSnapshots') throw new Error('test snapshot failure');
+      return updateMany(params);
+    });
+    const deliver = () => env.deliver('notif_old_refund', 'REFUND', 'txn_previous', undefined, { status: 5, signedDate });
+
+    await expect(deliver()).rejects.toBeDefined();
+    spy.mockRestore();
+    expect((await deliver()).ok).toBe(true);
+    expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
+  });
+
   it('acknowledges a retired-price refund of a charge that is no longer current', async () => {
     const env = await subscribed({ retirePrice: true });
     env.live.transactionId = 'txn_current';
