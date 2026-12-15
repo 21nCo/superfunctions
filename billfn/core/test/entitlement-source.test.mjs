@@ -26,6 +26,9 @@ test('an ended non-renewing period does not win once a later-started subscriptio
     // The same period in a billing grace period still counts, whatever started after it.
     assert.equal(selectEntitlementSource(catalog, [{ ...ended, status: 'grace' }, ...input.filter((entry) => entry !== ended)])?.subscription.id, 'ended');
   }
+  // A subscription that began earlier but was canceled after the period ended also shows it ended.
+  const overlapping = source('overlap', { status: 'canceled', autoRenew: false, currentPeriodStart: '2026-10-15T00:00:00.000Z', currentPeriodEnd: '2026-12-15T00:00:00.000Z', canceledAt: '2026-11-10T00:00:00.000Z' });
+  assert.equal(selectEntitlementSource(catalog, [ended, overlapping])?.status, 'inactive');
   // A non-renewing period with no later subscription is left to its provider's expiry notice.
   assert.equal(selectEntitlementSource(catalog, [ended])?.status, 'active');
 });

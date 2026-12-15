@@ -2922,7 +2922,7 @@ async function fetchLiveSubscription(
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
-    if (state.providerChargeId && state.providerChargeId !== subscription.providerChargeId && await chargeWasReplaced(deps, subscription, state.providerChargeId)) {
+    if (await readNamesStaleReplacedCharge(deps, subscription, state)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider read names a charge that is no longer current' });
     }
     const checkCharge = appleReadRequiresCharge(subscription, state);
@@ -2949,7 +2949,7 @@ async function fetchLiveSubscription(
       if (state && (live || selection === stored)) {
         // The charge a signed notice names, or a renewal whose period runs later than the stored one, replaces the stored charge.
         const otherCharge = state.providerChargeId !== subscription.providerChargeId;
-        if (otherCharge && state.providerChargeId && await chargeWasReplaced(deps, subscription, state.providerChargeId)) {
+        if (await readNamesStaleReplacedCharge(deps, subscription, state)) {
           // A stale read of a charge this subscription already replaced is never the current charge.
           throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider read names a charge that is no longer current' });
         }
@@ -2986,7 +2986,17 @@ async function fetchLiveSubscription(
   return null;
 }
 
-/** Whether the subscription itself dropped the charge for a later one, so a read naming it is stale. */
+/**
+ * Whether a read inside a committed mutation window names a charge the subscription already dropped and shows no
+ * later period than the stored one: a stale answer, never the current charge. A later period is a renewal.
+ */
+async function readNamesStaleReplacedCharge(deps: ServiceDeps, subscription: BillFnSubscription, state: VerifiedBillingState) {
+  if (!state.providerChargeId || state.providerChargeId === subscription.providerChargeId || !readMutationStartedAt(subscription)) return false;
+  if (Date.parse(state.currentPeriodStart ?? '') > Date.parse(subscription.currentPeriodStart ?? '')) return false;
+  return chargeWasReplaced(deps, subscription, state.providerChargeId);
+}
+
+/** Whether the subscription itself dropped the charge for a later one. */
 async function chargeWasReplaced(deps: ServiceDeps, subscription: BillFnSubscription, charge: string) {
   if (pendingReplacedReferencesOf(subscription).includes(charge)) return true;
   const replaced = await deps.db.findOne<BillFnReplacedProviderReference>({
@@ -7941,7 +7951,7 @@ async function applyLiveProviderState(
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the current charge state' });
     }
     const applied = await applyVerificationState(deps, { ...input, keepMutationWindow: true });
-    const read = { subscription: binding, requiredReference: input.requiredReference };
+    const read = { subscription: binding, requiredReference: input.requiredReference, state: input.state };
     if (applied) {
       await closeMutationWindow(deps, binding, read, applied);
     }
@@ -8546,7 +8556,7 @@ async function reconcileMutationWindowEvent(
 async function closeMutationWindow(
   deps: ServiceDeps,
   window: BillFnSubscription,
-  read: { subscription: BillFnSubscription; requiredReference?: ProviderStateReference },
+  read: { subscription: BillFnSubscription; requiredReference?: ProviderStateReference; state?: { providerChargeId?: string } },
   applied: ProjectionResult | null
 ) {
   const startedAt = readMutationStartedAt(window);
@@ -8561,7 +8571,9 @@ async function closeMutationWindow(
     if (!applied || (requiredReference && (
       current.provider !== binding.provider || current.billingAccountId !== binding.billingAccountId ||
       current.providerSubscriptionId !== binding.providerSubscriptionId ||
-      (requiredReference === 'providerChargeId' && current.providerChargeId !== binding.providerChargeId)
+      (requiredReference === 'providerChargeId' && current.providerChargeId !== binding.providerChargeId &&
+        // The write may have just stored the charge the read confirmed on a row that had none.
+        !(!binding.providerChargeId && current.providerChargeId === read.state?.providerChargeId))
     ))) {
       throw windowReadFailed('Provider read did not settle the current mutation window');
     }
