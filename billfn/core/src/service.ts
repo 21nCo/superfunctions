@@ -678,7 +678,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     try {
       const applied = await applyVerificationState(deps, {
         ...read,
-        ...(readMutationStartedAt(subscription) ? {} : { occurredAt: event.occurredAt }),
+        ...(readMutationStartedAt(subscription) || read.state.providerChargeId !== event.eventChargeId ? {} : { occurredAt: event.occurredAt }),
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
