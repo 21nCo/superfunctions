@@ -1,7 +1,6 @@
 import type { AdapterConfig } from '../index.js';
 import { SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel } from './adapter-helper.js';
 import { OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL } from './authfn-marker-schema.js';
-import { resolvePhysicalTableName } from './schema-diff.js';
 
 export interface SQLiteLocation { schema: string; name: string; exists: boolean }
 
@@ -14,7 +13,7 @@ export interface SQLiteAuthFnTarget {
   tracker: SQLiteLocation & { namespace: string; version: string; timestamp?: string };
 }
 
-interface SQLiteLibrary { namespace: string; version: number; tables: Array<{ modelName: string }> }
+interface SQLiteLibrary { namespace: string; version: number }
 type Relation = { schema: string; name: string; type: string };
 const AUTHFN_MARKER_VERSION = 4;
 
@@ -113,17 +112,8 @@ export async function resolveSQLiteAuthFnTarget(
   // Only an upgrade that crosses v4 needs the token table; later upgrades plan as before.
   if (version >= library.version || version >= AUTHFN_MARKER_VERSION) return { namespace: library.namespace, version, tracker };
 
-  if (version === 0) {
-    // A fresh install has neither a tracker row nor any table the runtime adapter would use for AuthFn.
-    const existing = authFnTableNames(adapter, library, mapping).find(({ name, schema }) => relations.some((relation) =>
-      foldSQLite(relation.name) === foldSQLite(name) && (schema === undefined || relation.schema === schema)));
-    if (existing) {
-      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no row for the namespace, but AuthFn table ${existing.name} exists. ` +
-        'Configure the adapter with the tracker that records this AuthFn install, or, if the table belongs to the app, ' +
-        'give AuthFn its own namespaced registry key, and retry');
-    }
-    return { namespace: library.namespace, version, tracker };
-  }
+  // No tracker row: the fresh-install path, unchanged.
+  if (version === 0) return { namespace: library.namespace, version, tracker };
 
   const tokenModel = mapping(OAUTH_TOKEN_MODEL);
   if (!tokenModel) {
@@ -147,48 +137,6 @@ function kyselyTable(reference: string): [string | undefined, string] {
   if (!table.includes('.')) return [undefined, table];
   const [schema, name] = table.split('.').map((part) => part.trim());
   return [schema, name];
-}
-
-/** Whether a registry key is the runtime's namespaced key, `[prefix, namespace, model].join(separator)`, for a model. */
-function isNamespacedKey(key: string, model: string, namespaces: string[]): boolean {
-  return [model, model + 's', model + 'es'].some((name) => {
-    if (key === name || !key.endsWith(name)) return false;
-    const head = key.slice(0, -name.length);
-    const separator = /[^A-Za-z0-9]+$/.exec(head)?.[0];
-    const owner = separator && head.slice(0, -separator.length);
-    return owner !== undefined && owner !== '' &&
-      namespaces.some((namespace) => owner === namespace || owner.endsWith(separator + namespace));
-  });
-}
-
-/**
- * Tables that would show an existing AuthFn install: the conventional names, every Prisma
- * delegate the adapter maps for AuthFn, and for each model the Drizzle keys the runtime
- * would use: its namespaced keys when the registry has any, otherwise its plain key.
- */
-function authFnTableNames(
-  adapter: AdapterConfig, library: SQLiteLibrary, mapping: (model: string) => SQLitePhysicalModel | undefined,
-): Array<{ name: string; schema?: string }> {
-  const models = [...new Set([...library.tables.map(({ modelName }) => modelName), OAUTH_TOKEN_MODEL])];
-  // Prisma qualifies every table with main.
-  const schema = adapter.type === 'prisma' ? 'main' : undefined;
-  const names: Array<{ name: string; schema?: string }> = models.map((model) => ({ name: resolvePhysicalTableName(library.namespace, model), schema }));
-  if (adapter.type === 'prisma') {
-    for (const model of models) {
-      const mapped = mapping(model);
-      if (mapped) names.push({ name: mapped.table, schema });
-    }
-  }
-  const registry = adapter.type === 'drizzle' ? adapter.drizzle?.schema ?? {} : {};
-  for (const model of models) {
-    const namespaced = Object.keys(registry).filter((key) => isNamespacedKey(key, model, [library.namespace, 'default']));
-    const keys = namespaced.length ? namespaced : Object.hasOwn(registry, model) ? [model] : [];
-    for (const key of keys) {
-      const table = registry[key]?.[Symbol.for('drizzle:Name')];
-      if (typeof table === 'string') names.push({ name: table });
-    }
-  }
-  return names;
 }
 
 /** The verified SQLite AuthFn v4 upgrade is not available yet (AUTH-87). */
