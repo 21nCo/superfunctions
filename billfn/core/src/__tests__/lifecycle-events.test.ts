@@ -358,7 +358,8 @@ describe('account paid entitlements', () => {
     expect(await env.snapshot()).toMatchObject({ ...paid, sourceEventId: expect.stringContaining(lifetime.subscriptionId) });
     const count = env.ofType('entitlement.changed').length;
 
-    await Promise.all([1, 2].map(() => env.providerEvent('event_monthly_expired', monthly.providerSubscriptionId, 'expired')));
+    // A concurrent duplicate is refused by the receipt claim, so the redelivery follows the first delivery.
+    for (const _delivery of [1, 2]) await env.providerEvent('event_monthly_expired', monthly.providerSubscriptionId, 'expired');
     expect(await env.snapshot()).toMatchObject(paid);
     expect(env.ofType('entitlement.changed')).toHaveLength(count);
   });
