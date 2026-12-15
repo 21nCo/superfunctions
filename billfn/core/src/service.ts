@@ -4714,7 +4714,11 @@ async function upsertEntitlements(deps: ServiceDeps, billingAccountId: string): 
       where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
       namespace: deps.namespace
     });
-    const source = selectEntitlementSource(deps.catalog, subscriptions.filter((subscription) => !isImportPending(subscription)));
+    const source = selectEntitlementSource(
+      deps.catalog,
+      subscriptions.filter((subscription) => !isImportPending(subscription)),
+      deps.now().getTime()
+    );
     const subscription = source?.subscription;
     const planKey = subscription?.planKey ?? existing?.planKey;
     if (planKey === undefined) {
@@ -6939,9 +6943,12 @@ async function applyParsedWebhookEvent(
     return null;
   }
   if (subscription && retired && requiredReference) {
-    return applyVerificationState(deps, {
+    const applied = await applyVerificationState(deps, {
       billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId
     });
+    // A skipped Apple revocation may follow a saved state whose snapshot write failed.
+    if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
+    return applied;
   }
   if (subscription && order === 'skip') {
     // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
