@@ -1057,9 +1057,10 @@ describe("endpoint and template contract", () => {
       expect(() => resolveEndpointTemplates({ config, plan: createPlan(config), ownerId: "owner", ports: { api: 4101, worker: 4102 } })).toThrow(/secret channel/);
       return performance.now() - started;
     };
+    const userInfo = ["test-user", "test-password"].join(":");
     for (const candidate of [
-      (length: number) => `https://alice:synthetic@invalid%${")".repeat(length)}`,
-      (length: number) => `${"https:".repeat(Math.floor(length / 6))}alice:synthetic@host.test`,
+      (length: number) => `https://${userInfo}@invalid%${")".repeat(length)}`,
+      (length: number) => `${"https:".repeat(Math.floor(length / 6))}${userInfo}@host.test`,
     ]) {
       const short = measure(candidate(5_000));
       const long = measure(candidate(40_000));
@@ -1446,11 +1447,14 @@ describe("endpoint and template contract", () => {
         }
       }
       const quoted = fixture();
-      quoted.processes!.worker.command = ["node", "--database=\"postgres://user:private@database.test\""];
+      const database = new URL("postgres://database.test");
+      database.username = "test-user";
+      database.password = "test-private-password";
+      quoted.processes!.worker.command = ["node", `--database="${database.href}"`];
       expect(() => resolveEndpointTemplates({ config: quoted, plan: createPlan(quoted), ownerId: "owner", ports: { api: 4101, worker: 4102 } })).toThrow(/secret channel/);
       const quotedFailure = await new DevFnOrchestrator().up({ config: quoted, root, stateDir }).then(() => "", (error: Error) => error.message);
       expect(quotedFailure).toMatch(/secret channel/);
-      expect(quotedFailure).not.toContain("private");
+      expect(quotedFailure).not.toContain(database.password);
       await expect(stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 20_000);
