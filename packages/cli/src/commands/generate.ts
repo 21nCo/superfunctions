@@ -647,6 +647,14 @@ export async function generateMigrations(
       : await introspectCurrentTables(connection);
 
     console.log(`   Found ${currentTables.length} existing tables\n`);
+    if (connection.dialect === 'sqlite') {
+      // A fresh install read before introspection must still be fresh: an install committed in between
+      // is visible to this second read, so the planner never mixes version 0 with newer tables.
+      for (const lib of plannableLibraries) {
+        if (preflightVersions.get(lib) !== 0 || !needsAuthFnMarker(lib, 0)) continue;
+        await resolveSQLiteAuthFnTarget(db, config.adapter, lib, 0); // NOSONAR S9382: Re-read catalogs on the shared connection in order.
+      }
+    }
 
     // Plan each library before rendering anything so the batch can be validated together.
     const pendingMigrations: Array<{ plan: MigrationPlan; library: LibrarySchema; tables: TableSchema[]; adapterType: MigrationAdapter }> = [];

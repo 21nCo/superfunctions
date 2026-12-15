@@ -119,7 +119,8 @@ export async function resolveSQLiteAuthFnTarget(
       foldSQLite(relation.name) === foldSQLite(name) && (schema === undefined || relation.schema === schema)));
     if (existing) {
       refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no row for the namespace, but AuthFn table ${existing.name} exists. ` +
-        'Configure the adapter with the tracker that records this AuthFn install and retry');
+        'Configure the adapter with the tracker that records this AuthFn install, or, if the table belongs to the app, ' +
+        'give AuthFn its own namespaced registry key, and retry');
     }
     return { namespace: library.namespace, version, tracker };
   }
@@ -148,30 +149,42 @@ function kyselyTable(reference: string): [string | undefined, string] {
   return [schema, name];
 }
 
+/** Whether a registry key is the runtime's namespaced key, `[prefix, namespace, model].join(separator)`, for a model. */
+function isNamespacedKey(key: string, model: string, namespaces: string[]): boolean {
+  return [model, model + 's', model + 'es'].some((name) => {
+    if (key === name || !key.endsWith(name)) return false;
+    const head = key.slice(0, -name.length);
+    const separator = /[^A-Za-z0-9]+$/.exec(head)?.[0];
+    const owner = separator && head.slice(0, -separator.length);
+    return owner !== undefined && owner !== '' &&
+      namespaces.some((namespace) => owner === namespace || owner.endsWith(separator + namespace));
+  });
+}
+
 /**
  * Tables that would show an existing AuthFn install: the conventional names, every Prisma
- * delegate the adapter maps for AuthFn, the runtime's namespaced Drizzle keys for this
- * namespace, and plain Drizzle keys except the generic users and sessions, which an app
- * registry often holds for its own tables.
+ * delegate the adapter maps for AuthFn, and for each model the Drizzle keys the runtime
+ * would use: its namespaced keys when the registry has any, otherwise its plain key.
  */
 function authFnTableNames(
   adapter: AdapterConfig, library: SQLiteLibrary, mapping: (model: string) => SQLitePhysicalModel | undefined,
 ): Array<{ name: string; schema?: string }> {
   const models = [...new Set([...library.tables.map(({ modelName }) => modelName), OAUTH_TOKEN_MODEL])];
-  const names: Array<{ name: string; schema?: string }> = models.map((model) => ({ name: resolvePhysicalTableName(library.namespace, model) }));
+  // Prisma qualifies every table with main.
+  const schema = adapter.type === 'prisma' ? 'main' : undefined;
+  const names: Array<{ name: string; schema?: string }> = models.map((model) => ({ name: resolvePhysicalTableName(library.namespace, model), schema }));
   if (adapter.type === 'prisma') {
     for (const model of models) {
       const mapped = mapping(model);
-      if (mapped) names.push({ name: mapped.table, schema: 'main' });
+      if (mapped) names.push({ name: mapped.table, schema });
     }
   }
   const registry = adapter.type === 'drizzle' ? adapter.drizzle?.schema ?? {} : {};
   for (const model of models) {
-    const plain = model === 'users' || model === 'sessions' ? [] : [model];
-    const keys = [...plain, ...[library.namespace, 'default'].flatMap((prefix) =>
-      [model, model + 's', model + 'es'].map((name) => `${prefix}_${name}`))];
+    const namespaced = Object.keys(registry).filter((key) => isNamespacedKey(key, model, [library.namespace, 'default']));
+    const keys = namespaced.length ? namespaced : Object.hasOwn(registry, model) ? [model] : [];
     for (const key of keys) {
-      const table = Object.hasOwn(registry, key) ? registry[key]?.[Symbol.for('drizzle:Name')] : undefined;
+      const table = registry[key]?.[Symbol.for('drizzle:Name')];
       if (typeof table === 'string') names.push({ name: table });
     }
   }

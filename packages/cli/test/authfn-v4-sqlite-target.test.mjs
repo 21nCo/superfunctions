@@ -171,19 +171,23 @@ test('a fresh install counts only tables the runtime adapter would use for this 
   db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE other_users (id TEXT PRIMARY KEY)');
   const library = { ...auth, tables: [{ modelName: 'users' }, { modelName: 'password_credentials' }, tokenSchema] };
   const table = (name) => sqliteTable(name, { id: text('id').primaryKey() });
-  // The app's own users table, another tenant's tables and namespaced keys for missing tables are not an install.
+  // An app's own plain keys beside AuthFn's namespaced keys, another library's keys and keys for missing tables are not an install.
+  db.exec('CREATE TABLE api_keys (id TEXT PRIMARY KEY)');
+  const withApiKeys = { ...library, tables: [...library.tables, { modelName: 'api_keys' }] };
   for (const schema of [
-    { users: table('users') },
-    { [`other_${namespace}_users`]: table('other_users'), [`other_${namespace}_oauth_provider_tokens`]: table('other_users') },
+    { users: table('users'), api_keys: table('api_keys'), [`${namespace}_users`]: table('auth_people'), [`${namespace}_api_keys`]: table('auth_keys') },
+    { tenant_billing_users: table('other_users') },
     { [`${namespace}_users`]: table('auth_people'), [`${namespace}_oauth_provider_tokens`]: table('auth_tokens') },
   ]) {
-    assert.equal((await resolveSQLiteAuthFnTarget(db, drizzle(schema), library, 0)).version, 0);
+    assert.equal((await resolveSQLiteAuthFnTarget(db, drizzle(schema), withApiKeys, 0)).version, 0);
   }
 
-  // Custom physical names behind namespaced or AuthFn-specific keys show an install.
+  // The keys the runtime would use show an install: namespaced keys (any separator or prefix), else the plain key.
   db.exec('CREATE TABLE auth_people (id TEXT PRIMARY KEY); CREATE TABLE auth_pw (id TEXT PRIMARY KEY)');
-  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ [`${namespace}_users`]: table('auth_people') }), library, 0),
-    /has no row for the namespace, but AuthFn table auth_people exists/);
+  for (const key of [`${namespace}_users`, `prod__${namespace}__users`, 'default_users', 'users']) {
+    await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ [key]: table('auth_people') }), library, 0),
+      /has no row for the namespace, but AuthFn table auth_people exists/);
+  }
   await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ password_credentials: table('auth_pw') }), library, 0),
     /AuthFn table auth_pw exists/);
   // Every Prisma delegate is the runtime's own mapping, users included.
@@ -194,6 +198,13 @@ test('a fresh install counts only tables the runtime adapter would use for this 
   };
   await assert.rejects(resolveSQLiteAuthFnTarget(prisma, { type: 'prisma', prisma: { prisma, modelMap: { users: 'authUser' } } }, library, 0),
     /AuthFn table auth_people exists/);
+  // Prisma reads only main, so a same-named table in an attached database is not an install.
+  const dir = mkdtempSync(join(tmpdir(), 'authfn-sqlite-audit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  db.exec('DROP TABLE auth_people');
+  db.prepare('ATTACH DATABASE ? AS audit').run(join(dir, 'audit.sqlite'));
+  db.exec(`CREATE TABLE audit.${namespace}_users (id TEXT PRIMARY KEY); CREATE TABLE audit.auth_people (id TEXT PRIMARY KEY)`);
+  assert.equal((await resolveSQLiteAuthFnTarget(prisma, { type: 'prisma', prisma: { prisma, modelMap: { users: 'authUser' } } }, library, 0)).version, 0);
 });
 
 test('the catalog read cannot be shadowed by a table named like a pragma function', async (t) => {

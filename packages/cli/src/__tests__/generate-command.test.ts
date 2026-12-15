@@ -425,6 +425,32 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
+    it('refuses a fresh plan when an AuthFn install commits before introspection', async () => {
+      const { db, read } = sqliteFixture({ version: 0 });
+      try {
+        const connection = await connect.getMockImplementation()!();
+        const all = connection.rawConnection.all;
+        let installed = false;
+        connection.rawConnection.all = (sql: string, params?: unknown[]) => {
+          if (!installed) {
+            installed = true;
+            db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
+              INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', 3);
+              CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY);`);
+          }
+          return all(sql, params);
+        };
+        connect.mockResolvedValue(connection);
+        const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(process.exitCode).toBe(1);
+        expect(stderr).toMatch(/records v3, but the adapter reads v0/);
+        expect(stdout).not.toMatch(/File:|From version/);
+        expect(read()).toBe(3);
+      } finally {
+        db.close();
+      }
+    });
+
     it('passes the SQLite target regressions on the platform SQLite runtime', async () => {
       const suite = fileURLToPath(new URL('../../test/authfn-v4-sqlite-target.test.mjs', import.meta.url));
       try {
