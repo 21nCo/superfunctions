@@ -56,7 +56,7 @@ export async function stageAdmitted(
   input: Omit<OfflineQueueStageInput, 'hold'>,
   signal: AbortSignal,
 ): Promise<OfflineQueueStageResult | { status: 'cancelled'; entryId: string; generation: number }> {
-  if (this.disposed) throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
+  if (this.state.disposed) throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
   const capability = this.capabilities();
   if (!capability.durable) return { status: 'refused', reason: capability.reason! };
   let abortRun: Promise<boolean> | undefined;
@@ -101,7 +101,7 @@ export async function stageAdmitted(
           return staged;
         });
       } catch (error) {
-        if (this.disposed && isAbort(error))
+        if (this.state.disposed && isAbort(error))
           throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
         throw error;
       }
@@ -220,7 +220,7 @@ export async function stageWith(
   input: OfflineQueueStageInput,
   admissionHoldId: string | undefined,
 ): Promise<OfflineQueueStageResult> {
-  if (this.disposed) throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
+  if (this.state.disposed) throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
   const capability = this.capabilities();
   if (!capability.durable) {
     return { status: 'refused', reason: capability.reason! };
@@ -403,7 +403,7 @@ export async function cancelIn(
             // If either cannot be created, the generation and its bytes stay.
             try {
               await this.bumpRevision();
-              await this.txFence?.();
+              await this.state.txFence?.();
               await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
             } catch (markError) {
               if (!isQuotaError(markError)) throw markError;
@@ -791,7 +791,7 @@ export async function stageIn(
     await this.writeMeta(partitionDir, meta);
     // Data first: a crash before the journal write leaves an orphan file, never a journal without data.
     dir ??= await partitionDir.getDirectoryHandle(key, { create: true });
-    await writeFile(dir, dataFile, bytes, this.txFence);
+    await writeFile(dir, dataFile, bytes, this.state.txFence);
     await this.writeRecord(dir, record);
   } catch (error) {
     // Rolled back under an abort action only while the journal is still the replaced one (or none);

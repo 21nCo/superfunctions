@@ -3,7 +3,7 @@ import * as lifecycle from '../../offline/queue-lifecycle.js';
 import * as storage from '../../offline/queue-storage.js';
 import * as migration from '../../offline/queue-migration.js';
 import * as replay from '../../offline/queue-replay.js';
-import type { QueueContext } from '../../offline/queue-context.js';
+import { QueueState, type QueueContext } from '../../offline/queue-context.js';
 import type { OfflineQueuePrincipal, OfflineQueueUploader } from '../../offline/queue-contract.js';
 import { normalizeOfflineQueuePartition, partitionIdentity } from '../../offline/queue-support.js';
 import { MemFs, lockManager } from './queue-memfs.js';
@@ -40,7 +40,7 @@ export function makeRealQueue({
     terminalRetentionMs: retentionMs,
     maxUploadAttempts,
     observeIntervalMs: 0,
-    observeTimer: undefined,
+    state: new QueueState(),
     lifetime: new AbortController(),
     entryControllers: new Map(),
     stepAdmissions: new WeakMap(),
@@ -48,15 +48,8 @@ export function makeRealQueue({
     listeners: new Set(),
     workListeners: new Set(),
     disposeListeners: new Set(),
-    txFence: undefined,
-    txRevision: undefined,
-    seenRevision: undefined,
     objectUrls: new Map(),
     applied: new Map(),
-    partitionIdPromise: undefined,
-    channelPromise: undefined,
-    posting: Promise.resolve(),
-    disposed: false,
     capabilities: () => ({ durable: true }),
     workChannel: async () => undefined,
   } as unknown as QueueContext;

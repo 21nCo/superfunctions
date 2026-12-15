@@ -128,7 +128,7 @@ export async function processAllIn(
       // An entry at its retry limit is reported (`retry-limit`) without another upload.
       result = await this.process(entry.entryId, options);
     } catch (error) {
-      if (this.disposed || isPrincipalMismatch(error)) throw error;
+      if (this.state.disposed || isPrincipalMismatch(error)) throw error;
       results.push({ entryId: entry.entryId, error: error instanceof Error ? error : new Error(String(error)) });
       continue;
     }
@@ -337,7 +337,7 @@ export async function resolveReplayScope(
   } catch (error) {
     // The resolver says the credentials act for another principal: the pass
     // stops, as when the principal check below fails.
-    if (this.disposed || signal?.aborted || isPrincipalMismatch(error)) throw error;
+    if (this.state.disposed || signal?.aborted || isPrincipalMismatch(error)) throw error;
     // Any other refusal (no account for the principal, an unconfirmed
     // scope) is this generation's outcome, not the pass's.
     refused = { error };
@@ -441,9 +441,9 @@ export async function planStep(
   const found = await this.readEntry(root, entryId);
   if (!found) {
     const meta = await this.loadMeta(await this.partitionDir(root));
-    await this.txFence!();
+    await this.state.txFence!();
     // Its absence is an observation like any other (`settleAbsent`).
-    if (!this.disposed && (await this.principalMatches(signal ?? this.lifetime.signal))) {
+    if (!this.state.disposed && (await this.principalMatches(signal ?? this.lifetime.signal))) {
       this.settleAbsent(entryId, meta.tombstones, meta.lastGeneration);
     }
     return { kind: 'done', result: { status: 'not-found' } };
@@ -453,7 +453,7 @@ export async function planStep(
   // Whatever a pass returns, reports or settles passes the fence first, so
   // nothing read is disclosed once the principal changed or the pass stopped.
   const finish = async (result: OfflineQueueProcessResult, emit = false): Promise<Plan> => {
-    await this.txFence!();
+    await this.state.txFence!();
     if (emit) await this.emitFor(record, signal);
     await this.observeFenced(record, undefined, signal);
     return { kind: 'done', result };
@@ -491,7 +491,7 @@ export async function planStep(
   // verified, or its publication started, while none was required).
   const verifyOwed = cur.requires.verify && cur.verification?.byHook !== true;
   const start = async (kind: StepKind, run: (controller: AbortController) => Promise<unknown>): Promise<Plan> => {
-    await this.txFence!();
+    await this.state.txFence!();
     // Same turn as the check: the work starts only for the partition's principal.
     const { controller, release } = this.stepController(entryId, cur.operationId, signal);
     const running = invoke(() => run(controller));
@@ -609,7 +609,7 @@ export async function planStep(
         cur.phase = 'published';
         cur.publication = {};
         await write();
-        await this.txFence!();
+        await this.state.txFence!();
         await this.emitFor(record, signal);
         return { kind: 'continue' };
       }
@@ -678,7 +678,7 @@ export async function finishStep(
     // caller's pass stopped): nothing is recorded for it, no attempt is
     // used, and the pass goes on.
     if (
-      !this.disposed &&
+      !this.state.disposed &&
       !signal?.aborted &&
       !isPrincipalMismatch(error) &&
       (isGenerationGone(error) || controller.signal.aborted)
