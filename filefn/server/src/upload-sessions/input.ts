@@ -203,6 +203,14 @@ const MIME_TYPE = new RegExp(
   `^${MIME_TOKEN}/${MIME_TOKEN}(?:[ \\t]*;(?:[ \\t]*${MIME_TOKEN}=(?:${MIME_TOKEN}|${MIME_QUOTED}))?)*[ \\t]*$`,
 );
 
+/** True when `value` is a MIME type declaration upload validation accepts: valid grammar, no control characters or lone surrogates. */
+export function isValidMimeTypeDeclaration(value: string): boolean {
+  return value.length <= MAX_MIME_TYPE_LENGTH &&
+    MIME_TYPE.test(trimHttpWhitespace(value)) &&
+    !/[\u0000-\u0008\u000a-\u001f\u007f]/.test(value) &&
+    !LONE_SURROGATE.test(value);
+}
+
 /**
  * Checks a client-supplied file name. A name is shown to people and kept in the
  * `files` row; it may not carry path separators, control characters or a bare
