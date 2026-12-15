@@ -283,6 +283,7 @@ export async function runPipeline(
   for (;;) {
     let plan: Plan;
     try {
+      if (signal?.aborted) throw abortError();
       plan = await this.transact((root) => this.planStep(root, entryId, signal, started, bound), { signal });
       if (plan.kind === 'resolve-scope') {
         const resolved = await this.resolveReplayScope(signal);
@@ -304,7 +305,7 @@ export async function runPipeline(
     bound = undefined;
     // Replaced or removed by another tab or call: entry-local, so the entry
     // is planned again (its new generation, or not-found) and the pass goes on.
-    if (outcome === REPLAN) continue;
+    if (outcome === REPLAN || (plan.kind === 'upload' && outcome?.status === 'superseded')) continue;
     if (outcome) return this.disclosePass(outcome, signal);
   }
 }
@@ -443,9 +444,10 @@ export async function planStep(
     const meta = await this.loadMeta(await this.partitionDir(root));
     await this.state.txFence!();
     // Its absence is an observation like any other (`settleAbsent`).
-    if (!this.state.disposed && (await this.principalMatches(signal ?? this.lifetime.signal))) {
-      this.settleAbsent(entryId, meta.tombstones, meta.lastGeneration);
-    }
+    await this.assertPrincipal(signal ?? this.lifetime.signal);
+    this.assertUsable();
+    if (signal?.aborted) throw abortError();
+    this.settleAbsent(entryId, meta.tombstones, meta.lastGeneration);
     return { kind: 'done', result: { status: 'not-found' } };
   }
   const { dir, record } = found;
