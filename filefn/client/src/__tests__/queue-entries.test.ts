@@ -394,6 +394,45 @@ describe('offline queue staging under the recovery protocol', () => {
     expect(bytesOf(fs, 'g2.bin')).toBe('new');
   });
 
+  it('reports a staging whose journal committed as unfinished, never as a capacity refusal, when finishing it runs out of storage', async () => {
+    const { fs, queue } = makeQueue();
+    await staged(queue, 'old');
+    await publish(fs, queue);
+    let writes = 0;
+    fs.fault = (op) => {
+      if (op === 'write /part/partition.json' && ++writes === 2) throw Object.assign(new Error('test-quota'), { name: 'QuotaExceededError' });
+    };
+    await expect(queue.stage(stageInput('new'))).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE', details: { generation: 2 } });
+    fs.fault = undefined;
+    expect(metaAction(fs)).toMatchObject({ kind: 'create', generation: 2, retires: { generation: 1, phase: 'published' } });
+    expect((await persisted(fs)).meta.state).toBe('ok');
+  });
+
+  it('refuses a reservation the counter cannot hold, before writing anything', async () => {
+    const { fs, queue } = makeQueue();
+    await staged(queue, 'old');
+    const meta = await queue.loadMeta(part(fs));
+    meta.lastGeneration = Number.MAX_SAFE_INTEGER - 1;
+    await queue.writeMeta(part(fs), meta);
+    const before = fs.log.length;
+    await expect(queue.stage(stageInput('new'))).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    expect(fs.log.slice(before)).toEqual([]);
+  });
+
+  it('finishes a recorded cancellation under a remove action after freeing its bytes', async () => {
+    const { fs, queue } = makeQueue();
+    const entry = await staged(queue, 'old');
+    await entryDir(fs)!.getFileHandle(cancelMarker(entry.operationId), { create: true });
+    const seen: Array<[string, string | undefined]> = [];
+    fs.fault = (op) => seen.push([op, metaAction(fs)?.kind]);
+    expect(await queue.cancel(ENTRY)).toBe(true);
+    fs.fault = undefined;
+    expect(seen[0]).toEqual([`rm /part/${KEY}/g1.bin`, undefined]);
+    expect(seen.find(([op]) => op === `rmdir /part/${KEY}`)?.[1]).toBe('remove');
+    expect(entryDir(fs)).toBeUndefined();
+    expect(metaAction(fs)).toBeUndefined();
+  });
+
   it('refuses to stage over a damaged journal and keeps its data', async () => {
     const { fs, queue } = makeQueue();
     await staged(queue, 'old');
@@ -472,6 +511,12 @@ describe('interrupted staging and removal', () => {
         const { meta, journals } = await persisted(fs);
         expect(meta, `step ${crashAt}: ${fs.log.slice(before).join(', ')}`).toMatchObject({ state: Object.keys(journals).length ? 'ok' : expect.stringMatching(/^(ok|missing)$/) });
         const live = journals[KEY];
+        if (scenario.name === 'published replacement' && meta.state === 'ok') {
+          // Generation 1's published history survives: still live, tombstoned, or carried by the pending action.
+          const carried = (meta.meta.action as { retires?: OfflineQueueEntry } | undefined)?.retires?.generation === 1;
+          const kept = (live?.state === 'ok' && live.record.current.generation === 1) || meta.meta.tombstones.some((t) => t.generation === 1);
+          expect(carried || kept, `step ${crashAt}`).toBe(true);
+        }
         if (live?.state === 'ok') {
           // Whichever generation is live keeps its bytes.
           expect(bytesOf(fs, live.record.current.dataFile), `step ${crashAt}`).toBeDefined();
@@ -482,17 +527,15 @@ describe('interrupted staging and removal', () => {
 });
 
 describe('admission aborts and principal fences', () => {
-  it.each([
-    ['stops waiting', true],
-    ['acts only once the lock is granted', false],
-  ])('an abort while the staged replacement waits for the partition lock leaves the previous generation and its bytes (lock %s)', async (_name, forwardsSignal) => {
+  it('an abort while the staged replacement waits for the partition lock leaves the previous generation and its bytes', async () => {
     const { fs, queue } = makeQueue();
     await staged(queue, 'old');
     const transact = queue.transact;
-    if (!forwardsSignal)
-      queue.transact = function <T>(this: QueueContext, fn: (root: OfflineQueueDirectoryHandle) => Promise<T>, options?: { disclose?: boolean }) {
-        return transact.call(this, fn, { ...options, signal: undefined }) as Promise<T>;
-      };
+    const signals: Array<AbortSignal | undefined> = [];
+    queue.transact = function <T>(this: QueueContext, fn: (root: OfflineQueueDirectoryHandle) => Promise<T>, options?: { signal?: AbortSignal }) {
+      signals.push(options?.signal);
+      return transact.call(this, fn, options) as Promise<T>;
+    };
     let unblock!: () => void;
     const blocker = queue.transact(() => new Promise<void>((resolve) => (unblock = resolve)));
     const controller = new AbortController();
@@ -502,6 +545,8 @@ describe('admission aborts and principal fences', () => {
     unblock();
     await blocker;
     await expect(admitted).rejects.toMatchObject({ name: 'AbortError' });
+    // The admission signal never reaches the transaction's commit fences.
+    expect(signals.every((signal) => signal !== controller.signal)).toBe(true);
     const { meta, journals } = await persisted(fs);
     expect(meta).toMatchObject({ state: 'ok', meta: { lastGeneration: 1 } });
     expect(journals[KEY]).toMatchObject({ state: 'ok', record: { current: { generation: 1 } } });

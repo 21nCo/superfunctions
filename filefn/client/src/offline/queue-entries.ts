@@ -396,6 +396,7 @@ export async function cancelIn(
               await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
             } catch (markError) {
               if (!isQuotaError(markError)) throw markError;
+              await clearAction.call(this, partitionDir, removal, false);
               throw new OfflineQueueError(
                 'FILEFN_QUEUE_STORAGE_UNAVAILABLE',
                 'Storage is too full to record the cancellation; the entry and its data are kept',
@@ -408,8 +409,7 @@ export async function cancelIn(
       }
       if (cancelled) {
         try {
-          await this.finishCancelled(partitionDir, found.dir, key, record);
-          await clearAction.call(this, partitionDir, removal);
+          await finishUnderAction.call(this, partitionDir, found.dir, key, record);
         } catch (error) {
           // Recorded: a later cancel, staging or reclamation finishes it.
           if (!isQuotaError(error)) throw error;
@@ -563,6 +563,7 @@ export async function stageBytes(
   try {
     outcome = await this.transact(
       async (root) => {
+        // Checked once the lock is granted, before any durable step; never part of the commit fences.
         if (signal?.aborted) throw abortError();
         let partitionDir: OfflineQueueDirectoryHandle | undefined;
         let result: Awaited<ReturnType<QueueContext['stageIn']>>;
@@ -604,7 +605,7 @@ export async function stageBytes(
         // a switch a committed staging stays for its principal, undisclosed.
         return result;
       },
-      { disclose: true, signal },
+      { disclose: true },
     );
   } catch (error) {
     if (isPrincipalMismatch(error)) return { status: 'refused', reason: 'principal-mismatch' };
@@ -662,7 +663,7 @@ export async function stageIn(
   let read: JournalRead = existingDir ? await this.inspectJournal(existingDir) : { state: 'missing' };
   if (existingDir && read.state === 'ok' && read.cancelled) {
     // A cancellation recorded out of storage is finished before the entry is staged again.
-    await this.finishCancelled(partitionDir, existingDir, key, read.record);
+    await finishUnderAction.call(this, partitionDir, existingDir, key, read.record);
     existingDir = null;
     read = { state: 'missing' };
   }
@@ -689,11 +690,12 @@ export async function stageIn(
   // A new generation replaces the previous one's data: only bytes actually present are credited.
   const replacedBytes =
     previous && existingDir ? ((await getFile(existingDir, previous.current.dataFile))?.size ?? 0) : 0;
+  const { action: pending, lastGeneration } = await this.loadMeta(partitionDir);
+  if (pending || Math.max(lastGeneration, currentGeneration) >= Number.MAX_SAFE_INTEGER - 1) throw pendingAction(input.entryId);
   const refusal = await this.ensureCapacity(partitionDir, existingDir ? 0 : 1, bytes.byteLength - replacedBytes, key);
   if (refusal) return refusal;
 
   const meta = await this.loadMeta(partitionDir);
-  if (meta.action) throw pendingAction(input.entryId);
   const generation = Math.max(meta.lastGeneration, currentGeneration) + 1;
   meta.lastGeneration = generation;
   const operationId = randomId('op');
@@ -729,7 +731,12 @@ export async function stageIn(
   }
   // Written with its pending create action before any file of the
   // generation, so a generation number is never handed out twice.
-  const action = (meta.action = { kind: 'create', key, entryId: input.entryId, operationId, generation } as const);
+  // A replaced generation's history is durable before its journal is overwritten: migration marks here,
+  // and a published one's tombstone in the action, for recovery to write if it publishes this staging.
+  if (previous?.migratedFrom) meta.migrated = [...new Set([...meta.migrated, previous.migratedFrom])];
+  if (previous?.migratedKey) meta.migratedKeys = [...new Set([...meta.migratedKeys, previous.migratedKey])];
+  const retires = previous?.current.phase === 'published' ? { retires: snapshot(previous) } : {};
+  const action: QueueAction = (meta.action = { kind: 'create', key, entryId: input.entryId, operationId, generation, ...retires });
   await this.writeMeta(partitionDir, meta);
   const dataFile = `g${generation}.bin`;
   const hooks = this.options.hooks;
@@ -782,7 +789,7 @@ export async function stageIn(
     if (kept.state === 'ok' ? kept.record.current.operationId !== previous?.current.operationId : Boolean(previous) || kept.state !== 'missing') throw error;
     await markAction.call(this, partitionDir, { ...action, kind: 'abort' });
     if (dir) await this.removePath(dir, dataFile);
-    if (!existingDir) await this.removePath(partitionDir, key, true);
+    if (!existingDir && dir) await this.removePath(partitionDir, key, true);
     await clearAction.call(this, partitionDir, action, !existingDir);
     throw error;
   }
@@ -790,10 +797,18 @@ export async function stageIn(
   // waiters, here and in other tabs; a replaced migrated one keeps its
   // legacy source and key from being admitted or taken over again. Retired
   // once the new journal is committed, before its create action clears.
-  if (previous && (previous.current.phase === 'published' || previous.migratedFrom)) {
-    await this.noteRemoval(partitionDir, [previous]);
+  let tombstones;
+  try {
+    if (previous && (previous.current.phase === 'published' || previous.migratedFrom)) await this.noteRemoval(partitionDir, [previous]);
+    ({ tombstones } = await clearAction.call(this, partitionDir, action));
+  } catch (error) {
+    // Committed, with its action left for recovery: never reported as a capacity refusal.
+    if (!isQuotaError(error)) throw error;
+    throw new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'The staging committed but could not be finished', {
+      entryId: input.entryId,
+      generation,
+    });
   }
-  const { tombstones } = await clearAction.call(this, partitionDir, action);
   if (previous && previous.current.dataFile !== dataFile) {
     // Best effort: a leftover file is an orphan the next reclaim removes.
     await this.removePath(dir, previous.current.dataFile).catch(() => {});
@@ -814,8 +829,23 @@ const actionFor = (kind: QueueAction['kind'], key: string, record: JournalRecord
   generation: record.current.generation,
 });
 
+/** Finishes a recorded cancellation: its bytes go first (making room), then the rest under a remove action. */
+async function finishUnderAction(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+  dir: OfflineQueueDirectoryHandle,
+  key: string,
+  record: JournalRecord,
+) {
+  const action = actionFor('remove', key, record);
+  await this.removePath(dir, record.current.dataFile);
+  await markAction.call(this, partitionDir, action);
+  await this.finishCancelled(partitionDir, dir, key, record);
+  await clearAction.call(this, partitionDir, action);
+}
+
 const pendingAction = (entryId: string) =>
-  new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'A queue recovery action is pending', { entryId });
+  new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Queue recovery is pending or generations are exhausted', { entryId });
 
 const isAction = (meta: PartitionMeta, action: QueueAction) =>
   meta.action?.key === action.key &&
