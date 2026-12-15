@@ -154,6 +154,73 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
   const config = resolveAppleProviderConfig(providerConfig);
   const fetchImpl = config.fetch ?? fetch;
 
+  // One catalog-free implementation serves both reads; the sync read's input is a subtype.
+  const readSubscription = async (input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null> => {
+    const { providerSubscriptionId, providerChargeId } = input.subscription;
+    let exactCharge = input.priceKind === 'one_time';
+    let transactionId = exactCharge ? providerChargeId : providerSubscriptionId ?? providerChargeId;
+    if (!transactionId) {
+      throw createBillFnError({
+        code: 'BILLFN_VALIDATION_ERROR',
+        message: 'Apple subscription sync requires a provider subscription reference'
+      });
+    }
+    // Sync reads a stored subscription whose reference verification, restore or an operator's import already bound to
+    // its app, so it grants no new price. BillFn picks the price it passes by product alone, which with several apps may
+    // be another app's price of the same product, so the subscription is read from whichever listed app owns it.
+    // A deployment that no longer accepts the sandbox still reads it here, in the same order as before, so a
+    // subscription accepted from the sandbox earlier is found and can end; what the sandbox reports never grants
+    // access (see below).
+    const read = (reference: string, exactCharge: boolean) => requestStoreKitForTransaction(
+      fetchImpl, config,
+      `${exactCharge ? '/inApps/v1/transactions' : '/inApps/v1/subscriptions'}/${encodeStoreKitPathSegment(reference)}`,
+      {}, { sandboxForRevocation: true }
+    );
+    let response;
+    try {
+      response = await read(transactionId, exactCharge);
+    } catch (error) {
+      // Legacy one-time purchases lack a kind stamp. Only a definitive subscription miss permits a charge lookup.
+      if (input.price || input.priceKind || !providerChargeId || !isStoreKitNotFound(error)) throw error;
+      transactionId = providerChargeId;
+      exactCharge = true;
+      response = await read(transactionId, exactCharge);
+    }
+    // An imported purchase was made outside BillFn, so its token is not derived from the billing account.
+    const imported = typeof input.subscription.metadata?.[BILLFN_IMPORTED_AT_METADATA_KEY] === 'string';
+    const expectation = {
+      productId: input.price?.providerProductId ?? null,
+      reference: transactionId,
+      matchCharge: exactCharge,
+      requireState: !input.price,
+      appAccountToken: imported ? null : createAppleAppAccountToken(input.subscription.billingAccountId),
+      bundleId: input.price ? null : response.bundleId ?? null
+    };
+    const state = exactCharge
+      ? mapApplePurchaseResponse(response.payload, expectation, config.catalogPriceIdFor)
+      : mapAppleSubscriptionResponse(response.payload, expectation, config.catalogPriceIdFor, input.price?.priceId);
+    if (!input.price && !exactCharge && providerChargeId && state.providerChargeId !== providerChargeId &&
+      !['expired', 'paused', 'failed'].includes(state.subscriptionStatus)) {
+      try {
+        const charge = await read(providerChargeId, true);
+        const bound = mapApplePurchaseResponse(charge.payload, {
+          ...expectation, reference: providerChargeId, matchCharge: true, bundleId: charge.bundleId ?? null
+        }, config.catalogPriceIdFor);
+        if (bound.subscriptionStatus === 'canceled') return bound;
+      } catch (error) {
+        if (!isStoreKitNotFound(error)) throw error;
+      }
+    }
+    if (response.environment === 'sandbox' && !acceptsSandbox(config)) {
+      // A sandbox subscription has no access in this deployment: it is expired unless it already ended.
+      return TERMINAL_APPLE_STATES.has(state.subscriptionStatus)
+        ? { ...state, autoRenew: false }
+        : { ...state, subscriptionStatus: 'expired', checkoutStatus: 'failed', autoRenew: false };
+    }
+    return state;
+  
+  };
+
   return {
     provider: 'apple',
     capabilities: {
@@ -207,74 +274,8 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       const response = await requestStoreKitForPrice(fetchImpl, config, bundleId, `/inApps/v2/history/${encodeStoreKitPathSegment(transactionId)}`);
       return mapApplePurchaseResponse(response.payload, expectation, config.catalogPriceIdFor, input.price.priceId);
     },
-    fetchLinkedSubscription(input: BillFnLinkedSubscriptionInput) {
-      // One catalog-free implementation serves both reads; the sync read's input is a subtype.
-      return (this.fetchSubscription as (input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput) => Promise<BillFnVerifiedBillingState | null>)(input);
-    },
-    async fetchSubscription(input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput) {
-      const { providerSubscriptionId, providerChargeId } = input.subscription;
-      let exactCharge = input.priceKind === 'one_time';
-      let transactionId = exactCharge ? providerChargeId : providerSubscriptionId ?? providerChargeId;
-      if (!transactionId) {
-        throw createBillFnError({
-          code: 'BILLFN_VALIDATION_ERROR',
-          message: 'Apple subscription sync requires a provider subscription reference'
-        });
-      }
-      // Sync reads a stored subscription whose reference verification, restore or an operator's import already bound to
-      // its app, so it grants no new price. BillFn picks the price it passes by product alone, which with several apps may
-      // be another app's price of the same product, so the subscription is read from whichever listed app owns it.
-      // A deployment that no longer accepts the sandbox still reads it here, in the same order as before, so a
-      // subscription accepted from the sandbox earlier is found and can end; what the sandbox reports never grants
-      // access (see below).
-      const read = (reference: string, exactCharge: boolean) => requestStoreKitForTransaction(
-        fetchImpl, config,
-        `${exactCharge ? '/inApps/v1/transactions' : '/inApps/v1/subscriptions'}/${encodeStoreKitPathSegment(reference)}`,
-        {}, { sandboxForRevocation: true }
-      );
-      let response;
-      try {
-        response = await read(transactionId, exactCharge);
-      } catch (error) {
-        // Legacy one-time purchases lack a kind stamp. Only a definitive subscription miss permits a charge lookup.
-        if (input.price || input.priceKind || !providerChargeId || !isStoreKitNotFound(error)) throw error;
-        transactionId = providerChargeId;
-        exactCharge = true;
-        response = await read(transactionId, exactCharge);
-      }
-      // An imported purchase was made outside BillFn, so its token is not derived from the billing account.
-      const imported = typeof input.subscription.metadata?.[BILLFN_IMPORTED_AT_METADATA_KEY] === 'string';
-      const expectation = {
-        productId: input.price?.providerProductId ?? null,
-        reference: transactionId,
-        matchCharge: exactCharge,
-        requireState: !input.price,
-        appAccountToken: imported ? null : createAppleAppAccountToken(input.subscription.billingAccountId),
-        bundleId: input.price ? null : response.bundleId ?? null
-      };
-      const state = exactCharge
-        ? mapApplePurchaseResponse(response.payload, expectation, config.catalogPriceIdFor)
-        : mapAppleSubscriptionResponse(response.payload, expectation, config.catalogPriceIdFor, input.price?.priceId);
-      if (!input.price && !exactCharge && providerChargeId && state.providerChargeId !== providerChargeId &&
-        !['expired', 'paused', 'failed'].includes(state.subscriptionStatus)) {
-        try {
-          const charge = await read(providerChargeId, true);
-          const bound = mapApplePurchaseResponse(charge.payload, {
-            ...expectation, reference: providerChargeId, matchCharge: true, bundleId: charge.bundleId ?? null
-          }, config.catalogPriceIdFor);
-          if (bound.subscriptionStatus === 'canceled') return bound;
-        } catch (error) {
-          if (!isStoreKitNotFound(error)) throw error;
-        }
-      }
-      if (response.environment === 'sandbox' && !acceptsSandbox(config)) {
-        // A sandbox subscription has no access in this deployment: it is expired unless it already ended.
-        return TERMINAL_APPLE_STATES.has(state.subscriptionStatus)
-          ? { ...state, autoRenew: false }
-          : { ...state, subscriptionStatus: 'expired', checkoutStatus: 'failed', autoRenew: false };
-      }
-      return state;
-    },
+    fetchLinkedSubscription: readSubscription,
+    fetchSubscription: readSubscription,
     async importSubscription(input: BillFnImportSubscriptionInput) {
       let response: Awaited<ReturnType<typeof requestStoreKitForTransaction>>;
       try {

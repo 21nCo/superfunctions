@@ -20,6 +20,8 @@ interface SubscribedOptions {
   oneTime?: boolean;
   clock?: { current: number };
   retirePrice?: boolean;
+  /** Wraps `fetchSubscription` the way a host that logs the configured price would. */
+  wrapFetchSubscription?: boolean;
 }
 
 async function subscribed(options: SubscribedOptions = {}) {
@@ -88,6 +90,26 @@ async function subscribed(options: SubscribedOptions = {}) {
     kind: options.oneTime ? 'one_time' : 'subscription',
     interval: options.oneTime ? 'lifetime' : 'month'
   }];
+  const apple = createAppleProvider({
+    fetch: fetchMock,
+    tokenProvider: async () => 'test-storekit-token',
+    notificationVerifier: async () => notification,
+    ...(options.revoke
+      ? {
+          advancedCommerce: {
+            enabled: true,
+            ...(options.advancedCommerceToken ? { tokenProvider: options.advancedCommerceToken } : {})
+          }
+        }
+      : {})
+  });
+  if (options.wrapFetchSubscription) {
+    const fetchSubscription = apple.fetchSubscription.bind(apple);
+    apple.fetchSubscription = (input) => {
+      void input.price.priceId;
+      return fetchSubscription(input);
+    };
+  }
   const billfn = createBillFn({
     db,
     now: options.clock ? () => new Date(options.clock!.current) : undefined,
@@ -104,19 +126,7 @@ async function subscribed(options: SubscribedOptions = {}) {
       ]
     },
     providers: {
-      apple: createAppleProvider({
-        fetch: fetchMock,
-        tokenProvider: async () => 'test-storekit-token',
-        notificationVerifier: async () => notification,
-        ...(options.revoke
-          ? {
-              advancedCommerce: {
-                enabled: true,
-                ...(options.advancedCommerceToken ? { tokenProvider: options.advancedCommerceToken } : {})
-              }
-            }
-          : {})
-      })
+      apple
     }
   });
   const subject = { principalId: 'apple_user' };
@@ -345,6 +355,14 @@ describe('Apple refund settlement', () => {
     };
     clock.current += 3000;
     await expect(env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5, signedDate: clock.current - 1000 })).rejects.toBeDefined();
+  });
+
+  it('reads a retired-price subscription without calling a host wrapper of the configured-price read', async () => {
+    const env = await subscribed({ retirePrice: true, wrapFetchSubscription: true });
+    env.live.status = 5;
+    env.live.chargeRevoked = true;
+    expect((await env.billfn.syncSubscription({ subject: env.subject })).ok).toBe(true);
+    expect(await env.billfn.recomputeEntitlements(env.verified.subscription.billingAccountId)).toMatchObject({ status: 'inactive' });
   });
 
   it('revokes access for a refund of a renewal on a row with no stored charge', async () => {

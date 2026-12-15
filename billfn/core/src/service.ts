@@ -685,7 +685,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
-      await closeMutationWindow(deps, subscription, read, applied);
+      await closeMutationWindow(deps, read.subscription, read, applied);
     } catch (error) {
       if ((read.price && !read.requiredReference) || isWindowReadFailure(error) || isReconciliationLeaseConflict(error)) throw error;
       throw windowReadFailed(error);
