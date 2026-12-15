@@ -171,6 +171,8 @@ export interface TableDiff {
   changedIndexes?: Array<{
     name: string;
     current: {
+      /** The catalog definition that restores a replaced SQLite index, qualified with its database. */
+      sqliteDefinition?: string;
       columns: string[];
       unique: boolean;
       textColumns?: string[];
