@@ -2012,26 +2012,28 @@ describe('expiry cleanup while a completion of the expired session is running', 
     return { database, storageFixture, app, a, keyA, resume, completion };
   }
 
-  it('keeps an object published and shared by dedup after the sweep read the session', async () => {
-    // A's claim is stale by the time the sweep reads the session, so the sweep
-    // takes it up; A still holds it and publishes.
+  async function startHeldSweep() {
     const beforeExpiry = deferred<void>();
     const proceed = deferred<void>();
-    const { storageFixture, app, keyA, resume, completion } = await startHeldCompletion(0.05, () => {
+    const held = await startHeldCompletion(0.05, () => {
       beforeExpiry.resolve();
       return proceed.promise;
     });
     await new Promise((resolve) => setTimeout(resolve, 60));
-    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
+    const sweep = held.app.fileFn.services.uploads.cleanupExpiredSessions();
     await beforeExpiry.promise;
+    return { ...held, sweep, resumeSweep: proceed.resolve };
+  }
 
+  it('keeps an object published and shared by dedup after the sweep read the session', async () => {
+    const { storageFixture, app, keyA, resume, completion, sweep, resumeSweep } = await startHeldSweep();
     // A publishes, then B's identical bytes dedup onto A's object.
     resume();
     expect((await completion).status).toBe(200);
     const b = await app.stage('user_b', undefined, 'shared bytes');
     expect((await b.complete()).status).toBe(200);
 
-    proceed.resolve();
+    resumeSweep();
     await sweep;
     expect(storageFixture.objects.has(keyA)).toBe(true);
     expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('shared bytes');
@@ -2039,15 +2041,7 @@ describe('expiry cleanup while a completion of the expired session is running', 
   });
 
   it('leaves a newer expired claim for the next sweep when its original snapshot loses', async () => {
-    const beforeExpiry = deferred<void>();
-    const proceed = deferred<void>();
-    const { database, storageFixture, app, a, keyA, resume, completion } = await startHeldCompletion(0.05, () => {
-      beforeExpiry.resolve();
-      return proceed.promise;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
-    await beforeExpiry.promise;
+    const { database, storageFixture, app, a, keyA, resume, completion, sweep, resumeSweep } = await startHeldSweep();
     const newerClaim = '2000-01-01T00:00:01.000Z test-replacement retake';
     try {
       // Another process retook the claim and fenced that claim when it expired.
@@ -2058,7 +2052,7 @@ describe('expiry cleanup while a completion of the expired session is running', 
         namespace: 'filefn',
       });
     } finally {
-      proceed.resolve();
+      resumeSweep();
       resume();
     }
     expect(await sweep).toMatchObject({ deletedSessions: 0 });
