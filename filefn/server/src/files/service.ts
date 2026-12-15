@@ -871,22 +871,25 @@ export function createFileService(config: FileServiceConfig) {
 
   /** Whether an adapter refused `findRelatedPage` before reading: no such method for the store, or no declared indexes for it. */
   function refusesRelatedPaging(error: unknown): boolean {
-    return typeof error === 'object' && error !== null
-      && (error as { code?: unknown }).code === 'ADAPTER_OPERATION_NOT_SUPPORTED';
+    if (typeof error !== 'object' || error === null) return false;
+    // The adapter also validates the request against its own schema before
+    // reading: a schema without FileFn's `files` or `filePermissions` model or
+    // relation is a `TypeError` naming `findRelatedPage`.
+    return (error as { code?: unknown }).code === 'ADAPTER_OPERATION_NOT_SUPPORTED'
+      || (error instanceof TypeError && error.message.startsWith('findRelatedPage:'));
   }
 
   /**
    * The built-in read rules as one related-page filter: the files matching a
    * primary group (public and, with a tenant, shared files of the caller's
-   * tenant, and the caller's own files in it), or having a grant the caller
-   * holds, directly or through their tenant, that reads and has no end or an
-   * end `now` has not passed. `expiresAt` is compared as stored text here, so
-   * the store's match is a first cut: `confirmRelatedGrants` applies
-   * `isGrantExpired` to the granted rows it returns.
+   * tenant, and the caller's own files in it), or having a read grant held by
+   * the caller, directly or through their tenant. The store does not judge
+   * `expiresAt` (a stored text, in forms a text comparison orders wrongly):
+   * `confirmRelatedGrants` applies `isGrantExpired` to the granted rows it
+   * returns. A guest has no grants.
    */
   function relatedPageFilter(
     ctx: FileProviderContext,
-    now: string,
   ): { primary: RelatedPageFilter; related?: { model: string; field: string; foreignField: string; where: RelatedPageFilter } } {
     const tenant = { field: 'tenantId', operator: 'eq', value: ctx.tenantId || null } as const;
     const primary: Array<Array<{ field: string; operator: 'eq'; value: string | null }>> = [
@@ -897,24 +900,19 @@ export function createFileService(config: FileServiceConfig) {
     primary.push([{ field: 'ownerId', operator: 'eq', value: ctx.principalId ?? null }, tenant]);
     const holders = [{ field: 'userId', value: ctx.principalId as string }];
     if (ctx.tenantId) holders.push({ field: 'tenantId', value: ctx.tenantId });
-    const where = holders.flatMap((holder) => {
-      const reads = [
-        { field: holder.field, operator: 'eq', value: holder.value },
-        { field: 'canRead', operator: 'eq', value: true },
-      ] as const;
-      return [
-        [...reads, { field: 'expiresAt', operator: 'eq', value: null }],
-        [...reads, { field: 'expiresAt', operator: 'eq', value: '' }],
-        [...reads, { field: 'expiresAt', operator: 'gt', value: now }],
-      ] as const;
-    });
+    const where = holders.map((holder) => [
+      { field: holder.field, operator: 'eq', value: holder.value },
+      { field: 'canRead', operator: 'eq', value: true },
+    ] as const);
     return { primary, related: { model: 'filePermissions', field: 'fileId', foreignField: 'fileId', where } };
   }
 
   /** The IDs among the granted-only `rows` whose grants, read now, let the caller read them. */
   async function confirmRelatedGrants(ctx: FileProviderContext, rows: FileRecord[]): Promise<Set<string>> {
-    const ids = [...new Set(rows.filter((file) => !isListedByBuiltInRules(file, ctx)).map((file) => file.fileId))];
     const confirmed = new Set<string>();
+    // A guest lists no granted file, whatever a loose store match returned.
+    if (isAnonymousContext(ctx)) return confirmed;
+    const ids = [...new Set(rows.filter((file) => !isListedByBuiltInRules(file, ctx)).map((file) => file.fileId))];
     for (let i = 0; i < ids.length; i += LIST_GRANT_CHUNK) {
       for (const id of await readListGrants(ctx, ids.slice(i, i + LIST_GRANT_CHUNK))) confirmed.add(id);
     }
@@ -929,16 +927,17 @@ export function createFileService(config: FileServiceConfig) {
    * the store or the number of the caller's grants. A read may end short with
    * a position to resume from; reads go on until the page is full, the store
    * has no more, or `listScanLimit` rows have been looked at, when the page
-   * ends as for a rejected row (`pageAfterRejectedRow`). Undefined when the
-   * adapter does not serve the read (no method, or no declared indexes); the
-   * caller then uses the portable merge.
+   * ends as for a rejected row (`pageAfterRejectedRow`) when a `listCursorKey`
+   * can seal the position, and is served by the portable reads otherwise.
+   * Undefined also when the adapter does not serve the read (no method, or no
+   * declared FileFn models and indexes); the caller then uses the portable reads.
    */
   async function listByRelatedPage(
     ctx: FileProviderContext,
     cursor: ListCursor | null,
     limit: number,
   ): Promise<{ files: FileRecord[]; nextCursor?: string } | undefined> {
-    const { primary, related } = relatedPageFilter(ctx, new Date().toISOString());
+    const { primary, related } = relatedPageFilter(ctx);
     const files: FileRecord[] = [];
     let after: readonly string[] | undefined = cursor ? [cursor.updatedAt, cursor.fileId] : undefined;
     let looked = 0;
@@ -973,7 +972,13 @@ export function createFileService(config: FileServiceConfig) {
         return { files, nextCursor: encodeCursor(positionOf(files[limit - 1])) };
       }
       const [updatedAt, fileId] = page.next.map(String);
-      if (looked >= listScanLimit) return pageAfterRejectedRow(files, { updatedAt, fileId }, ctx);
+      if (looked >= listScanLimit) {
+        // The store walks the whole store's order, so rows of others use up the
+        // budget. A key lets the page end here and resume past those rows;
+        // without one the position can't be given out, so the portable reads
+        // (which seek the caller's rows) serve the request.
+        return listCursorSealer ? pageAfterRejectedRow(files, { updatedAt, fileId }, ctx) : undefined;
+      }
       after = [updatedAt, fileId];
     }
   }

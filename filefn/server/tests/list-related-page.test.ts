@@ -224,6 +224,90 @@ describe('listFiles through related paging (FILE-99)', () => {
     expect(counts.relatedPage).toBeGreaterThan(1);
   });
 
+  it('lists a grant whose end is in the future in a zone its text compares before now', async () => {
+    const { db } = countingDb();
+    await seed(db, [fileRow({ fileId: 'file_zone', ownerId: 'user_bob', updatedAt: at(5) })], [
+      // One hour from now at UTC-12 reads as a text before today's UTC ISO time.
+      grant('file_zone', { userId: 'user_alice' }, {
+        expiresAt: new Date(Date.now() + 3_600_000 - 12 * 3_600_000).toISOString().replace(/\.\d+Z$/, '-12:00'),
+      }),
+    ]);
+    const page = await service(db).listFiles(alice, { limit: 5 });
+    expect(page.files.map((file) => file.fileId)).toEqual(['file_zone']);
+  });
+
+  it('never lists a granted file to a guest, even when the store returns it', async () => {
+    const { db } = countingDb();
+    await seed(db, [
+      fileRow({ fileId: 'file_granted', ownerId: 'user_bob', updatedAt: at(5) }),
+    ], [grant('file_granted', { userId: 'anonymous' }), grant('file_granted', { tenantId: 'org_a' })]);
+    const page = await service(db).listFiles(guest, { limit: 5 });
+    expect(page.files).toEqual([]);
+  });
+
+  describe('a caller whose files sit behind 1,000 newer unrelated rows', () => {
+    async function sparseStore() {
+      const { db, counts } = countingDb();
+      const files: FileRecord[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        files.push(fileRow({ fileId: `file_alice_${String(i).padStart(2, '0')}`, ownerId: 'user_alice', updatedAt: at(i) }));
+      }
+      for (let i = 0; i < 1_000; i += 1) {
+        files.push(fileRow({ fileId: `file_other_${i}`, ownerId: 'user_bob', updatedAt: at(100 + i) }));
+      }
+      await seed(db, files);
+      return { db, counts, owned: files.slice(0, 20).map((file) => file.fileId).reverse() };
+    }
+
+    it('lists all of them in one page without a key, by the portable reads', async () => {
+      const { db, owned } = await sparseStore();
+      const page = await service(db).listFiles(alice, { limit: 20 });
+      expect(page.files.map((file) => file.fileId)).toEqual(owned);
+    });
+
+    it('reaches all of them with a key, one bounded read per request', async () => {
+      const { db, counts, owned } = await sparseStore();
+      const svc = createFileService({
+        db,
+        storage: { capabilities: { signedDownloadUrls: true } } as any,
+        events: createEventEmitter(),
+        namespace: NAMESPACE,
+        listCursorKey: 'test-list-cursor-key-not-a-real-secret',
+      });
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      let requests = 0;
+      do {
+        const before = counts.relatedPage;
+        const page = await svc.listFiles(alice, { limit: 20, cursor });
+        expect(counts.relatedPage - before).toBeLessThanOrEqual(3);
+        seen.push(...page.files.map((file) => file.fileId));
+        cursor = page.nextCursor;
+        requests += 1;
+      } while (cursor && requests < 50);
+      expect(seen).toEqual(owned);
+    });
+  });
+
+  it('falls back to the portable reads when the adapter declares related paging for other models only', async () => {
+    const { files, grants, listed } = mixedStore();
+    const db = memoryAdapter({
+      adapterSchema: {
+        records: {
+          modelName: 'records',
+          fields: { id: { type: 'string', required: true }, revision: { type: 'number', required: true } },
+          relatedPageIndexes: [{
+            fields: [{ field: 'revision', direction: 'desc' }, { field: 'id', direction: 'asc' }],
+            unique: true,
+          }],
+        },
+      },
+    });
+    expect(typeof db.findRelatedPage).toBe('function');
+    await seed(db, files, grants);
+    expect((await pagesOf(service(db), alice, 3)).flat()).toEqual(listed);
+  });
+
   it('falls back to the portable reads when the schema declares no related paging', async () => {
     const { files, grants, listed } = mixedStore();
     const { db, counts } = countingDb(false);

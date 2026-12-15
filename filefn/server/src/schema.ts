@@ -5,7 +5,7 @@ export interface FileFnSchemaOptions {
   /**
    * Declare what `@superfunctions/db` needs to serve the built-in list with
    * `findRelatedPage` (Memory, or Drizzle on PostgreSQL): the `filePermissions`
-   * to `files` relation (a foreign key in generated migrations) and the
+   * to `files` relation (the SQL migration generator emits no foreign key for it) and the
    * ordered indexes of both tables. Pass the same option to the adapter's
    * `adapterSchema` and to `superfunctions generate`. The files list index
    * (`updatedAt` descending, `fileId` ascending, unique) is declared but not
@@ -129,7 +129,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       fileId: {
         type: 'string',
         required: true,
-        ...(relatedPaging && { references: { model: 'files', field: 'fileId', onDelete: 'cascade' as const } }),
+        ...(relatedPaging && { references: { model: 'files', field: 'fileId' } }),
       },
       userId: { type: 'string', required: false },
       role: { type: 'string', required: false },
