@@ -880,8 +880,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  // A conditional expiry and a competing transition to 'publishing' cannot
-  // both succeed. The losing caller decides from the current row.
+  // Compare the claim so expiry cannot replace a decided publication.
   function expireSession(session: UploadSession) {
     return updateSessionIf(
       session.uploadSessionId,
@@ -2897,11 +2896,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 // Fence a stale completion before deleting its object.
                 const ended = await expireSession(session).catch(() => null);
                 if (ended?.applied) expiredSessions.push({ ...session, ...EXPIRED_ADMISSION });
-            } else if (adopted === undefined) {
-                expiredSessions.push(session);
-            } else if (adopted?.status === 'publishing') {
-                toFinish.push(adopted);
+                continue;
             }
+            if (adopted === undefined) expiredSessions.push(session);
+            else if (adopted?.status === 'publishing') toFinish.push(adopted);
         }
         // Nobody finished it: the sweep finishes it, as its owner's completion
         // call would (a failure leaves it for the next sweep).

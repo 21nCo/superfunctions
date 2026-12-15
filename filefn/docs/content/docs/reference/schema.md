@@ -164,11 +164,10 @@ DO $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_index i
-    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
     WHERE i.indexrelid = to_regclass('filefn_sessions_idem_idx')
       AND i.indrelid = 'filefn_upload_sessions'::regclass
       AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
-      AND i.indnkeyatts = 1 AND i.indpred IS NULL AND a.attname = 'idempotencyKey'
+      AND i.indnkeyatts = 1 AND i.indpred IS NULL AND pg_get_indexdef(i.indexrelid, 1, true) = '"idempotencyKey"'
       AND NOT COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean, false)
   ) THEN
     RAISE EXCEPTION 'filefn_sessions_idem_idx must uniquely index idempotencyKey';
