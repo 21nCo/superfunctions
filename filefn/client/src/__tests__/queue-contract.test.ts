@@ -77,13 +77,19 @@ declare class QueueWithRequiredRevisionMark {
   private bumpRevision(markWhenFull: boolean): Promise<void>;
 }
 
-it('checks the forwarding class for missing members and incompatible signatures', () => {
+declare class QueueWithObserveTimerGetter {
+  private get observeTimer(): QueueContext['observeTimer'];
+}
+
+it('checks the forwarding class for missing and incompatible members', () => {
   type QueueWithoutRevisionMark = Omit<QueueContext, 'bumpRevision'>;
   type QueueWithWrongSignature = QueueWithoutRevisionMark & QueueWithRequiredRevisionMark;
+  type QueueWithGetter = Omit<QueueContext, 'observeTimer'> & QueueWithObserveTimerGetter;
 
   expectTypeOf<QueueContextMismatches<OfflineQueue>>().toBeNever();
   expectTypeOf<QueueContextMismatches<QueueWithoutRevisionMark>>().toEqualTypeOf<'bumpRevision'>();
   expectTypeOf<QueueContextMismatches<QueueWithWrongSignature>>().toEqualTypeOf<'bumpRevision'>();
+  expectTypeOf<QueueContextMismatches<QueueWithGetter>>().toEqualTypeOf<'observeTimer'>();
 });
 
 it('keeps the queue contract internal to the 0.4 client', () => {

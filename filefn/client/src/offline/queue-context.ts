@@ -289,7 +289,7 @@ export interface QueueContext {
 
 declare const missingQueueMember: unique symbol;
 
-// A string index signature lets TypeScript look up private members by name.
+// An index signature lets TypeScript look up private members by name.
 // Declared members keep their own types. Missing members get the sentinel.
 type QueueMembers<Queue> = Queue & Record<string, typeof missingQueueMember>;
 
@@ -297,6 +297,13 @@ type QueueMembers<Queue> = Queue & Record<string, typeof missingQueueMember>;
 type SameMember<Actual, Expected> =
   (<T>() => T extends Actual ? 1 : 2) extends (<T>() => T extends Expected ? 1 : 2) ? true : false;
 
+// A getter and a readonly field keep their read type when indexed. Check
+// writability on the property itself so context assignments stay valid.
+type IsWritable<T, Key extends keyof T> =
+  SameMember<Pick<T, Key>, Readonly<Pick<T, Key>>> extends true ? false : true;
+
 export type QueueContextMismatches<Queue> = {
-  [Key in keyof QueueContext]: SameMember<QueueMembers<Queue>[Key], QueueContext[Key]> extends true ? never : Key;
+  [Key in keyof QueueContext]-?: SameMember<QueueMembers<Queue>[Key], QueueContext[Key]> extends true
+    ? IsWritable<QueueMembers<Queue>, Key> extends IsWritable<QueueContext, Key> ? never : Key
+    : Key;
 }[keyof QueueContext];
