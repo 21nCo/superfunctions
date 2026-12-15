@@ -408,18 +408,22 @@ function invalidProcessorResult(result: unknown): string | undefined {
   if (typeof success !== 'boolean') return 'processor returned an invalid result';
   if (!success) return undefined;
   if (!Array.isArray(artifacts)) return 'processor returned an invalid result';
+  const kinds = new Set<string>();
   for (const artifact of artifacts as unknown[]) {
     const { kind, storageKey, mimeType, data } = (artifact ?? {}) as Partial<ProcessorOutputArtifact>;
     if (typeof kind === 'string' && isInternalKind(kind)) return `processor emitted the reserved artifact kind ${kind}`;
     if (!isNonEmptyString(kind) || !isNonEmptyString(storageKey) || typeof mimeType !== 'string' || !(data instanceof Uint8Array)) {
       return 'processor returned an invalid artifact';
     }
+    // One artifact per kind: two would share the version's object for that kind.
+    if (kinds.has(kind)) return `processor emitted the artifact kind ${kind} more than once`;
+    kinds.add(kind);
     if (kind.length > MAX_ARTIFACT_KIND_LENGTH) {
       return `processor emitted an artifact kind over ${MAX_ARTIFACT_KIND_LENGTH} characters`;
     }
     if (!hasValidMediaType(mimeType)) return `processor emitted an invalid media type for ${kind}`;
     // The same media types a client may supply for these kinds, so an image the render resolver reads is never active content.
-    if (RASTER_ARTIFACT_KINDS.includes(kind) && !RASTER_ARTIFACT_MIME_TYPES.includes(mimeType)) {
+    if (RASTER_ARTIFACT_KINDS.includes(kind) && !RASTER_ARTIFACT_MIME_TYPES.includes(normalizeMimeType(mimeType))) {
       return `processor emitted ${mimeType} for ${kind}, which must be one of ${RASTER_ARTIFACT_MIME_TYPES.join(', ')}`;
     }
   }
@@ -434,7 +438,9 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
-    const result = await processor.process(input, getData);
+    // A processor matched only by essence (case or parameters aside) gets the essence, so its own exact checks accept it.
+    const exact = processor.supportedMimeTypes.includes('*/*') || processor.supportedMimeTypes.includes(input.mimeType);
+    const result = await processor.process(exact ? input : { ...input, mimeType: normalizeMimeType(input.mimeType) }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
     // An invalid result is a processor failure, never a skip or a success.
     const invalid = invalidProcessorResult(result);

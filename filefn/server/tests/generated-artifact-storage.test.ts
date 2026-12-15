@@ -170,7 +170,7 @@ describe('generated artifact storage', () => {
 
     expect((await process(app, await importFile(app, 'src/one.svg', 'IMAGE/SVG+XML; charset=utf-8'))).map((row) => row.kind)).toEqual(['svg']);
     expect((await process(app, await importFile(app, 'src/three.txt', 'text/plain; charset=utf-16'))).map((row) => row.kind)).toEqual(['utf16']);
-    expect(seen.map((input) => input.mimeType)).toEqual(['IMAGE/SVG+XML; charset=utf-8']);
+    expect(seen.map((input) => input.mimeType)).toEqual(['image/svg+xml']);
   });
 
   it('stores a valid generated media type as declared, including parameters', async () => {
@@ -179,9 +179,23 @@ describe('generated artifact storage', () => {
     expect(row.mimeType).toBe('text/plain; charset=utf-16');
   });
 
-  it('refuses a key that reaches the generated namespace through repeated separators', async () => {
+  it.each([
+    'filefn//generated-artifacts/art_x-thumbnail-small.png',
+    'filefn\\generated-artifacts\\art_x-thumbnail-small.png',
+    'FileFn/Generated-Artifacts/art_x-thumbnail-small.png',
+  ])('refuses the alias %s of the generated namespace', async (key) => {
     const app = build([]);
-    await expect(importFile(app, 'filefn//generated-artifacts/art_x-thumbnail-small.png', 'image/png')).rejects.toThrow(/generated artifacts/);
+    await expect(importFile(app, key, 'image/png')).rejects.toThrow(/generated artifacts/);
+  });
+
+  it('refuses a result that repeats a kind', async () => {
+    const app = build([emitting(['image/png'], () => [{ kind: 'other' }, { kind: 'other' }])]);
+    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);
+  });
+
+  it('accepts a raster kind declared with other case or parameters', async () => {
+    const app = build([emitting(['image/png'], () => [{ kind: 'thumbnail-small', mimeType: 'IMAGE/PNG' }])]);
+    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toHaveLength(1);
   });
 
   it('accepts the whole RFC token alphabet in a generated media type', async () => {
@@ -191,6 +205,8 @@ describe('generated artifact storage', () => {
 
   it.each([
     ['not a media type'],
+    ['text/plain; broken'],
+    ['text/plain; charset=utf-8\r\nx-evil: 1'],
     ['image/png, text/html'],
     [`image/${'x'.repeat(1100)}`],
   ])('refuses an invalid generated media type (%#)', async (mimeType) => {

@@ -691,7 +691,7 @@ describe('processing jobs', () => {
       const [artifact] = await listArtifacts(fileFn, archived.fileId);
       expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
       await expect(storage.statObject({ key: artifact.storageKey, target: 'archive' })).resolves.toBeDefined();
-      await expect(storage.statObject({ key: 'artifacts/shared-stamp', target: 'durable' })).rejects.toThrow('object not found');
+      await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).rejects.toThrow('object not found');
       await expect(readArtifact(fileFn, archived.fileId, artifact.artifactId)).resolves.toBe('stamp:ARCHIVED');
     });
 

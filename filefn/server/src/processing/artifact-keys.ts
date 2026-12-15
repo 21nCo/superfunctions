@@ -10,25 +10,21 @@
  * overwritten by a generated one.
  */
 
+import { isValidMimeTypeDeclaration } from '../upload-sessions/input.js';
+
 /** Reserved key prefix of generated artifact objects. */
 export const GENERATED_ARTIFACT_KEY_PREFIX = 'filefn/generated-artifacts/';
 
 /** Longest artifact kind a processor may emit, in characters. */
 export const MAX_ARTIFACT_KIND_LENGTH = 64;
 
-/** Longest media type an artifact may declare, as for an upload. */
-export const MAX_ARTIFACT_MIME_TYPE_LENGTH = 1024;
-
 /** Kinds the render resolver reads as images, and the media types such an artifact may have (exactly, with no parameters). */
 export const RASTER_ARTIFACT_KINDS: readonly string[] = ['thumbnail-small', 'thumbnail-medium', 'thumbnail-large', 'render-full'];
 export const RASTER_ARTIFACT_MIME_TYPES: readonly string[] = ['image/webp', 'image/png', 'image/jpeg'];
 
-// The RFC 9110 token alphabet, as upload validation accepts it.
-const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-
-/** True when the media type part of `value` (before any `;`) is a valid `type/subtype`. */
+/** True when `value` is a media type declaration with the grammar upload validation requires. */
 export function hasValidMediaType(value: string): boolean {
-  return value.length <= MAX_ARTIFACT_MIME_TYPE_LENGTH && MEDIA_TYPE.test(value.split(';')[0].trim());
+  return isValidMimeTypeDeclaration(value);
 }
 
 /**
@@ -36,7 +32,8 @@ export function hasValidMediaType(value: string): boolean {
  * separators are collapsed first, as the local storage adapter resolves them.
  */
 export function isGeneratedArtifactKey(key: string): boolean {
-  return `${key.split('/').filter(Boolean).join('/')}/`.startsWith(GENERATED_ARTIFACT_KEY_PREFIX);
+  // Backslashes and case are folded too: Windows and case-insensitive volumes resolve them to the same object.
+  return `${key.replace(/\\/g, '/').split('/').filter(Boolean).join('/').toLowerCase()}/`.startsWith(GENERATED_ARTIFACT_KEY_PREFIX);
 }
 
 /**

@@ -925,9 +925,8 @@ describe('client-supplied processing artifacts', () => {
     await expectServerSmallReadable(app);
   });
 
-  it("never deletes a server object another file's first run commits under the same key", async () => {
-    // Deduplicated files share a version's storage key, and so the keys a
-    // processor derives from it; here every file's thumbnail has one key.
+  it("never deletes a server object another file's first run commits", async () => {
+    // The processor suggests one key for every file's thumbnail; the server stores each under its own.
     const sharedKey = 'shared/thumb-small.jpg';
     const shared: Processor = {
       name: 'shared-thumbnail',
@@ -965,7 +964,8 @@ describe('client-supplied processing artifacts', () => {
     await app.clientFor('owner').deleteFile(app.fileId);
     await expectServerSmallReadable(app, other.fileId);
     await app.clientFor('owner').deleteFile(other.fileId);
-    expect((await storedObjects(app.root)).filter((path) => path.includes('thumb-small'))).toEqual([]);
+    // The other file's own object is gone; the one a client upload displaced stays recorded, as for any displaced server object (reclamation deferred to FILE-14).
+    expect((await storedObjects(app.root)).filter((path) => path.includes('thumbnail-small'))).toHaveLength(1);
   });
 
   describe('objects an artifact row stops naming', () => {

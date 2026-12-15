@@ -129,5 +129,8 @@ export function supportsProcessor(processor: { supportedMimeTypes: string[] }, m
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
-  return processor.supportedMimeTypes.includes(mimeType);
+  if (processor.supportedMimeTypes.includes(mimeType)) return true;
+  // An entry naming a bare lowercase type also matches the declared type with other case or parameters.
+  const essence = mimeType.split(';')[0].trim().toLowerCase();
+  return processor.supportedMimeTypes.some((supported) => supported === essence && !supported.includes(';'));
 }
