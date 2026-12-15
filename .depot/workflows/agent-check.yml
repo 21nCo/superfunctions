@@ -15,7 +15,7 @@ name: Agent check (Depot CI trial)
 # out of its commit. Delete it afterwards and never commit it.
 #
 # remote-check (dot-agents) also sends automatic checks here, as an exact command in .depot/agent-check.command. The
-# shared script .depot/shared/aff65726ae2dd7ef17ac2a44dbea70d42959b7b2/depot-agent-check.sh (dot-agents, pinned by commit and
+# shared script .depot/shared/85e8a598b24b654639dd668c705f028aff648b59/depot-agent-check.sh (dot-agents, pinned by commit and
 # SHA-256 below) validates it and runs it as an isolated user that can reach none of the job's credentials. Update the
 # pin as dot-agents docs/remote-check.md describes. The next line is the opt-in remote-check looks for.
 # remote-check: command-file job=check isolation=user
@@ -70,8 +70,8 @@ jobs:
             echo 'present=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          script_commit='aff65726ae2dd7ef17ac2a44dbea70d42959b7b2'
-          script_sha256='0b858b8c579b2edecf3c9e21b9824eee5f2be90408fb74c1dce3f12428d035c6'
+          script_commit='85e8a598b24b654639dd668c705f028aff648b59'
+          script_sha256='fcaff1eb2ed06af30b60e63c2ef48c7ef7fe8f5b27fade26c49ea7bc7b0301b6'
           script=$(mktemp "$RUNNER_TEMP/depot-agent-check.XXXXXXXX")
           git cat-file blob "HEAD:.depot/shared/$script_commit/depot-agent-check.sh" > "$script" ||
             { echo "::error::.depot/shared/$script_commit/depot-agent-check.sh is missing from the checked-out commit"; exit 1; }
