@@ -42,6 +42,7 @@
   import { AlertDialog } from '@uifn/components-svelte/alert-dialog';
   import { Button } from '@uifn/components-svelte/button';
   import { Input } from '@uifn/components-svelte/input';
+  import { styledDefaults } from '../styled-defaults.js';
   import { mergeLabels, withChoices } from './appearance.js';
   import { AppearanceProfileError } from '@uifn/theme';
   import { mergeProfileLabels, nameErrorMessage, profileAppearance, profileSummary } from './profiles.js';
@@ -389,6 +390,7 @@
     <label data-uifn-settings-part="profile-field-label" for={ids.name}>{labels.name}</label>
     <div data-uifn-settings-part="profile-field-row">
       <Input
+        {...styledDefaults}
         id={ids.name}
         name="profile-name"
         autocomplete="off"
@@ -398,7 +400,7 @@
         aria-describedby={newNameError ? ids.nameError : undefined}
         data-uifn-settings-part="profile-name"
       />
-      <Button type="submit" data-uifn-settings-part="profile-save">{labels.save}</Button>
+      <Button {...styledDefaults} type="submit" data-uifn-settings-part="profile-save">{labels.save}</Button>
     </div>
     {#if newNameError}
       <p id={ids.nameError} data-uifn-settings-part="profile-error" role="alert">{newNameError}</p>
@@ -419,6 +421,7 @@
               <label data-uifn-settings-part="profile-field-label" for={ids.rename}>{labels.renameField(profile.name)}</label>
               <div data-uifn-settings-part="profile-field-row">
                 <Input
+                  {...styledDefaults}
                   id={ids.rename}
                   name="profile-rename"
                   autocomplete="off"
@@ -428,8 +431,8 @@
                   aria-describedby={renameError ? ids.renameError : undefined}
                   data-uifn-settings-part="profile-name"
                 />
-                <Button type="submit" data-uifn-settings-part="profile-rename-save">{labels.renameSave}</Button>
-                <Button type="button" variant="outline" data-uifn-settings-part="profile-rename-cancel" onclick={() => endRename(profile)}>{labels.renameCancel}</Button>
+                <Button {...styledDefaults} type="submit" data-uifn-settings-part="profile-rename-save">{labels.renameSave}</Button>
+                <Button {...styledDefaults} type="button" variant="outline" data-uifn-settings-part="profile-rename-cancel" onclick={() => endRename(profile)}>{labels.renameCancel}</Button>
               </div>
               {#if renameError}
                 <p id={ids.renameError} data-uifn-settings-part="profile-error" role="alert">{renameError}</p>
@@ -453,9 +456,9 @@
           </dl>
           {#if renaming !== profile}
             <div data-uifn-settings-part="profile-actions">
-              <Button type="button" data-uifn-settings-part="profile-apply" data-profile-id={profile.id} aria-label={labels.applyProfile(profile.name)} onclick={() => apply(profile)}>{labels.apply}</Button>
-              <Button type="button" variant="outline" data-uifn-settings-part="profile-rename" data-profile-id={profile.id} aria-label={labels.renameProfile(profile.name)} onclick={() => startRename(profile)}>{labels.rename}</Button>
-              <Button type="button" variant="outline" data-uifn-settings-part="profile-delete" data-profile-id={profile.id} aria-label={labels.deleteProfile(profile.name)} onclick={() => askDelete(profile)}>{labels.delete}</Button>
+              <Button {...styledDefaults} type="button" data-uifn-settings-part="profile-apply" data-profile-id={profile.id} aria-label={labels.applyProfile(profile.name)} onclick={() => apply(profile)}>{labels.apply}</Button>
+              <Button {...styledDefaults} type="button" variant="outline" data-uifn-settings-part="profile-rename" data-profile-id={profile.id} aria-label={labels.renameProfile(profile.name)} onclick={() => startRename(profile)}>{labels.rename}</Button>
+              <Button {...styledDefaults} type="button" variant="outline" data-uifn-settings-part="profile-delete" data-profile-id={profile.id} aria-label={labels.deleteProfile(profile.name)} onclick={() => askDelete(profile)}>{labels.delete}</Button>
             </div>
           {/if}
         </li>
@@ -463,19 +466,19 @@
     </ul>
   {/if}
 
-  <AlertDialog.Root open={confirmOpen} onOpenChange={openChange}>
+  <AlertDialog.Root {...styledDefaults} open={confirmOpen} onOpenChange={openChange}>
     {#key container}
-    <AlertDialog.Portal {container}>
-      <AlertDialog.Backdrop />
-      <AlertDialog.Positioner>
-        <AlertDialog.Content data-uifn-settings-part="profile-confirm">
+    <AlertDialog.Portal {...styledDefaults} {container}>
+      <AlertDialog.Backdrop {...styledDefaults} />
+      <AlertDialog.Positioner {...styledDefaults}>
+        <AlertDialog.Content {...styledDefaults} data-uifn-settings-part="profile-confirm">
           {#if deleting}
-            <AlertDialog.Title>{labels.deleteTitle(deleting.name)}</AlertDialog.Title>
-            <AlertDialog.Description>{deleting.id === activeId ? labels.deleteActiveDescription : labels.deleteDescription}</AlertDialog.Description>
+            <AlertDialog.Title {...styledDefaults}>{labels.deleteTitle(deleting.name)}</AlertDialog.Title>
+            <AlertDialog.Description {...styledDefaults}>{deleting.id === activeId ? labels.deleteActiveDescription : labels.deleteDescription}</AlertDialog.Description>
           {/if}
           <div data-uifn-settings-part="profile-confirm-actions">
-            <AlertDialog.Cancel>{labels.deleteCancel}</AlertDialog.Cancel>
-            <AlertDialog.Action onclick={confirmDelete}>{labels.deleteConfirm}</AlertDialog.Action>
+            <AlertDialog.Cancel {...styledDefaults}>{labels.deleteCancel}</AlertDialog.Cancel>
+            <AlertDialog.Action {...styledDefaults} onclick={confirmDelete}>{labels.deleteConfirm}</AlertDialog.Action>
           </div>
         </AlertDialog.Content>
       </AlertDialog.Positioner>

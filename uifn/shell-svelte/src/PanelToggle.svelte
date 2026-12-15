@@ -14,6 +14,7 @@
 
 <script lang="ts">
   import { Button } from '@uifn/components-svelte/button';
+  import { styledDefaults } from './styled-defaults.js';
   import { getShellContext } from './context.js';
 
   let { label = 'Toggle details panel', children, class: className, onclick: userClick, ...rest }: PanelToggleProps = $props();
@@ -25,6 +26,7 @@
 
 {#if shell.hasPanel}
   <Button
+    {...styledDefaults}
     {...rest}
     type="button"
     variant="ghost"
