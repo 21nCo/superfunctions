@@ -9,6 +9,10 @@ client.
 
 ## Email: AWS SES
 
+```sh
+npm install @aws-sdk/client-ses@^3.400.0
+```
+
 ```ts
 import { sendfn, awsSesAdapter } from "sendfn";
 
@@ -60,7 +64,10 @@ the customer service window; outside it, Meta requires an approved template.
 
 ## Push: APNS and FCM
 
-Push providers are keyed by platform:
+Push providers are keyed by platform. Install the SDK for each one you use:
+
+- APNs on iOS uses `npm install apns2@^11`.
+- FCM on Android and the web uses `npm install firebase-admin@^12`.
 
 ```ts
 import { sendfn } from "sendfn";

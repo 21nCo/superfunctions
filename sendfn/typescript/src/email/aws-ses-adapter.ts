@@ -6,6 +6,7 @@ import {
 } from './provider';
 import { AwsSesConfig } from '../types';
 import type { SESClient, SendEmailCommand, SendRawEmailCommand } from '@aws-sdk/client-ses';
+import loadSdk from '#sendfn-sdk/aws-ses';
 import { loadProviderSdk } from '../utils/provider-dependency';
 import { isBareEmail } from './address';
 import { Readable } from 'node:stream';
@@ -108,7 +109,7 @@ export class AwsSesAdapter implements EmailProvider {
       const endpoint = new URL(config.endpoint);
       if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || config.endpoint.includes('#')) throw new Error('Invalid SES endpoint');
     }
-    this.sdk = loadProviderSdk('@aws-sdk/client-ses');
+    this.sdk = loadProviderSdk('@aws-sdk/client-ses', loadSdk);
     this.sesClient = new this.sdk.SESClient({
       maxAttempts: 1,
       // Adaptive mode's client-side rate limiter waits without honoring the abort signal.

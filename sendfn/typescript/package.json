@@ -17,9 +17,14 @@
   ],
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
     },
     "./edge": {
       "types": "./dist/edge.d.ts",
@@ -59,6 +64,16 @@
       "require": {
         "types": "./dist/adapters/aws-ses.d.ts",
         "default": "./dist/adapters/aws-ses.js"
+      }
+    },
+    "./errors": {
+      "import": {
+        "types": "./dist/errors.d.mts",
+        "default": "./dist/errors.mjs"
+      },
+      "require": {
+        "types": "./dist/errors.d.ts",
+        "default": "./dist/errors.js"
       }
     }
   },
@@ -146,5 +161,8 @@
     "typescript": "^5.3.0",
     "vitest": "^3.2.4",
     "zod": "^3.25.0"
+  },
+  "imports": {
+    "#sendfn-sdk/*": "./src/utils/provider-sdks/*.cjs"
   }
 }

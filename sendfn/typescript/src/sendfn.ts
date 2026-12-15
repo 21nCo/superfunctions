@@ -21,7 +21,7 @@ import {
 } from './types';
 import { SendfnDb, FindEventParams } from './database/sendfn-db';
 import { EmailService } from './email/service';
-import { AwsSesAdapter } from './email/aws-ses-adapter'; // Just for type or default? No, strictly DI now?
+import { AwsSesAdapter } from 'sendfn/adapters/aws-ses'; // Just for type or default? No, strictly DI now?
 import type { EmailProvider } from './email/provider';
 import { TemplateEngine, TemplateRegistry } from './templates/engine';
 import { PushService } from './push/service';
@@ -52,7 +52,7 @@ import {
   TemplateError,
   ValidationError,
   WhatsAppProviderError,
-} from './errors';
+} from 'sendfn/errors';
 
 type SendfnErrorConstructor = new (message: string, options?: { cause?: unknown }) => SendfnError;
 

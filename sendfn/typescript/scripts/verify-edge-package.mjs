@@ -61,10 +61,11 @@ try {
       [awsSesAdapter, {}, '@aws-sdk/client-ses'],
     ];
     for (const [factory, config, packageName] of cases) {
-      assert.throws(() => factory(config), {
-        name: 'SendFnProviderDependencyError',
-        code: 'SENDFN_PROVIDER_DEPENDENCY_MISSING',
-        packageName,
+      assert.throws(() => factory(config), error => {
+        assert(error instanceof SendFnProviderDependencyError);
+        assert.equal(error.code, 'SENDFN_PROVIDER_DEPENDENCY_MISSING');
+        assert.equal(error.packageName, packageName);
+        return true;
       });
     }
   `;
@@ -74,6 +75,9 @@ try {
     const imports = adapters.map(([factory, adapter]) => esm
       ? `import { ${factory} } from 'sendfn/adapters/${adapter}';`
       : `const { ${factory} } = require('sendfn/adapters/${adapter}');`);
+    imports.push(esm
+      ? "import { SendFnProviderDependencyError } from 'sendfn/errors';"
+      : "const { SendFnProviderDependencyError } = require('sendfn/errors');");
     imports.unshift(esm ? "import assert from 'node:assert/strict';" : "const assert = require('node:assert/strict');");
     writeFileSync(entry, imports.join('\n') + verifyProviders);
     execFileSync(process.execPath, [entry], { cwd: temporary, stdio: 'inherit', timeout: 30_000 });

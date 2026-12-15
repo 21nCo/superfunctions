@@ -1,8 +1,9 @@
 import type * as admin from 'firebase-admin';
+import loadSdk from '#sendfn-sdk/fcm';
 import { loadProviderSdk } from '../utils/provider-dependency';
 import { PushProvider, PushProviderCapabilities, SendPushRequest, SendPushResponse } from './provider';
 import { FcmConfig } from '../types';
-import { PushProviderError, ValidationError } from '../errors';
+import { PushProviderError, ValidationError } from 'sendfn/errors';
 
 const MAX_FCM_BATCH_SIZE = 500;
 let nextAppId = 1;
@@ -38,7 +39,7 @@ export class FcmProvider implements PushProvider {
   private closed = false;
 
   constructor(private config: FcmConfig) {
-    const sdk = loadProviderSdk('firebase-admin');
+    const sdk = loadProviderSdk('firebase-admin', loadSdk);
     this.app = sdk.initializeApp({
         credential: sdk.credential.cert(config.serviceAccountKey as admin.ServiceAccount),
         projectId: config.projectId,
