@@ -237,8 +237,9 @@ export function deferred<T>() {
 
 /**
  * A `BroadcastChannel` stand-in shared by every tab of a test: a message
- * reaches every other open channel of the same name, asynchronously, never
- * the one that posted it. `posts` records each message posted.
+ * reaches every other open channel of the same name, asynchronously and as a
+ * clone, never the one that posted it nor one closed before delivery.
+ * `posts` records each message posted.
  */
 export class ChannelBus {
   private readonly open = new Map<string, Set<{ deliver: (data: unknown) => void }>>();
@@ -255,7 +256,12 @@ export class ChannelBus {
       postMessage: (data) => {
         if (closed) throw new DOMException('Channel closed', 'InvalidStateError');
         this.posts.push({ name, data });
-        for (const member of members) if (member !== self) queueMicrotask(() => member.deliver(data));
+        // Like BroadcastChannel: each receiver gets its own clone, and none after it closed.
+        for (const member of members) {
+          if (member === self) continue;
+          const copy = structuredClone(data);
+          queueMicrotask(() => members.has(member) && member.deliver(copy));
+        }
       },
       addEventListener: (_type, listener) => {
         listeners.push(listener);
