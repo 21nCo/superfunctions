@@ -2941,7 +2941,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                     });
                     abortedMultipart++;
                 } catch (error) {
-                    // Keep the upload ID until storage confirms it is gone.
                     const gone = isNotFoundError(error, { names: ['NotFound', 'NoSuchUpload'], statusCode: 404, stringCodes: ['STORAGE_NOT_FOUND'] });
                     if (!gone) continue;
                 }

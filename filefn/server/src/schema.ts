@@ -74,7 +74,6 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       // characters, and a legacy raw key at most 255 (input validation).
       idempotencyKey: { type: 'string', required: false, unique: true, maxLength: 255 },
       idempotencyPayloadHash: { type: 'string', required: false },
-      // 'pending' before keyed admission, 'expired' for a refused expiry (0.8+).
       // Lowercase: the CLI adds a column to an existing table unquoted, and
       // PostgreSQL folds an unquoted name to lowercase.
       admission: { type: 'string', required: false, maxLength: 16 },
