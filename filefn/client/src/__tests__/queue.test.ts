@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   OfflineQueue,
   OfflineQueueError,
-  type OfflineQueueHoldResult,
   type OfflineQueueHooks,
   type OfflineQueueOptions,
   type OfflineQueuePartition,
@@ -12,106 +11,21 @@ import {
 import type { QueueContext } from '../offline/queue-context.js';
 import { UPLOAD_SESSION_ENDED_ERROR, createUploadSessionEndedError } from '../upload-manager.js';
 import {
-  ChannelBus,
-  MemoryDirectory,
-  MemoryFile,
-  SharedLockManager,
-  createStorage,
-  deferred,
-  quotaExceeded,
-} from './helpers/queue-tabs.js';
+  ALICE, BOB, FILE_ID, MemoryDirectory, SharedLockManager, createQueueTabs, deferred, heldId, quotaExceeded,
+  readFramedFixture, recordingUploader, stage, writeCommitted,
+} from './helpers/offline-fixtures.js';
 
-const ALICE: OfflineQueuePartition = { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-alice' } };
-const BOB: OfflineQueuePartition = { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-bob' } };
-const FILE_ID = 'file_00000000entry01';
-
-let storage: ReturnType<typeof createStorage>;
-let locks: SharedLockManager;
-let bus: ChannelBus;
-
-/** A deterministic uploader: records every call and returns ver_<n>. */
-function recordingUploader() {
-  const calls: Array<{ fileId: string; idempotencyKey: string; body: string }> = [];
-  const uploader: OfflineQueueUploader & { calls: typeof calls } = {
-    calls,
-    async upload(input) {
-      calls.push({ fileId: input.fileId, idempotencyKey: input.idempotencyKey, body: await input.file.text() });
-      return { fileId: input.fileId, versionId: `ver_${calls.length}` };
-    },
-  };
-  return uploader;
-}
-
-/** Every queue a test opened; each is disposed when the test ends, so none of its timers reaches a later test. */
-const opened: OfflineQueue[] = [];
-
-/** A queue over this test's storage only: the root is captured, never read from the variable a later test replaces. */
-function open(options: OfflineQueueOptions): OfflineQueue {
-  const queue = new OfflineQueue(options);
-  opened.push(queue);
-  return queue;
-}
-
-function tab(
-  name: string,
-  overrides: Partial<OfflineQueueOptions> = {},
-): OfflineQueue {
-  const root = storage.root;
-  return open({
-    partition: ALICE,
-    uploader: recordingUploader(),
-    coordinator: locks.forTab(name),
-    getRoot: async () => root,
-    currentPrincipal: () => (overrides.partition ?? ALICE).principal,
-    channel: bus.channel,
-    ...overrides,
-  });
-}
-
-async function stage(queue: OfflineQueue, body = 'v1', extra: Record<string, unknown> = {}) {
-  const result = await queue.stage({ policy: 'p', file: new Blob([body], { type: 'text/plain' }), fileName: 'a.txt', fileId: FILE_ID, ...extra });
-  if (result.status !== 'staged') throw new Error(`stage refused: ${JSON.stringify(result)}`);
-  return result;
-}
-
-function heldId(result: OfflineQueueHoldResult): string {
-  if (result.status !== 'held') throw new Error(`hold refused: ${JSON.stringify(result)}`);
-  return result.holdId;
-}
-
-/** The journal file of an entry, found by the entryId it records. */
-function journalOf(entryId: string): MemoryFile {
-  const walk = (dir: MemoryDirectory): MemoryFile | undefined => {
-    for (const [name, entry] of dir.entries) {
-      if (entry instanceof MemoryDirectory) {
-        const found = walk(entry);
-        if (found) return found;
-      } else if (name === 'journal.json') {
-        try {
-          const text = new TextDecoder().decode(entry.content);
-          if (JSON.parse(text.slice(text.indexOf('\n') + 1)).entryId === entryId) return entry;
-        } catch {
-          // An unreadable journal names no entry.
-        }
-      }
-    }
-    return undefined;
-  };
-  const found = walk(storage.root);
-  if (!found) throw new Error(`no journal for ${entryId}`);
-  return found;
-}
+let fixture: ReturnType<typeof createQueueTabs>;
+let { storage, locks, open, tab, journalOf, partitionDir, dataFiles } = createQueueTabs();
 
 /** The committed journal record of an entry (a checksum line, then the JSON). */
 function journalRecord(entryId: string): { current: { dataRemoved?: boolean } } {
-  const text = new TextDecoder().decode(journalOf(entryId).content);
-  return JSON.parse(text.slice(text.indexOf('\n') + 1));
+  return readFramedFixture(journalOf(entryId));
 }
 
 /** The partition's committed metadata (a checksum line, then the JSON). */
 async function partitionMeta(): Promise<{ action?: { kind: string } }> {
-  const text = new TextDecoder().decode(((await partitionDir()).entries.get('partition.json') as MemoryFile).content);
-  return JSON.parse(text.slice(text.indexOf('\n') + 1));
+  return readFramedFixture(await (await partitionDir()).getFileHandle('partition.json'));
 }
 
 /**
@@ -129,31 +43,15 @@ function killTabAt(at: (path: string, step: string) => boolean): void {
   };
 }
 
-async function writeCommitted(dir: MemoryDirectory, name: string, text: string): Promise<void> {
-  const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
-  await writable.write(text);
-  await writable.close();
-}
-
-async function partitionDir(): Promise<MemoryDirectory> {
-  const layout = await (await storage.root.getDirectoryHandle('filefn-offline-queue')).getDirectoryHandle('v1');
-  return layout.entries.values().next().value as MemoryDirectory;
-}
-
-function dataFiles(): string[] {
-  return storage.root.files().filter((path) => path.endsWith('.bin'));
-}
-
 beforeEach(() => {
-  storage = createStorage();
-  locks = new SharedLockManager();
-  bus = new ChannelBus();
+  fixture = createQueueTabs();
+  ({ storage, locks, open, tab, journalOf, partitionDir, dataFiles } = fixture);
   // No ambient Web Locks or OPFS: each test chooses its coordinator and root.
   vi.stubGlobal('navigator', {});
 });
 
 afterEach(() => {
-  for (const queue of opened.splice(0)) queue.dispose();
+  fixture.dispose();
   vi.unstubAllGlobals();
 });
 
