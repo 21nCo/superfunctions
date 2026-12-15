@@ -72,10 +72,10 @@ export async function stageAdmitted(
       try {
         return await this.coordinator!.request(lockName, { signal: this.lifetime.signal }, async () => {
           // An abort before the staging's transaction acts leaves the previous generation and its bytes.
-          const staged = await this.stageWith({ ...input, admissionSignal: signal } as OfflineQueueStageInput, holdId).catch(async (error) => {
+          const staged = await this.stageWith({ ...input }, holdId, signal).catch(async (error) => {
             // An abort of a possibly committed staging is applied while this call still holds its admission lock.
             // Only the generation of this operation, if its reservation landed: never one staged since.
-            const { entryId, generation, operationId, reason } = (error as OfflineQueueError).details ?? {};
+            const { entryId, generation, operationId, reason } = (error as OfflineQueueError | null)?.details ?? {};
             if (reason !== 'unfinished' || !signal.aborted) throw error;
             const found = await this.transact(async (root) => (await this.readEntry(root, entryId as string))?.record.current).catch(() => undefined);
             if (found?.generation !== generation || found?.operationId !== operationId) throw error;
@@ -219,6 +219,7 @@ export async function stageWith(
   this: QueueContext,
   input: OfflineQueueStageInput,
   admissionHoldId: string | undefined,
+  admissionSignal?: AbortSignal,
 ): Promise<OfflineQueueStageResult> {
   if (this.state.disposed) throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
   const capability = this.capabilities();
@@ -240,10 +241,12 @@ export async function stageWith(
         status: 'refused',
         reason: 'capacity',
         limit: 'bytes',
-        usage: await this.transact(async (root) => this.measure(await this.partitionDir(root)), { disclose: true }),
+        usage: await this.transact(async (root) => this.measure(await this.partitionDir(root)), { disclose: true, signal: admissionSignal }),
         limits: this.limits,
       }),
       MISMATCH_REFUSAL,
+      undefined,
+      admissionSignal,
     );
   }
   const bytes = await input.file.arrayBuffer();
@@ -252,7 +255,7 @@ export async function stageWith(
   const mimeType = input.mimeType || input.file.type || 'application/octet-stream';
   return this.disclosing<OfflineQueueStageResult>(
     (after) =>
-      this.stageBytes({ ...input, entryId, fileId, fileName, mimeType, admissionHoldId }, bytes, undefined, after),
+      this.stageBytes({ ...input, entryId, fileId, fileName, mimeType, admissionHoldId }, bytes, undefined, after, admissionSignal),
     MISMATCH_REFUSAL,
   );
 }
@@ -567,15 +570,15 @@ export async function stageBytes(
   bytes: ArrayBuffer,
   migration: { source: string; key?: string; keyShared?: boolean; admissionId?: string } | undefined,
   after: AfterReturn,
+  admissionSignal?: AbortSignal,
 ): Promise<OfflineQueueStageResult> {
   const localSource = input.localSource ?? derivePendingLocalSource(input.fileName, input.mimeType, bytes.byteLength);
-  const signal = (input as { admissionSignal?: AbortSignal }).admissionSignal;
   let outcome;
   try {
     outcome = await this.transact(
       async (root) => {
         // Checked once the lock is granted, before any durable step; never part of the commit fences.
-        if (signal?.aborted) throw abortError();
+        if (admissionSignal?.aborted) throw abortError();
         let partitionDir: OfflineQueueDirectoryHandle | undefined;
         let result: Awaited<ReturnType<QueueContext['stageIn']>>;
         const quotaRefusal = async () => {
@@ -616,7 +619,7 @@ export async function stageBytes(
         // a switch a committed staging stays for its principal, undisclosed.
         return result;
       },
-      { disclose: true },
+      { disclose: true, admissionSignal },
     );
   } catch (error) {
     if (isPrincipalMismatch(error)) return { status: 'refused', reason: 'principal-mismatch' };

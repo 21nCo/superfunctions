@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFnClient, generateFileId } from '../index.js';
-import { createHttpClient, FileFnHttpError, isWellFormedId, UPLOAD_RESULT_INVALID_ERROR } from '../client.js';
+import { createHttpClient, createReplayHttpClientFactory, FileFnHttpError, isWellFormedId, UPLOAD_RESULT_INVALID_ERROR } from '../client.js';
 import {
   REPLAY_OUTCOME_UNCONFIRMED_ERROR,
   REPLAY_SCOPE_MISMATCH_ERROR,
@@ -751,6 +751,100 @@ describe('replay-transport hooks', () => {
     expect(scope).toMatch(/^rs_[0-9a-f]{64}$/);
     expect(await replayScopeOf({ principalId: 'user-test-1', tenantId: 'tenant-test-1' })).toBe(scope);
     expect(await replayScopeOf({ principalId: 'user-test-1' })).not.toBe(scope);
+  });
+});
+
+describe('bound offline replay transport', () => {
+  it.each([
+    { runtime: 'document', baseUrl: 'https://absolute.test/files/', service: 'https://absolute.test/files' },
+    { runtime: 'document', baseUrl: '../files', service: 'https://original.test/files' },
+    { runtime: 'worker', baseUrl: 'files', service: 'https://original.test/app/files' },
+  ])('pins $baseUrl in a $runtime across replay attempts', async ({ runtime, baseUrl, service }) => {
+    const setBase = (href: string) => {
+      if (runtime === 'document') vi.stubGlobal('document', { baseURI: href });
+      else vi.stubGlobal('location', { href });
+    };
+    setBase('https://original.test/app/index.html');
+    const order: string[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => {
+        order.push('send');
+        setBase('https://after-retry.test/');
+        return new Response(null, { status: 503 });
+      })
+      .mockImplementationOnce(async () => {
+        order.push('send');
+        return Response.json({ status: 'pending', recordedParts: [] });
+      });
+    const replay = createReplayHttpClientFactory({
+      baseUrl, fetch, retryOptions: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    setBase('https://before-replay.test/');
+    await replay({
+      authHeaders: async () => {
+        order.push('auth');
+        return { Authorization: 'Bearer test-replay-token' };
+      },
+      beforeSend: async () => { order.push('guard'); },
+    }).getUploadStatus('ups_1');
+
+    expect(order).toEqual(['auth', 'guard', 'send', 'auth', 'guard', 'send']);
+    for (const [url, init] of fetch.mock.calls) {
+      expect(url).toBe(`${service}/upload/ups_1/status`);
+      expect(init).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer test-replay-token' } });
+    }
+  });
+
+  it('refuses unresolved relative replay while the ordinary transport accepts a relative base', async () => {
+    vi.stubGlobal('document', undefined);
+    vi.stubGlobal('location', undefined);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ status: 'pending', recordedParts: [] }));
+    const config = { baseUrl: '/files', fetch };
+    const replay = createReplayHttpClientFactory(config);
+    vi.stubGlobal('location', { href: 'https://later.test/' });
+
+    expect(() => replay({})).toThrow('Offline replay requires a resolvable HTTP(S) service base URL');
+    expect(fetch).not.toHaveBeenCalled();
+    await createHttpClient(config).getUploadStatus('ups_1');
+    const [[url, init]] = fetch.mock.calls;
+    expect(url).toBe('/files/upload/ups_1/status');
+    expect(init).not.toHaveProperty('redirect');
+  });
+
+  it('honors transport configuration supplied by prototype getters', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ status: 'pending', recordedParts: [] }));
+    class Config {
+      readonly baseUrl = 'https://api.test/files';
+      get credentials() { return 'omit' as const; }
+      get fetch() { return fetch; }
+    }
+
+    await createReplayHttpClientFactory(new Config())({}).getUploadStatus('ups_1');
+
+    expect(fetch).toHaveBeenCalledWith('https://api.test/files/upload/ups_1/status', expect.objectContaining({
+      credentials: 'omit', redirect: 'error',
+    }));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('pins proxy part PUTs and leaves presigned storage PUTs on their existing credential path', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://original.test/app/index.html' });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(null, { headers: { ETag: '"test-etag"' } }));
+    const replay = createReplayHttpClientFactory({ baseUrl: './files', fetch, credentials: 'include' });
+    const http = replay({ authHeaders: async () => ({ Authorization: 'Bearer test-replay-token' }) });
+    vi.stubGlobal('document', { baseURI: 'https://later.test/' });
+    await http.uploadPartToSignedUrl('/upload/ups_1/parts/1', {}, blob(1), 'test-session-token');
+    await http.uploadPartToSignedUrl('https://storage.test/part', { 'x-test-signed': 'test-value' }, blob(1));
+    expect(fetch.mock.calls).toEqual([
+      ['https://original.test/app/files/upload/ups_1/parts/1', expect.objectContaining({
+        redirect: 'error', credentials: 'include',
+        headers: { Authorization: 'Bearer test-replay-token', 'x-upload-session-token': 'test-session-token' },
+      })],
+      ['https://storage.test/part', expect.objectContaining({
+        credentials: 'omit', headers: { 'x-test-signed': 'test-value' },
+      })],
+    ]);
+    expect(fetch.mock.calls[1][1]).not.toHaveProperty('redirect');
   });
 });
 
