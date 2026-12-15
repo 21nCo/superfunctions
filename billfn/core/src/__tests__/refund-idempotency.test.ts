@@ -4915,6 +4915,30 @@ describe('queued refund events that meet a conflict', () => {
     await expectRefundReceiptSettled(fixture);
   });
 
+  it('stops the job a legacy replay without a job ID created when its run is dead-lettered', async () => {
+    const fixture = await queuedSettledPartial('webhook-replay', true);
+    const { env, queue, worker, advance } = fixture;
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') throw runError;
+    };
+    await expect(worker.runNext()).rejects.toBe(runError);
+    const [job] = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter(({ kind }) => kind === 'webhook-replay');
+    expect(job).toMatchObject({ status: 'failed', attempts: 1, deferredHistoryRetry: 'stopped' });
+    expect(await queue.peek(queueName, 2)).toMatchObject([{ state: 'pending', attempt: 0, payload: { jobId: job!.id } }]);
+
+    // The follow-up the replay queued for its job does not run it again; run-by-ID still does.
+    env.hooks.beforeUpdateMany = undefined;
+    advance(settlementDelay);
+    await expect(worker.runNext()).rejects.toMatchObject({ message: 'Webhook event retry is stopped' });
+    expect(await queue.peek(queueName, 2)).toEqual([]);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    await expect(env.billfn.runReconciliationJob({ jobId: job!.id })).resolves.toMatchObject({
+      ok: true, data: { job: { id: job!.id, status: 'succeeded' } }
+    });
+    await expectRefundReceiptSettled(fixture);
+  });
+
   it.each([false, true])('exhausts a contended webhook delivery only if it recorded its own failure (write lost: %s)', async (loseFailure) => {
     const fixture = await queuedSettledPartial();
     const { env, queue, worker, contend } = fixture;

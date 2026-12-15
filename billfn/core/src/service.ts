@@ -2504,6 +2504,14 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               ...fence
             });
           } else {
+            if (!webhookJobId && claimed.payload.type === 'webhook-replay' && jobId && failure) {
+              // A legacy replay's queued follow-up carries the job it created, so stop that job. If the write fails,
+              // the follow-up runs it again, as any retry would. Retrying this message would create another job.
+              const legacyJobId = jobId;
+              await recordWebhookRetryDisposition(legacyJobId, error, 'dead-letter', failure).catch(() =>
+                trackReconciliationCleanupFailure(metrics, 'retry-record', legacyJobId)
+              );
+            }
             const canDeadLetter = !webhookJobId || await finishWebhookDeadLetter(webhookJobId, error, failure).catch(() => false);
             if (canDeadLetter) {
               await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
