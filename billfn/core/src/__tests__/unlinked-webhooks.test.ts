@@ -2568,7 +2568,7 @@ describe('mutation windows, replaced references and regained references (PR #308
       changeSubscription: committed,
       resumeSubscription: committed,
       refundCharge: committed,
-      ...(options.read ? { fetchSubscription: options.read } : {})
+      ...(options.read ? { fetchSubscription: options.read, fetchLinkedSubscription: options.read as unknown as BillFnProviderAdapter["fetchLinkedSubscription"] } : {})
     };
     const metrics = { track: (event: string, properties?: unknown) => options.metrics?.push([event, properties]) };
     const queue = options.queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => clock.current.getTime() }) : undefined;

@@ -14,6 +14,7 @@ import type {
   BillFnRefundChargeInput,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
+  BillFnLinkedSubscriptionInput,
   BillFnSyncSubscriptionInput,
   BillFnVerifiedBillingState,
   BillFnVerifyCheckoutInput
@@ -444,7 +445,11 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       const state = mapDodoSubscriptionState(response);
       return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
     },
-    async fetchSubscription(input: BillFnSyncSubscriptionInput) {
+    fetchLinkedSubscription(input: BillFnLinkedSubscriptionInput) {
+      // One catalog-free implementation serves both reads; the sync read's input is a subtype.
+      return (this.fetchSubscription as (input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput) => Promise<BillFnVerifiedBillingState | null>)(input);
+    },
+    async fetchSubscription(input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput) {
       const providerSubscriptionId = input.subscription.providerSubscriptionId;
       if (!providerSubscriptionId) {
         if (!input.price && input.subscription.providerChargeId) {

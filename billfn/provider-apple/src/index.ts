@@ -15,6 +15,7 @@ import type {
   BillFnRefundDispatchPhase,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
+  BillFnLinkedSubscriptionInput,
   BillFnSyncSubscriptionInput,
   BillFnVerifiedBillingState,
   BillFnVerifyCheckoutInput
@@ -206,7 +207,11 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       const response = await requestStoreKitForPrice(fetchImpl, config, bundleId, `/inApps/v2/history/${encodeStoreKitPathSegment(transactionId)}`);
       return mapApplePurchaseResponse(response.payload, expectation, config.catalogPriceIdFor, input.price.priceId);
     },
-    async fetchSubscription(input: BillFnSyncSubscriptionInput) {
+    fetchLinkedSubscription(input: BillFnLinkedSubscriptionInput) {
+      // One catalog-free implementation serves both reads; the sync read's input is a subtype.
+      return (this.fetchSubscription as (input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput) => Promise<BillFnVerifiedBillingState | null>)(input);
+    },
+    async fetchSubscription(input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput) {
       const { providerSubscriptionId, providerChargeId } = input.subscription;
       let exactCharge = input.priceKind === 'one_time';
       let transactionId = exactCharge ? providerChargeId : providerSubscriptionId ?? providerChargeId;

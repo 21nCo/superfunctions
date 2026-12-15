@@ -24,7 +24,7 @@ interface SubscribedOptions {
 
 async function subscribed(options: SubscribedOptions = {}) {
   let appAccountToken = '';
-  const live: { status: number; appAccountToken?: string; transactionId?: string; chargeRevoked?: boolean; seats?: number } = { status: 1 };
+  const live: { status: number; appAccountToken?: string; transactionId?: string; expiresDate?: number; chargeRevoked?: boolean; seats?: number } = { status: 1 };
   const transaction = () => ({
     originalTransactionId: 'orig_refund',
     transactionId: 'txn_refund',
@@ -60,7 +60,8 @@ async function subscribed(options: SubscribedOptions = {}) {
                 signedTransactionInfo: encodePayload({
                   ...transaction(),
                   appAccountToken: live.appAccountToken ?? appAccountToken,
-                  transactionId: live.transactionId ?? 'txn_refund'
+                  transactionId: live.transactionId ?? 'txn_refund',
+                  ...(live.expiresDate ? { expiresDate: live.expiresDate } : {})
                 }),
                 signedRenewalInfo: encodePayload({ autoRenewStatus: 1 })
               }
@@ -167,20 +168,27 @@ async function subscribed(options: SubscribedOptions = {}) {
   return { billfn, db, subject, deliver, refunds, revokes, verified: verified.data, live };
 }
 
+/** Marks the subscription as inside a committed mutation window that started at `startedAt`. */
+async function openMutationWindow(env: Awaited<ReturnType<typeof subscribed>>, startedAt: number, eventAt?: number) {
+  const { id, metadata } = env.verified.subscription;
+  const where = [{ field: 'id', operator: 'eq' as const, value: id }];
+  await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: { metadata: {
+    ...metadata,
+    billfnProviderMutationStartedAt: new Date(startedAt).toISOString(),
+    ...(eventAt ? { billfnProviderEventOccurredAt: new Date(eventAt).toISOString() } : {})
+  } } });
+  return where;
+}
+
 describe('Apple refund settlement', () => {
 
   it.each([false, true])('reconciles a verified renewal or a partial refund inside a mutation window (price retired: %s)', async (retirePrice) => {
     const clock = { current: Date.now() };
     const env = await subscribed({ clock, retirePrice });
-    const { id, metadata, billingAccountId } = env.verified.subscription;
+    const { billingAccountId } = env.verified.subscription;
     const startedAt = clock.current;
     clock.current += 3000;
-    const where = [{ field: 'id', operator: 'eq' as const, value: id }];
-    await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: { metadata: {
-      ...metadata,
-      billfnProviderMutationStartedAt: new Date(startedAt).toISOString(),
-      billfnProviderEventOccurredAt: new Date(startedAt + 2000).toISOString()
-    } } });
+    const where = await openMutationWindow(env, startedAt, startedAt + 2000);
     if (retirePrice) {
       env.live.status = 5;
       await env.deliver('notif_partial', 'REFUND', undefined, 40_000, { signedDate: startedAt + 1000 });
@@ -193,6 +201,28 @@ describe('Apple refund settlement', () => {
       expect(await env.db.findOne({ model: 'subscriptions', namespace: 'billfn', where }))
         .toMatchObject({ status: 'active', providerChargeId: 'txn_new_renewal' });
     }
+  });
+
+  it.each([false, true])('revokes access for a refund of a renewal BillFn has not linked yet (price retired: %s)', async (retirePrice) => {
+    const env = await subscribed({ retirePrice });
+    const accountId = env.verified.subscription.billingAccountId;
+    env.live.status = 5;
+    env.live.transactionId = 'txn_new_renewal';
+
+    expect((await env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5 })).ok).toBe(true);
+    expect(await env.billfn.recomputeEntitlements(accountId)).toMatchObject({ status: 'inactive' });
+  });
+
+  it('applies a renewal a read finds with a later period when no notice names its charge', async () => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock });
+    const where = await openMutationWindow(env, clock.current);
+    env.live.transactionId = 'txn_new_renewal';
+    env.live.expiresDate = Date.now() + 60 * DAY_MS; // stored period ends in 29 days
+
+    expect((await env.billfn.syncSubscription({ subject: env.subject })).ok).toBe(true);
+    expect(await env.db.findOne({ model: 'subscriptions', namespace: 'billfn', where }))
+      .toMatchObject({ status: 'active', providerChargeId: 'txn_new_renewal' });
   });
 
   it.each([[false, 'REFUND'], [true, 'REFUND'], [true, 'DID_CHANGE_RENEWAL_PREF']] as const)(

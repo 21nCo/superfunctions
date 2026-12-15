@@ -609,12 +609,19 @@ export interface BillFnVerifyCheckoutInput {
   payload?: Record<string, unknown>;
 }
 
-export type BillFnSyncSubscriptionInput = {
+export interface BillFnSyncSubscriptionInput {
   subscription: BillFnSubscription;
-} & (
-  | { plan: BillFnPlanDefinition; price: BillFnPriceDefinition; priceKind?: undefined }
-  | { plan?: undefined; price?: undefined; priceKind?: BillingPriceKind }
-);
+  plan: BillFnPlanDefinition;
+  price: BillFnPriceDefinition;
+}
+
+/** A read of an existing provider binding whose catalog price was retired. */
+export interface BillFnLinkedSubscriptionInput {
+  subscription: BillFnSubscription;
+  priceKind?: BillingPriceKind;
+  plan?: undefined;
+  price?: undefined;
+}
 
 export interface BillFnCancelSubscriptionInput {
   subscription: BillFnSubscription;
@@ -719,6 +726,8 @@ export interface BillFnProviderAdapter {
   createCheckout?(input: BillFnCreateCheckoutInput): Promise<BillFnProviderCheckoutResult>;
   verifyCheckout?(input: BillFnVerifyCheckoutInput): Promise<BillFnVerifiedBillingState>;
   fetchSubscription?(input: BillFnSyncSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
+  /** Reads a stored binding without a catalog price; used only when `capabilities.syncLinkedSubscription` is set. */
+  fetchLinkedSubscription?(input: BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
   cancelSubscription?(input: BillFnCancelSubscriptionInput): Promise<BillFnProviderOperationResult | null>;
   changeSubscription?(input: BillFnChangeSubscriptionInput): Promise<BillFnProviderOperationResult>;
   resumeSubscription?(input: BillFnResumeSubscriptionInput): Promise<BillFnProviderOperationResult>;

@@ -177,6 +177,9 @@ function reconciliationLeaseConflict(message: string, retryable?: boolean) {
   return error;
 }
 
+/** A read whose period ends this much later than the stored one is a renewal, not clock noise. */
+const RENEWAL_MIN_PERIOD_GAIN_MS = 24 * 60 * 60 * 1000;
+
 function isReconciliationLeaseConflict(error: unknown): boolean {
   return typeof error === 'object' && error !== null && reconciliationLeaseConflicts.has(error);
 }
@@ -665,7 +668,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       if (!deps.queue || !event.selection || (subscription.provider === 'apple' && event.requiredReference === 'providerChargeId')) {
         throw windowReadFailed(error_);
       }
-      await scheduleSubscriptionSync(subscription, event.selection);
+      await scheduleSubscriptionSync(subscription, event.selection, event.eventChargeId);
       return;
     }
     try {
@@ -856,7 +859,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   /** `candidate` is the catalog price an unreconciled window event names; the job reads it if the stored one fails. */
-  async function scheduleSubscriptionSync(subscription: BillFnSubscription, candidate?: CatalogSelection) {
+  async function scheduleSubscriptionSync(subscription: BillFnSubscription, candidate?: CatalogSelection, eventChargeId?: string) {
     if (!deps.queue || typeof deps.providers[subscription.provider]?.fetchSubscription !== 'function') {
       return;
     }
@@ -865,7 +868,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       provider: subscription.provider,
       billingAccountId: subscription.billingAccountId,
       subscriptionId: subscription.id,
-      payload: candidate ? { candidatePriceId: candidate.price.priceId } : undefined
+      payload: candidate || eventChargeId
+        ? { ...(candidate ? { candidatePriceId: candidate.price.priceId } : {}), ...(eventChargeId ? { eventChargeId } : {}) }
+        : undefined
     });
   }
 
@@ -2655,7 +2660,7 @@ async function processReconciliationJob(
         });
       }
       const candidatePriceId = readString(job.payload ?? {}, 'candidatePriceId');
-      await syncSubscriptionByIdForJob(deps, job.subscriptionId, assertLease, candidatePriceId);
+      await syncSubscriptionByIdForJob(deps, job.subscriptionId, assertLease, candidatePriceId, readString(job.payload ?? {}, 'eventChargeId'));
       return;
     }
     case 'account-scan': {
@@ -2844,7 +2849,8 @@ async function syncSubscriptionByIdForJob(
   deps: ServiceDeps,
   subscriptionId: string,
   assertLease: ReconciliationLeaseGuard,
-  candidatePriceId?: string | null
+  candidatePriceId?: string | null,
+  eventChargeId?: string | null
 ) {
   const subscription = await getSubscriptionById(deps, subscriptionId);
   if (!subscription || isImportPending(subscription)) {
@@ -2859,7 +2865,7 @@ async function syncSubscriptionByIdForJob(
     : null;
   const window = readMutationStartedAt(subscription);
   try {
-    const live = await fetchLiveSubscription(deps, subscription, candidate ?? undefined);
+    const live = await fetchLiveSubscription(deps, subscription, candidate ?? undefined, eventChargeId ?? undefined);
     if (window && (!live || (!live.price && live.chargeUnconfirmed))) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the state covered by the mutation window' });
     }
@@ -2900,19 +2906,21 @@ async function fetchLiveSubscription(
   const price = plan?.prices.find((entry) => entry.priceId === subscription.priceId && entry.provider === subscription.provider);
   if (!plan || !price) {
     const provider = deps.providers[subscription.provider];
-    if (!provider?.capabilities.syncLinkedSubscription || !provider.fetchSubscription) {
+    if (!provider?.capabilities.syncLinkedSubscription || !provider.fetchLinkedSubscription) {
       if (!plan) requirePlan(deps.catalog, subscription.planKey);
       throw catalogPriceNotFound(subscription.priceId);
     }
     const liveStateObservedAt = toIsoString(deps.now());
-    const state = await provider.fetchSubscription({ subscription, priceKind: storedPriceKind(subscription) });
+    const state = await provider.fetchLinkedSubscription({ subscription, priceKind: storedPriceKind(subscription) });
     const lookupReference = subscription.providerSubscriptionId ? 'providerSubscriptionId' : 'providerChargeId';
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
     const checkCharge = appleReadRequiresCharge(subscription, state);
-    const chargeUnconfirmed = checkCharge && !matchesProviderStateReference(subscription, state, 'providerChargeId');
-    const requiredReference = checkCharge && !chargeUnconfirmed
+    // The charge a signed notice names, when it is not the stored one, is confirmed by a read that returns it.
+    const namedCharge = Boolean(eventChargeId) && eventChargeId !== subscription.providerChargeId && state.providerChargeId === eventChargeId;
+    const chargeUnconfirmed = checkCharge && !matchesProviderStateReference(subscription, state, 'providerChargeId') && !namedCharge;
+    const requiredReference = checkCharge && !chargeUnconfirmed && !namedCharge
       ? 'providerChargeId' as const
       : lookupReference;
     return { price: undefined, state, liveStateObservedAt, requiredReference, chargeUnconfirmed } as const;
@@ -2930,8 +2938,12 @@ async function fetchLiveSubscription(
         : null;
       // A read for another price counts only when the provider confirms that price.
       if (state && (live || selection === stored)) {
-        // A signed renewal the read confirms as the current charge replaces the stored charge.
-        const verifiedRenewal = Boolean(eventChargeId) && state.providerChargeId === eventChargeId && !reducesAccess(state);
+        // The charge a signed notice names, or a renewal whose period runs later than the stored one, replaces the stored charge.
+        const otherCharge = state.providerChargeId !== subscription.providerChargeId;
+        const verifiedRenewal = otherCharge && (
+          (Boolean(eventChargeId) && state.providerChargeId === eventChargeId) ||
+          (!reducesAccess(state) && Date.parse(state.currentPeriodEnd ?? '') - Date.parse(subscription.currentPeriodEnd ?? '') >= RENEWAL_MIN_PERIOD_GAIN_MS)
+        );
         const requiredReference = readMutationStartedAt(subscription) && !verifiedRenewal && appleReadRequiresCharge(subscription, state)
           ? 'providerChargeId' as const
           : undefined;
@@ -6907,6 +6919,15 @@ async function applyParsedWebhookEvent(
   const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
   const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
   if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
+    if (
+      providerName === 'apple' && requiredReference === 'providerChargeId' && order !== 'skip' && subscription.providerChargeId && state.providerChargeId &&
+      matchesProviderStateReference(subscription, state, 'providerSubscriptionId')
+    ) {
+      // The notice may name a renewal BillFn has not linked yet; the provider read shows whether that charge is current.
+      await reconcileMutationWindowEvent(deps, subscription, projection.price
+        ? { billingAccount, ...requireProjectionSelection(deps, projection), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId }
+        : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId });
+    }
     return null;
   }
   if (subscription && retired && requiredReference) {
@@ -8456,7 +8477,7 @@ async function reconcileMutationWindowEvent(
   const linked = input.price ? await linkSkippedEventReferences(deps, subscription, input.state) : subscription;
   const provider = deps.providers[linked.provider];
   const readable = Boolean(deps.reconcileProviderState) && typeof provider?.fetchSubscription === 'function' &&
-    (Boolean(input.price) || provider.capabilities.syncLinkedSubscription === true);
+    (Boolean(input.price) || (provider.capabilities.syncLinkedSubscription === true && typeof provider.fetchLinkedSubscription === 'function'));
   deps.metrics.track(readable ? 'subscription.mutation.window_event' : 'subscription.mutation.window_event_unreconciled', {
     provider: linked.provider,
     subscriptionId: linked.id
