@@ -41,15 +41,26 @@ function recordingUploader() {
   return uploader;
 }
 
+/** Every queue a test opened; each is disposed when the test ends, so none of its timers reaches a later test. */
+const opened: OfflineQueue[] = [];
+
+/** A queue over this test's storage only: the root is captured, never read from the variable a later test replaces. */
+function open(options: OfflineQueueOptions): OfflineQueue {
+  const queue = new OfflineQueue(options);
+  opened.push(queue);
+  return queue;
+}
+
 function tab(
   name: string,
   overrides: Partial<OfflineQueueOptions> = {},
 ): OfflineQueue {
-  return new OfflineQueue({
+  const root = storage.root;
+  return open({
     partition: ALICE,
     uploader: recordingUploader(),
     coordinator: locks.forTab(name),
-    getRoot: async () => storage.root,
+    getRoot: async () => root,
     currentPrincipal: () => (overrides.partition ?? ALICE).principal,
     channel: bus.channel,
     ...overrides,
@@ -141,6 +152,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const queue of opened.splice(0)) queue.dispose();
   vi.unstubAllGlobals();
 });
 
@@ -653,7 +665,8 @@ describe('capacity and reclamation', () => {
 describe('Web Locks', () => {
   it('fails closed without Web Locks or a coordinator and leaves staged work for later', async () => {
     await stage(tab('a'));
-    const unlocked = new OfflineQueue({ partition: ALICE, currentPrincipal: () => ALICE.principal, uploader: recordingUploader(), getRoot: async () => storage.root });
+    const root = storage.root;
+    const unlocked = open({ partition: ALICE, currentPrincipal: () => ALICE.principal, uploader: recordingUploader(), getRoot: async () => root });
     expect(unlocked.capabilities()).toEqual({ durable: false, storage: 'custom', locks: 'unavailable', reason: 'locks-unavailable' });
     expect(await unlocked.stage({ policy: 'p', file: new Blob(['x']) })).toEqual({ status: 'refused', reason: 'locks-unavailable' });
     await expect(unlocked.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_LOCKS_UNAVAILABLE' });
@@ -664,7 +677,8 @@ describe('Web Locks', () => {
   it('uses navigator.locks for every journal write and replay claim when present', async () => {
     const webLocks = new SharedLockManager();
     vi.stubGlobal('navigator', { locks: webLocks.forTab('page') });
-    const queue = new OfflineQueue({ partition: ALICE, currentPrincipal: () => ALICE.principal, uploader: recordingUploader(), coordinator: locks.forTab('unused'), getRoot: async () => storage.root });
+    const root = storage.root;
+    const queue = open({ partition: ALICE, currentPrincipal: () => ALICE.principal, uploader: recordingUploader(), coordinator: locks.forTab('unused'), getRoot: async () => root });
     expect(queue.capabilities()).toMatchObject({ durable: true, locks: 'web-locks' });
     await stage(queue);
     await queue.process(FILE_ID);
