@@ -2038,6 +2038,37 @@ describe('expiry cleanup while a completion of the expired session is running', 
     expect(await app.readBytes(b.fileId, 'user_b')).toBe('shared bytes');
   });
 
+  it('leaves a newer expired claim for the next sweep when its original snapshot loses', async () => {
+    const beforeExpiry = deferred<void>();
+    const proceed = deferred<void>();
+    const { database, storageFixture, app, a, keyA, resume, completion } = await startHeldCompletion(0.05, () => {
+      beforeExpiry.resolve();
+      return proceed.promise;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
+    await beforeExpiry.promise;
+    const newerClaim = '2000-01-01T00:00:01.000Z test-replacement retake';
+    try {
+      // Another process retook the claim and fenced that claim when it expired.
+      await database.updateMany({
+        model: 'uploadSessions',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: a.uploadSessionId }],
+        data: { status: 'refused', admission: 'expired', completionClaim: newerClaim },
+        namespace: 'filefn',
+      });
+    } finally {
+      proceed.resolve();
+      resume();
+    }
+    expect(await sweep).toMatchObject({ deletedSessions: 0 });
+    expect((await completion).status).toBe(410);
+    expect(storageFixture.objects.has(keyA)).toBe(true);
+    expect(await rawSession(database, a.uploadSessionId)).toMatchObject({ completionClaim: newerClaim });
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(storageFixture.objects.has(keyA)).toBe(false);
+  });
+
   it('leaves an expired session whose completion is still running (live claim) to that completion', async () => {
     const { database, storageFixture, app, a, keyA, resume, completion } = await startHeldCompletion();
     const result = await app.fileFn.services.uploads.cleanupExpiredSessions();
@@ -3763,11 +3794,11 @@ describe('idempotency key admission of overlapping inits', () => {
       expect(rows.map((row) => row.storageUploadId).sort()).toEqual([...storageFixture.uploads.keys()].sort());
       const unkeyed = rows.find((row) => !row.idempotencyKey)!;
       expect(unkeyed).toBeDefined();
-      // The sweep keeps the row while the abort fails, and releases the upload once it succeeds.
+      // An unconfirmed abort keeps the row even after the original seven-day cutoff.
       await database.update({
         model: 'uploadSessions',
         where: [{ field: 'uploadSessionId', operator: 'eq', value: unkeyed.uploadSessionId }],
-        data: { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+        data: { expiresAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() },
         namespace: 'filefn',
       });
       await one.fileFn.services.uploads.cleanupExpiredSessions();

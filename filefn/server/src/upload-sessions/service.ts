@@ -228,10 +228,6 @@ function isAbortedStatus(status: string): boolean {
 // How often a completion call polls a session another process is completing.
 const COMPLETION_POLL_INTERVAL_MS = 200;
 
-// How long the expiry sweep keeps retrying a multipart abort that failed
-// before it leaves the upload to the provider's lifecycle rule (7 days).
-export const MULTIPART_ABORT_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -886,7 +882,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       session.uploadSessionId,
       { status: session.status, completionClaim: session.completionClaim ?? null },
       EXPIRED_ADMISSION,
-      isRecordedExpiry,
+      (row) => isRecordedExpiry(row) && (row.completionClaim ?? null) === (session.completionClaim ?? null),
     );
   }
 
@@ -2945,12 +2941,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                     });
                     abortedMultipart++;
                 } catch (error) {
-                    // Kept, with its row, for the next sweep until storage
-                    // confirms the release (an upload it reports gone is).
-                    // Past MULTIPART_ABORT_RETRY_MS the provider's lifecycle
-                    // rule for incomplete uploads applies.
+                    // Keep the upload ID until storage confirms it is gone.
                     const gone = isNotFoundError(error, { names: ['NotFound', 'NoSuchUpload'], statusCode: 404, stringCodes: ['STORAGE_NOT_FOUND'] });
-                    if (!gone && Date.now() - Date.parse(session.expiresAt) < MULTIPART_ABORT_RETRY_MS) continue;
+                    if (!gone) continue;
                 }
             }
 

@@ -772,7 +772,7 @@ export const fileFnClientContract = {
           idempotencyKey: {
             type: 'string',
             deprecated: true,
-            description: 'Deprecated: send the x-idempotency-key header. Honored only without that header (or with the same value) and answered with a deprecation warning; ignored after the next minor release.',
+            description: 'Deprecated: send the x-idempotency-key header. If both forms are present they must match. A deprecation warning is returned when the server takes the key from the body. The body form will be ignored after the next minor release.',
           },
         },
         required: ['policy', 'fileName', 'size', 'mimeType'],
