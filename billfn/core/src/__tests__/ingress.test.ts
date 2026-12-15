@@ -14,6 +14,7 @@ import type {
 
 const TOKEN = 'internal-token-for-tests';
 const SIGNING_SECRET = 'dodo-signing-secret';
+const LOOKUP_TIMEOUT_MS = 3_000;
 const REGION_IDS = ['insouth', 'useast', 'euwest'] as const;
 type RegionId = (typeof REGION_IDS)[number];
 
@@ -163,6 +164,7 @@ function createHarness(
     appleOwner?: { region: RegionId; originalTransactionId: string };
     /** Regions whose owner lookup never answers (until the ingress aborts it). */
     hangingLookups?: RegionId[];
+    lookupDelayMs?: number;
     /** Regions whose forwarded delivery fails at the network level. */
     unreachableForward?: RegionId[];
     ingress?: Partial<BillFnWebhookIngressConfig>;
@@ -196,6 +198,9 @@ function createHarness(
           request.signal.addEventListener('abort', () => reject(new Error('aborted')));
         });
       }
+      if (options.lookupDelayMs) {
+        await new Promise((resolve) => setTimeout(resolve, options.lookupDelayMs));
+      }
     } else {
       region.forwarded.push(request.clone());
       if (options.unreachableForward?.includes(region.id)) {
@@ -210,7 +215,7 @@ function createHarness(
     defaultRegion: 'useast',
     internalToken: TOKEN,
     fetch: fetchImpl as typeof fetch,
-    lookupTimeoutMs: 50,
+    lookupTimeoutMs: LOOKUP_TIMEOUT_MS,
     onRoute: (decision) => decisions.push(decision),
     ...options.ingress
   });
@@ -365,7 +370,7 @@ describe('createWebhookIngress', () => {
   });
 
   it('sends an event no region owns to the default region, which stores it as unlinked', async () => {
-    const harness = createHarness();
+    const harness = createHarness({ lookupDelayMs: 75 });
 
     const response = await harness.ingress.handle('dodo', dodoDelivery(dodoEvent('sub_nobody')));
 
@@ -379,9 +384,10 @@ describe('createWebhookIngress', () => {
   });
 
   it('routes an event for a reference a write saved pending as replaced to the region that holds it', async () => {
-    const harness = createHarness();
+    const harness = createHarness({ lookupDelayMs: 75 });
     const session = await checkout(harness.regions.euwest, 'dodo', 'user_pending');
-    await harness.ingress.handle('dodo', dodoDelivery(dodoEvent(session.providerSubscriptionId as string)));
+    const initial = await harness.ingress.handle('dodo', dodoDelivery(dodoEvent(session.providerSubscriptionId as string)));
+    expect(initial.status).toBe(200);
     await markReplacedReferencePending(harness.regions.euwest, 'sub_dropped_pending');
     harness.decisions.length = 0;
 

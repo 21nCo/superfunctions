@@ -443,6 +443,8 @@ export interface BillFnProviderCapabilities {
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
+  /** The adapter can read an existing provider binding without a catalog price. */
+  syncLinkedSubscription?: boolean;
   restorePurchases: boolean;
   webhookIngestion: boolean;
   changeSubscription?: boolean;
@@ -613,6 +615,14 @@ export interface BillFnSyncSubscriptionInput {
   price: BillFnPriceDefinition;
 }
 
+/** A read of an existing provider binding whose catalog price was retired. */
+export interface BillFnLinkedSubscriptionInput {
+  subscription: BillFnSubscription;
+  priceKind?: BillingPriceKind;
+  plan?: undefined;
+  price?: undefined;
+}
+
 export interface BillFnCancelSubscriptionInput {
   subscription: BillFnSubscription;
   reason?: string;
@@ -716,6 +726,8 @@ export interface BillFnProviderAdapter {
   createCheckout?(input: BillFnCreateCheckoutInput): Promise<BillFnProviderCheckoutResult>;
   verifyCheckout?(input: BillFnVerifyCheckoutInput): Promise<BillFnVerifiedBillingState>;
   fetchSubscription?(input: BillFnSyncSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
+  /** Reads a stored binding without a catalog price; used only when `capabilities.syncLinkedSubscription` is set. */
+  fetchLinkedSubscription?(input: BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
   cancelSubscription?(input: BillFnCancelSubscriptionInput): Promise<BillFnProviderOperationResult | null>;
   changeSubscription?(input: BillFnChangeSubscriptionInput): Promise<BillFnProviderOperationResult>;
   resumeSubscription?(input: BillFnResumeSubscriptionInput): Promise<BillFnProviderOperationResult>;
@@ -909,7 +921,7 @@ export type BillFnEntitlementChangeCause = 'subscription' | 'projection' | 'gran
 
 export interface BillFnLifecycleEventDataMap {
   /**
-   * A subscription write changed effective entitlements, or a grant started or ended.
+   * A paid projection changed effective entitlements, or a grant started or ended.
    * Read `getEntitlements` for the account's current effective entitlements.
    */
   'entitlement.changed': {
@@ -918,7 +930,7 @@ export interface BillFnLifecycleEventDataMap {
     status: EntitlementStatus;
     subscriptionId?: string;
     grantId?: string;
-    /** The features and limits after a subscription write (cause `subscription` or `projection`). */
+    /** The projected features and limits for cause `subscription` or `projection`. */
     features?: Record<string, boolean>;
     limits?: Record<string, number>;
     previousPlanKey?: string | null;
@@ -1394,6 +1406,8 @@ export interface BillFnInstance {
   refundCharge(input: BillFnRefundChargeRequest): Promise<BillFnRefundChargeResponse>;
   syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse>;
   restorePurchases(input: BillFnRestorePurchasesRequest): Promise<BillFnRestorePurchasesResponse>;
+  /** Rebuilds the account's paid snapshot from stored subscriptions and returns it with the current grant overlay. */
+  recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;

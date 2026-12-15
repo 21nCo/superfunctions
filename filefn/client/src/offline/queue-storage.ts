@@ -70,14 +70,14 @@ export async function usage(this: QueueContext): Promise<OfflineQueueUsage> {
 
 export function partitionId(this: QueueContext): Promise<string> {
   // A failed hash is not kept: the next call tries again.
-  this.partitionIdPromise ??= sha256Hex(this.identity).then(
+  this.state.partitionIdPromise ??= sha256Hex(this.identity).then(
     (hex) => `p_${hex}`,
     (error) => {
-      this.partitionIdPromise = undefined;
+      this.state.partitionIdPromise = undefined;
       throw error;
     },
   );
-  return this.partitionIdPromise;
+  return this.state.partitionIdPromise;
 }
 
 export async function partitionLockName(this: QueueContext): Promise<string> {
@@ -125,22 +125,22 @@ export async function transact<T>(
         const partitionDir = await this.partitionDir(root);
         const read = await this.readRevision(partitionDir);
         const tx: TxRevision = { partitionDir, epoch: read.epoch, value: read.value, bumped: false, marks: read.marks };
-        this.seenRevision = revisionToken(tx);
-        this.txFence = fence;
-        this.txRevision = tx;
+        this.state.seenRevision = revisionToken(tx);
+        this.state.txFence = fence;
+        this.state.txRevision = tx;
         try {
           await recoverAction.call(this, partitionDir, () => (recovering = true)).then(() => (recovering = false)); // before `fn` reads anything
           const value = await fn(root);
           if (options.disclose) await fence();
           return value;
         } finally {
-          this.txFence = undefined;
-          this.txRevision = undefined;
+          this.state.txFence = undefined;
+          this.state.txRevision = undefined;
         }
       }),
     );
   } catch (error) {
-    if (this.disposed && isAbort(error)) {
+    if (this.state.disposed && isAbort(error)) {
       throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
     }
     throw error;
@@ -222,7 +222,7 @@ export async function writeMeta(
   partitionDir: OfflineQueueDirectoryHandle,
   meta: PartitionMeta,
 ): Promise<void> {
-  const tx = this.txRevision;
+  const tx = this.state.txRevision;
   // The transaction's partition revision travels with every meta write:
   // raised by the first change of the transaction, kept by later ones.
   if (tx?.bumped) {
@@ -231,7 +231,7 @@ export async function writeMeta(
   } else if (tx) {
     raiseRevision(tx, meta);
   }
-  await writeFile(partitionDir, PARTITION_META_FILE, await frameRecord(meta), this.txFence);
+  await writeFile(partitionDir, PARTITION_META_FILE, await frameRecord(meta), this.state.txFence);
   if (tx && !tx.bumped) this.noteRevision(tx, meta);
   if (tx) await this.clearRevisionMarks(tx);
 }
@@ -243,12 +243,12 @@ export async function writeMeta(
  * any read that missed the change.
  */
 export async function bumpRevision(this: QueueContext, markWhenFull = true): Promise<void> {
-  const tx = this.txRevision;
+  const tx = this.state.txRevision;
   if (!tx || tx.bumped) return;
   const meta = await this.loadMeta(tx.partitionDir);
   raiseRevision(tx, meta);
   try {
-    await writeFile(tx.partitionDir, PARTITION_META_FILE, await frameRecord(meta), this.txFence);
+    await writeFile(tx.partitionDir, PARTITION_META_FILE, await frameRecord(meta), this.state.txFence);
   } catch (error) {
     if (!isQuotaError(error) || !markWhenFull) throw error;
     // Out of storage: raised by an empty revision mark instead, above every
@@ -257,11 +257,11 @@ export async function bumpRevision(this: QueueContext, markWhenFull = true): Pro
     // cannot be created, the quota error propagates and nothing changed.
     // The marks it supersedes go, so at most one is left while the disk is full.
     const value = Math.max(tx.value + 1, meta.revision);
-    await this.txFence?.();
+    await this.state.txFence?.();
     await tx.partitionDir.getFileHandle(`${REVISION_MARK_PREFIX}${value}`, { create: true });
     tx.value = value;
     tx.bumped = true;
-    this.seenRevision = revisionToken(tx);
+    this.state.seenRevision = revisionToken(tx);
     await this.clearRevisionMarks(tx);
     tx.marks.push(`${REVISION_MARK_PREFIX}${value}`);
     return;
@@ -278,7 +278,7 @@ export async function bumpRevision(this: QueueContext, markWhenFull = true): Pro
 export async function clearRevisionMarks(this: QueueContext, tx: TxRevision): Promise<void> {
   for (const mark of tx.marks.splice(0)) {
     try {
-      await this.txFence?.();
+      await this.state.txFence?.();
       await removeEntry(tx.partitionDir, mark);
     } catch {
       // A mark left behind only keeps the revision at or below the meta's.
@@ -290,7 +290,7 @@ export function noteRevision(this: QueueContext, tx: TxRevision, meta: Partition
   tx.epoch = meta.epoch ?? '';
   tx.value = meta.revision;
   tx.bumped = true;
-  this.seenRevision = revisionToken(tx);
+  this.state.seenRevision = revisionToken(tx);
 }
 
 /**
@@ -332,11 +332,11 @@ export async function removePath(
   name: string,
   recursive = false,
 ): Promise<void> {
-  await this.txFence?.();
+  await this.state.txFence?.();
   await this.bumpRevision(); // durable first (a mark when full): a read before the removal is never delivered after it
   // Fenced directly before the destructive call: a switch or dispose while
   // the revision write closed keeps the bytes for their principal.
-  await this.txFence?.();
+  await this.state.txFence?.();
   await removeEntry(dir, name, recursive);
 }
 
@@ -478,7 +478,7 @@ export async function writeRecord(
   await this.bumpRevision();
   record.revision += 1;
   record.updatedAt = new Date().toISOString();
-  await writeFile(dir, JOURNAL_FILE, await frameRecord(record), this.txFence);
+  await writeFile(dir, JOURNAL_FILE, await frameRecord(record), this.state.txFence);
 }
 
 /** `target` is the entry being staged: reclamation never removes it, so the new generation keeps its directory. */
@@ -655,7 +655,7 @@ async function recoverAction(this: QueueContext, partitionDir: Dir, strict: () =
   const action = meta.action;
   if (!action) return;
   strict();
-  await this.txFence!();
+  await this.state.txFence!();
   if (action.key !== (await this.entryKey(action.entryId))) throw unrecoverable('A pending action names another entry key');
   const dir = await getDir(partitionDir, action.key);
   const read: JournalRead = dir ? await this.inspectJournal(dir) : { state: 'missing' };
