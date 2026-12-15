@@ -290,11 +290,16 @@ describe('two tabs sharing one storage and lock manager', () => {
     expect(await b.get(FILE_ID)).toMatchObject({ phase: 'published', upload: { versionId: 'ver_1' } });
   });
 
-  it.each(['replaced', 'removed'] as const)('replans a %s generation in the same batch after its upload resolves', async (change) => {
+  it.each([
+    ['replaced', 'succeeds'],
+    ['removed', 'succeeds'],
+    ['replaced', 'fails'],
+  ] as const)('replans a %s generation in the same batch after its upload %s', async (change, outcome) => {
     const oldUpload = deferred<{ fileId: string; versionId: string }>();
     const started = deferred<string>();
     const uploader = recordingUploader();
-    const upload = vi.fn(uploader.upload).mockImplementationOnce((input) => {
+    const upload = vi.fn(uploader.upload).mockImplementationOnce(async (input) => {
+      await input.assertPrincipal();
       started.resolve(input.idempotencyKey);
       return oldUpload.promise;
     });
@@ -308,9 +313,10 @@ describe('two tabs sharing one storage and lock manager', () => {
     const replacement = change === 'replaced'
       ? (await stage(b, 'new', { expectedGeneration: old.entry.generation })).entry
       : undefined;
-    if (!replacement) expect(await b.abortStaged(FILE_ID, old.entry.generation)).toBe(true);
+    if (!replacement) expect(await b.cancel(FILE_ID, old.entry.generation)).toBe(true);
 
-    oldUpload.resolve({ fileId: FILE_ID, versionId: 'ver_old' });
+    if (outcome === 'succeeds') oldUpload.resolve({ fileId: FILE_ID, versionId: 'ver_old' });
+    else oldUpload.reject(new Error('test upload failure'));
     expect(await running).toMatchObject([
       {
         entryId: FILE_ID,
