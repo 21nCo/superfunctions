@@ -286,7 +286,8 @@ export class OfflineQueue {
   /** What this environment supports. Durable operations fail closed when `durable` is false. */
   capabilities(): OfflineQueueCapabilities {
     const base = { storage: this.storageSource, locks: this.lockSource };
-    if (this.storageSource === 'unavailable' || !hasSecureRandom())
+    // Partition and entry names are SHA-256 digests, so durable storage needs crypto.subtle too.
+    if (this.storageSource === 'unavailable' || !hasSecureRandom() || typeof globalThis.crypto?.subtle?.digest !== 'function')
       return { durable: false, ...base, reason: 'storage-unavailable' };
     if (this.lockSource === 'unavailable') return { durable: false, ...base, reason: 'locks-unavailable' };
     return { durable: true, ...base };

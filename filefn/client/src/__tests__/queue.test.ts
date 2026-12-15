@@ -90,6 +90,33 @@ function journalOf(entryId: string): MemoryFile {
   return found;
 }
 
+/** The committed journal record of an entry (a checksum line, then the JSON). */
+function journalRecord(entryId: string): { current: { dataRemoved?: boolean } } {
+  const text = new TextDecoder().decode(journalOf(entryId).content);
+  return JSON.parse(text.slice(text.indexOf('\n') + 1));
+}
+
+/** The partition's committed metadata (a checksum line, then the JSON). */
+async function partitionMeta(): Promise<{ action?: { kind: string } }> {
+  const text = new TextDecoder().decode(((await partitionDir()).entries.get('partition.json') as MemoryFile).content);
+  return JSON.parse(text.slice(text.indexOf('\n') + 1));
+}
+
+/**
+ * Kills the tab at the first storage step `at` matches: that step and every
+ * later one fail (its rollback included), as if the tab died there, until the
+ * test clears the fault and reloads.
+ */
+function killTabAt(at: (path: string, step: string) => boolean): void {
+  let dead = false;
+  storage.storage.fault = (path, step) => {
+    if (dead || at(path, step)) {
+      dead = true;
+      throw new Error('crash');
+    }
+  };
+}
+
 async function writeCommitted(dir: MemoryDirectory, name: string, text: string): Promise<void> {
   const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
   await writable.write(text);
@@ -146,6 +173,13 @@ describe('identifier randomness', () => {
     expect(dataFiles()).toHaveLength(2);
     expect(random).not.toHaveBeenCalled();
     b.dispose();
+
+    // A secure generator without crypto.subtle cannot name the partition: not durable either.
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
+    const c = tab('c');
+    expect(c.capabilities()).toMatchObject({ durable: false, reason: 'storage-unavailable' });
+    expect(await c.stage({ policy: 'p', file: new Blob(['new']), fileId: FILE_ID })).toEqual({ status: 'refused', reason: 'storage-unavailable' });
+    c.dispose();
     random.mockRestore();
   });
 });
@@ -226,37 +260,79 @@ describe('two tabs sharing one storage and lock manager', () => {
   });
 });
 
+describe('late hook results', () => {
+  it('never applies a verification that finishes after its generation was replaced', async () => {
+    const verifying = deferred<{ verified: true }>();
+    const verify = vi.fn(() => verifying.promise);
+    const publish = vi.fn(async () => ({}));
+    const a = tab('a', { hooks: { verify, publish: { run: publish } } });
+    await stage(a, 'old');
+    const running = a.process(FILE_ID);
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(1));
+    await stage(tab('b'), 'new');
+
+    verifying.resolve({ verified: true });
+    expect(await running).toEqual({ status: 'superseded' });
+    expect(publish).not.toHaveBeenCalled();
+    expect(await tab('c').get(FILE_ID)).toMatchObject({ generation: 2, phase: 'staged', state: 'provisional' });
+    expect(journalRecord(FILE_ID).current).not.toHaveProperty('verification');
+  });
+
+  it('records no publication result that arrives after its queue was disposed, and reconciles it in the next tab', async () => {
+    const publishing = deferred<{ result?: unknown }>();
+    const run = vi.fn(() => publishing.promise);
+    const a = tab('a', { hooks: { publish: { run } } });
+    await stage(a);
+    const running = a.process(FILE_ID);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    locks.closeTab('a');
+    a.dispose();
+    await expect(running).rejects.toMatchObject({ code: 'FILEFN_QUEUE_DISPOSED' });
+    const journal = journalOf(FILE_ID).content;
+
+    publishing.resolve({ result: 'late' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(journalOf(FILE_ID).content).toBe(journal);
+    const b = tab('b', { hooks: { publish: { run } } });
+    expect(await b.get(FILE_ID)).toMatchObject({ phase: 'publishing', state: 'provisional' });
+    expect(await b.process(FILE_ID)).toMatchObject({ status: 'provisional', reason: 'needs-reconcile' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('crash and reload', () => {
   it('leaves no entry when staging is interrupted before the journal commits, and reclaims the orphaned data', async () => {
     const a = tab('a');
-    storage.storage.fault = (path, step) => {
-      if (path.endsWith('journal.json') && step === 'close') throw new Error('crash');
-    };
-    await expect(stage(a)).rejects.toThrow('crash');
+    killTabAt((path, step) => path.endsWith('journal.json') && step === 'close');
+    await expect(stage(a)).rejects.toThrow();
     storage.storage.fault = undefined;
+    locks.closeTab('a');
+    a.dispose();
+    // The killed tab left its pending create action, an empty journal and the staged bytes.
+    expect(await partitionMeta()).toMatchObject({ action: { kind: 'create' } });
+    expect(dataFiles()).toHaveLength(1);
 
     const reloaded = tab('a2');
     expect(await reloaded.list()).toEqual([]);
     await reloaded.reclaim();
-    // Only the partition's generation counter remains.
+    // Only the partition's generation counter remains, with no pending action.
     expect(storage.root.files()).toEqual([expect.stringMatching(/\/partition\.json$/)]);
+    expect((await partitionMeta()).action).toBeUndefined();
   });
 
   it('recovers an entry whose first journal a killed tab left empty, and fails closed once a committed journal is damaged', async () => {
     const a = tab('a', { limits: { maxEntries: 2, maxBytes: 100 } });
     await stage(a, 'other', { entryId: 'other' });
     // A tab killed between creating journal.json and closing its writable leaves it empty.
-    let crashed = false;
-    storage.storage.fault = (path, step) => {
-      if (!crashed && path.endsWith('journal.json') && step === 'close') {
-        crashed = true;
-        throw new Error('crash');
-      }
-    };
-    await expect(stage(a, 'first-bytes')).rejects.toThrow('crash');
+    killTabAt((path, step) => path.endsWith('journal.json') && step === 'close');
+    await expect(stage(a, 'first-bytes')).rejects.toThrow();
     storage.storage.fault = undefined;
     locks.closeTab('a');
     a.dispose();
+    expect(await partitionMeta()).toMatchObject({ action: { kind: 'create' } });
+    expect(storage.root.files().filter((path) => path.endsWith('journal.json'))).toHaveLength(2);
+    expect(() => journalOf(FILE_ID)).toThrow();
+    expect(dataFiles()).toHaveLength(2);
 
     const reloaded = tab('a2', { limits: { maxEntries: 2, maxBytes: 100 } });
     expect((await reloaded.list()).map((e) => e.entryId)).toEqual(['other']);
@@ -355,6 +431,7 @@ describe('crash and reload', () => {
     const reloaded = tab('a2', { hooks });
     expect((await reloaded.list())[0]).toMatchObject({ phase: 'verifying', state: 'provisional', pending: { stage: 'verification' } });
     expect(settled).toBe(false);
+    expect(events).toContain('provisional:verifying');
     expect(events.every((e) => e.startsWith('provisional:'))).toBe(true);
 
     outcome = async () => ({ verified: false, reason: 'checksum mismatch' });
@@ -420,12 +497,14 @@ describe('crash and reload', () => {
     await stage(tab('a', { hooks: { publish: { run } } }));
     await expect(tab('a', { hooks: { publish: { run } } }).process(FILE_ID)).rejects.toThrow('crash');
     storage.storage.fault = undefined;
+    expect(journalRecord(FILE_ID).current.dataRemoved).toBeUndefined();
 
     const reloaded = tab('a2', { hooks: { publish: { run } } });
     expect((await reloaded.list())[0]).toMatchObject({ state: 'published' });
     await reloaded.processAll();
     expect(run).toHaveBeenCalledTimes(1);
     expect(dataFiles()).toEqual([]);
+    expect(journalRecord(FILE_ID).current.dataRemoved).toBe(true);
   });
 });
 

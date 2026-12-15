@@ -12,11 +12,11 @@ import type {
  */
 
 /**
- * Called before each directory or file creation, write, commit and content read
- * (`read`: a blob's text() or arrayBuffer()); throw to inject a fault (a
- * crash, a full disk, a transient NotReadableError).
+ * Called before each directory or file creation, write, commit, removal and
+ * content read (`read`: a blob's text() or arrayBuffer()); throw to inject a
+ * fault (a crash, a full disk, a transient NotReadableError).
  */
-export type StorageFault = (path: string, step: 'mkdir' | 'create' | 'write' | 'close' | 'read') => void;
+export type StorageFault = (path: string, step: 'mkdir' | 'create' | 'write' | 'close' | 'read' | 'remove') => void;
 
 interface Storage {
   fault?: StorageFault;
@@ -61,6 +61,7 @@ export class MemoryDirectory implements OfflineQueueDirectoryHandle {
   async removeEntry(name: string, options?: { recursive?: boolean }): Promise<void> {
     const entry = this.entries.get(name);
     if (!entry) throw notFound(name);
+    this.storage.fault?.(`${this.path}/${name}`, 'remove');
     if (entry instanceof MemoryDirectory && entry.entries.size > 0 && !options?.recursive) {
       throw new DOMException(`${name} is not empty`, 'InvalidModificationError');
     }
@@ -197,7 +198,11 @@ export class SharedLockManager {
         this.waiting.set(name, list);
       });
     }
-    if (this.closed.has(tab)) throw new DOMException('Tab closed', 'AbortError');
+    if (this.closed.has(tab)) {
+      // A closed tab never takes the lock it was woken for: the next waiter gets it.
+      this.waiting.get(name)?.shift()?.();
+      throw new DOMException('Tab closed', 'AbortError');
+    }
     return this.run(tab, name, callback);
   }
 
