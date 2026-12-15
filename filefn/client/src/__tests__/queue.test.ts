@@ -244,11 +244,12 @@ describe('two tabs sharing one storage and lock manager', () => {
     const upload = deferred<{ fileId: string; versionId: string }>();
     const verify = vi.fn(async () => ({ verified: true as const }));
     const publish = vi.fn(async () => ({}));
-    const a = tab('a', { uploader: { upload: () => upload.promise }, hooks: { verify, publish: { run: publish } } });
+    const uploadOld = vi.fn(() => upload.promise);
+    const a = tab('a', { uploader: { upload: uploadOld }, hooks: { verify, publish: { run: publish } } });
     const b = tab('b');
     await stage(a, 'old');
     const running = a.process(FILE_ID);
-    await vi.waitFor(() => expect(locks.heldNames().some((n) => n.includes(':entry:'))).toBe(true));
+    await vi.waitFor(() => expect(uploadOld).toHaveBeenCalledTimes(1));
     await stage(b, 'new');
 
     upload.resolve({ fileId: FILE_ID, versionId: 'ver_old' });
@@ -547,10 +548,12 @@ describe('principal partitions', () => {
   it('fences late upload and hook results of a disposed principal’s queue', async () => {
     const upload = deferred<{ fileId: string; versionId: string }>();
     const publish = vi.fn(async () => ({}));
-    const alice = tab('a', { uploader: { upload: () => upload.promise }, hooks: { publish: { run: publish } } });
+    const uploadLate = vi.fn(() => upload.promise);
+    const alice = tab('a', { uploader: { upload: uploadLate }, hooks: { publish: { run: publish } } });
     await stage(alice);
     const running = alice.process(FILE_ID);
-    await vi.waitFor(() => expect(locks.heldNames().some((n) => n.includes(':entry:'))).toBe(true));
+    // The uploading journal is committed and the request is out.
+    await vi.waitFor(() => expect(uploadLate).toHaveBeenCalledTimes(1));
     const journalBefore = storage.root.files();
     alice.dispose();
     tab('a', { partition: BOB });

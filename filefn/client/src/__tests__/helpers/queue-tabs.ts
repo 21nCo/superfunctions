@@ -172,6 +172,7 @@ export class SharedLockManager {
     callback: (lock: unknown) => Promise<T>,
   ): Promise<T> {
     if (this.closed.has(tab)) throw new DOMException('Tab closed', 'AbortError');
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     this.requests.push(name);
     if (options.ifAvailable) {
       if (this.held.has(name)) return callback(null);
@@ -198,10 +199,10 @@ export class SharedLockManager {
         this.waiting.set(name, list);
       });
     }
-    if (this.closed.has(tab)) {
-      // A closed tab never takes the lock it was woken for: the next waiter gets it.
+    // A closed tab or an aborted request never takes the lock: the next waiter gets it.
+    if (this.closed.has(tab) || options.signal?.aborted) {
       this.waiting.get(name)?.shift()?.();
-      throw new DOMException('Tab closed', 'AbortError');
+      throw new DOMException(this.closed.has(tab) ? 'Tab closed' : 'Aborted', 'AbortError');
     }
     return this.run(tab, name, callback);
   }
