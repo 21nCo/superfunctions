@@ -3,12 +3,21 @@ name: CliFn OpenAPI compatibility
 on:
   pull_request:
     branches: [dev]
+    # Required CI handles lockfile-only changes across the monorepo.
     paths:
       - "clifn/core/**"
+      # The Windows job builds the DevFn CLI and runs its init fixtures.
       - "devfn/cli/**"
+      - "devfn/compose/**"
+      - "devfn/config/**"
+      - "devfn/core/**"
+      - "devfn/ports/**"
+      - "devfn/processes/**"
+      - "devfn/proxy/**"
+      - "devfn/test-support/**"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
-      - "package-lock.json"
+      - "turbo.json"
 
 permissions:
   contents: read
