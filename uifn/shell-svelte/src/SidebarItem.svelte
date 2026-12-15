@@ -23,6 +23,7 @@
 
 <script lang="ts">
   import { Badge } from '@uifn/components-svelte/badge';
+  import { styledDefaults } from './styled-defaults.js';
   import { getShellContext } from './context.js';
 
   let {
@@ -66,7 +67,7 @@
   {/if}
   <span data-uifn-shell-part="sidebar-item-label" data-visually-hidden={collapsed ? '' : undefined}>{label}</span>
   {#if hasBadge && !collapsed}
-    <Badge data-uifn-shell-part="sidebar-item-badge" variant="secondary" aria-hidden="true">{badge}</Badge>
+    <Badge {...styledDefaults} data-uifn-shell-part="sidebar-item-badge" variant="secondary" aria-hidden="true">{badge}</Badge>
   {/if}
 {/snippet}
 

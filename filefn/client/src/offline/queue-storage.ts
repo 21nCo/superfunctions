@@ -10,8 +10,8 @@ import type { QueueContext } from './queue-context.js';
 import {
   type AfterReturn,
   sha256Hex,
-  type Fence,
   abortError,
+  raceCallerCallback,
   withLinkedSignal,
   type TxRevision,
   revisionToken,
@@ -88,8 +88,16 @@ export async function entryKey(this: QueueContext, entryId: string): Promise<str
   return `e_${(await sha256Hex(JSON.stringify(['entry', entryId]))).slice(0, 40)}`;
 }
 
+export type TransactionOptions = {
+  signal?: AbortSignal;
+  /** Cancels root lookup, lock admission and the first principal check before staging. */
+  admissionSignal?: AbortSignal;
+  disclose?: boolean;
+  anyPrincipal?: boolean;
+};
+
 /**
- * Runs `fn` under the partition lock, behind a fence (see `Fence`) checked
+ * Runs `fn` under the partition lock, behind a fence checked
  * once the lock is held, right before every file commit or removal `fn`
  * makes, and, with `disclose`, again before what `fn` read is returned.
  * Throws FILEFN_QUEUE_DISPOSED once disposed, an AbortError once `signal`
@@ -99,14 +107,17 @@ export async function entryKey(this: QueueContext, entryId: string): Promise<str
 export async function transact<T>(
   this: QueueContext,
   fn: (root: OfflineQueueDirectoryHandle) => Promise<T>,
-  options: { signal?: AbortSignal; disclose?: boolean; anyPrincipal?: boolean } = {},
+  options: TransactionOptions = {},
 ): Promise<T> {
   this.assertUsable();
   const name = await this.partitionLockName();
-  const root = await this.getRoot!();
+  const root = options.admissionSignal
+    ? await raceCallerCallback(() => this.getRoot!(), [options.admissionSignal, this.lifetime.signal])
+    : await this.getRoot!();
   const signal = options.signal;
+  let entered = false;
   let recovering = false; // a pending action is recovered behind the principal check, also when the transaction is exempt
-  const fence: Fence = async () => {
+  const fence = async (signal = options.signal) => {
     this.assertUsable();
     if (signal?.aborted) throw abortError();
     // Only `withdrawDispatch` skips the principal (see there).
@@ -117,9 +128,10 @@ export async function transact<T>(
   try {
     // A stopped call (its pass or caller signal) stops waiting for the lock
     // as a disposal does, without taking it.
-    return await withLinkedSignal([signal, this.lifetime.signal], (waiting) =>
+    return await withLinkedSignal([signal, options.admissionSignal, this.lifetime.signal], (waiting) =>
       this.coordinator!.request(name, { signal: waiting }, async () => {
-        await fence();
+        entered = true;
+        await fence(options.admissionSignal ? waiting : signal);
         // Every transaction reads the partition revision first (see
         // `seenRevision`); a change raises it before its first write.
         const partitionDir = await this.partitionDir(root);
@@ -140,9 +152,12 @@ export async function transact<T>(
       }),
     );
   } catch (error) {
-    if (this.state.disposed && isAbort(error)) {
+    // Web Locks can reject with any signal reason before granting the lock.
+    const abortedWhileWaiting = !entered && (signal?.aborted || options.admissionSignal?.aborted || this.lifetime.signal.aborted);
+    if (this.state.disposed && (abortedWhileWaiting || isAbort(error))) {
       throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
     }
+    if (abortedWhileWaiting) throw abortError();
     throw error;
   }
 }

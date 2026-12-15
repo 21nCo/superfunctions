@@ -43,6 +43,7 @@
   import { tick, untrack } from 'svelte';
   import { Command } from '@uifn/components-svelte/command';
   import { Dialog } from '@uifn/components-svelte/dialog';
+  import { styledDefaults } from './styled-defaults.js';
   import { ShortcutError, type CommandSearch, type CommandSnapshot } from '@uifn/shell';
   import { getShortcuts, shortcutLabels } from './shortcuts.svelte.js';
 
@@ -328,15 +329,16 @@
   }
 </script>
 
-<Dialog.Root open={open && portalReady} onOpenChange={setOpen}>
+<Dialog.Root {...styledDefaults} open={open && portalReady} onOpenChange={setOpen}>
   <span hidden data-uifn-shell-part="command-palette-mount" bind:this={mountMarker}></span>
   <!-- The portal reads its container when it mounts, so a new container mounts a new portal. -->
   {#key portalTarget}
-  <Dialog.Portal container={portalTarget}>
-    <Dialog.Backdrop data-uifn-shell-part="command-palette-backdrop" />
-    <Dialog.Positioner data-uifn-shell-part="command-palette-positioner">
-      <Dialog.Content aria-label={label} class={className} data-uifn-shell-part="command-palette">
+  <Dialog.Portal {...styledDefaults} container={portalTarget}>
+    <Dialog.Backdrop {...styledDefaults} data-uifn-shell-part="command-palette-backdrop" />
+    <Dialog.Positioner {...styledDefaults} data-uifn-shell-part="command-palette-positioner">
+      <Dialog.Content {...styledDefaults} aria-label={label} class={className} data-uifn-shell-part="command-palette">
         <Command.Root
+          {...styledDefaults}
           items={open && portalReady ? items : []}
           filter={showAll}
           {open}
@@ -347,9 +349,9 @@
           data-uifn-shell-part="command-palette-command"
           data-mode={commandsOnly ? 'commands' : 'search'}
         >
-          <Command.Label>{label}</Command.Label>
-          <Command.Input {placeholder} onkeydown={handleInputKeydown} />
-          <Command.List>
+          <Command.Label {...styledDefaults}>{label}</Command.Label>
+          <Command.Input {...styledDefaults} {placeholder} onkeydown={handleInputKeydown} />
+          <Command.List {...styledDefaults}>
             {#each sections as section (section.group ?? null)}
               {#if section.group === undefined}
                 {#each section.items as entry (entry.key)}
@@ -357,8 +359,8 @@
                 {/each}
               {:else}
                 {@const token = untrack(() => groupToken(section.group!))}
-                <Command.Group value={token} aria-label={groupLabel(section.group)}>
-                  <Command.GroupHeading value={token}>{groupLabel(section.group)}</Command.GroupHeading>
+                <Command.Group {...styledDefaults} value={token} aria-label={groupLabel(section.group)}>
+                  <Command.GroupHeading {...styledDefaults} value={token}>{groupLabel(section.group)}</Command.GroupHeading>
                   {#each section.items as entry (entry.key)}
                     {@render row(entry)}
                   {/each}
@@ -366,13 +368,13 @@
               {/if}
             {/each}
             {#if loading}
-              <Command.Loading aria-live="off">{loadingText}</Command.Loading>
+              <Command.Loading {...styledDefaults} aria-live="off">{loadingText}</Command.Loading>
             {:else if entries.length === 0}
-              <Command.Empty aria-live="off">{emptyText}</Command.Empty>
+              <Command.Empty {...styledDefaults} aria-live="off">{emptyText}</Command.Empty>
             {/if}
           </Command.List>
         </Command.Root>
-        <Dialog.Close aria-label={closeLabel} data-uifn-shell-part="command-palette-close">
+        <Dialog.Close {...styledDefaults} aria-label={closeLabel} data-uifn-shell-part="command-palette-close">
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8" /></svg>
         </Dialog.Close>
         <div role="status" data-uifn-shell-part="command-palette-status">{open ? status : ''}</div>
@@ -383,7 +385,7 @@
 </Dialog.Root>
 
 {#snippet row(entry: Entry)}
-  <Command.Item value={entry.key}>
+  <Command.Item {...styledDefaults} value={entry.key}>
     {#if entry.icon && icon}
       <span data-uifn-shell-part="command-palette-icon" aria-hidden="true">{@render icon(entry.icon, entry.result)}</span>
     {/if}
@@ -391,7 +393,7 @@
     {#if entry.shortcut}
       {@const hint = labels.describe(entry.shortcut)}
       {#if hint}
-        <Command.Shortcut value={entry.key}>{hint}</Command.Shortcut>
+        <Command.Shortcut {...styledDefaults} value={entry.key}>{hint}</Command.Shortcut>
       {/if}
     {/if}
   </Command.Item>
