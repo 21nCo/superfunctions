@@ -306,8 +306,7 @@ function isExpiredAt(expiresAt: string): boolean {
   return expiresAtMs <= Date.now();
 }
 
-// An expiry uses the terminal status understood by 0.7. The v2 marker
-// preserves its distinct public outcome without relying on a worker's clock.
+// Store expiry as a refusal so 0.7 workers honor the same terminal decision.
 const EXPIRED_ADMISSION = { status: 'refused', admission: 'expired' } as const;
 
 function isRecordedExpiry(session: Pick<UploadSession, 'status' | 'admission'>): boolean {
@@ -1664,7 +1663,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // from the write's result: an adapter that reselects the row with the
       // original condition throws or returns nothing for a write that landed.
       const updateKeyIf = async (
-        row: Pick<UploadSession, 'uploadSessionId'>,
+        uploadSessionId: string,
         data: Partial<UploadSession>,
         unused = false,
       ) => {
@@ -1672,7 +1671,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           await db.update<UploadSession | null | undefined>({
             model: 'uploadSessions',
             where: [
-              { field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId },
+              { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
               { field: 'admission', operator: 'eq', value: PENDING_ADMISSION },
               // `unused`: only while no upload or completion has touched it.
               ...(unused
@@ -1688,19 +1687,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         } catch {
           // Decided by the row below.
         }
-        return db.findOne<UploadSession>({
-          model: 'uploadSessions',
-          where: [{ field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId }],
-          namespace,
-        });
+        return readSession(uploadSessionId);
       };
       // Unkeys a session pending admission that no upload or completion has
       // touched and expires it now; the expiry sweep releases its upload
       // (retrying a failed abort). One that was touched stays keyed: a 0.7
       // server may have given it to a retry (it ignores the admission mark).
-      const withdrawKey = async (row: Pick<UploadSession, 'uploadSessionId'>) =>
+      const withdrawKey = async (uploadSessionId: string) =>
         !(await updateKeyIf(
-          row,
+          uploadSessionId,
           { idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           true,
         ))?.idempotencyKey;
@@ -1736,11 +1731,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           ? used
           : [...holders].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uploadSessionId.localeCompare(b.uploadSessionId));
         for (const rival of holders) {
-          if (rival !== candidate && !(await withdrawKey(rival))) throw keyInFlight();
+          if (rival !== candidate && !(await withdrawKey(rival.uploadSessionId))) throw keyInFlight();
         }
         const now = await holdersOf(key);
         if (now.length !== 1 || now[0].uploadSessionId !== candidate.uploadSessionId) throw keyInFlight();
-        const admitted = await updateKeyIf(candidate, { admission: null });
+        const admitted = await updateKeyIf(candidate.uploadSessionId, { admission: null });
         if (!admittedUnder(admitted, key)) throw keyInFlight();
         return admitted;
       };
@@ -2011,21 +2006,20 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // retry may have used it since), never as a fresh session.
       const admitOwnKey = async (key: string) => {
         const holders = await holdersOf(key);
-        const own = { uploadSessionId };
         const asReplay = async () => {
           const recovered = await replayOfKey(key);
           if (typeof recovered === 'object' && recovered.uploadSessionId === uploadSessionId) return recovered;
           throw keyInFlight();
         };
         if (holders.length === 1 && holders[0].uploadSessionId === uploadSessionId) {
-          const row = await updateKeyIf(own, { admission: null });
+          const row = await updateKeyIf(uploadSessionId, { admission: null });
           if (admittedUnder(row, key) && row.idempotencyPayloadHash === expectedHash) {
             return touched(row) || isExpiredAt(row.expiresAt) ? asReplay() : undefined;
           }
           // A 0.7 worker may already have returned this pending session.
           if (row?.idempotencyKey === key && row.admission === PENDING_ADMISSION) throw keyInFlight();
         }
-        if (await withdrawKey(own)) throw keyInFlight();
+        if (await withdrawKey(uploadSessionId)) throw keyInFlight();
         return asReplay();
       };
       if (!scopedIdempotencyKey) {
