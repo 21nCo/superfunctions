@@ -456,8 +456,8 @@ mark the job `exhausted`. For these failures, if another run holds the job or
 the delivery recorded no failure, BillFn
 marks the remaining job `unqueued` so the next backfill can queue it again,
 preserving the other run's lease and status, while that delivery still holds
-its message and no run that started after it has recorded a failure. Such a
-delivery or run decides the job instead, and the capped message is discarded. Once a delivery starts a run, a
+its message. A job another delivery dead-lettered is `stopped`, so the capped
+message is discarded without handing it back. Once a delivery starts a run, a
 backfill's earlier handoff can no longer mark its retry as queued. A contended
 delivery leaves an `unqueued` retry visible to backfill, even if that delivery
 resumes after its queue lease expired, as long as no later run has claimed the
@@ -473,9 +473,9 @@ after confirming the job succeeded or is visible to backfills. If BillFn
 cannot confirm one of those states, it emits
 `billfn.reconciliation.job.cleanup_failed` and retries the message. Other
 failures, such as a domain conflict or a transient store error, dead-letter the
-message at any delivery count. Before it dead-letters a `queued` or `unqueued`
-history retry, BillFn marks it `stopped` (or `exhausted`, for a missing receipt
-or event identity) for the failure that delivery recorded. A `stopped` job
+message at any delivery count. Before it dead-letters a webhook event or replay
+job, BillFn marks it `stopped` (or, for a history retry's missing receipt or
+event identity, `exhausted`) for the failure that delivery recorded. A `stopped` job
 stays runnable by ID, but no backfill or queue message runs it again,
 including one dispatched before it stopped. If that write fails or the delivery
 recorded no failure, BillFn emits `billfn.reconciliation.job.cleanup_failed`

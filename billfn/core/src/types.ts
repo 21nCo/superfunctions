@@ -410,8 +410,9 @@ export interface BillFnReconciliationJob {
    * settlement deferred at or after its event's deadline (the earlier of the provider's event time and its receipt's
    * time, or else its first deferral, `firstDeferredAt`, plus the clock skew, the answer window and one retry), or held
    * receipts refusing it too often (`receiptConflicts`), never a run count. A job marked `exhausted` is never claimed
-   * to run again, by any caller. `stopped` (set only by the service) once its queue message was dead-lettered after
-   * another failure: no backfill, queue message or worker `run` runs it again, and `runReconciliationJob` still can.
+   * to run again, by any caller. `stopped` (on any webhook event or replay job, set only by the service) once its
+   * queue message was dead-lettered after another failure: no backfill, queue message or worker `run` runs it again,
+   * and `runReconciliationJob` still can.
    */
   deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted' | 'stopped';
   /** Queue handoff or stale-redispatch reservation time, independent of the run lease. */
