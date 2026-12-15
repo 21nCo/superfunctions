@@ -13,6 +13,7 @@ import {
   PROCESSING_RUN_KIND,
 } from '../src/index.js';
 import { createMemoryStorage } from './workers/memory-storage.js';
+import { generatedArtifactKeyPattern } from './helpers/processing-settled.js';
 import { createEventEmitter } from '../src/events.js';
 import { createProcessingService } from '../src/processing/service.js';
 
@@ -236,7 +237,7 @@ function hookUploads(storage: StorageAdapter, suffix = '') {
 
 /**
  * Completes the job of a first file, then drops a second file's job by
- * deleting that file during its upload. Both jobs write the same key.
+ * deleting that file during its upload. The processor proposes one key for both, which the server ignores: each version gets an object of its own.
  */
 async function dropJobSharingKey(text: string, policy?: string) {
   const storage = createMemoryStorage();
@@ -250,7 +251,7 @@ async function dropJobSharingKey(text: string, policy?: string) {
   hooked.beforeNextUpload(() => fileFn.deleteFile({ fileId: removed.fileId }, owner));
 
   expect(await handler.handle(queue.jobs[1])).toEqual({ status: 'dropped', reason: 'version-deleted' });
-  return { fileFn, storage, first };
+  return { fileFn, storage, first, uploads: hooked.uploads };
 }
 
 /** A listener that throws. */
@@ -260,9 +261,10 @@ function throwing() {
   });
 }
 
-/** `artifacts/bad` was never stored. */
-async function expectNotStored(storage: StorageAdapter) {
-  await expect(storage.statObject({ key: 'artifacts/bad', target: 'durable' })).rejects.toThrow('object not found');
+/** No artifact object of the invalid result was uploaded (the source file's own upload is not one). */
+function expectNotStored(uploads: { key: string; target?: string }[]) {
+  // Neither under a generated key nor under the processor's own proposed key.
+  expect(uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/') || upload.key === 'artifacts/bad')).toEqual([]);
 }
 
 function nextTurn() {
@@ -685,22 +687,23 @@ describe('processing jobs', () => {
       await expectNothingLeft(paused.adapter, storage, hooked.uploads);
     });
 
-    it('deletes an object whose key another file uses only in a different storage target', async () => {
-      // The archived file's artifact has the same key in the `archive` target.
-      const { fileFn, storage, first: archived } = await dropJobSharingKey('archived', 'archived-note');
+    it.each([
+      ['in a different storage target', 'archived', 'archived-note', 'archive', 'stamp:ARCHIVED'],
+      ['in the same storage target', 'kept', undefined, 'durable', 'stamp:KEPT'],
+    ])("drops only the deleted version's object and keeps another file's artifact %s", async (_case, text, policy, target, expectedText) => {
+      const { fileFn, storage, first, uploads } = await dropJobSharingKey(text, policy);
+      // Each version's artifact has a key of its own, whatever key the processor suggests.
+      const generated = uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
+      expect(generated).toHaveLength(2);
+      await expect(storage.statObject(generated[1])).rejects.toThrow('object not found');
 
-      await expect(storage.statObject({ key: 'artifacts/shared-stamp', target: 'durable' }))
-        .rejects.toThrow('object not found');
-      const [artifact] = await listArtifacts(fileFn, archived.fileId);
-      await expect(readArtifact(fileFn, archived.fileId, artifact.artifactId)).resolves.toBe('stamp:ARCHIVED');
-    });
-
-    it('keeps an object another file still references in the same storage target', async () => {
-      const { fileFn, first: kept } = await dropJobSharingKey('kept');
-
-      const [artifact] = await listArtifacts(fileFn, kept.fileId);
-      expect(artifact.storageKey).toBe('artifacts/shared-stamp');
-      await expect(readArtifact(fileFn, kept.fileId, artifact.artifactId)).resolves.toBeTypeOf('string');
+      const [artifact] = await listArtifacts(fileFn, first.fileId);
+      expect(artifact.storageKey).toMatch(generatedArtifactKeyPattern());
+      await expect(storage.statObject({ key: artifact.storageKey, target })).resolves.toBeDefined();
+      if (target === 'archive') {
+        await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).rejects.toThrow('object not found');
+      }
+      await expect(readArtifact(fileFn, first.fileId, artifact.artifactId)).resolves.toBe(expectedText);
     });
   });
 
@@ -1063,6 +1066,7 @@ describe('processing jobs', () => {
 
   it('removes the completion row of a job whose version is deleted while the row is written', async () => {
     const storage = createMemoryStorage();
+    const hooked = hookUploads(storage);
     let deleteDuringCompletion: (() => Promise<void>) | undefined;
     const database = new Proxy(withUniqueArtifactIds(memoryAdapter()), {
       get(target, property, receiver) {
@@ -1079,9 +1083,8 @@ describe('processing jobs', () => {
         };
       },
     });
-    const { fileFn, queue } = setup([textProcessor('uppercase')], { storage, database });
-    const { fileId, versionId } = await uploadNote(fileFn);
-    const version = await fileFn.services.files.getVersion(fileId, versionId, owner);
+    const { fileFn, queue } = setup([textProcessor('uppercase')], { storage: hooked.storage, database });
+    const { fileId } = await uploadNote(fileFn);
     deleteDuringCompletion = () => fileFn.deleteFile({ fileId }, owner);
 
     expect(await createProcessingJobHandler(fileFn).handle(queue.jobs[0])).toEqual({
@@ -1089,8 +1092,10 @@ describe('processing jobs', () => {
     });
 
     expect(await database.findMany({ model: 'fileArtifacts', where: [], namespace: 'jobs_test' })).toEqual([]);
-    await expect(storage.statObject({ key: `${version.storageKey}.uppercase`, target: 'durable' }))
-      .rejects.toThrow('object not found');
+    // The artifact object the job uploaded under its generated key is gone too.
+    const [artifactUpload] = hooked.uploads.filter((upload) => upload.key.startsWith('filefn/generated-artifacts/'));
+    expect(artifactUpload).toBeDefined();
+    await expect(storage.statObject(artifactUpload)).rejects.toThrow('object not found');
   });
 
   it.each([
@@ -1194,18 +1199,18 @@ describe('processing jobs', () => {
     ];
 
     it.each(invalidResults)('records %s as an error and stores nothing when processing inline', async (_case, result, error) => {
-      const storage = createMemoryStorage();
+      const hooked = hookUploads(createMemoryStorage());
       const service = createProcessingService({
-        db: memoryAdapter(), storage, events: createEventEmitter(), processors: [returning('bad', result)], enabled: true,
+        db: memoryAdapter(), storage: hooked.storage, events: createEventEmitter(), processors: [returning('bad', result)], enabled: true,
       });
 
       expect(await service.runProcessing(inlineInput, owner)).toEqual({ artifactsCreated: 0, errors: [`bad: ${error}`] });
-      await expectNotStored(storage);
+      expectNotStored(hooked.uploads);
     });
 
     it.each(invalidResults)('retries %s with nothing recorded and fails it once retries run out', async (_case, result, error) => {
-      const storage = createMemoryStorage();
-      const { fileFn, queue, database } = setup([returning('bad', result)], { storage });
+      const hooked = hookUploads(createMemoryStorage());
+      const { fileFn, queue, database } = setup([returning('bad', result)], { storage: hooked.storage });
       const failed = vi.fn();
       const completed = vi.fn();
       fileFn.events.on('processing.failed', failed);
@@ -1224,32 +1229,8 @@ describe('processing jobs', () => {
       expect(failed).toHaveBeenCalledWith(expect.objectContaining({ fileId, error: `bad: ${error}` }));
       expect(completed).not.toHaveBeenCalled();
       expect(await database.findMany({ model: 'fileArtifacts', where: [], namespace: 'jobs_test' })).toEqual([]);
-      await expectNotStored(storage);
+      expectNotStored(hooked.uploads);
     });
-  });
-
-  it("deletes an artifact object whose key equals another file's run row key", async () => {
-    let runKey: string | undefined;
-    const storage = createMemoryStorage();
-    const { fileFn, queue, database } = setup([returning('stamp', () => ({
-      success: true,
-      artifacts: runKey ? [badArtifact({ kind: 'stamp', storageKey: runKey })] : [],
-    }))], { storage });
-    await uploadNote(fileFn, 'first');
-    const second = await uploadNote(fileFn, 'second');
-    const handler = createProcessingJobHandler(fileFn);
-    expect(await handler.handle(queue.jobs[0])).toMatchObject({ status: 'completed', artifactsCreated: 0 });
-    const [run] = await database.findMany<{ storageKey: string }>({
-      model: 'fileArtifacts', where: [{ field: 'kind', operator: 'eq', value: PROCESSING_RUN_KIND }], namespace: 'jobs_test',
-    });
-    runKey = run.storageKey;
-    expect(await handler.handle(queue.jobs[1])).toMatchObject({ status: 'completed', artifactsCreated: 1 });
-    await expect(storage.statObject({ key: runKey, target: 'durable' })).resolves.toBeDefined();
-
-    await fileFn.deleteFile({ fileId: second.fileId }, owner);
-
-    // The first file's run row stores no object, so it does not keep this one.
-    await expect(storage.statObject({ key: runKey, target: 'durable' })).rejects.toThrow('object not found');
   });
 
   it('counts the artifacts recorded before a later artifact write fails', async () => {

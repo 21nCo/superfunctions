@@ -18,6 +18,13 @@ import {
   normalizeMimeType,
   type ClientArtifactProcessingMetadata,
 } from './client-artifacts.js';
+import {
+  MAX_ARTIFACT_KIND_LENGTH,
+  RASTER_ARTIFACT_KINDS,
+  isInlineRasterMimeType,
+  generatedArtifactKey,
+  hasValidMediaType,
+} from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
 
@@ -401,11 +408,23 @@ function invalidProcessorResult(result: unknown): string | undefined {
   if (typeof success !== 'boolean') return 'processor returned an invalid result';
   if (!success) return undefined;
   if (!Array.isArray(artifacts)) return 'processor returned an invalid result';
+  const kinds = new Set<string>();
   for (const artifact of artifacts as unknown[]) {
     const { kind, storageKey, mimeType, data } = (artifact ?? {}) as Partial<ProcessorOutputArtifact>;
     if (typeof kind === 'string' && isInternalKind(kind)) return `processor emitted the reserved artifact kind ${kind}`;
     if (!isNonEmptyString(kind) || !isNonEmptyString(storageKey) || typeof mimeType !== 'string' || !(data instanceof Uint8Array)) {
       return 'processor returned an invalid artifact';
+    }
+    // One artifact per kind: two would share the version's object for that kind.
+    if (kinds.has(kind)) return `processor emitted the artifact kind ${kind} more than once`;
+    kinds.add(kind);
+    if (kind.length > MAX_ARTIFACT_KIND_LENGTH) {
+      return `processor emitted an artifact kind over ${MAX_ARTIFACT_KIND_LENGTH} characters`;
+    }
+    if (!hasValidMediaType(mimeType)) return `processor emitted an invalid media type for ${kind}`;
+    // An image the render resolver reads is never active content (SVG, HTML).
+    if (RASTER_ARTIFACT_KINDS.includes(kind) && !isInlineRasterMimeType(mimeType)) {
+      return `processor emitted ${mimeType} for ${kind}, which must be an image type FileFn serves inline`;
     }
   }
   return undefined;
@@ -419,7 +438,9 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
-    const result = await processor.process(input, getData);
+    // A processor matched only by essence (case or parameters aside) gets the essence, so its own exact checks accept it.
+    const exact = processor.supportedMimeTypes.includes('*/*') || processor.supportedMimeTypes.includes(input.mimeType);
+    const result = await processor.process(exact ? input : { ...input, mimeType: normalizeMimeType(input.mimeType) }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
     // An invalid result is a processor failure, never a skip or a success.
     const invalid = invalidProcessorResult(result);
@@ -558,11 +579,16 @@ function emptyWrites(): ProcessingWrites {
   return { artifactsRecorded: 0, uploadedKeys: new Set<string>() };
 }
 
+const SVG_MIME_TYPE = 'image/svg+xml';
+
 function supportsProcessor(processor: Processor, mimeType: string): boolean {
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
-  return processor.supportedMimeTypes.includes(mimeType);
+  // Exact matching stays the rule. SVG alone also matches by essence, so `IMAGE/SVG+XML` reaches an
+  // SVG processor; other processors check their input exactly and would only fail on a widened match.
+  return processor.supportedMimeTypes.some((supported) =>
+    supported === mimeType || (supported === SVG_MIME_TYPE && normalizeMimeType(mimeType) === SVG_MIME_TYPE));
 }
 
 /**
@@ -828,6 +854,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
   function getArtifactStorageTarget(file: Pick<FileRecord, 'policy'>): string {
     return resolveArtifactStorageTarget(policies?.get(file.policy) ?? {});
+  }
+
+  /** The target an artifact's object was published to; the file's current policy only for a row that recorded none. */
+  function getArtifactReadTarget(file: Pick<FileRecord, 'policy'>, artifact: FileArtifactRecord): string {
+    return recordedStorageTarget(artifact) ?? getArtifactStorageTarget(file);
   }
 
   async function getBoundArtifact(fileId: string, artifactId: string): Promise<FileArtifactRecord> {
@@ -1298,7 +1329,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * a kind the client supplied keeps the client's artifact and nothing is
    * uploaded for it.
    *
-   * The object goes to the processor's own key, as it always has. Each row
+   * The object goes to a key the server derives for this version and kind
+   * (see `generatedArtifactKey`), never the processor's own. Each row
    * write is conditional on the row it read (see `replaceIfUnchanged`); when
    * the row changed in between, it is read again and the decision is made
    * afresh. An object the row stops naming, and a server object this run
@@ -1317,7 +1349,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<void> {
     const keepsClientArtifact = (row: FileArtifactRecord) => !force && artifactSourceOf(row) === 'client';
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
-    const { storageKey } = artifact;
+    // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
+    const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
     const fields = {
       storageKey,
       mimeType: artifact.mimeType,
@@ -2239,7 +2272,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         throw errors.notFound('Artifact');
       }
       await requireReadableFile(file.fileId, ctx);
-      const artifactStorageTarget = getArtifactStorageTarget(file);
+      const artifactStorageTarget = getArtifactReadTarget(file, artifact);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
@@ -2266,7 +2299,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
@@ -2298,7 +2331,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
       const stream = await storage.openDownloadStream({ key: artifact.storageKey, target: artifactStorageTarget });
       return {
         stream: stream as unknown as ReadableStream,

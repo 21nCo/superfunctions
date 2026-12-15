@@ -32,7 +32,7 @@
     "@docsfn/cli": "0.0.5",
     "@filefn/client": "0.4.0",
     "@filefn/processing": "0.4.2",
-    "@filefn/server": "0.7.5",
+    "@filefn/server": "0.7.6",
     "@superfunctions/db": "0.4.0",
     "@superfunctions/storage-r2": "0.3.0",
     "@sveltejs/adapter-auto": "^3.0.0",
