@@ -2923,9 +2923,6 @@ async function fetchLiveSubscription(
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
     }
-    if (await readNamesStaleReplacedCharge(deps, subscription, state, eventChargeId)) {
-      throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider read names a charge that is no longer current' });
-    }
     const checkCharge = appleReadRequiresCharge(subscription, state);
     // The charge a signed notice names, when it is not the stored one, is confirmed by a read that returns it.
     const namedCharge = Boolean(eventChargeId) && eventChargeId !== subscription.providerChargeId && state.providerChargeId === eventChargeId;
@@ -2950,10 +2947,6 @@ async function fetchLiveSubscription(
       if (state && (live || selection === stored)) {
         // The charge a signed notice names, or a renewal whose period runs later than the stored one, replaces the stored charge.
         const otherCharge = state.providerChargeId !== subscription.providerChargeId;
-        if (await readNamesStaleReplacedCharge(deps, subscription, state, eventChargeId)) {
-          // A stale read of a charge this subscription already replaced is never the current charge.
-          throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider read names a charge that is no longer current' });
-        }
         const verifiedRenewal = otherCharge && Boolean(state.providerChargeId) && matchesProviderStateReference(subscription, state, 'providerSubscriptionId') && (
           (Boolean(eventChargeId) && state.providerChargeId === eventChargeId) ||
           (!reducesAccess(state) && Date.parse(state.currentPeriodEnd ?? '') > Date.parse(subscription.currentPeriodEnd ?? ''))
@@ -2985,35 +2978,6 @@ async function fetchLiveSubscription(
     throw failures[0];
   }
   return null;
-}
-
-/**
- * Whether a read inside a committed mutation window, or one a signed notice triggers, names a charge the subscription already dropped and shows no
- * later period than the stored one: a stale answer, never the current charge. A later period is a renewal.
- */
-async function readNamesStaleReplacedCharge(deps: ServiceDeps, subscription: BillFnSubscription, state: VerifiedBillingState, eventChargeId?: string) {
-  // A read a signed notice triggers is checked outside a window too: only a later period returns to an earlier charge.
-  if (!state.providerChargeId || state.providerChargeId === subscription.providerChargeId || !(readMutationStartedAt(subscription) || eventChargeId)) return false;
-  if (Date.parse(state.currentPeriodStart ?? '') > Date.parse(subscription.currentPeriodStart ?? '')) return false;
-  // An access-restoring read on a row that no longer grants access needs a later period, whichever charge it names.
-  if (eventChargeId && subscription.provider === 'apple' && !readMutationStartedAt(subscription) && subscription.status !== 'pending' && entitlementStatus(subscription.status) === 'inactive' && !reducesAccess(state)) return true;
-  // Apple's first charge is also the subscription reference, so it counts as replaced once another charge is stored.
-  if (subscription.provider === 'apple' && subscription.providerChargeId && !reducesAccess(state) && state.providerChargeId === subscription.providerSubscriptionId) return true;
-  return chargeWasReplaced(deps, subscription, state.providerChargeId);
-}
-
-/** Whether the subscription itself dropped the charge for a later one. */
-async function chargeWasReplaced(deps: ServiceDeps, subscription: BillFnSubscription, charge: string) {
-  if (pendingReplacedReferencesOf(subscription).includes(charge)) return true;
-  const replaced = await deps.db.findOne<BillFnReplacedProviderReference>({
-    model: TABLES.replacedProviderReferences,
-    where: [
-      { field: 'provider', operator: 'eq', value: subscription.provider },
-      { field: 'providerReference', operator: 'eq', value: charge }
-    ],
-    namespace: deps.namespace
-  });
-  return replaced?.subscriptionId === subscription.id;
 }
 
 async function getOrCreateBillingAccount(
