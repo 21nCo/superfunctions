@@ -411,7 +411,7 @@ export interface BillFnReconciliationJob {
    * time, or else its first deferral, `firstDeferredAt`, plus the clock skew, the answer window and one retry), or held
    * receipts refusing it too often (`receiptConflicts`), never a run count. A job marked `exhausted` is never claimed
    * to run again, by any caller. `stopped` (set only by the service) once its queue message was dead-lettered after
-   * another failure: no backfill or queue message runs it again, and `runReconciliationJob` still can.
+   * another failure: no backfill, queue message or worker `run` runs it again, and `runReconciliationJob` still can.
    */
   deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted' | 'stopped';
   /** Queue handoff or stale-redispatch reservation time, independent of the run lease. */

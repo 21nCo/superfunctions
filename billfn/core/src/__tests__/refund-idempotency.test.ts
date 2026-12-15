@@ -5315,25 +5315,41 @@ describe('queued refund events that meet a conflict', () => {
     await expectRefundReceiptSettled(fixture);
   });
 
-  it('does not let an expired contended delivery requeue a job a later delivery dead-lettered', async () => {
+  it.each([
+    { scenario: 'contended delivery keeping its retry visible', atCap: false },
+    { scenario: 'capped delivery handing back a run it left unrecorded', atCap: true }
+  ])('does not let an expired $scenario requeue a job a later delivery dead-lettered', async ({ atCap }) => {
     const fixture = await queuedSettledPartial();
-    const { env, worker, contend, advance } = fixture;
+    const { env, queue, worker, contend, advance } = fixture;
     const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
     const jobId = retry!.id;
+    if (atCap) await spendDeliveriesBeforeCap(queue);
     contend();
     const contendLedger = env.hooks.afterFindOne;
     let contending = true;
+    // The capped delivery's failed-run write is rejected, so it reads a job it left running.
+    let failureDone = !atCap;
+    if (atCap) {
+      env.hooks.beforeUpdateMany = (args) => {
+        if (args.model === 'reconciliationJobs' && failsRunRecord(args)) {
+          failureDone = true;
+          throw new Error('test job write unavailable');
+        }
+      };
+    }
     const reached = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
     let paused = false;
     env.hooks.afterFindOne = async (args, found) => {
-      // Pause the contended delivery after it recorded its failure, at its read of the job to keep it visible. The
-      // paused read returns the job as it stands when the delivery resumes.
-      if (!paused && args.model === 'reconciliationJobs' && (found as BillFnReconciliationJob | null)?.status === 'failed') {
+      // Pause the stale delivery at its read of the job after its run ended. The paused read returns the job as it
+      // stands when the delivery resumes.
+      const job = found as BillFnReconciliationJob | null;
+      const ended = atCap ? failureDone : job?.status === 'failed';
+      if (!paused && ended && args.model === 'reconciliationJobs') {
         paused = true;
         reached.resolve();
         await released.promise;
-        Object.assign(found as BillFnReconciliationJob, (await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]);
+        Object.assign(job!, (await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]);
       }
       if (contending) await contendLedger?.(args, found);
     };

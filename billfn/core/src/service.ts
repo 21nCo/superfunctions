@@ -1063,7 +1063,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * A capped message can end once the job is settled, spent, or visible to backfills. The
    * handback updates only the history marker, so a concurrent run keeps its own lease and record.
    */
-  async function finishWebhookDeliveryCap(jobId: string, error: unknown, failure?: RecordedReconciliationFailure) {
+  async function finishWebhookDeliveryCap(
+    jobId: string,
+    error: unknown,
+    failure: RecordedReconciliationFailure | undefined,
+    holdsMessage: () => Promise<boolean>
+  ) {
     if (failure && await recordWebhookRetryDisposition(jobId, error, 'delivery-cap', failure)) {
       return true;
     }
@@ -1071,9 +1076,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     if (webhookRetryCanLeaveQueue(job)) {
       return true;
     }
-    // A later run that already recorded its own failure decides the job. This delivery's message lost its lease to it.
-    const supersededFailure = job?.status === 'failed' && failure !== undefined && job.attempts !== failure.attempts;
-    if (job && !supersededFailure && await moveWebhookRetry(job, 'unqueued') === 1) {
+    // Only the delivery that still holds the message hands the job back. One whose lease a later delivery took leaves
+    // the job to it: that delivery may already have dead-lettered it. Renewing the lease keeps it for the write.
+    if (job && await holdsMessage() && await moveWebhookRetry(job, 'unqueued') === 1) {
       return true;
     }
     // A concurrent change can defeat the update. Confirm its durable result before discarding the message.
@@ -2396,15 +2401,20 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
       const fence = { attempt: claimed.attempt };
       // Every renewal of the job's processing lease also extends the queue
       // lease, so the message stays leased at least as long as the job is.
-      const extendQueueLease = async () => {
+      const holdsQueueLease = async () => {
         try {
           await queue.extendLease(claimed.id, RECONCILIATION_JOB_CLAIM_LEASE_MS, fence);
+          return true;
         } catch (error) {
           // Another worker reclaimed the message; it retries until this run ends.
           if (!isQueueLeaseLost(error)) {
             throw error;
           }
+          return false;
         }
+      };
+      const extendQueueLease = async () => {
+        await holdsQueueLease();
       };
 
       // A redelivered message of a job marked spent before its dead-lettering was interrupted: dead-lettered without
@@ -2462,7 +2472,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
           } else if (webhookJobId && (webhookRetry || (atWebhookDeliveryCap && isTerminalWebhookJobFailure(error)))) {
             // A capped delivery must settle the job's retry state before it can discard its message.
             const canDiscard = (atWebhookDeliveryCap || !contended) && await (atWebhookDeliveryCap
-              ? finishWebhookDeliveryCap(webhookJobId, error, failure)
+              ? finishWebhookDeliveryCap(webhookJobId, error, failure, holdsQueueLease)
               : recordWebhookRetryDisposition(webhookJobId, error, 'retry-budget', failure)).catch(() => {
               if (!atWebhookDeliveryCap) trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId);
               return false;

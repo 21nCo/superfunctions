@@ -455,8 +455,9 @@ webhook event or replay job. Only the failure recorded by that delivery can
 mark the job `exhausted`. For these failures, if another run holds the job or
 the delivery recorded no failure, BillFn
 marks the remaining job `unqueued` so the next backfill can queue it again,
-preserving the other run's lease and status, unless a later run has already
-recorded its own failure. Once a delivery starts a run, a
+preserving the other run's lease and status, while that delivery still holds
+its message: one whose message a later delivery has taken leaves the job to
+that delivery. Once a delivery starts a run, a
 backfill's earlier handoff can no longer mark its retry as queued. A contended
 delivery leaves an `unqueued` retry visible to backfill, even if that delivery
 resumes after its queue lease expired, as long as no later run has claimed the
