@@ -37,6 +37,7 @@ import {
   writeFile,
   type PartitionMeta,
   abortError,
+  raceCallerCallback,
   MAX_TOMBSTONES,
 } from './queue-support.js';
 import {
@@ -241,7 +242,7 @@ export async function stageWith(
         status: 'refused',
         reason: 'capacity',
         limit: 'bytes',
-        usage: await this.transact(async (root) => this.measure(await this.partitionDir(root)), { disclose: true, signal: admissionSignal }),
+        usage: await this.transact(async (root) => this.measure(await this.partitionDir(root)), { disclose: true, signal: admissionSignal, admissionSignal }),
         limits: this.limits,
       }),
       MISMATCH_REFUSAL,
@@ -249,7 +250,9 @@ export async function stageWith(
       admissionSignal,
     );
   }
-  const bytes = await input.file.arrayBuffer();
+  const bytes = admissionSignal
+    ? await raceCallerCallback(() => input.file.arrayBuffer(), [admissionSignal, this.lifetime.signal])
+    : await input.file.arrayBuffer();
   const fileName =
     input.fileName ?? (typeof File !== 'undefined' && input.file instanceof File ? input.file.name : 'blob');
   const mimeType = input.mimeType || input.file.type || 'application/octet-stream';

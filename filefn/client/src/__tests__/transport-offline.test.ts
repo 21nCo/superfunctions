@@ -364,6 +364,7 @@ describe('replay settlement boundaries', () => {
       return call === 1 ? answer(init) : envelope(completed(init));
     });
     expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
+    expect(persistedText()).toContain('.bin');
     expect(await queue.process(FILE)).toMatchObject({ status: 'published', entry: { upload: { versionId: 'ver_1' } } });
     expect(responses.keys).toHaveLength(2);
     expect(new Set(responses.keys).size).toBe(1);
@@ -430,28 +431,17 @@ describe('replay settlement boundaries', () => {
     await expectUnconfirmed(queue);
   });
 
-  it.each([
-    ['an inner ok: false', { ok: false }],
-    ['an inner error', { error: { code: 'FILEFN_INTERNAL', message: 'test failure' } }],
-  ] as const)('keeps the key of an expired or aborted session reported inside a success envelope with %s', async (_label, marker) => {
-    for (const status of ['expired', 'aborted'] as const) {
-      storage = createStorage();
-      const s = server((path, init, call) => {
-        if (path !== '/upload/init') return undefined;
-        if (call === 1) return envelope({ ...marker, uploadSessionId: 'sess_1', status, ...replayScopeOf(init) });
-        return envelope({ uploadSessionId: 'sess_1', status: 'completed', fileId: FILE, versionId: 'ver_1', versionConfirmed: true, ...replayScopeOf(init) });
-      });
-      const c = client(s.fetch);
-      const queue = c.getOfflineQueue();
-      await stageOne(queue);
-      expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-      expect(persistedText()).toContain('.bin');
-      expect(await queue.process(FILE)).toMatchObject({ status: 'published' });
-      // One key for both answers: the first was never taken as a confirmed end.
-      expect(s.keys).toHaveLength(2);
-      expect(new Set(s.keys).size).toBe(1);
-      c.dispose();
-    }
+  it.each(
+    ([
+      ['an inner ok: false', { ok: false }],
+      ['an inner error', { error: { code: 'FILEFN_INTERNAL', message: 'test failure' } }],
+    ] as const).flatMap(([label, marker]) =>
+      ['expired', 'aborted'].map((status) => ({ label, marker, status })),
+    ),
+  )('keeps the key of an $status session reported inside a success envelope with $label', async ({ marker, status }) => {
+    await expectReplayOfInit((init) =>
+      envelope({ ...marker, uploadSessionId: 'sess_1', status, ...replayScopeOf(init) }),
+    );
   });
 
   it.each(
@@ -491,20 +481,7 @@ describe('replay settlement boundaries', () => {
     ['aborted naming a stored file and version', { status: 'aborted', fileId: FILE, versionId: 'ver_1' }],
     ['expired with every completion marker', { status: 'expired', completionStarted: true, versionConfirmed: true, fileId: FILE, versionId: 'ver_1' }],
   ] as const)('keeps the key of a self-contradicting ended init: %s', async (_label, body) => {
-    const s = server((path, init, call) => {
-      if (path !== '/upload/init') return undefined;
-      if (call === 1) return envelope({ uploadSessionId: 'sess_1', ...body, ...replayScopeOf(init) });
-      return envelope({ uploadSessionId: 'sess_1', status: 'completed', fileId: FILE, versionId: 'ver_1', versionConfirmed: true, ...replayScopeOf(init) });
-    });
-    const c = client(s.fetch);
-    const queue = c.getOfflineQueue();
-    await stageOne(queue);
-    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional', reason: 'ambiguous' });
-    expect(persistedText()).toContain('.bin');
-    expect(await queue.process(FILE)).toMatchObject({ status: 'published' });
-    expect(s.keys).toHaveLength(2);
-    expect(new Set(s.keys).size).toBe(1);
-    c.dispose();
+    await expectReplayOfInit((init) => envelope({ uploadSessionId: 'sess_1', ...body, ...replayScopeOf(init) }));
   });
 
   it('keeps the key when a refusal merely names FILEFN_UPLOAD_SESSION_ENDED', async () => {

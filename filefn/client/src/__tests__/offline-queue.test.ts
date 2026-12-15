@@ -486,14 +486,21 @@ describe('publication attempts', () => {
     const { entry } = await stage(a);
     const events: string[] = [];
     a.subscribe((event) => event.type === 'published' && events.push(event.entry.operationId));
+    const onSyncError = vi.fn();
+    const sync = onlineSync(a, { onSyncError });
     await a.process(FILE_ID);
-    expect(await a.process(FILE_ID)).toMatchObject({ reason: 'needs-reconcile' });
+    expect(await sync.syncAll()).toMatchObject({ failed: [FILE_ID] });
+    await sync.syncAll();
+    expect(onSyncError).toHaveBeenCalledOnce();
     const first = (await a.get(FILE_ID))!.publicationAttemptId!;
 
     await a.reconcile(FILE_ID, entry.generation, { published: false, attemptId: first });
     await a.process(FILE_ID);
     const second = (await a.get(FILE_ID))!.publicationAttemptId!;
     expect(second).not.toBe(first);
+    expect(await sync.syncAll()).toMatchObject({ failed: [FILE_ID] });
+    expect(onSyncError).toHaveBeenCalledTimes(2);
+    expect(onSyncError).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'needs-reconcile' }), FILE_ID);
     // A late negative readback of the first attempt cannot reopen the second.
     await expect(a.reconcile(FILE_ID, entry.generation, { published: false, attemptId: first })).rejects.toMatchObject({
       code: 'FILEFN_QUEUE_STALE_ATTEMPT',
@@ -1923,6 +1930,20 @@ describe('background sync retries', () => {
     expect(pass).toHaveBeenCalledOnce();
     await sync.syncAll();
     expect(pass).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps retrying a started sync after an explicit pass fails', async () => {
+    const queue = tab('a', { observeIntervalMs: 0 });
+    const failure = new Error('test-storage-failure');
+    const pass = vi.spyOn(queue, 'processAll')
+      .mockResolvedValueOnce([{ entryId: FILE_ID, result: { status: 'busy' } }])
+      .mockRejectedValueOnce(failure);
+    const sync = onlineSync(queue, { retryDelayMs: 5 });
+    sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(sync.syncAll()).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pass).toHaveBeenCalledTimes(3);
   });
 
   it('waits for a new online event if connectivity drops before the retry', async () => {

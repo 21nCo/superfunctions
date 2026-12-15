@@ -404,6 +404,23 @@ function replayUploader(
 
 export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
   const httpClient = createHttpClient(config);
+  const offlineConfig = config.offline;
+  const partition = offlineConfig?.partition;
+  const principal = partition?.principal;
+  const boundPrincipal = principal?.kind === 'user'
+    ? { kind: principal.kind, principalId: principal.principalId, tenantId: principal.tenantId }
+    : principal?.kind === 'guest' ? { kind: principal.kind, namespace: principal.namespace } : principal;
+  const offline = offlineConfig && {
+    enabled: offlineConfig.enabled,
+    partition: partition && { serviceId: partition.serviceId, principal: boundPrincipal! },
+    currentPrincipal: offlineConfig.currentPrincipal,
+    getAuthHeaders: offlineConfig.getAuthHeaders,
+    replayAccount: offlineConfig.replayAccount,
+    implicitReplay: offlineConfig.implicitReplay,
+    uploader: offlineConfig.uploader,
+    opfsDir: offlineConfig.opfsDir,
+    queue: offlineConfig.queue && { ...offlineConfig.queue },
+  };
   // Bind the replay service before a page navigation or base element can move it.
   // Ambient cookies may belong to a different account from the queue's principal.
   const createReplayHttpClient = createReplayHttpClientFactory({
@@ -430,17 +447,17 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
     if (disposed) {
       throw offlineError('FILEFN_CLIENT_DISPOSED', 'FileFn client was disposed');
     }
-    if (!config.offline?.enabled) {
+    if (!offline?.enabled) {
       throw offlineError('FILEFN_OFFLINE_DISABLED', 'Offline uploads are disabled');
     }
-    if (!config.offline.partition) {
+    if (!offline.partition) {
       throw offlineError('FILEFN_OFFLINE_PARTITION_REQUIRED', 'Offline uploads need offline.partition (service and principal)');
     }
-    const currentPrincipal = config.offline.currentPrincipal;
+    const currentPrincipal = offline.currentPrincipal;
     if (typeof currentPrincipal !== 'function') {
       throw offlineError('FILEFN_OFFLINE_PRINCIPAL_CHECK_REQUIRED', 'Offline uploads need offline.currentPrincipal with offline.partition');
     }
-    if (config.offline.partition.principal?.kind === 'guest' && !config.offline.uploader) {
+    if (offline.partition.principal?.kind === 'guest' && !offline.uploader) {
       // The server gives anonymous callers no idempotent replay, so a lost
       // completion could never be reconciled with the built-in transport.
       throw offlineError(
@@ -448,8 +465,8 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         'A guest partition needs offline.uploader, a transport whose replays are idempotent',
       );
     }
-    const boundAuthHeaders = config.offline.getAuthHeaders;
-    if (!config.offline.uploader && typeof boundAuthHeaders !== 'function') {
+    const boundAuthHeaders = offline.getAuthHeaders;
+    if (!offline.uploader && typeof boundAuthHeaders !== 'function') {
       // The client's own getAuthHeaders acts for whoever is signed in now:
       // replays would carry another account's credentials after a switch.
       throw offlineError(
@@ -460,13 +477,13 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
     if (!offlineQueue) {
       let queue: OfflineQueue | undefined;
       queue = new OfflineQueue({
-        ...config.offline.queue,
-        partition: config.offline.partition,
+        ...offline.queue,
+        partition: offline.partition,
         currentPrincipal,
-        legacyRootDir: config.offline.opfsDir,
+        legacyRootDir: offline.opfsDir,
         uploader:
-          config.offline.uploader ??
-          replayUploader(createReplayHttpClient, boundAuthHeaders!, config.offline.replayAccount, () => queue!.partition.principal),
+          offline.uploader ??
+          replayUploader(createReplayHttpClient, boundAuthHeaders!, offline.replayAccount, () => queue!.partition.principal),
       });
       offlineQueue = queue;
     }
@@ -475,27 +492,28 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
 
   /** The queue for read paths: null when offline is off, unbound or unsupported here. */
   function readableOfflineQueue(): OfflineQueue | null {
-    if (disposed || !config.offline?.enabled || !config.offline.partition) return null;
+    if (disposed || !offline?.enabled || !offline.partition) return null;
     try {
       const queue = getOfflineQueue();
-      return queue.capabilities().durable ? queue : null;
+      return !queue.isDisposed && queue.capabilities().durable ? queue : null;
     } catch {
       return null;
     }
   }
 
-  /** A local read that the current principal may not make yields nothing. */
+  /** A disposed queue or a read refused by the principal fence yields no local descriptor. */
   async function readPendingLocal(queue: OfflineQueue, fileId: string): Promise<PendingLocalDescriptor | null> {
     try {
       return await queue.getPendingLocalDescriptor(fileId);
     } catch (error) {
-      if (error instanceof OfflineQueueError && error.code === 'FILEFN_QUEUE_PRINCIPAL_MISMATCH') return null;
+      if (error instanceof OfflineQueueError &&
+          (error.code === 'FILEFN_QUEUE_PRINCIPAL_MISMATCH' || error.code === 'FILEFN_QUEUE_DISPOSED')) return null;
       throw error;
     }
   }
 
   function startImplicitReplay(queue: OfflineQueue): OfflineSync | undefined {
-    if (config.offline?.implicitReplay === false || disposed || !queue.capabilities().durable) return undefined;
+    if (offline?.implicitReplay === false || disposed || !queue.capabilities().durable) return undefined;
     if (!implicitSync) {
       implicitSync = new OfflineSync({ queue });
       implicitSync.start();
@@ -512,7 +530,7 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         fileId: input.fileId ?? generateFileId(),
       };
 
-      if (config.offline?.enabled && shouldUseOfflineMode(true)) {
+      if (offline?.enabled && shouldUseOfflineMode(true)) {
         // The queue keeps room in the key for its own suffix: a longer key is
         // refused now, not after the handle was returned.
         if (input.idempotencyKey !== undefined && !isValidIdempotencyKey(input.idempotencyKey, 200)) {

@@ -245,6 +245,10 @@ export class OfflineSync {
 
     try {
       return await this.syncQueue(this.config.queue, retryEpoch);
+    } catch (error) {
+      // An explicit pass can clear a started sync's timers, too.
+      if (this.autoSyncing) this.scheduleQueueRetry(retryEpoch);
+      throw error;
     } finally {
       this.isSyncing = false;
       if (this.rerunRequested && !this.stopped()) {
@@ -338,7 +342,7 @@ export class OfflineSync {
         } else if (outcome.status === 'provisional') {
           retry ||= outcome.reason === 'ambiguous' || outcome.reason === 'scope-unconfirmed';
           if (outcome.reason === 'retry-limit' || outcome.reason === 'needs-reconcile' || outcome.reason === 'hook-unavailable') {
-            stalled = `${outcome.entry.operationId}:${outcome.reason}`;
+            stalled = `${outcome.entry.operationId}:${outcome.reason}:${outcome.entry.publicationAttemptId ?? ''}`;
           }
           const message = outcome.entry.error?.message ?? outcome.entry.pending?.message ?? outcome.reason;
           failure = Object.assign(new Error(message), { code: outcome.reason });

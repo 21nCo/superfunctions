@@ -205,6 +205,16 @@ describe('offline uploads through the client', () => {
     expect(remote.versionId).toBe('ver_remote_1');
   });
 
+  it('uses the remote descriptor if the public queue has been disposed', async () => {
+    const client = offlineClient();
+    client.getOfflineQueue().dispose();
+    const fileId = 'file_00000000remote01';
+    expect(await client.getPendingLocalDescriptor(fileId)).toBeNull();
+    expect(await client.resolveRenderable({ fileId, intent: 'preview', preferLocal: true })).toMatchObject({
+      fileId, versionId: 'ver_remote_1', state: 'ready',
+    });
+  });
+
   it('uses direct-pdf preview behavior when a preprocessor sets it', async () => {
     const client = offlineClient();
     const handle = client.uploadFile({
@@ -326,14 +336,15 @@ describe('offline replay lifecycle', () => {
     expect(onSyncError).not.toHaveBeenCalled();
   });
 
-  it('replays under the partition and transport captured when the queue was made, whatever the config says later', async () => {
+  it('binds the replay service, partition and callbacks together before opening the queue', async () => {
     const asked: OfflineQueuePrincipal[] = [];
-    const config = {
+    const originalPrincipal = { kind: 'user' as const, principalId: 'user-alice' };
+    const config: FileFnClientConfig = {
       baseUrl: BASE,
       fetch: server.fetch,
       offline: {
         enabled: true,
-        partition: ALICE,
+        partition: { serviceId: ALICE.serviceId, principal: originalPrincipal },
         implicitReplay: false,
         currentPrincipal: () => ALICE.principal,
         getAuthHeaders: (principal: OfflineQueuePrincipal) => {
@@ -342,16 +353,23 @@ describe('offline replay lifecycle', () => {
         },
         queue: { coordinator: locks.forTab('tab-1') },
       },
-    } satisfies FileFnClientConfig;
+    };
     const client = track(createFileFnClient(config));
-    const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt') });
-    await vi.waitFor(async () => expect(await client.getOfflineQueue().list()).toHaveLength(1));
     // The app reuses its config object for another account and another server.
-    (config.offline as { partition: OfflineQueuePartition }).partition = { serviceId: 'svc-notes', principal: { kind: 'user', principalId: 'user-bob' } };
-    (config as { baseUrl: string }).baseUrl = 'https://other.example.com';
+    originalPrincipal.principalId = 'user-bob';
+    const newAuth = vi.fn(boundHeaders);
+    config.offline!.partition = { serviceId: 'other-service', principal: originalPrincipal };
+    config.offline!.currentPrincipal = () => originalPrincipal;
+    config.offline!.getAuthHeaders = newAuth;
+    config.baseUrl = 'https://other.example.com';
+    const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt') });
+    const queue = client.getOfflineQueue();
+    expect(queue.partition).toEqual(ALICE);
+    await vi.waitFor(async () => expect(await queue.list()).toHaveLength(1));
     setOnline(true);
-    expect(await client.getOfflineQueue().process(handle.fileId)).toMatchObject({ status: 'published' });
+    expect(await queue.process(handle.fileId)).toMatchObject({ status: 'published' });
     expect(new Set(asked.map((principal) => (principal.kind === 'user' ? principal.principalId : '')))).toEqual(new Set(['user-alice']));
+    expect(newAuth).not.toHaveBeenCalled();
     expect(server.inits).toHaveLength(1);
   });
 });
@@ -856,6 +874,51 @@ describe('stalled offline upload preparation', () => {
     expect(await queue.process(handle.fileId)).toMatchObject({ status: 'not-found' });
     expect(server.calls).not.toHaveBeenCalled();
     expect(dataFiles()).toEqual([]);
+  });
+});
+
+describe('offline admission before durable staging', () => {
+  it.each([
+    { phase: 'blob bytes', stop: 'abort', expected: { name: 'AbortError' } },
+    { phase: 'storage root', stop: 'abort', expected: { name: 'AbortError' } },
+    { phase: 'blob bytes', stop: 'dispose', expected: { code: 'FILEFN_QUEUE_DISPOSED' } },
+    { phase: 'storage root', stop: 'dispose', expected: { code: 'FILEFN_QUEUE_DISPOSED' } },
+  ])('$stop settles done while waiting for $phase', async ({ phase, stop, expected }) => {
+    const reached = deferred<void>();
+    const release = deferred<void>();
+    const file = new File(['body'], 'test.txt');
+    const getRoot = async () => {
+      if (phase === 'storage root') {
+        reached.resolve();
+        await release.promise;
+      }
+      return storage.root;
+    };
+    if (phase === 'blob bytes') {
+      const read = file.arrayBuffer.bind(file);
+      vi.spyOn(file, 'arrayBuffer').mockImplementation(async () => {
+        reached.resolve();
+        await release.promise;
+        return read();
+      });
+    }
+    const client = offlineClient({ implicitReplay: false, queue: { getRoot } });
+    const upload = client.uploadFile({ policy: 'p', file });
+    const settled = vi.fn();
+    const done = upload.done().then(settled, settled);
+    try {
+      await reached.promise;
+      if (stop === 'abort') upload.abort();
+      else client.dispose();
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(expect.objectContaining(expected)));
+      expect(dataFiles()).toEqual([]);
+    } finally {
+      release.resolve();
+      await done;
+    }
+    const fresh = offlineClient({ implicitReplay: false }, 'tab-2');
+    expect(await fresh.getOfflineQueue().list()).toEqual([]);
+    expect(server.calls).not.toHaveBeenCalled();
   });
 });
 
