@@ -162,19 +162,37 @@ describe('generated artifact storage', () => {
     expect([...app.objects.keys()].filter((key) => key.startsWith('filefn/'))).toEqual([]);
   });
 
-  it('hands a processor the declared media type lowercased and without parameters, and stores artifacts the same way', async () => {
+  it('routes a declared type with other case or parameters to a processor that names the bare type, and keeps parameter-specific routing', async () => {
     const seen: ProcessorInput[] = [];
-    const app = build([emitting(['image/svg+xml'], () => [{ mimeType: 'Image/PNG; charset=binary' }], seen)]);
-    const [row] = await process(app, await importFile(app, 'src/one.svg', 'IMAGE/SVG+XML; charset=utf-8'));
+    const exact = { ...emitting(['text/plain; charset=utf-16'], () => [{ kind: 'utf16', mimeType: 'text/plain' }]), name: 'utf16' };
+    const bare = { ...emitting(['image/svg+xml'], () => [{ kind: 'svg', mimeType: 'image/png' }], seen), name: 'svg' };
+    const app = build([exact, bare]);
 
-    expect(seen.map((input) => input.mimeType)).toEqual(['image/svg+xml']);
-    expect(row.mimeType).toBe('image/png');
+    expect((await process(app, await importFile(app, 'src/one.svg', 'IMAGE/SVG+XML; charset=utf-8'))).map((row) => row.kind)).toEqual(['svg']);
+    expect((await process(app, await importFile(app, 'src/three.txt', 'text/plain; charset=utf-16'))).map((row) => row.kind)).toEqual(['utf16']);
+    expect(seen.map((input) => input.mimeType)).toEqual(['IMAGE/SVG+XML; charset=utf-8']);
+  });
+
+  it('stores a valid generated media type as declared, including parameters', async () => {
+    const app = build([emitting(['image/png'], () => [{ kind: 'notes', mimeType: 'text/plain; charset=utf-16' }])]);
+    const [row] = await process(app, await importFile(app, 'src/one.png', 'image/png'));
+    expect(row.mimeType).toBe('text/plain; charset=utf-16');
+  });
+
+  it('refuses a key that reaches the generated namespace through repeated separators', async () => {
+    const app = build([]);
+    await expect(importFile(app, 'filefn//generated-artifacts/art_x-thumbnail-small.png', 'image/png')).rejects.toThrow(/generated artifacts/);
+  });
+
+  it('accepts the whole RFC token alphabet in a generated media type', async () => {
+    const app = build([emitting(['image/png'], () => [{ kind: 'other', mimeType: 'application/x-example~v1' }])]);
+    expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toHaveLength(1);
   });
 
   it.each([
     ['not a media type'],
     ['image/png, text/html'],
-    [`image/${'x'.repeat(300)}`],
+    [`image/${'x'.repeat(1100)}`],
   ])('refuses an invalid generated media type (%#)', async (mimeType) => {
     const app = build([emitting(['image/png'], () => [{ kind: 'other', mimeType }])]);
     expect(await process(app, await importFile(app, 'src/one.png', 'image/png'))).toEqual([]);

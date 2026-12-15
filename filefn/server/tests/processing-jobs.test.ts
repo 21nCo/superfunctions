@@ -685,23 +685,24 @@ describe('processing jobs', () => {
       await expectNothingLeft(paused.adapter, storage, hooked.uploads);
     });
 
-    it('deletes an object whose key another file uses only in a different storage target', async () => {
-      // The archived file's artifact has the same key in the `archive` target.
+    it("drops only the deleted version's object and keeps another file's artifact in a different storage target", async () => {
       const { fileFn, storage, first: archived } = await dropJobSharingKey('archived', 'archived-note');
 
-      await expect(storage.statObject({ key: 'artifacts/shared-stamp', target: 'durable' }))
-        .rejects.toThrow('object not found');
       const [artifact] = await listArtifacts(fileFn, archived.fileId);
+      expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
+      await expect(storage.statObject({ key: artifact.storageKey, target: 'archive' })).resolves.toBeDefined();
+      await expect(storage.statObject({ key: 'artifacts/shared-stamp', target: 'durable' })).rejects.toThrow('object not found');
       await expect(readArtifact(fileFn, archived.fileId, artifact.artifactId)).resolves.toBe('stamp:ARCHIVED');
     });
 
-    it('keeps an object another file still references in the same storage target', async () => {
-      const { fileFn, first: kept } = await dropJobSharingKey('kept');
+    it("keeps another file's artifact object when a version deleted during its run is dropped", async () => {
+      const { fileFn, storage, first: kept } = await dropJobSharingKey('kept');
 
       const [artifact] = await listArtifacts(fileFn, kept.fileId);
       // The processor's key is only a suggestion: each version's artifact has a key of its own.
       expect(artifact.storageKey).toMatch(/^filefn\/generated-artifacts\/art_[a-z0-9]+-stamp$/);
-      await expect(readArtifact(fileFn, kept.fileId, artifact.artifactId)).resolves.toBeTypeOf('string');
+      await expect(storage.statObject({ key: artifact.storageKey, target: 'durable' })).resolves.toBeDefined();
+      await expect(readArtifact(fileFn, kept.fileId, artifact.artifactId)).resolves.toBe('stamp:KEPT');
     });
   });
 

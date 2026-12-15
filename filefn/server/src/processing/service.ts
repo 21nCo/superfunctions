@@ -23,7 +23,7 @@ import {
   RASTER_ARTIFACT_KINDS,
   RASTER_ARTIFACT_MIME_TYPES,
   generatedArtifactKey,
-  isNormalizedMediaType,
+  hasValidMediaType,
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
@@ -417,11 +417,10 @@ function invalidProcessorResult(result: unknown): string | undefined {
     if (kind.length > MAX_ARTIFACT_KIND_LENGTH) {
       return `processor emitted an artifact kind over ${MAX_ARTIFACT_KIND_LENGTH} characters`;
     }
-    const type = normalizeMimeType(mimeType);
-    if (!isNormalizedMediaType(type)) return `processor emitted an invalid media type for ${kind}`;
+    if (!hasValidMediaType(mimeType)) return `processor emitted an invalid media type for ${kind}`;
     // The same media types a client may supply for these kinds, so an image the render resolver reads is never active content.
-    if (RASTER_ARTIFACT_KINDS.includes(kind) && !RASTER_ARTIFACT_MIME_TYPES.includes(type)) {
-      return `processor emitted ${type} for ${kind}, which must be one of ${RASTER_ARTIFACT_MIME_TYPES.join(', ')}`;
+    if (RASTER_ARTIFACT_KINDS.includes(kind) && !RASTER_ARTIFACT_MIME_TYPES.includes(mimeType)) {
+      return `processor emitted ${mimeType} for ${kind}, which must be one of ${RASTER_ARTIFACT_MIME_TYPES.join(', ')}`;
     }
   }
   return undefined;
@@ -435,8 +434,7 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
-    // The declared type is matched case-insensitively and without parameters, as upload policies match it.
-    const result = await processor.process({ ...input, mimeType: normalizeMimeType(input.mimeType) || input.mimeType }, getData);
+    const result = await processor.process(input, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
     // An invalid result is a processor failure, never a skip or a success.
     const invalid = invalidProcessorResult(result);
@@ -579,8 +577,11 @@ function supportsProcessor(processor: Processor, mimeType: string): boolean {
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
+  // An entry is matched exactly, or, when it names a bare lowercase type, by the declared type's essence
+  // (so `IMAGE/SVG+XML` reaches a processor for `image/svg+xml`); an entry with parameters never widens.
   const type = normalizeMimeType(mimeType);
-  return processor.supportedMimeTypes.some((supported) => normalizeMimeType(supported) === type);
+  return processor.supportedMimeTypes.some((supported) =>
+    supported === mimeType || (supported === normalizeMimeType(supported) && supported === type));
 }
 
 /**
@@ -1337,10 +1338,10 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     const keepsClientArtifact = (row: FileArtifactRecord) => !force && artifactSourceOf(row) === 'client';
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
     // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
-    const storageKey = generatedArtifactKey(artifactId, artifact.kind, artifact.storageKey);
+    const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
     const fields = {
       storageKey,
-      mimeType: normalizeMimeType(artifact.mimeType),
+      mimeType: artifact.mimeType,
       size: artifact.data.length,
       metadata: { ...(artifact.metadata ?? {}), processing },
     };
@@ -1357,7 +1358,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       if (!uploaded) {
         writes.uploadedKeys.add(storageKey);
-        await writeObject({ key: storageKey, target, contentType: fields.mimeType }, artifact.data);
+        await writeObject({ key: storageKey, target, contentType: artifact.mimeType }, artifact.data);
         uploaded = true;
       }
       if (!current) {

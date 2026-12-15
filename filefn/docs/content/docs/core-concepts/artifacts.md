@@ -28,9 +28,9 @@ interface FileArtifactRecord {
 }
 ```
 
-A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<artifact id>-<kind>.<extension>`, where the artifact ID belongs to one file, version and kind. Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a key in that prefix so an imported object is never overwritten. The extension is the one the processor's key ends with.
+A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<artifact id>-<kind>.<extension>`, where the artifact ID belongs to one file, version and kind. Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a key in that prefix (repeated separators included) so an imported object is never overwritten. The extension is the one the processor's key ends with.
 
-`kind` is whatever the processor declares, up to 64 characters. The kinds the render resolver reads (`thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, `render-full`) must be `image/webp`, `image/png` or `image/jpeg`; a result with any other type for them is refused whole. Every artifact's `mimeType` must be a valid `type/subtype`, and FileFn stores it lowercased and without parameters. Bundled processors use a stable taxonomy:
+`kind` is whatever the processor declares, up to 64 characters. The kinds the render resolver reads (`thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, `render-full`) must be exactly `image/webp`, `image/png` or `image/jpeg`; a result with any other type for them is refused whole. Every artifact's `mimeType` must be a valid `type/subtype` (up to 1024 characters), and FileFn stores it as declared. Bundled processors use a stable taxonomy:
 
 | Processor | Kinds emitted |
 | --- | --- |

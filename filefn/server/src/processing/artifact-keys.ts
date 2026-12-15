@@ -16,23 +16,27 @@ export const GENERATED_ARTIFACT_KEY_PREFIX = 'filefn/generated-artifacts/';
 /** Longest artifact kind a processor may emit, in characters. */
 export const MAX_ARTIFACT_KIND_LENGTH = 64;
 
-/** Longest media type, as RFC 6838 bounds a type and a subtype (127 + 1 + 127). */
-export const MAX_ARTIFACT_MIME_TYPE_LENGTH = 255;
+/** Longest media type an artifact may declare, as for an upload. */
+export const MAX_ARTIFACT_MIME_TYPE_LENGTH = 1024;
 
-/** Kinds the render resolver reads as images, and the media types such an artifact may have. */
+/** Kinds the render resolver reads as images, and the media types such an artifact may have (exactly, with no parameters). */
 export const RASTER_ARTIFACT_KINDS: readonly string[] = ['thumbnail-small', 'thumbnail-medium', 'thumbnail-large', 'render-full'];
 export const RASTER_ARTIFACT_MIME_TYPES: readonly string[] = ['image/webp', 'image/png', 'image/jpeg'];
 
-const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
+// The RFC 9110 token alphabet, as upload validation accepts it.
+const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-/** True when `value` is a lowercase `type/subtype` with no parameters. */
-export function isNormalizedMediaType(value: string): boolean {
-  return value.length <= MAX_ARTIFACT_MIME_TYPE_LENGTH && MEDIA_TYPE.test(value);
+/** True when the media type part of `value` (before any `;`) is a valid `type/subtype`. */
+export function hasValidMediaType(value: string): boolean {
+  return value.length <= MAX_ARTIFACT_MIME_TYPE_LENGTH && MEDIA_TYPE.test(value.split(';')[0].trim());
 }
 
-/** True for a key inside the reserved generated-artifact namespace. */
+/**
+ * True for a key inside the reserved generated-artifact namespace. Repeated
+ * separators are collapsed first, as the local storage adapter resolves them.
+ */
 export function isGeneratedArtifactKey(key: string): boolean {
-  return key.startsWith(GENERATED_ARTIFACT_KEY_PREFIX);
+  return `${key.split('/').filter(Boolean).join('/')}/`.startsWith(GENERATED_ARTIFACT_KEY_PREFIX);
 }
 
 /**

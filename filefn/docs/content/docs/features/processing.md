@@ -74,7 +74,7 @@ interface ProcessorResult {
 }
 ```
 
-A version's declared media type is matched to `supportedMimeTypes` ignoring case and parameters, and a processor receives it lowercased without parameters, so an upload declared `IMAGE/SVG+XML` reaches the SVG processor.
+A `supportedMimeTypes` entry that names a bare lowercase type matches a version's declared type ignoring case and parameters, so an upload declared `IMAGE/SVG+XML` reaches a processor for `image/svg+xml`. An entry with parameters matches only that exact declaration. The processor receives the declared type unchanged, and `createSvgRasterProcessor` ignores case and parameters itself.
 
 `getData()` lazily loads the file bytes. Processors that only need metadata can skip the call.
 

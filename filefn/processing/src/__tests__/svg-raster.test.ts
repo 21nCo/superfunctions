@@ -17,7 +17,12 @@ const BLUE = [0, 0, 255, 255];
 const TRANSPARENT = [0, 0, 0, 0];
 const RECT = '<rect id="shape" width="50%" height="50%" fill="red"/>';
 const ARTIFACT_KINDS = ['thumbnail-small', 'thumbnail-medium', 'thumbnail-large', 'render-full'];
-const RENDER_FAILED_RESULT = { success: false, artifacts: [], error: 'FILEFN_PROCESSING_SVG_RENDER_FAILED' };
+const failedResult = (error: string) => ({ success: false, artifacts: [], error });
+const RENDER_FAILED_RESULT = failedResult('FILEFN_PROCESSING_SVG_RENDER_FAILED');
+
+function solidPng(width: number, height: number, background: string) {
+  return sharp({ create: { width, height, channels: 3, background } }).png().toBuffer();
+}
 const processor = createSvgRasterProcessor();
 
 function svg(body = RECT, geometry = 'width="512" height="256"'): string {
@@ -97,19 +102,31 @@ it('svg-raster-produces-four-png-artifacts', async () => {
   }
 });
 
-it('keeps SVG artifact keys distinct for version IDs after the final dot', async () => {
+it('keeps SVG artifact keys distinct per version and bounded for any source key', async () => {
   const source = svg(RECT, 'width="24" height="24"');
   const artifactKeys = new Set<string>();
-  for (const versionId of ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']) {
-    const storageKey = `uploads/logo.${versionId}`;
-    const result = await processSvg(source, processor, { versionId, storageKey });
-    expectArtifactKinds(result);
-    for (const artifact of result.artifacts) {
-      expect(artifact.storageKey.startsWith(`${storageKey}-`)).toBe(true);
-      expect(artifactKeys.has(artifact.storageKey)).toBe(false);
-      artifactKeys.add(artifact.storageKey);
+  const storageKeys = ['uploads/logo.svg', `${'é'.repeat(120)}/${'x'.repeat(900)}.svg`];
+  for (const storageKey of storageKeys) {
+    for (const versionId of ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']) {
+      const result = await processSvg(source, processor, { versionId, storageKey });
+      expectArtifactKinds(result);
+      for (const artifact of result.artifacts) {
+        expect(new TextEncoder().encode(artifact.storageKey).length).toBeLessThan(100);
+        expect(artifactKeys.has(artifact.storageKey)).toBe(false);
+        artifactKeys.add(artifact.storageKey);
+      }
     }
   }
+  expect(artifactKeys.size).toBe(16);
+});
+
+it.each(['IMAGE/SVG+XML', 'image/svg+xml; charset=utf-8'])('accepts the declared type %s', async (mimeType) => {
+  const bytes = Buffer.from(svg());
+  const result = await processor.process(
+    { fileId: 'test-file', versionId: 'test-version', storageKey: 'uploads/test.svg', mimeType, size: bytes.length, fileName: 'test.svg' },
+    async () => bytes,
+  );
+  expect(result.success).toBe(true);
 });
 
 it.each([
@@ -147,9 +164,7 @@ it('svg-raster-never-fetches-external-references', async () => {
   server.on('connection', () => { connections++; });
   try {
     const file = join(directory, 'test-image.png');
-    const png = await sharp({
-      create: { width: 10, height: 10, channels: 3, background: 'blue' },
-    }).png().toBuffer();
+    const png = await solidPng(10, 10, 'blue');
     await writeFile(file, png);
 
     const geometry = 'width="24" height="24"';
@@ -227,16 +242,12 @@ it.each([
 }, 5000);
 
 it('svg-raster-refuses-non-svg-bytes', async () => {
-  const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'red' } }).png().toBuffer();
+  const png = await solidPng(1, 1, 'red');
   for (const source of [png, `<!DOCTYPE html><html>${svg()}</html>`, '<svg xmlns="urn:other"/>']) {
-    expect(await processSvg(source)).toEqual({
-      success: false, artifacts: [], error: CONTENT_TYPE_MISMATCH_ERROR,
-    });
+    expect(await processSvg(source)).toEqual(failedResult(CONTENT_TYPE_MISMATCH_ERROR));
   }
 });
 
 it('the raster thumbnail processor still refuses SVG', async () => {
-  expect(await processSvg(svg(), createThumbnailProcessor())).toEqual({
-    success: false, artifacts: [], error: 'FILEFN_PROCESSING_UNSUPPORTED_MIME_TYPE',
-  });
+  expect(await processSvg(svg(), createThumbnailProcessor())).toEqual(failedResult('FILEFN_PROCESSING_UNSUPPORTED_MIME_TYPE'));
 });

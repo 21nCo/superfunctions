@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import sharp, { type OutputInfo } from 'sharp';
 import { CONTENT_TYPE_MISMATCH_ERROR, isSvgDocumentBytes, svgPrologEnd } from '../content-sniff.js';
 import type { Processor, ProcessorInput, ProcessorOutputArtifact } from '../types.js';
@@ -45,7 +46,8 @@ export function createSvgRasterProcessor(): Processor {
     supportedMimeTypes: [...SUPPORTED_MIME_TYPES],
 
     async process(input: ProcessorInput, getData: () => Promise<Uint8Array>) {
-      if (!SUPPORTED_MIME_TYPES.includes(input.mimeType)) {
+      // The declared type is matched without case or parameters, as FileFn's upload policies match it.
+      if (!SUPPORTED_MIME_TYPES.includes(input.mimeType.split(';')[0].trim().toLowerCase())) {
         return { success: false, artifacts: [], error: UNSUPPORTED_MIME_TYPE_ERROR };
       }
 
@@ -70,8 +72,9 @@ export function createSvgRasterProcessor(): Processor {
 
         const resizeOptions = { fit: 'inside', withoutEnlargement: true } as const;
         const full = await image.resize(FULL_EDGE, FULL_EDGE, resizeOptions).png().toBuffer({ resolveWithObject: true });
-        // The version ID can appear after the final dot in a custom storage key.
-        const baseKey = input.storageKey;
+        // A bounded key that names the file, version and source object, whatever the source key's length or shape.
+        const digest = createHash('sha256').update(JSON.stringify([input.fileId, input.versionId, input.storageKey])).digest('hex').slice(0, 32);
+        const baseKey = `svg-raster/${digest}`;
         const artifacts: ProcessorOutputArtifact[] = [];
         for (const [name, size] of THUMBNAILS) {
           const thumbnail = await sharp(full.data, INPUT_OPTIONS)
