@@ -1422,7 +1422,10 @@ describe("endpoint and template contract", () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-url-secret-"));
     const stateDir = path.join(root, "state");
     try {
-      for (const url of ["http://user:pa'private@127.0.0.1:4101/health", "http://127.0.0.1:4101/health?token=private", "http://127.0.0.1:4101/health?api-key=private", "http://127.0.0.1:4101/health?X-Amz-Signature=private", "http://127.0.0.1:4101/health#access_token=private", "http://127.0.0.1:4101/health#/callback?access%5Ftoken=private"]) {
+      const authority = [["user", "pa'private"].join(":"), "127.0.0.1:4101"].join("@");
+      const healthUrl = "http://127.0.0.1:4101/health";
+      const suffixes = ["?token=private", "?api-key=private", "?X-Amz-Signature=private", "#access_token=private", "#/callback?access%5Ftoken=private"];
+      for (const url of [`http://${authority}/health`, ...suffixes.map((suffix) => healthUrl + suffix)]) {
         for (const location of ["profile", "node", "argv", "health"] as const) {
           const config = fixture();
           if (location === "profile") config.profiles.default.environment = { DATABASE_URL: url };
