@@ -513,7 +513,7 @@ describe('offline queue staging under the recovery protocol', () => {
     });
 
     it('an admission abort leaves a generation of another operation when the reservation never landed', async () => {
-      const { fs, queue } = makeQueue();
+      const { queue } = makeQueue();
       await staged(queue, 'old');
       const controller = new AbortController();
       const writeMeta = queue.writeMeta;
@@ -533,8 +533,28 @@ describe('offline queue staging under the recovery protocol', () => {
       expect(later.operationId).not.toBe((rejected as OfflineQueueError).details?.operationId);
     });
 
-    it('a storage abort after the journal commits keeps the identity while the queue is live', async () => {
+    it('an admission abort of an unfinished replacement keeps the replaced publication as a tombstone', async () => {
       const { fs, queue } = makeQueue();
+      await staged(queue, 'old');
+      await publish(fs, queue);
+      const controller = new AbortController();
+      const write = queue.writeRecord;
+      queue.writeRecord = async function (this: QueueContext, dir, record) {
+        await write.call(this, dir, record);
+        if (record.current.generation === 2) {
+          controller.abort();
+          throw new Error('test-io-failure');
+        }
+      };
+      await expect(queue.stageAdmitted(stageInput('new'), controller.signal)).resolves.toMatchObject({ status: 'cancelled', generation: 2 });
+      const { meta } = await persisted(fs);
+      if (meta.state !== 'ok') throw new Error(meta.state);
+      expect(meta.meta.action).toBeUndefined();
+      expect(meta.meta.tombstones).toMatchObject([{ generation: 1, entry: { phase: 'published' } }]);
+    });
+
+    it('a storage abort after the journal commits keeps the identity while the queue is live', async () => {
+      const { queue, fs } = makeQueue();
       const controller = new AbortController();
       const writeMeta = queue.writeMeta;
       let failed = false;

@@ -37,6 +37,7 @@ import {
   writeFile,
   type PartitionMeta,
   abortError,
+  MAX_TOMBSTONES,
 } from './queue-support.js';
 import {
   assertValidExplicitFileId,
@@ -852,6 +853,9 @@ const isAction = ({ action: a }: PartitionMeta, b: QueueAction) =>
 async function markAction(this: QueueContext, partitionDir: Dir, action: QueueAction) {
   const meta = await this.loadMeta(partitionDir);
   if (meta.action && !isAction(meta, action)) throw pendingAction(action.entryId);
+  const { retires } = meta.action as { retires?: OfflineQueueEntry } ?? {}; // removing a committed replacement retires its predecessor
+  if (retires && action.kind === 'remove')
+    meta.tombstones = [...meta.tombstones, { entryId: retires.entryId, generation: retires.generation, removedAt: new Date().toISOString(), entry: retires }].slice(-MAX_TOMBSTONES);
   meta.action = action;
   await this.writeMeta(partitionDir, meta);
 }
