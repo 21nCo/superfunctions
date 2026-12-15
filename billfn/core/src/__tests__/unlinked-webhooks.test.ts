@@ -2543,13 +2543,17 @@ describe('mutation windows, replaced references and regained references (PR #308
    */
   async function committedMutation(
     name: string,
-    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean | 'on-sync' } = {}
+    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean | 'on-sync'; onStatelessCommit?: () => void } = {}
   ) {
     const db = options.db ?? memoryAdapter({ debug: false });
     const clock = { current: new Date('2026-11-01T00:00:01.000Z') };
     const committed = async () => {
       // The first mutation returns at t3; a later one two seconds after it started.
       clock.current = new Date(Math.max(Date.parse(COMMITTED_AT), clock.current.getTime() + 2000));
+      if (options.onStatelessCommit) {
+        options.onStatelessCommit();
+        return { operationStatus: 'applied' as const };
+      }
       return {
         operationStatus: 'applied' as const,
         providerRefundId: `re_${name}`,
@@ -2790,6 +2794,49 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await env.processed('evt_replay_retry_linking')).toBe(true);
     expect(await entitlementStatus(env.billfn, 'replay_retry_user')).toBe('inactive');
     expect(await lifecycle()).toHaveLength(1);
+  });
+
+
+  it('links the charge a stale retired-price notice names so a retained cancellation replays', async () => {
+    const name = 'probe_retired_hold_link';
+    const chargeId = 'pay_probe_retired_hold_link';
+    const env = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: recoveringRead({ value: false }, 'throws', 'canceled')
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000', { chargeId, withSubscription: false })]);
+    await deliver(env.billfn, [at(name, 'older', 'paused', '00.500', { chargeId })]);
+    expect(await env.stored()).toMatchObject({ status: 'canceled', providerChargeId: chargeId });
+    expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
+  });
+
+  it('holds a queued retry of a window notice while its receipt is still claimed', async () => {
+    const name = 'probe_held_receipt';
+    const eventId = `evt_${name}_inside`;
+    const env = await committedMutation(name, {
+      queued: true, retirePrice: true, read: recoveringRead({ value: false }, 'throws', 'canceled')
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')]);
+    await env.db.updateMany({
+      model: 'webhookReceipts', namespace: 'billfn',
+      where: [{ field: 'providerEventId', operator: 'eq', value: eventId }],
+      data: { processingJobId: 'test-interrupted-attempt', processingClaimedAt: env.clock.current.toISOString() }
+    });
+    const result = await env.worker?.runNext().catch(error => error);
+    expect(await env.processed(eventId)).toBe(false);
+    expect(result).not.toMatchObject({ status: 'succeeded' });
+  });
+
+  it('returns the readable snapshot when a committed stateless mutation cannot refresh it', async () => {
+    let failProjection = false;
+    const db = interceptDb(memoryAdapter({ debug: false }), {
+      async updateMany(params, next) {
+        if (failProjection && params.model === 'entitlementSnapshots') throw new Error('test snapshot CAS failure');
+        return next();
+      }
+    });
+    await expect(committedMutation('probe_stateless_cas', {
+      db, onStatelessCommit: () => { failProjection = true; }
+    })).resolves.toBeDefined();
   });
 
   it('lets a revocation pass a retained activation after its price is retired', async () => {

@@ -255,7 +255,13 @@ type ServiceDeps = {
 type CatalogSelection = { plan: ReturnType<typeof requirePlan>; price: BillFnPriceDefinition };
 type ProviderStateReference = 'providerSubscriptionId' | 'providerChargeId';
 /** The event's lifecycle key, catalog selection and reference required for revocation. */
-type WindowEvent = { providerEventId?: string; selection?: CatalogSelection; requiredReference?: ProviderStateReference };
+type WindowEvent = {
+  providerEventId?: string;
+  selection?: CatalogSelection;
+  requiredReference?: ProviderStateReference;
+  /** The charge the signed event names; a read that confirms it as the current charge is a verified renewal. */
+  eventChargeId?: string;
+};
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
@@ -600,7 +606,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   };
 
   /** Reads the subscription from the provider (see `fetchLiveSubscription`). */
-  async function readProviderSubscription(subscriptionId: string, candidate?: CatalogSelection) {
+  async function readProviderSubscription(subscriptionId: string, candidate?: CatalogSelection, eventChargeId?: string) {
     const subscription = await getSubscriptionById(deps, subscriptionId);
     if (!subscription) {
       throw createBillFnError({
@@ -615,7 +621,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         message: 'Billing account not found'
       });
     }
-    const live = await fetchLiveSubscription(deps, subscription, candidate);
+    const live = await fetchLiveSubscription(deps, subscription, candidate, eventChargeId);
     if (!live) {
       throw createBillFnError({
         code: 'BILLFN_NOT_FOUND',
@@ -644,7 +650,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   async function reconcileWindowEvent(subscription: BillFnSubscription, event: WindowEvent) {
     let read: Awaited<ReturnType<typeof readProviderSubscription>>;
     try {
-      read = await readProviderSubscription(subscription.id, event.selection);
+      read = await readProviderSubscription(subscription.id, event.selection, event.eventChargeId);
       if (!read.price && read.chargeUnconfirmed) {
         throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the current charge state' });
       }
@@ -826,7 +832,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         })
       : {
           subscription,
-          entitlements: await projectSubscriptionEntitlements(deps, billingAccount.id)
+          // The provider already applied a stateless mutation. A failed projection must not hide that, so the
+          // readable stored snapshot answers when it cannot be refreshed.
+          entitlements: await projectSubscriptionEntitlements(deps, billingAccount.id).catch(async (error) => {
+            const stored = await findEntitlementSnapshot(deps, billingAccount.id).catch(() => null);
+            if (!stored) throw error;
+            return stored;
+          })
         };
     await recordBillingEvent(deps, {
       id: deps.generateId('evt'),
@@ -2878,7 +2890,12 @@ async function syncSubscriptionByIdForJob(
  * state, and otherwise throws the first failure. After retirement, an opted-in
  * provider reads the linked reference. Its result can only reduce access.
  */
-async function fetchLiveSubscription(deps: ServiceDeps, subscription: BillFnSubscription, candidate?: CatalogSelection) {
+async function fetchLiveSubscription(
+  deps: ServiceDeps,
+  subscription: BillFnSubscription,
+  candidate?: CatalogSelection,
+  eventChargeId?: string
+) {
   const plan = deps.catalog.plans.find((entry) => entry.planKey === subscription.planKey);
   const price = plan?.prices.find((entry) => entry.priceId === subscription.priceId && entry.provider === subscription.provider);
   if (!plan || !price) {
@@ -2913,7 +2930,9 @@ async function fetchLiveSubscription(deps: ServiceDeps, subscription: BillFnSubs
         : null;
       // A read for another price counts only when the provider confirms that price.
       if (state && (live || selection === stored)) {
-        const requiredReference = readMutationStartedAt(subscription) && appleReadRequiresCharge(subscription, state)
+        // A signed renewal the read confirms as the current charge replaces the stored charge.
+        const verifiedRenewal = Boolean(eventChargeId) && state.providerChargeId === eventChargeId && !reducesAccess(state);
+        const requiredReference = readMutationStartedAt(subscription) && !verifiedRenewal && appleReadRequiresCharge(subscription, state)
           ? 'providerChargeId' as const
           : undefined;
         if (requiredReference && (
@@ -4229,7 +4248,12 @@ async function applyVerificationState(
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
-      if (input.price) await linkSkippedEventReferences(deps, baseSubscription, input.state);
+      if (input.price) {
+        await linkSkippedEventReferences(deps, baseSubscription, input.state);
+      } else if (readMutationStartedAt(baseSubscription) && matchesProviderStateReference(baseSubscription, input.state, 'providerSubscriptionId')) {
+        // A signed notice on this subscription can link a missing charge for retained replay.
+        await linkSkippedEventReferences(deps, baseSubscription, { providerChargeId: input.state.providerChargeId }, true);
+      }
       return null;
     }
     if (baseSubscription && order === 'reconcile') {
@@ -6876,7 +6900,8 @@ async function applyParsedWebhookEvent(
     event.type.startsWith('refund.') || event.type.startsWith('dispute.')
   );
   const retired = subscription && !projection.price && event.signatureVerified;
-  if (retired && providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction') {
+  // A partial refund never revokes, but one inside a committed mutation window may hide a full revocation the read shows.
+  if (retired && order !== 'reconcile' && providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction') {
     return null;
   }
   const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
@@ -8440,7 +8465,8 @@ async function reconcileMutationWindowEvent(
     await deps.reconcileProviderState?.(linked, {
       providerEventId: input.providerEventId,
       requiredReference: input.requiredReference,
-      selection: input.price ? { plan: input.plan, price: input.price } : undefined
+      selection: input.price ? { plan: input.plan, price: input.price } : undefined,
+      eventChargeId: input.state.providerChargeId
     });
   } else if (!input.price) {
     throw windowReadFailed('Provider cannot read a retired price binding');

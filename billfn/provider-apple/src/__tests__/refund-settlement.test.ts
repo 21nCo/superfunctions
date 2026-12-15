@@ -168,6 +168,33 @@ async function subscribed(options: SubscribedOptions = {}) {
 }
 
 describe('Apple refund settlement', () => {
+
+  it.each([false, true])('reconciles a verified renewal or a partial refund inside a mutation window (price retired: %s)', async (retirePrice) => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock, retirePrice });
+    const { id, metadata, billingAccountId } = env.verified.subscription;
+    const startedAt = clock.current;
+    clock.current += 3000;
+    const where = [{ field: 'id', operator: 'eq' as const, value: id }];
+    await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: { metadata: {
+      ...metadata,
+      billfnProviderMutationStartedAt: new Date(startedAt).toISOString(),
+      billfnProviderEventOccurredAt: new Date(startedAt + 2000).toISOString()
+    } } });
+    if (retirePrice) {
+      env.live.status = 5;
+      await env.deliver('notif_partial', 'REFUND', undefined, 40_000, { signedDate: startedAt + 1000 });
+      expect(await env.billfn.recomputeEntitlements(billingAccountId)).toMatchObject({ status: 'inactive' });
+    } else {
+      env.live.transactionId = 'txn_new_renewal';
+      await env.deliver('notif_new_renewal', 'DID_RENEW', 'txn_new_renewal', undefined, {
+        signedDate: startedAt + 1000, status: 1, fields: { revocationDate: undefined }
+      });
+      expect(await env.db.findOne({ model: 'subscriptions', namespace: 'billfn', where }))
+        .toMatchObject({ status: 'active', providerChargeId: 'txn_new_renewal' });
+    }
+  });
+
   it.each([[false, 'REFUND'], [true, 'REFUND'], [true, 'DID_CHANGE_RENEWAL_PREF']] as const)(
     'revokes only the current Apple charge (price retired: %s, notification: %s)', async (retirePrice, type) => {
     const env = await subscribed({ retirePrice });
