@@ -214,6 +214,25 @@ describe('Apple refund settlement', () => {
     expect(await env.billfn.recomputeEntitlements(accountId)).toMatchObject({ status: 'inactive' });
   });
 
+  it('finishes a confirmed refund of an unlinked renewal on redelivery after the snapshot write failed', async () => {
+    const clock = { current: Date.now() };
+    const env = await subscribed({ clock });
+    const signedDate = clock.current + 1000;
+    clock.current += 5000; // the read starts after the notice was signed
+    env.live.status = 5;
+    env.live.transactionId = 'txn_new_renewal';
+    const updateMany = env.db.updateMany.bind(env.db);
+    const spy = vi.spyOn(env.db, 'updateMany').mockImplementation(async (params) => {
+      if (params.model === 'entitlementSnapshots') throw new Error('test snapshot failure');
+      return updateMany(params);
+    });
+
+    await expect(env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5, signedDate })).rejects.toBeDefined();
+    spy.mockRestore();
+    expect((await env.deliver('notif_new_refund', 'REFUND', 'txn_new_renewal', undefined, { status: 5, signedDate })).ok).toBe(true);
+    expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
+  });
+
   it('acknowledges a retired-price refund of a charge that is no longer current', async () => {
     const env = await subscribed({ retirePrice: true });
     env.live.transactionId = 'txn_current';

@@ -261,6 +261,8 @@ type WindowEvent = {
   requiredReference?: ProviderStateReference;
   /** The charge the signed event names; a read that confirms it as the current charge is a verified renewal. */
   eventChargeId?: string;
+  /** When the signed event occurred; an out-of-window read is ordered by it, like the event itself. */
+  occurredAt?: string;
 };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
@@ -676,6 +678,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     try {
       const applied = await applyVerificationState(deps, {
         ...read,
+        ...(readMutationStartedAt(subscription) ? {} : { occurredAt: event.occurredAt }),
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
@@ -2943,7 +2946,7 @@ async function fetchLiveSubscription(
       if (state && (live || selection === stored)) {
         // The charge a signed notice names, or a renewal whose period runs later than the stored one, replaces the stored charge.
         const otherCharge = state.providerChargeId !== subscription.providerChargeId;
-        const verifiedRenewal = otherCharge && (
+        const verifiedRenewal = otherCharge && Boolean(state.providerChargeId) && matchesProviderStateReference(subscription, state, 'providerSubscriptionId') && (
           (Boolean(eventChargeId) && state.providerChargeId === eventChargeId) ||
           (!reducesAccess(state) && Date.parse(state.currentPeriodEnd ?? '') > Date.parse(subscription.currentPeriodEnd ?? ''))
         );
@@ -8491,7 +8494,8 @@ async function reconcileMutationWindowEvent(
       providerEventId: input.providerEventId,
       requiredReference: input.requiredReference,
       selection: input.price ? { plan: input.plan, price: input.price } : undefined,
-      eventChargeId: input.state.providerChargeId
+      eventChargeId: input.state.providerChargeId,
+      occurredAt: input.occurredAt
     });
   } else if (!input.price) {
     throw windowReadFailed('Provider cannot read a retired price binding');
