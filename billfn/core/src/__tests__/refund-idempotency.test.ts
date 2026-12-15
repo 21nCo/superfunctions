@@ -5261,6 +5261,53 @@ describe('queued refund events that meet a conflict', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  it('does not let a capped delivery hand back a job another message for it dead-lettered', async () => {
+    const fixture = await queuedSettledPartial();
+    const { env, queue, worker, contend, event } = fixture;
+    const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    const jobId = retry!.id;
+    await spendDeliveriesBeforeCap(queue);
+    contend();
+    const contendLedger = env.hooks.afterFindOne;
+    let contending = true;
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let paused = false;
+    env.hooks.afterFindOne = async (args, found) => {
+      // Pause the capped delivery at its first read of its failed job. It resumes reading the job as it stands then.
+      const job = found as BillFnReconciliationJob | null;
+      if (!paused && args.model === 'reconciliationJobs' && job?.status === 'failed') {
+        paused = true;
+        reached.resolve();
+        await released.promise;
+        Object.assign(job, (await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]);
+      }
+      if (contending) await contendLedger?.(args, found);
+    };
+    const capped = worker.runNext();
+    const cappedSettled = capped.catch(() => undefined);
+    await Promise.race([reached.promise, cappedSettled]);
+    expect(paused).toBe(true);
+
+    // A second message for the job, such as a replay continuation, meets a domain conflict and dead-letters it.
+    contending = false;
+    await queue.enqueue(queueName, { type: 'webhook-event', jobId, provider: 'dodo', providerEventId: event.providerEventId });
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') throw runError;
+    };
+    await expect(worker.runNext()).rejects.toBe(runError);
+    env.hooks.beforeUpdateMany = undefined;
+    released.resolve();
+    await expectLedgerContended(capped);
+
+    const [job] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    expect(job).toMatchObject({ id: jobId, status: 'failed' });
+    expect(job!.deferredHistoryRetry ?? null).toBeNull();
+    // The capped delivery still holds its own message, so it keeps it for a later delivery instead.
+    expect(await queue.peek(queueName, 40)).toMatchObject([{ state: 'pending', attempt: 40, payload: { jobId } }]);
+  });
+
   async function failHistoryRetryWithConflict(fixture: QueuedRefundFixture) {
     const { env, worker, advance } = fixture;
     await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });

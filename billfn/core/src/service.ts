@@ -1067,7 +1067,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     jobId: string,
     error: unknown,
     failure: RecordedReconciliationFailure | undefined,
-    holdsMessage: () => Promise<boolean>
+    holdsMessage: () => Promise<boolean>,
+    attemptsBeforeRun: number
   ) {
     if (failure && await recordWebhookRetryDisposition(jobId, error, 'delivery-cap', failure)) {
       return true;
@@ -1078,7 +1079,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     }
     // Only the delivery that still holds the message hands the job back. One whose lease a later delivery took leaves
     // the job to it: that delivery may already have dead-lettered it. Renewing the lease keeps it for the write.
-    if (job && await holdsMessage() && await moveWebhookRetry(job, 'unqueued') === 1) {
+    // A failure recorded by a run that claimed the job after this delivery read it (another message for the job) is
+    // that run's to dispose of, too.
+    const ownFailure = failure !== undefined && job?.attempts === failure.attempts && job.updatedAt === failure.updatedAt;
+    const laterFailure = job?.status === 'failed' && job.attempts > attemptsBeforeRun && !ownFailure;
+    if (job && !laterFailure && await holdsMessage() && await moveWebhookRetry(job, 'unqueued') === 1) {
       return true;
     }
     // A concurrent change can defeat the update. Confirm its durable result before discarding the message.
@@ -2269,6 +2274,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed, onFailureRecorded, true)),
     recordWebhookRetryDisposition,
     exhaustedWebhookRetry,
+    getReconciliationJob: (jobId: string) => getReconciliationJobRecord(deps, jobId),
     finishWebhookDeliveryCap,
     finishWebhookDeadLetter,
     retainContendedWebhookRetry
@@ -2368,7 +2374,7 @@ function isQueueLeaseLost(error: unknown): boolean {
 
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
   const {
-    enqueueReconciliationJob, now, metrics, runReconciliationJob, recordWebhookRetryDisposition, exhaustedWebhookRetry,
+    enqueueReconciliationJob, now, metrics, runReconciliationJob, recordWebhookRetryDisposition, getReconciliationJob,
     finishWebhookDeliveryCap, finishWebhookDeadLetter, retainContendedWebhookRetry
   } = createBillFnServiceWithInternals(config);
   const queue = config.queue;
@@ -2426,8 +2432,8 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
       const atWebhookDeliveryCap = Boolean(webhookJobId) && claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
       const retryMessage = (reason: string, delayMs: number) =>
         queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
-      const spent = webhookJobId
-        ? await exhaustedWebhookRetry(webhookJobId).catch(async (lookupError: unknown) => {
+      const jobBeforeRun = webhookJobId
+        ? await getReconciliationJob(webhookJobId).catch(async (lookupError: unknown) => {
             if (atWebhookDeliveryCap) {
               trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId);
               const reason = (lookupError instanceof Error && lookupError.message) || 'webhook retry lookup failed';
@@ -2440,6 +2446,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             throw lookupError;
           })
         : null;
+      const spent = jobBeforeRun?.deferredHistoryRetry === 'exhausted' ? jobBeforeRun : null;
       if (spent) {
         await queue.fail(claimed.id, { deadLetter: true, reason: 'Webhook event retry is exhausted', ...fence });
         return spent;
@@ -2472,7 +2479,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
           } else if (webhookJobId && (webhookRetry || (atWebhookDeliveryCap && isTerminalWebhookJobFailure(error)))) {
             // A capped delivery must settle the job's retry state before it can discard its message.
             const canDiscard = (atWebhookDeliveryCap || !contended) && await (atWebhookDeliveryCap
-              ? finishWebhookDeliveryCap(webhookJobId, error, failure, holdsQueueLease)
+              ? finishWebhookDeliveryCap(webhookJobId, error, failure, holdsQueueLease, jobBeforeRun?.attempts ?? 0)
               : recordWebhookRetryDisposition(webhookJobId, error, 'retry-budget', failure)).catch(() => {
               if (!atWebhookDeliveryCap) trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId);
               return false;
