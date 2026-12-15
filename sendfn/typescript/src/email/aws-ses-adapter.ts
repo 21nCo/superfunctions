@@ -5,13 +5,8 @@ import {
   SendEmailResponse
 } from './provider';
 import { AwsSesConfig } from '../types';
-import {
-  SESClient,
-  SendEmailCommand,
-  SendRawEmailCommand,
-  MessageRejected,
-  LimitExceededException
-} from '@aws-sdk/client-ses';
+import type { SESClient, SendEmailCommand, SendRawEmailCommand } from '@aws-sdk/client-ses';
+import { loadProviderSdk } from '../utils/provider-dependency';
 import { isBareEmail } from './address';
 import { Readable } from 'node:stream';
 import * as events from 'node:events';
@@ -95,6 +90,7 @@ export class AwsSesAdapter implements EmailProvider {
     maxAttachmentSize: 10 * 1024 * 1024,
   };
 
+  private readonly sdk: typeof import('@aws-sdk/client-ses');
   private sesClient: SESClient;
   private readonly active = new Map<Promise<SendEmailResponse>, AbortController>();
   private closing = false;
@@ -112,7 +108,8 @@ export class AwsSesAdapter implements EmailProvider {
       const endpoint = new URL(config.endpoint);
       if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || config.endpoint.includes('#')) throw new Error('Invalid SES endpoint');
     }
-    this.sesClient = new SESClient({
+    this.sdk = loadProviderSdk('@aws-sdk/client-ses');
+    this.sesClient = new this.sdk.SESClient({
       maxAttempts: 1,
       // Adaptive mode's client-side rate limiter waits without honoring the abort signal.
       retryMode: 'standard',
@@ -192,7 +189,7 @@ export class AwsSesAdapter implements EmailProvider {
       const command = raw ? this.rawEmailCommand(params) : this.simpleEmailCommand(params);
       if (cancelled()) throw new Error('SES operation aborted');
       const sent = { abortSignal: controller.signal };
-      const result = command instanceof SendRawEmailCommand ? await this.sesClient.send(command, sent) : await this.sesClient.send(command, sent);
+      const result = command instanceof this.sdk.SendRawEmailCommand ? await this.sesClient.send(command, sent) : await this.sesClient.send(command, sent);
       if (cancelled()) throw new Error('SES operation aborted');
       if (typeof result.MessageId !== 'string' || !result.MessageId.trim()) throw new Error('SES response has no message receipt');
       return {
@@ -212,7 +209,7 @@ export class AwsSesAdapter implements EmailProvider {
   }
 
   private simpleEmailCommand(params: SendEmailRequest): SendEmailCommand {
-    return new SendEmailCommand({
+    return new this.sdk.SendEmailCommand({
       Source: encodeSesAddress(params.from),
       Destination: {
         ToAddresses: copyList(params.to),
@@ -295,7 +292,7 @@ export class AwsSesAdapter implements EmailProvider {
     rawMessage += `--${boundary}--
 `;
 
-    return new SendRawEmailCommand({
+    return new this.sdk.SendRawEmailCommand({
       RawMessage: { Data: Buffer.from(rawMessage) },
       Destinations: [...params.to, ...(params.cc ?? []), ...(params.bcc ?? [])],
       ConfigurationSetName: this.config.configurationSetName,
@@ -347,9 +344,9 @@ export class AwsSesAdapter implements EmailProvider {
     let code = 'SENDFN_INTERNAL_ERROR';
     let retryable = false;
 
-    if (failure instanceof MessageRejected) {
+    if (failure instanceof this.sdk.MessageRejected) {
       code = 'MESSAGE_REJECTED';
-    } else if (failure instanceof LimitExceededException) {
+    } else if (failure instanceof this.sdk.LimitExceededException) {
       code = 'LIMIT_EXCEEDED';
       retryable = true;
     } else if (failure.name === 'ThrottlingException') {

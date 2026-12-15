@@ -1,4 +1,5 @@
-import * as admin from 'firebase-admin';
+import type * as admin from 'firebase-admin';
+import { loadProviderSdk } from '../utils/provider-dependency';
 import { PushProvider, PushProviderCapabilities, SendPushRequest, SendPushResponse } from './provider';
 import { FcmConfig } from '../types';
 import { PushProviderError, ValidationError } from '../errors';
@@ -37,8 +38,9 @@ export class FcmProvider implements PushProvider {
   private closed = false;
 
   constructor(private config: FcmConfig) {
-    this.app = admin.initializeApp({
-        credential: admin.credential.cert(config.serviceAccountKey as admin.ServiceAccount),
+    const sdk = loadProviderSdk('firebase-admin');
+    this.app = sdk.initializeApp({
+        credential: sdk.credential.cert(config.serviceAccountKey as admin.ServiceAccount),
         projectId: config.projectId,
     }, `sendfn-${nextAppId++}`);
   }

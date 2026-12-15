@@ -15,9 +15,32 @@ SendFn (`sendfn`) is a unified communications platform that provides email, SMS,
 
 ## Installation
 
+For Cloudflare Workers and the edge client:
+
 ```bash
-npm install sendfn @superfunctions/db @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
+npm install sendfn
 ```
+
+TypeScript projects that check dependency declarations can add
+`npm install -D @types/node` for the shared delivery types.
+
+For the database-backed Node client (`import ... from 'sendfn'`):
+
+```bash
+npm install sendfn @superfunctions/db@0.4.3 zod@4
+```
+
+Install the SDK for each Node provider you use. These installs are also required
+when using the corresponding legacy configuration fields.
+
+| Provider | Install |
+| --- | --- |
+| AWS SES | `npm install @aws-sdk/client-ses@^3.400.0` |
+| Apple Push (APNs) | `npm install apns2@^11` |
+| Firebase Cloud Messaging (FCM) | `npm install firebase-admin@^12` |
+
+The Node quick start below uses SES, APNs and Express. For that example, also
+install `@superfunctions/http-express@0.2.2` and `express`.
 
 ## Quick Start
 

@@ -63,11 +63,13 @@
     }
   },
   "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsup",
     "dev": "tsup --watch",
     "test": "vitest run",
     "lint": "tsc --noEmit",
     "release:verify": "npm run build && npm run lint && npm test -- --run",
+    "verify:edge-package": "node scripts/verify-edge-package.mjs",
     "verify:ses-package": "node scripts/verify-ses-package.mjs"
   },
   "keywords": [
@@ -104,22 +106,45 @@
     ]
   },
   "dependencies": {
-    "@aws-sdk/client-ses": "^3.400.0",
     "@superfunctions/delivery": "0.1.1",
-    "@superfunctions/db": "0.4.3",
-    "@superfunctions/http": "0.1.2",
+    "@superfunctions/http": "0.3.1",
+    "uuid": "^11.1.1"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-ses": "^3.400.0",
+    "@superfunctions/db": "^0.3.4 || ^0.4.3",
     "apns2": "^11.0.0",
     "firebase-admin": "^12.0.0",
-    "uuid": "^9.0.0",
-    "zod": "^3.22.0"
+    "zod": "^3.25.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-ses": {
+      "optional": true
+    },
+    "@superfunctions/db": {
+      "optional": true
+    },
+    "apns2": {
+      "optional": true
+    },
+    "firebase-admin": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@aws-sdk/client-ses": "^3.400.0",
+    "@superfunctions/db": "0.4.3",
     "@types/node": "^20.11.0",
-    "@types/uuid": "^9.0.0",
+    "apns2": "^11.0.0",
     "esbuild": "0.21.5",
+    "firebase-admin": "^12.0.0",
     "miniflare": "4.20251113.0",
     "tsup": "^8.0.0",
     "typescript": "^5.3.0",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "zod": "^3.25.0"
   }
 }

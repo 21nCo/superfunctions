@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { Adapter } from '@superfunctions/db';
 import { EmailProvider } from './email/provider';
 import { SmsProvider } from './sms/provider';
@@ -203,9 +203,28 @@ export const EmailTransactionSchema = z.object({
   metadata: z.record(z.any()).default({}),
   createdAt: z.date(),
   updatedAt: z.date(),
-});
+}) satisfies z.ZodType<EmailTransaction, z.ZodTypeDef, unknown>;
 
-export type EmailTransaction = z.infer<typeof EmailTransactionSchema>;
+// The edge declaration must work without installing the server's schema library.
+export type EmailTransaction = {
+  id: string;
+  userId: string;
+  to: string | string[];
+  from: string;
+  subject: string;
+  templateId: string | null;
+  templateData: Record<string, any> | null;
+  provider: string;
+  providerMessageId: string | null;
+  status: 'pending' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'failed';
+  sentAt: Date | null;
+  deliveredAt: Date | null;
+  bouncedAt: Date | null;
+  complainedAt: Date | null;
+  metadata: Record<string, any>;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 export const SmsTransactionSchema = z.object({
   id: z.string().uuid(),
@@ -235,9 +254,21 @@ export const WhatsAppTransactionSchema = z.object({
   metadata: z.record(z.any()).default({}),
   createdAt: z.date(),
   updatedAt: z.date(),
-});
+}) satisfies z.ZodType<WhatsAppTransaction, z.ZodTypeDef, unknown>;
 
-export type WhatsAppTransaction = z.infer<typeof WhatsAppTransactionSchema>;
+export type WhatsAppTransaction = {
+  id: string;
+  userId: string;
+  to: string;
+  message: string;
+  provider: string;
+  providerMessageId: string | null;
+  status: 'pending' | 'sent' | 'delivered' | 'failed';
+  sentAt: Date | null;
+  metadata: Record<string, any>;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 export const PushNotificationSchema = z.object({
   id: z.string().uuid(),

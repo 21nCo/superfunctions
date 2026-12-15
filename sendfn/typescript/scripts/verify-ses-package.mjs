@@ -8,7 +8,9 @@ const temporary = mkdtempSync(join(tmpdir(), 'sendfn-ses-consumer-'));
 const npm = process.env.SENDFN_NPM_CLI;
 const runNpm = (args, cwd) => execFileSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, { cwd, encoding: 'utf8', timeout: 180000 });
 try {
-  const dependencies = {};
+  const dependencies = {
+    '@aws-sdk/client-ses': process.env.SENDFN_SES_VERSION ?? '^3.400.0',
+  };
   for (const path of ['sendfn/typescript', 'packages/db', 'packages/http', 'packages/delivery', 'packages/observability']) {
     const directory = join(root, path);
     const manifest = JSON.parse(readFileSync(join(directory, 'package.json')));
@@ -16,7 +18,6 @@ try {
     dependencies[manifest.name] = 'file:' + join(temporary, pack.filename);
   }
   const overrides = Object.fromEntries(Object.keys(dependencies).map(name => [name, '$' + name]));
-  if (process.env.SENDFN_SES_VERSION) overrides['@aws-sdk/client-ses'] = process.env.SENDFN_SES_VERSION;
   writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies, overrides }));
   runNpm(['install', '--ignore-scripts'], temporary);
   const body = `
