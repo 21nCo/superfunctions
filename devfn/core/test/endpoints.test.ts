@@ -960,7 +960,6 @@ describe("endpoint and template contract", () => {
       }
       for (const kind of ["process", "service"] as const) {
         const config = fixture();
-        const authority = [userInfo + control, "host.test"].join("@");
         const health = { type: "http" as const, url: "https://host.test/ready?theme=dark" };
         if (kind === "process") {
           config.processes!.api.health = health;
