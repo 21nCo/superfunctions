@@ -547,7 +547,7 @@ export async function generateMigrations(
         const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, lib, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
         preflightVersions.set(lib, target.version);
-        if (target.version > 0 && target.version < lib.version) refuseSQLiteAuthFnUpgrade(target, lib.version);
+        if (target.version > 0 && needsAuthFnMarker(lib, target.version)) refuseSQLiteAuthFnUpgrade(target, lib.version);
       }
       if (lib.pluginDiscoveryError !== undefined) {
         console.error(`   ❌ Error processing ${lib.libraryName}:`, lib.pluginDiscoveryError);

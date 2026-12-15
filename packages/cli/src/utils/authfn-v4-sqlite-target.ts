@@ -16,6 +16,7 @@ export interface SQLiteAuthFnTarget {
 
 interface SQLiteLibrary { namespace: string; version: number; tables: Array<{ modelName: string }> }
 type Relation = { schema: string; name: string; type: string };
+const AUTHFN_MARKER_VERSION = 4;
 
 /** SQLite compares identifiers case-insensitively for ASCII letters only. */
 export const foldSQLite = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
@@ -38,10 +39,11 @@ export async function resolveSQLiteAuthFnTarget(
   connection: unknown, adapter: AdapterConfig, library: SQLiteLibrary, adapterVersion: number,
 ): Promise<SQLiteAuthFnTarget> {
   const query = sqliteQuery(connection);
-  const databases: Array<{ seq: number; name: string; file: string }> = await query('SELECT seq, name, file FROM pragma_database_list');
+  const databases: Array<{ seq: number; name: string; file: string }> = await query('PRAGMA database_list');
   const order = ['temp', 'main', ...databases.filter(({ seq }) => Number(seq) > 1)
     .sort((a, b) => Number(a.seq) - Number(b.seq)).map(({ name }) => name)];
-  const relations: Relation[] = await query('SELECT schema, name, type FROM pragma_table_list');
+  // Statement pragmas cannot be shadowed by a table named like a table-valued pragma function.
+  const relations: Relation[] = await query('PRAGMA table_list');
   const refuse = (reason: string): never => {
     throw new Error(`Cannot resolve the SQLite AuthFn upgrade target for ${library.namespace}: ${reason}.`);
   };
@@ -68,11 +70,15 @@ export async function resolveSQLiteAuthFnTarget(
   };
 
   const trackerModel = mapping(SCHEMA_VERSIONS_MODEL);
-  const kyselyTracker = adapter.type === 'kysely' ? adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL : undefined;
-  const [trackerDatabase, trackerTable] = kyselyTracker?.includes('.') ? kyselyTracker.split('.') : [undefined, kyselyTracker];
+  // Kysely parses "schema.table as alias" the same way when it reads the tracker.
+  const kyselyTracker = adapter.type === 'kysely'
+    ? (adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL).split(' as ')[0] : undefined;
+  const [trackerDatabase, trackerTable] = kyselyTracker?.includes('.')
+    ? kyselyTracker.split('.').map((part) => part.trim()) : [undefined, kyselyTracker?.trim()];
   const trackerLocation = resolve('schema version tracker', trackerModel?.table ?? trackerTable ?? SCHEMA_VERSIONS_MODEL, trackerDatabase);
-  const trackerColumns: Array<{ name: string }> = trackerLocation.exists
-    ? await query('SELECT name FROM pragma_table_xinfo(?, ?)', [trackerLocation.name, trackerLocation.schema]) : [];
+  const trackerColumns: Array<{ name: string; hidden: unknown }> = trackerLocation.exists
+    ? await query(`PRAGMA ${quote(trackerLocation.schema)}.table_xinfo(${quote(trackerLocation.name)})`) : [];
+  const declared = (column: string) => trackerColumns.find(({ name, hidden }) => foldSQLite(name) === foldSQLite(column) && Number(hidden) === 0)?.name;
   const timestamp = trackerModel?.columns.get('appliedAt') ?? trackerModel?.columns.get('updated_at') ??
     ['updated_at', 'appliedAt'].find((column) => trackerColumns.some(({ name }) => name === column));
   const tracker = {
@@ -84,6 +90,9 @@ export async function resolveSQLiteAuthFnTarget(
 
   let version = 0;
   if (tracker.exists) {
+    // An undeclared name such as rowid would read SQLite's implicit row ID instead of a stored version.
+    const missing = [tracker.namespace, tracker.version].find((column) => !declared(column));
+    if (missing) refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no declared column ${missing}`);
     let rows: Array<{ version: unknown }> = [];
     try {
       rows = await query(`SELECT ${quote(tracker.version)} AS version FROM ${quote(tracker.schema)}.${quote(tracker.name)} WHERE ${quote(tracker.namespace)} = ?`, [library.namespace]);
@@ -91,8 +100,9 @@ export async function resolveSQLiteAuthFnTarget(
       refuse(`cannot read the schema version tracker ${tracker.schema}.${tracker.name} (${(error as Error).message})`);
     }
     if (rows.length > 1) refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has ${rows.length} rows for the namespace`);
-    version = rows.length ? Number(rows[0].version) : 0;
-    if (!Number.isSafeInteger(version) || version < 0) {
+    const stored = rows[0]?.version;
+    version = rows.length ? Number(stored) : 0;
+    if (rows.length && (stored === null || stored === '' || !Number.isSafeInteger(version) || version < 1)) {
       refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records an invalid version (${String(rows[0].version)})`);
     }
   }
@@ -100,22 +110,16 @@ export async function resolveSQLiteAuthFnTarget(
     refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records v${version}, but the adapter reads v${adapterVersion}. ` +
       'Configure the adapter to use the tracker that holds the AuthFn version');
   }
-  if (version >= library.version) return { namespace: library.namespace, version, tracker };
+  // Only an upgrade that crosses v4 needs the token table; later upgrades plan as before.
+  if (version >= library.version || version >= AUTHFN_MARKER_VERSION) return { namespace: library.namespace, version, tracker };
 
   if (version === 0) {
-    // A fresh install has neither a tracker row nor any AuthFn table under either name.
-    const existing = library.tables.flatMap(({ modelName }) => {
-      let mapped: string | undefined;
-      try {
-        mapped = sqlitePhysicalModel(adapter, modelName)?.table;
-      } catch {
-        mapped = undefined;
-      }
-      return [resolvePhysicalTableName(library.namespace, modelName), ...(mapped ? [mapped] : [])];
-    }).find((name) => relations.some((relation) => foldSQLite(relation.name) === foldSQLite(name)));
+    // A fresh install has neither a tracker row nor any table AuthFn would use.
+    const existing = authFnTableNames(adapter, library, mapping)
+      .find((name) => relations.some((relation) => foldSQLite(relation.name) === foldSQLite(name)));
     if (existing) {
-      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no row for the namespace, but table ${existing} exists. ` +
-        'Record the installed AuthFn version in the tracker before upgrading');
+      refuse(`the schema version tracker ${tracker.schema}.${tracker.name} has no row for the namespace, but AuthFn table ${existing} exists. ` +
+        'Configure the adapter with the tracker that records this AuthFn install and retry');
     }
     return { namespace: library.namespace, version, tracker };
   }
@@ -127,10 +131,35 @@ export async function resolveSQLiteAuthFnTarget(
       : adapter.type === 'prisma' ? `adapter.prisma.modelMap has no ${OAUTH_TOKEN_MODEL} delegate` : undefined;
     if (source) refuse(`missing physical mapping for ${OAUTH_TOKEN_MODEL}: ${source}`);
   }
+  const inferred = ['placementRetiredIndexId', OAUTH_MARKER_COLUMN].find((key) => tokenModel?.inferred?.has(key));
+  if (inferred) refuse(`the Drizzle column ${inferred} of ${OAUTH_TOKEN_MODEL} infers its name from the key; give it an explicit column name`);
   const marker = tokenModel?.columns.get('placementRetiredIndexId') ?? tokenModel?.columns.get(OAUTH_MARKER_COLUMN)
     ?? (adapter.type === 'prisma' ? refuse(`the Prisma model for ${OAUTH_TOKEN_MODEL} has no retirement marker field`) : OAUTH_MARKER_COLUMN);
   const token = resolve('token table', tokenModel?.table ?? resolvePhysicalTableName(library.namespace, OAUTH_TOKEN_MODEL));
   return { namespace: library.namespace, version, token: { ...token, marker }, tracker };
+}
+
+/**
+ * Physical names that would show an existing AuthFn install: the conventional names, the
+ * runtime's namespaced Drizzle keys and the AuthFn-specific token mapping. An app's own
+ * un-namespaced `users` key is not evidence that AuthFn owns that table.
+ */
+function authFnTableNames(adapter: AdapterConfig, library: SQLiteLibrary, mapping: (model: string) => SQLitePhysicalModel | undefined) {
+  const models = library.tables.map(({ modelName }) => modelName);
+  if (!models.includes(OAUTH_TOKEN_MODEL)) models.push(OAUTH_TOKEN_MODEL);
+  const names = models.map((model) => resolvePhysicalTableName(library.namespace, model));
+  const registry = adapter.type === 'drizzle' ? adapter.drizzle?.schema ?? {} : {};
+  for (const [key, definition] of Object.entries<any>(registry)) {
+    const table = definition?.[Symbol.for('drizzle:Name')];
+    // The runtime prefixes the library namespace (Drizzle's factory may use "default").
+    const namespaced = models.some((model) => [model, model + 's', model + 'es'].some((name) => key !== name && key.endsWith(name) &&
+      [library.namespace, 'default'].some((prefix) => key.slice(0, -name.length).includes(prefix))));
+    if (typeof table === 'string' && namespaced) {
+      names.push(table);
+    }
+  }
+  const token = adapter.type === 'kysely' ? undefined : mapping(OAUTH_TOKEN_MODEL);
+  return token ? [...names, token.table] : names;
 }
 
 /** The verified SQLite AuthFn v4 upgrade is not available yet (AUTH-87). */

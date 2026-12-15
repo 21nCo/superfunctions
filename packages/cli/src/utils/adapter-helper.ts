@@ -11,6 +11,8 @@ export const SCHEMA_VERSIONS_MODEL = '_superfunctions_schema_versions';
 export interface SQLitePhysicalModel {
   table: string;
   columns: Map<string, string>;
+  /** Fields whose column name Drizzle infers from the key, so runtime casing can change it. */
+  inferred?: Set<string>;
 }
 
 /**
@@ -52,7 +54,14 @@ export function sqlitePhysicalModel(config: AdapterConfig, model: string): SQLit
       definition[Symbol.for('drizzle:Schema')] !== undefined) {
     throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: expected an unaliased sqliteTable definition.`);
   }
-  return { table, columns: new Map(Object.entries<{ name: string }>(columns).map(([key, column]) => [key, column.name])) };
+  const entries = Object.entries<{ name: string; keyAsName?: boolean }>(columns);
+  // Only a single lowercase word keeps its spelling under Drizzle's snake_case and camelCase options.
+  const inferred = new Set(entries.filter(([key, column]) => column.keyAsName && !/^[a-z][a-z0-9]*$/.test(key)).map(([key]) => key));
+  return {
+    table,
+    columns: new Map(entries.filter(([key]) => !inferred.has(key)).map(([key, column]) => [key, column.name])),
+    inferred,
+  };
 }
 
 export interface AdapterConnection {
