@@ -151,6 +151,7 @@ import {
   ensureCapacity,
   measure,
   reclaimIn,
+  type TransactionOptions,
 } from './queue-storage.js';
 import type { PendingLocalDescriptor } from '../types.js';
 import {
@@ -444,8 +445,9 @@ export class OfflineQueue {
   private stageWith(
     input: OfflineQueueStageInput,
     admissionHoldId: string | undefined,
+    admissionSignal?: AbortSignal,
   ): Promise<OfflineQueueStageResult> {
-    return stageWith.call(queueContext(this), input, admissionHoldId);
+    return stageWith.call(queueContext(this), input, admissionHoldId, admissionSignal);
   }
 
   /**
@@ -720,7 +722,7 @@ export class OfflineQueue {
 
   private transact<T>(
     fn: (root: OfflineQueueDirectoryHandle) => Promise<T>,
-    options: { signal?: AbortSignal; disclose?: boolean; anyPrincipal?: boolean } = {},
+    options: TransactionOptions = {},
   ): Promise<T> {
     return (transact<T>).call(queueContext(this), fn, options);
   }
@@ -849,8 +851,9 @@ export class OfflineQueue {
     bytes: ArrayBuffer,
     migration: { source: string; key?: string; keyShared?: boolean; admissionId?: string } | undefined,
     after: AfterReturn,
+    admissionSignal?: AbortSignal,
   ): Promise<OfflineQueueStageResult> {
-    return stageBytes.call(queueContext(this), input, bytes, migration, after);
+    return stageBytes.call(queueContext(this), input, bytes, migration, after, admissionSignal);
   }
 
   private stageIn(
