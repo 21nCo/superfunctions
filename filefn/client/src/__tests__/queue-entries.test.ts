@@ -512,6 +512,45 @@ describe('offline queue staging under the recovery protocol', () => {
       expect(bytesOf(fs, 'g1.bin')).toBe('old');
     });
 
+    it('an admission abort leaves a generation of another operation when the reservation never landed', async () => {
+      const { fs, queue } = makeQueue();
+      await staged(queue, 'old');
+      const controller = new AbortController();
+      const writeMeta = queue.writeMeta;
+      queue.writeMeta = async function (this: QueueContext, dir, meta) {
+        if (meta.action) {
+          controller.abort();
+          throw new Error('test-io-failure');
+        }
+        return writeMeta.call(this, dir, meta);
+      };
+      const rejected = await queue.stageAdmitted(stageInput('new'), controller.signal).catch((error: OfflineQueueError) => error);
+      expect(rejected).toMatchObject({ details: { reason: 'unfinished', generation: 2, operationId: expect.any(String) } });
+      queue.writeMeta = writeMeta;
+      // The number it named was never reserved: a later staging takes it, and the old generation was left alone.
+      const later = await staged(queue, 'later');
+      expect(later.generation).toBe(2);
+      expect(later.operationId).not.toBe((rejected as OfflineQueueError).details?.operationId);
+    });
+
+    it('a storage abort after the journal commits keeps the identity while the queue is live', async () => {
+      const { fs, queue } = makeQueue();
+      const controller = new AbortController();
+      const writeMeta = queue.writeMeta;
+      let failed = false;
+      queue.writeMeta = async function (this: QueueContext, dir, meta) {
+        if (!failed && !meta.action && entryDir(fs)?.files.has(JOURNAL_FILE)) {
+          failed = true;
+          controller.abort();
+          throw abortError();
+        }
+        return writeMeta.call(this, dir, meta);
+      };
+      const result = await queue.stageAdmitted(stageInput('new'), controller.signal);
+      queue.writeMeta = writeMeta;
+      expect(result).toMatchObject({ status: 'cancelled', generation: 1 });
+    });
+
     it('an admission abort removes a staging whose finalization failed with any error', async () => {
       const { fs, queue } = makeQueue();
       const controller = new AbortController();

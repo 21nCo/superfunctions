@@ -73,8 +73,11 @@ export async function stageAdmitted(
           // An abort before the staging's transaction acts leaves the previous generation and its bytes.
           const staged = await this.stageWith({ ...input, admissionSignal: signal } as OfflineQueueStageInput, holdId).catch(async (error) => {
             // An abort of a possibly committed staging is applied while this call still holds its admission lock.
-            const { entryId, generation, reason } = (error as OfflineQueueError).details ?? {};
+            // Only the generation of this operation, if its reservation landed: never one staged since.
+            const { entryId, generation, operationId, reason } = (error as OfflineQueueError).details ?? {};
             if (reason !== 'unfinished' || !signal.aborted) throw error;
+            const found = await this.transact(async (root) => (await this.readEntry(root, entryId as string))?.record.current).catch(() => undefined);
+            if (found?.generation !== generation || found?.operationId !== operationId) throw error;
             await this.abortStagedIn(entryId as string, generation as number, (settle) => removals.push(settle)).catch(() => Promise.reject(error));
             return { status: 'cancelled', entryId: entryId as string, generation: generation as number } as const;
           });
@@ -743,7 +746,8 @@ export async function stageIn(
   const action: QueueAction = (meta.action = { kind: 'create', key, entryId: input.entryId, operationId, generation, ...retires });
   // From the reservation on, a failure is reported as it is only after a verified rollback; otherwise
   // (a principal switch or abort aside) as unfinished, with the identity an admission abort needs.
-  const settle = (error: unknown) => (isPrincipalMismatch(error) || isAbort(error) ? error : unfinished(input.entryId, generation));
+  const settle = (error: unknown) =>
+    isPrincipalMismatch(error) || (isAbort(error) && this.lifetime.signal.aborted) ? error : unfinished(input.entryId, generation, operationId);
   const dataFile = `g${generation}.bin`;
   const hooks = this.options.hooks;
   const now = new Date().toISOString();
@@ -835,8 +839,8 @@ async function finishUnderAction(this: QueueContext, partitionDir: Dir, dir: Dir
 }
 
 // Committed (or possibly) with its create action left for recovery: never a capacity refusal.
-const unfinished = (entryId: string, generation: number) =>
-  new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Staged but unfinished', { entryId, generation, reason: 'unfinished' });
+const unfinished = (entryId: string, generation: number, operationId: string) =>
+  new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Staged but unfinished', { entryId, generation, operationId, reason: 'unfinished' });
 
 const pendingAction = (entryId: string) =>
   new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'Queue recovery is pending or generations are exhausted', { entryId });
