@@ -3944,9 +3944,18 @@ describe('idempotency key admission of overlapping inits', () => {
     expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
     const retried = await one.init('alice', CLIENT_ID, bytes, KEY);
     expect(retried.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
-    // The session that gave way expired at once: the sweep releases its upload.
     expect(storageFixture.uploads.size).toBe(2);
-    await one.fileFn.services.uploads.cleanupExpiredSessions();
+    const rows = await base.findMany<{ storageUploadId: string; idempotencyKey: string | null }>({ model: 'uploadSessions', namespace: 'filefn' });
+    const withdrawn = rows.find((row) => !row.idempotencyKey)!;
+    const abort = vi.spyOn(storageFixture.storage, 'abortMultipartUpload');
+    abort.mockRejectedValueOnce(Object.assign(new Error('test-abort-route-missing'), { name: 'NotFound', statusCode: 404 }));
+    expect(await one.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(storageFixture.uploads.has(withdrawn.storageUploadId)).toBe(true);
+
+    // The provider can confirm that this upload ID was already released.
+    storageFixture.uploads.delete(withdrawn.storageUploadId);
+    abort.mockRejectedValueOnce(Object.assign(new Error('test-upload-missing'), { name: 'NoSuchUpload' }));
+    expect(await one.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
     expect(storageFixture.uploads.size).toBe(1);
     expect(await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })).toHaveLength(1);
   });

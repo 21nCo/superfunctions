@@ -276,6 +276,7 @@ const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
 // the field) running during a rolling upgrade gives an identical retry this
 // same session rather than a conflict or a second session.
 const PENDING_ADMISSION = 'pending';
+const WITHDRAWN_ADMISSION = { status: 'aborted', admission: 'withdrawn' } as const;
 
 function scopeIdempotencyKey(idempotencyKey: string, ctx: FileProviderContext): string {
   const scope = JSON.stringify([ctx.principalId || 'anonymous', ctx.tenantId || null, idempotencyKey]);
@@ -302,7 +303,6 @@ function isExpiredAt(expiresAt: string): boolean {
   return expiresAtMs <= Date.now();
 }
 
-// Store expiry as a refusal so 0.7 workers honor the same terminal decision.
 const EXPIRED_ADMISSION = { status: 'refused', admission: 'expired' } as const;
 
 function isRecordedExpiry(session: Pick<UploadSession, 'status' | 'admission'>): boolean {
@@ -876,7 +876,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  // Compare the claim so expiry cannot replace a decided publication.
   function expireSession(session: UploadSession) {
     return updateSessionIf(
       session.uploadSessionId,
@@ -1686,7 +1685,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const withdrawKey = async (uploadSessionId: string) =>
         !(await updateKeyIf(
           uploadSessionId,
-          { idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
+          { ...WITHDRAWN_ADMISSION, idempotencyKey: null, idempotencyPayloadHash: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           true,
         ))?.idempotencyKey;
       const touched = (row: UploadSession) => row.status !== 'pending' || row.completionClaim != null;
@@ -1936,7 +1935,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         expiresAt = new Date(now.getTime() + uploadSessionTtlSeconds * 1000).toISOString();
         return insertRow(idempotencyKey);
       };
-      const insertRow = (idempotencyKey: string | null) => db.create({
+      const insertRow = (idempotencyKey: string | null, withdrawn?: typeof WITHDRAWN_ADMISSION) => db.create({
         model: 'uploadSessions',
         data: {
           uploadSessionId,
@@ -1960,8 +1959,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           metadata: input.metadata ?? {},
           idempotencyKey,
           idempotencyPayloadHash: idempotencyKey ? expectedHash : null,
-          // Pending until admitOwnKey; an unkeyed session leaves the field unset.
           ...(idempotencyKey ? { admission: PENDING_ADMISSION } : {}),
+          ...withdrawn,
           // Only the hash is kept; the token is returned once, below.
           uploadSessionToken: null,
           uploadSessionTokenHash,
@@ -1972,10 +1971,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       });
       // Releases the multipart upload of an init whose key another process
       // admitted (only an insert across processes can lose after allocating).
-      // When the abort fails, the upload is kept in an unkeyed session row
-      // that nobody holds, so the expiry sweep releases it; a failure to write
-      // that row propagates. Storage without abortMultipartUpload relies on
-      // its provider's lifecycle rule for incomplete multipart uploads.
       const releaseUnusedStorage = async () => {
         if (!storageUploadId || !storage.abortMultipartUpload) return;
         try {
@@ -1984,7 +1979,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         } catch {
           // Kept for the sweep below.
         }
-        await insertSession(null);
+        await insertRow(null, WITHDRAWN_ADMISSION);
       };
       // An adapter's unique-constraint claim does not prove the store enforces
       // the key (a generated schema may lack the index), so a keyed session is
@@ -2006,7 +2001,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           if (admittedUnder(row, key) && row.idempotencyPayloadHash === expectedHash) {
             return touched(row) || isExpiredAt(row.expiresAt) ? asReplay() : undefined;
           }
-          // A 0.7 worker may already have returned this pending session.
           if (row?.idempotencyKey === key && row.admission === PENDING_ADMISSION) throw keyInFlight();
         }
         if (await withdrawKey(uploadSessionId)) throw keyInFlight();
@@ -2917,6 +2911,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         for (const session of expiredSessions) {
             const policy = policies.get(session.policy);
             const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
+            const withdrawn = session.admission === WITHDRAWN_ADMISSION.admission;
+            if (withdrawn && session.storageUploadId && !storage.abortMultipartUpload) continue;
             // A refused publication's storage was finalized before its move to
             // 'publishing': no multipart upload is left to abort.
             if (session.storageUploadId && storage.abortMultipartUpload && !(session.status === 'refused' && session.completionPublication)) {
@@ -2927,8 +2923,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                         uploadId: session.storageUploadId
                     });
                     abortedMultipart++;
-                } catch {
-                    // ignore
+                } catch (error) {
+                    if (withdrawn && !isNotFoundError(error, { names: ['NoSuchUpload'], stringCodes: ['NoSuchUpload'] })) continue;
                 }
             }
 
