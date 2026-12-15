@@ -3,7 +3,57 @@
  */
 
 import type { Adapter } from '@superfunctions/db';
-import type { SuperfunctionsConfig } from '../index.js';
+import type { AdapterConfig, SuperfunctionsConfig } from '../index.js';
+
+export const SCHEMA_VERSIONS_MODEL = '_superfunctions_schema_versions';
+
+/** A model's physical SQLite table and its field-to-column names, as the runtime adapter maps them. */
+export interface SQLitePhysicalModel {
+  table: string;
+  columns: Map<string, string>;
+}
+
+/**
+ * Read the physical SQLite mapping the runtime adapter would use for a model.
+ * Returns undefined when the CLI config provides no mapping for it; throws when a
+ * mapping exists but cannot be read exactly.
+ */
+export function sqlitePhysicalModel(config: AdapterConfig, model: string): SQLitePhysicalModel | undefined {
+  const tracker = model === SCHEMA_VERSIONS_MODEL;
+  if (config.type === 'prisma') {
+    const client = config.prisma?.prisma;
+    const delegate = tracker ? config.prisma?.schemaVersionsTable : config.prisma?.modelMap?.[model];
+    if (!delegate) return undefined;
+    const entry = Object.entries<{ dbName?: string | null; fields?: Array<{ name: string; dbName?: string | null }> }>(
+      client?._runtimeDataModel?.models ?? {},
+    ).find(([name]) => name === delegate || name[0].toLowerCase() + name.slice(1) === delegate);
+    if (!client?.[delegate] || !Array.isArray(entry?.[1].fields)) {
+      throw new Error(`Cannot resolve the SQLite table for ${model}: the Prisma client has no model for delegate ${delegate}. Regenerate the Prisma client and retry.`);
+    }
+    const [name, { dbName, fields }] = entry;
+    return { table: dbName ?? name, columns: new Map(fields.map((field) => [field.name, field.dbName ?? field.name])) };
+  }
+  if (config.type !== 'drizzle') return undefined;
+  const registry = config.drizzle?.schema;
+  const definition = tracker ? config.drizzle?.schemaVersionsTable
+    : registry && Object.hasOwn(registry, model) ? registry[model] : undefined;
+  if (!tracker && registry) {
+    // The CLI config has the runtime registry but not its namespace or pluralization settings.
+    const alternatives = Object.keys(registry).filter((key) => key !== model && (key.endsWith(model) ||
+      key.endsWith(model + 's') || key.endsWith(model + 'es') || (model.endsWith('y') && key.endsWith(model.slice(0, -1) + 'ies'))));
+    if (alternatives.some((key) => registry[key] !== definition)) {
+      throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: competing runtime keys (${alternatives.join(', ')}). Keep one mapping at ${model} and retry.`);
+    }
+  }
+  if (definition === undefined) return undefined;
+  const table = definition?.[Symbol.for('drizzle:Name')];
+  const columns = definition?.[Symbol.for('drizzle:Columns')];
+  if (typeof table !== 'string' || !columns || definition[Symbol.for('drizzle:IsAlias')] ||
+      definition[Symbol.for('drizzle:Schema')] !== undefined) {
+    throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: expected an unaliased sqliteTable definition.`);
+  }
+  return { table, columns: new Map(Object.entries<{ name: string }>(columns).map(([key, column]) => [key, column.name])) };
+}
 
 export interface AdapterConnection {
   adapter: Adapter;

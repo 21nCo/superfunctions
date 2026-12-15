@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { register } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
+import { tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
+
+// The CLI sources import siblings with .js specifiers; load the TypeScript files instead.
+register('data:text/javascript,' + encodeURIComponent(`
+  const cliSource = ${JSON.stringify(new URL('../src/', import.meta.url).href)};
+  export function resolve(specifier, context, next) {
+    if (context.parentURL?.startsWith(cliSource) && specifier.startsWith('.') && specifier.endsWith('.js')) {
+      return next(specifier.slice(0, -3) + '.ts', context);
+    }
+    return next(specifier, context);
+  }
+`), import.meta.url);
+const { refuseSQLiteAuthFnUpgrade, resolveSQLiteAuthFnTarget } = await import('../src/utils/authfn-v4-sqlite-target.ts');
+const { createMigrationPlan, diffTables } = await import('../src/utils/schema-diff.ts');
+const { generateDrizzleMigration } = await import('../src/utils/generators.ts');
+
+const namespace = 'tenant_auth';
+const tracker = '_superfunctions_schema_versions';
+const auth = { namespace, version: 4, tables: [tokenSchema] };
+const drizzleToken = sqliteTable(tokenTable, { id: text('id').primaryKey(), marker: text('placement_retired_index_id') });
+const drizzleTracker = sqliteTable(tracker, { namespace: text('namespace').primaryKey(), version: integer('version') });
+const drizzle = (schema = { oauth_provider_tokens: drizzleToken }) =>
+  ({ type: 'drizzle', drizzle: { dialect: 'sqlite', schema, schemaVersionsTable: drizzleTracker } });
+
+/** A disposable SQLite database at AuthFn v3 (or empty), with the adapter's own version read. */
+function fixture(t, { version = 3, table = tokenTable, trackerTable = tracker, trackerColumns = 'namespace TEXT PRIMARY KEY, version INTEGER', file } = {}) {
+  const dir = file && mkdtempSync(join(tmpdir(), 'authfn-sqlite-target-'));
+  const db = new DatabaseSync(dir ? join(dir, 'test.sqlite') : ':memory:');
+  t.after(() => {
+    db.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  if (version > 0) {
+    const [namespaceColumn, versionColumn] = trackerColumns.split(',').map((column) => column.trim().split(' ')[0]);
+    db.exec(`CREATE TABLE "${trackerTable}" (${trackerColumns});
+      INSERT INTO "${trackerTable}" ("${namespaceColumn}", "${versionColumn}") VALUES ('${namespace}', ${version});
+      CREATE TABLE "${table}" (id TEXT NOT NULL PRIMARY KEY, grant_id TEXT, legacy_id TEXT);`);
+  }
+  const catalog = () => JSON.stringify(db.prepare('SELECT type, name, sql FROM sqlite_schema ORDER BY name').all());
+  const read = (name = tracker, column = 'version') =>
+    Number(db.prepare(`SELECT "${column}" AS version FROM "${name}"`).get()?.version ?? 0);
+  return { db, catalog, read };
+}
+
+async function assertRefusedAtBoundary(db, adapter, read, catalog, expected) {
+  const before = catalog();
+  const target = await resolveSQLiteAuthFnTarget(db, adapter, auth, 3);
+  assert.equal(target.version, 3);
+  assert.deepEqual({ schema: target.token.schema, name: target.token.name, marker: target.token.marker }, expected);
+  assert.throws(() => refuseSQLiteAuthFnUpgrade(target, auth.version),
+    /verified SQLite AuthFn upgrade of tenant_auth from v3 to v4 is not yet available.*no migration was generated/);
+  assert.equal(read(), 3);
+  assert.equal(catalog(), before);
+  return target;
+}
+
+test('1. Drizzle resolves the registry table and refuses without the registry key', async (t) => {
+  const { db, read, catalog } = fixture(t, { table: 'OAuth Tokens' });
+  const mapped = sqliteTable('OAuth Tokens', { id: text('id').primaryKey(), placementRetiredIndexId: text('retired_marker') });
+  await assertRefusedAtBoundary(db, drizzle({ oauth_provider_tokens: mapped }), read, catalog,
+    { schema: 'main', name: 'OAuth Tokens', marker: 'retired_marker' });
+
+  // The conventional table exists too, but must never stand in for the missing mapping.
+  db.exec(`CREATE TABLE ${tokenTable} (id TEXT PRIMARY KEY)`);
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ users: mapped }), auth, 3),
+    /missing physical mapping for oauth_provider_tokens: the Drizzle registry \(adapter\.drizzle\.schema\) has no oauth_provider_tokens key/);
+  const withoutRegistry = { type: 'drizzle', drizzle: { dialect: 'sqlite', schemaVersionsTable: drizzleTracker } };
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, withoutRegistry, auth, 3),
+    /missing physical mapping for oauth_provider_tokens: adapter\.drizzle\.schema is not configured/);
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle({ oauth_provider_tokens: mapped, tenant_oauth_provider_tokens: drizzleToken }), auth, 3),
+    /competing runtime keys \(tenant_oauth_provider_tokens\)/);
+  assert.equal(read(), 3);
+});
+
+test('2. Prisma @@map and @map resolve the physical token table, marker and tracker columns', async (t) => {
+  const { db, read, catalog } = fixture(t, {
+    table: 'oauth_tokens_physical', trackerTable: 'schema_versions_physical', trackerColumns: 'ns TEXT PRIMARY KEY, schema_version INTEGER',
+  });
+  const prisma = {
+    $queryRawUnsafe: async (sql, ...params) => db.prepare(sql).all(...params),
+    oAuthProviderToken: {},
+    schemaVersion: {},
+    _runtimeDataModel: { models: {
+      OAuthProviderToken: { dbName: 'oauth_tokens_physical', fields: [{ name: 'id' }, { name: 'placementRetiredIndexId', dbName: 'retired_marker' }] },
+      SchemaVersion: { dbName: 'schema_versions_physical', fields: [{ name: 'namespace', dbName: 'ns' }, { name: 'version', dbName: 'schema_version' }] },
+    } },
+  };
+  const adapter = { type: 'prisma', prisma: { prisma, modelMap: { oauth_provider_tokens: 'oAuthProviderToken' }, schemaVersionsTable: 'schemaVersion' } };
+  const target = await assertRefusedAtBoundary(prisma, adapter, () => read('schema_versions_physical', 'schema_version'), catalog,
+    { schema: 'main', name: 'oauth_tokens_physical', marker: 'retired_marker' });
+  assert.deepEqual([target.tracker.name, target.tracker.namespace, target.tracker.version], ['schema_versions_physical', 'ns', 'schema_version']);
+
+  await assert.rejects(resolveSQLiteAuthFnTarget(prisma, { ...adapter, prisma: { ...adapter.prisma, modelMap: {} } }, auth, 3),
+    /missing physical mapping for oauth_provider_tokens: adapter\.prisma\.modelMap has no oauth_provider_tokens delegate/);
+  const unmarked = { ...prisma, _runtimeDataModel: { models: { ...prisma._runtimeDataModel.models,
+    OAuthProviderToken: { dbName: 'oauth_tokens_physical', fields: [{ name: 'id' }] } } } };
+  await assert.rejects(resolveSQLiteAuthFnTarget(unmarked, { ...adapter, prisma: { ...adapter.prisma, prisma: unmarked } }, auth, 3),
+    /Prisma model for oauth_provider_tokens has no retirement marker field/);
+});
+
+test('3. resolution uses the persistent table and refuses a TEMP shadow of the token table or tracker', async (t) => {
+  const { db, read, catalog } = fixture(t, { file: true });
+  const dir = mkdtempSync(join(tmpdir(), 'authfn-sqlite-attached-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  db.prepare('ATTACH DATABASE ? AS "test attached"').run(join(dir, 'attached.sqlite'));
+  db.exec(`CREATE TABLE "test attached"."${tokenTable}" (id TEXT PRIMARY KEY)`);
+  await assertRefusedAtBoundary(db, drizzle(), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
+
+  for (const [setup, shadow] of [
+    [`CREATE TEMP TABLE "${tokenTable.toUpperCase()}" (id TEXT)`, `TEMP table temp\\.${tokenTable.toUpperCase()} shadows the token table`],
+    [`CREATE TEMP VIEW ${tracker} AS SELECT '${namespace}' AS namespace, 3 AS version`, `TEMP view temp\\.${tracker} shadows the schema version tracker`],
+  ]) {
+    db.exec(setup);
+    await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), auth, 3), new RegExp(shadow));
+    db.exec(setup.startsWith('CREATE TEMP TABLE') ? `DROP TABLE temp."${tokenTable.toUpperCase()}"` : `DROP VIEW temp.${tracker}`);
+  }
+
+  db.exec(`DROP TABLE main.${tokenTable}; CREATE VIEW main.${tokenTable} AS SELECT 'test-id' AS id`);
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), auth, 3), new RegExp(`main\\.${tokenTable} is a view, not an ordinary table`));
+  assert.equal(read(), 3);
+});
+
+test('4. a v3 tracker row the adapter does not see is reported as v3 and refused', async (t) => {
+  const { db, read, catalog } = fixture(t);
+  const before = catalog();
+  for (const adapter of [drizzle(), { type: 'drizzle', drizzle: { dialect: 'sqlite', schema: { oauth_provider_tokens: drizzleToken } } }]) {
+    await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, auth, 0),
+      /tracker main\._superfunctions_schema_versions records v3, but the adapter reads v0/);
+  }
+  assert.equal(read(), 3);
+  assert.equal(catalog(), before);
+});
+
+test('5. a genuine fresh install still generates the fresh-install migration', async (t) => {
+  const { db, read } = fixture(t, { version: 0 });
+  const target = await resolveSQLiteAuthFnTarget(db, drizzle(), auth, 0);
+  assert.deepEqual([target.version, target.token], [0, undefined]);
+
+  // The command plans version 0 exactly as before: create every table and record the target version.
+  const plan = createMigrationPlan(namespace, target.version, auth.version, diffTables(auth.tables, [], namespace));
+  const migration = generateDrizzleMigration(plan, auth.tables, 'sqlite');
+  assert.match(migration.content, new RegExp(`CREATE TABLE IF NOT EXISTS "?${tokenTable}"?`));
+  db.exec(`CREATE TABLE ${tracker} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT)`);
+  db.exec(migration.content);
+  assert.equal(read(), 4);
+
+  // An AuthFn table without a tracker row is not a fresh install.
+  const orphan = fixture(t, { version: 0 });
+  orphan.db.exec(`CREATE TABLE ${tokenTable} (id TEXT PRIMARY KEY)`);
+  await assert.rejects(resolveSQLiteAuthFnTarget(orphan.db, drizzle(), auth, 0),
+    new RegExp(`has no row for the namespace, but table ${tokenTable} exists`));
+});
+
+test('6. a cleanly resolved v3 database is refused at the boundary with v3 intact', async (t) => {
+  const { db, read, catalog } = fixture(t);
+  await assertRefusedAtBoundary(db, drizzle(), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
+  const current = await resolveSQLiteAuthFnTarget(db, drizzle(), { ...auth, version: 3 }, 3);
+  assert.equal(current.version, 3);
+});

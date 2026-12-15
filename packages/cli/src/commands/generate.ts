@@ -51,6 +51,7 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
+import { refuseSQLiteAuthFnUpgrade, resolveSQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -142,9 +143,12 @@ function authFnV1UnboundedMySqlColumnLengths(namespace: string): ReadonlyMap<str
   ));
 }
 
+function needsAuthFnMarker(library: LibrarySchema, currentVersion: number): boolean {
+  return (library.libraryName ?? library.namespace) === 'authfn' && currentVersion < 4 && library.version >= 4;
+}
+
 function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, currentVersion: number): boolean {
-  return dialect === 'postgres' && (library.libraryName ?? library.namespace) === 'authfn' &&
-    currentVersion < 4 && library.version >= 4;
+  return dialect === 'postgres' && needsAuthFnMarker(library, currentVersion);
 }
 
 function oauthTokenTable(library: LibrarySchema) {
@@ -451,7 +455,7 @@ export async function generateMigrations(
 
         // Import library's schema generator
         const libraryPackage = await import(init.packageName);
-        if (connection.dialect === 'postgres' && (init.unresolvedConfig || init.unresolvedNamespace) &&
+        if (connection.dialect !== 'mysql' && (init.unresolvedConfig || init.unresolvedNamespace) &&
             libraryPackage.AUTHFN_SCHEMA_VERSION >= 4) {
           authFnConfigError = init.unresolvedConfig
             ? `Cannot resolve AuthFn config at ${init.unresolvedConfig}. Declare the config inline or with local constants.`
@@ -537,6 +541,13 @@ export async function generateMigrations(
           throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
             'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
         }
+      }
+      if (connection.dialect === 'sqlite' && needsAuthFnMarker(lib, 0)) {
+        // Read the version from the tracker the adapter uses, and refuse before any planning or output.
+        const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+        const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, lib, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
+        preflightVersions.set(lib, target.version);
+        if (target.version > 0 && target.version < lib.version) refuseSQLiteAuthFnUpgrade(target, lib.version);
       }
       if (lib.pluginDiscoveryError !== undefined) {
         console.error(`   ❌ Error processing ${lib.libraryName}:`, lib.pluginDiscoveryError);
