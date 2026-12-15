@@ -11,6 +11,7 @@ import {
   type AfterReturn,
   sha256Hex,
   abortError,
+  raceCallerCallback,
   withLinkedSignal,
   type TxRevision,
   revisionToken,
@@ -89,7 +90,7 @@ export async function entryKey(this: QueueContext, entryId: string): Promise<str
 
 export type TransactionOptions = {
   signal?: AbortSignal;
-  /** Cancels admission to the transaction and its first principal check. */
+  /** Cancels root lookup, lock admission and the first principal check before staging. */
   admissionSignal?: AbortSignal;
   disclose?: boolean;
   anyPrincipal?: boolean;
@@ -110,7 +111,9 @@ export async function transact<T>(
 ): Promise<T> {
   this.assertUsable();
   const name = await this.partitionLockName();
-  const root = await this.getRoot!();
+  const root = options.admissionSignal
+    ? await raceCallerCallback(() => this.getRoot!(), [options.admissionSignal, this.lifetime.signal])
+    : await this.getRoot!();
   const signal = options.signal;
   let entered = false;
   let recovering = false; // a pending action is recovered behind the principal check, also when the transaction is exempt
