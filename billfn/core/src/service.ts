@@ -988,7 +988,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       let failure: RecordedReconciliationFailure | undefined;
       await runReconciliationJobInternal(retry.id, undefined, (recorded) => {
         failure = recorded;
-      }).catch(async (error: unknown) => {
+      }, true).catch(async (error: unknown) => {
         const budgeted = isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error);
         const terminal = isTerminalWebhookJobFailure(error);
         deps.metrics.track('reconciliation.event.skipped', {
@@ -1007,8 +1007,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   /**
-   * Record exhaustion or stop automatic redispatch of a dead-lettered queued retry. Only the failure
-   * recorded by this run can change the marker. Advancing updatedAt fences it against a new run's claim.
+   * Record exhaustion, or stop automatic dispatch of a dead-lettered history retry (`stopped`, still runnable by ID).
+   * Only the failure recorded by this run can change the marker. Advancing updatedAt fences it against a new run's claim.
    */
   async function recordWebhookRetryDisposition(
     jobId: string,
@@ -1021,7 +1021,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     if (job?.deferredHistoryRetry === 'exhausted') {
       return true;
     }
-    if (!job || (queuedDeadLetter && job.deferredHistoryRetry !== 'queued')) {
+    if (!job || (queuedDeadLetter && !activeHistoryRetry(job))) {
       return false;
     }
     if (
@@ -1032,8 +1032,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     ) {
       return false;
     }
-    // A nonterminal dead letter stops backfill redispatch and leaves run-by-ID available.
-    const marker = queuedDeadLetter && !isTerminalWebhookJobFailure(error) ? null : 'exhausted';
+    // A nonterminal dead letter stops backfill and worker dispatch and leaves run-by-ID available.
+    const marker = queuedDeadLetter && !isTerminalWebhookJobFailure(error) ? 'stopped' : 'exhausted';
     const where: WhereClause[] = [
       { field: 'id', operator: 'eq', value: job.id },
       { field: 'status', operator: 'eq', value: 'failed' },
@@ -1041,7 +1041,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
     ];
     if (queuedDeadLetter) {
-      where.push({ field: 'deferredHistoryRetry', operator: 'eq', value: 'queued' });
+      where.push({ field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry });
     }
     const marked = await deps.db.updateMany({
       model: TABLES.reconciliationJobs,
@@ -1071,7 +1071,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     if (webhookRetryCanLeaveQueue(job)) {
       return true;
     }
-    if (job && await moveWebhookRetry(job, 'unqueued') === 1) {
+    // A later run that already recorded its own failure decides the job. This delivery's message lost its lease to it.
+    const supersededFailure = job?.status === 'failed' && failure !== undefined && job.attempts !== failure.attempts;
+    if (job && !supersededFailure && await moveWebhookRetry(job, 'unqueued') === 1) {
       return true;
     }
     // A concurrent change can defeat the update. Confirm its durable result before discarding the message.
@@ -1079,19 +1081,25 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   /**
-   * A dead letter can end a webhook job's message once no backfill will redispatch the job: its queued history marker
-   * is cleared or spent, or it never had one. A failed clear or an unrecorded failure keeps the message.
+   * A dead letter can end a webhook job's message once no backfill will dispatch the job: its history marker is
+   * stopped or spent, or it never had one. A failed write or an unrecorded failure keeps the message.
    */
   async function finishWebhookDeadLetter(jobId: string, error: unknown, failure?: RecordedReconciliationFailure) {
     if (failure && await recordWebhookRetryDisposition(jobId, error, 'dead-letter', failure)) {
       return true;
     }
     const job = await getReconciliationJobRecord(deps, jobId);
-    return job?.status === 'succeeded' || job?.deferredHistoryRetry !== 'queued';
+    return !job || job.status === 'succeeded' || !activeHistoryRetry(job);
+  }
+
+  /** A history retry a backfill can still dispatch. */
+  function activeHistoryRetry(job: BillFnReconciliationJob) {
+    return job.deferredHistoryRetry === 'queued' || job.deferredHistoryRetry === 'unqueued';
   }
 
   function webhookRetryCanLeaveQueue(job: BillFnReconciliationJob | null) {
-    return job?.status === 'succeeded' || job?.deferredHistoryRetry === 'exhausted' || job?.deferredHistoryRetry === 'unqueued';
+    return job?.status === 'succeeded' || job?.deferredHistoryRetry === 'exhausted' ||
+      job?.deferredHistoryRetry === 'stopped' || job?.deferredHistoryRetry === 'unqueued';
   }
 
   async function moveWebhookRetry(job: BillFnReconciliationJob, to: 'queued' | 'unqueued') {
@@ -1107,7 +1115,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           { field: 'attempts', operator: 'eq' as const, value: job.attempts },
           { field: 'updatedAt', operator: 'eq' as const, value: job.updatedAt },
           { field: 'historyRetryDispatchAt', operator: 'eq' as const, value: job.historyRetryDispatchAt ?? null }
-        ] : [])
+        ] : [
+          // A handback keeps a concurrent owner's run, but not a run that claimed or failed after the read.
+          { field: 'status', operator: 'eq' as const, value: job.status },
+          { field: 'attempts', operator: 'eq' as const, value: job.attempts }
+        ])
       ],
       data: to === 'queued'
         ? { deferredHistoryRetry: to, historyRetryDispatchAt: toIsoString(deps.now()) }
@@ -1116,11 +1128,15 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     });
   }
 
-  async function retainContendedWebhookRetry(jobId: string) {
+  async function retainContendedWebhookRetry(jobId: string, failure?: RecordedReconciliationFailure) {
     const job = await getReconciliationJobRecord(deps, jobId);
-    // A delivery that lost its queue lease can resume after the cap returned this job to backfill.
-    // Only backfill dispatch may move an unqueued retry back to queued.
-    if (job && job.deferredHistoryRetry == null) {
+    // A delivery that lost its queue lease can resume after the cap returned this job to backfill, or after a later
+    // delivery dead-lettered it. Only the run that recorded the job's latest failure may mark it, and only backfill
+    // dispatch may move an unqueued retry back to queued.
+    if (
+      job && failure && job.deferredHistoryRetry == null &&
+      job.status === 'failed' && job.attempts === failure.attempts && job.updatedAt === failure.updatedAt
+    ) {
       await moveWebhookRetry(job, 'queued');
     }
   }
@@ -1135,7 +1151,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   async function runReconciliationJobInternal(
     jobId: string,
     onLeaseRenewed?: ReconciliationLeaseGuard,
-    onFailureRecorded?: (failure: RecordedReconciliationFailure) => void
+    onFailureRecorded?: (failure: RecordedReconciliationFailure) => void,
+    dispatched = false
   ) {
     let job = await getReconciliationJobRecord(deps, jobId);
     if (!job) {
@@ -1151,6 +1168,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // A spent webhook retry is never run again, whoever asks; the claim below fences on the
       // `updatedAt` its marking moves, so one marked after this read is not claimed either.
       throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Webhook event retry is exhausted' });
+    }
+    if (dispatched && job.deferredHistoryRetry === 'stopped') {
+      // A dead-lettered history retry runs again only by ID. A message or backfill dispatched before it stopped
+      // does not run it: the claim below fences on the `updatedAt` the stop moves.
+      throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Webhook event retry is stopped' });
     }
     const claimTime = deps.now();
     const previousUpdatedAt = Date.parse(job.updatedAt);
@@ -2239,7 +2261,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     runReconciliationJob: (
       jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard, onFailureRecorded?: (failure: RecordedReconciliationFailure) => void
     ) =>
-      deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed, onFailureRecorded)),
+      deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed, onFailureRecorded, true)),
     recordWebhookRetryDisposition,
     exhaustedWebhookRetry,
     finishWebhookDeliveryCap,
@@ -2451,7 +2473,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               if (atWebhookDeliveryCap) trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId);
               if (contended && !atWebhookDeliveryCap) {
                 // Make the retry discoverable if a subsequent backfill runs without a queue.
-                await retainContendedWebhookRetry(webhookJobId).catch(() =>
+                await retainContendedWebhookRetry(webhookJobId, failure).catch(() =>
                   trackReconciliationCleanupFailure(metrics, 'retry-record', webhookJobId)
                 );
               }

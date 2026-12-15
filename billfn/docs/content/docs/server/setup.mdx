@@ -399,7 +399,8 @@ delivers its job again every 15 seconds; a notification history backfill goes
 on past it and records a `webhook-event` reconciliation job for its receipt,
 queued 15 seconds later, which the worker retries like any deferred event.
 The job is marked by its `deferredHistoryRetry` field (`queued` or
-`unqueued`), read through its own index. Without a queue nothing else runs it,
+`unqueued`, then `exhausted` or `stopped` once it can no longer run
+automatically), read through its own index. Without a queue nothing else runs it,
 so every notification history backfill first runs the marked jobs still
 waiting (least recently tried first, 20 at a time, including one whose runner
 was interrupted or whose receipt another runner held) and its cursor moves on
@@ -454,10 +455,12 @@ webhook event or replay job. Only the failure recorded by that delivery can
 mark the job `exhausted`. For these failures, if another run holds the job or
 the delivery recorded no failure, BillFn
 marks the remaining job `unqueued` so the next backfill can queue it again,
-preserving the other run's lease and status. Once a delivery starts a run, a
+preserving the other run's lease and status, unless a later run has already
+recorded its own failure. Once a delivery starts a run, a
 backfill's earlier handoff can no longer mark its retry as queued. A contended
 delivery leaves an `unqueued` retry visible to backfill, even if that delivery
-resumes after its queue lease expired. A queued retry becomes eligible for
+resumes after its queue lease expired, as long as no later run has claimed the
+job since its failure. A queued retry becomes eligible for
 redispatch by the next backfill after 30 minutes without job activity or a
 dispatch attempt. A backfill reserves that window before it tries to enqueue.
 If the enqueue is interrupted, a later backfill can try again after the window.
@@ -469,8 +472,14 @@ after confirming the job succeeded or is visible to backfills. If BillFn
 cannot confirm one of those states, it emits
 `billfn.reconciliation.job.cleanup_failed` and retries the message. Other
 failures, such as a domain conflict or a transient store error, dead-letter the
-message at any delivery count. BillFn attempts to clear a queued retry marker
-for its own recorded failure, and the job stays runnable by ID.
+message at any delivery count. Before it dead-letters a `queued` or `unqueued`
+history retry, BillFn marks it `stopped` (or `exhausted`, for a missing receipt
+or event identity) for the failure that delivery recorded. A `stopped` job
+stays runnable by ID, but no backfill or queue message runs it again,
+including one dispatched before it stopped. If that write fails or the delivery
+recorded no failure, BillFn emits `billfn.reconciliation.job.cleanup_failed`
+and retries the message after 15 minutes instead, at any delivery count, so
+the dead letter is never left with a marker a backfill would dispatch.
 A job's retry budget and that mark are kept by BillFn: the payload of a job
 enqueued through the API cannot set them. After that window an event matching one refund settles it, and
 one matching none or several changes nothing (each pass, including the one that
