@@ -10,5 +10,5 @@ export const SelectDefinition: SveltePrimitiveDefinition<SelectProps> = {
   inputNames: ["value","defaultValue","items","multiple","name","disabled","readOnly","required"],
   contextKey: Symbol('uifn.Select'),
   createController: createSelectController as never,
-  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","reference":["control","input","trigger"],"matchReferenceWidth":true})],
+  domBindings: [/* @__PURE__ */ createUIFnPopupAdapterBinding({"trigger":"trigger","reference":["control","input","trigger"],"matchReferenceWidth":true,"highlight":{"stateKey":"highlightedItem","part":"item"}})],
 };

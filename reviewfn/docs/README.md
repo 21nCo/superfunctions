@@ -1,6 +1,6 @@
 # ReviewFn documentation site
 
-This SvelteKit site uses DocsFn. Consumer guides live in `content/docs`; detailed reference pages mirror the existing Markdown guides in this directory to preserve repository links. Edit the source guides and run `npm run generate:references --workspace @reviewfn/docs`. The build runs the same generator before regenerating the LLM resources, so deployed pages always use the current guides. `npm run check:references --workspace @reviewfn/docs` is a manual, nonwriting check that the committed mirrors and the reference index labels are current; CI does not run it.
+This SvelteKit site uses DocsFn. Guides and the reference pages live in `content/docs` and are edited there. The Markdown guides in this directory are kept for existing repository links; the site no longer copies them, so update both when a contract changes.
 
 From the repository root:
 

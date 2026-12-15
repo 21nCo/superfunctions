@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.1.0-experimental.18
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.1.0-experimental.17
+
+- Align exact UIfn dependencies with the styled data display release.
+
+## 0.1.0-experimental.16
+
+- Align exact UIfn dependencies with the styled selection follow-ups.
+
+## 0.1.0-experimental.15
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
+## 0.1.0-experimental.14
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.1.0-experimental.13
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.1.0-experimental.12
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.1.0-experimental.11
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.1.0-experimental.10
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.1.0-experimental.9
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.1.0-experimental.8
+
+- Update the exact patterns dependency for shape-aware styled components.
+
 ## 0.1.0-experimental.7
 
 - Update the exact patterns dependency for the appearance boot and apply APIs.

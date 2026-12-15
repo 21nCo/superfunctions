@@ -36,7 +36,7 @@ describe('TV-GEN-001-P/N canonical delivery catalog', () => {
         }
       }
     }
-    expect(compared).toBe(672);
+    expect(compared).toBe(673);
   });
 
   it('fails a changed template, traversal, license, dependency cycle, and signature mutation', () => {

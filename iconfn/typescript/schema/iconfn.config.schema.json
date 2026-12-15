@@ -17,10 +17,42 @@
             "additionalProperties": false,
             "properties": {
               "icon": { "$ref": "#/definitions/iconReference" },
-              "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
+              "name": { "$ref": "#/definitions/iconName" }
             }
+          },
+          {
+            "type": "object",
+            "required": ["name", "default", "variants"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "$ref": "#/definitions/iconName" },
+              "default": { "$ref": "#/definitions/variant" },
+              "variants": { "$ref": "#/definitions/variants" }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": { "name": { "$ref": "#/definitions/iconName" } }
           }
         ]
+      }
+    },
+    "iconSets": {
+      "type": "object",
+      "required": ["selected", "default", "mappings"],
+      "additionalProperties": false,
+      "properties": {
+        "selected": { "$ref": "#/definitions/setName" },
+        "default": { "$ref": "#/definitions/setName" },
+        "mappings": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/definitions/setName" },
+          "additionalProperties": { "$ref": "#/definitions/iconMappings" }
+        },
+        "overrides": { "$ref": "#/definitions/iconMappings" }
       }
     },
     "targets": {
@@ -77,6 +109,33 @@
     }
   },
   "definitions": {
+    "iconName": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+    "setName": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+    "variant": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+    "variants": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/definitions/variant" },
+      "additionalProperties": { "$ref": "#/definitions/iconReference" }
+    },
+    "iconMappings": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/iconName" },
+      "additionalProperties": {
+        "anyOf": [
+          { "$ref": "#/definitions/iconReference" },
+          {
+            "type": "object",
+            "required": ["default", "variants"],
+            "additionalProperties": false,
+            "properties": {
+              "default": { "$ref": "#/definitions/variant" },
+              "variants": { "$ref": "#/definitions/variants" }
+            }
+          }
+        ]
+      }
+    },
     "iconReference": {
       "type": "string",
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$"

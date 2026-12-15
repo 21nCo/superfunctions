@@ -49,7 +49,7 @@ export function validateBrowserQaResult(input: unknown): string[] {
       continue;
     }
     if (typeof check.id !== 'string' || !check.id) failures.push(`checks[${index}].id is required`);
-    if (!['component', 'pattern', 'sf', 'scenario'].includes(String(check.family))) failures.push(`checks[${index}].family is invalid`);
+    if (!['component', 'pattern', 'sf', 'scenario', 'shell'].includes(String(check.family))) failures.push(`checks[${index}].family is invalid`);
     if (typeof check.slug !== 'string' || !check.slug) failures.push(`checks[${index}].slug is required`);
     if (!workbenchFrameworks.includes(check.framework as never)) failures.push(`checks[${index}].framework is invalid`);
     if (typeof check.route !== 'string' || !check.route.startsWith('/')) failures.push(`checks[${index}].route is invalid`);

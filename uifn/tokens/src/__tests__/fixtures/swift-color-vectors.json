@@ -616,6 +616,258 @@
       "inDisplayP3": false,
       "srgb": [0, 254, 255],
       "displayP3": [64, 253, 255]
+    },
+    {
+      "oklch": "oklch(52.5% 0.013 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [101, 107, 114],
+      "displayP3": [102, 107, 113]
+    },
+    {
+      "oklch": "oklch(69.8% 0.128 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [91, 163, 234],
+      "displayP3": [108, 161, 228]
+    },
+    {
+      "oklch": "oklch(82.75% 0.083 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [158, 203, 251],
+      "displayP3": [167, 202, 247]
+    },
+    {
+      "oklch": "oklch(67.6% 0.13 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [220, 116, 110],
+      "displayP3": [206, 122, 113]
+    },
+    {
+      "oklch": "oklch(83% 0.078 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [246, 180, 174],
+      "displayP3": [236, 183, 176]
+    },
+    {
+      "oklch": "oklch(76% 0.116 80)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [216, 168, 84],
+      "displayP3": [208, 170, 98]
+    },
+    {
+      "oklch": "oklch(86.5% 0.078 80)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [238, 206, 152],
+      "displayP3": [233, 207, 159]
+    },
+    {
+      "oklch": "oklch(66% 0.1 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [106, 163, 108],
+      "displayP3": [119, 161, 113]
+    },
+    {
+      "oklch": "oklch(81.75% 0.065 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [170, 207, 170],
+      "displayP3": [177, 206, 173]
+    },
+    {
+      "oklch": "oklch(62% 0.011 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [129, 135, 141],
+      "displayP3": [130, 135, 140]
+    },
+    {
+      "oklch": "oklch(53.2% 0.124 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [41, 111, 177],
+      "displayP3": [61, 110, 172]
+    },
+    {
+      "oklch": "oklch(38.5% 0.093 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [20, 70, 115],
+      "displayP3": [35, 69, 111]
+    },
+    {
+      "oklch": "oklch(52.4% 0.12 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [164, 74, 70],
+      "displayP3": [153, 79, 73]
+    },
+    {
+      "oklch": "oklch(37% 0.085 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [101, 43, 40],
+      "displayP3": [94, 46, 42]
+    },
+    {
+      "oklch": "oklch(56.8% 0.124 80)",
+      "inSrgb": false,
+      "inDisplayP3": true,
+      "srgb": [156, 109, 0],
+      "displayP3": [149, 111, 26]
+    },
+    {
+      "oklch": "oklch(40% 0.093 80)",
+      "inSrgb": false,
+      "inDisplayP3": true,
+      "srgb": [97, 64, 0],
+      "displayP3": [93, 66, 3]
+    },
+    {
+      "oklch": "oklch(54.4% 0.108 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [67, 128, 71],
+      "displayP3": [82, 127, 77]
+    },
+    {
+      "oklch": "oklch(39% 0.08 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [38, 80, 41],
+      "displayP3": [49, 79, 45]
+    },
+    {
+      "oklch": "oklch(36% 0 0)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [61, 61, 61],
+      "displayP3": [61, 61, 61]
+    },
+    {
+      "oklch": "oklch(60.4% 0.164 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [20, 132, 222],
+      "displayP3": [61, 130, 216]
+    },
+    {
+      "oklch": "oklch(76.5% 0.115 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [120, 184, 249],
+      "displayP3": [134, 182, 244]
+    },
+    {
+      "oklch": "oklch(56.8% 0.176 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [202, 63, 62],
+      "displayP3": [186, 73, 68]
+    },
+    {
+      "oklch": "oklch(75% 0.12 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [240, 143, 135],
+      "displayP3": [227, 147, 138]
+    },
+    {
+      "oklch": "oklch(70.8% 0.152 80)",
+      "inSrgb": false,
+      "inDisplayP3": true,
+      "srgb": [210, 148, 0],
+      "displayP3": [201, 151, 43]
+    },
+    {
+      "oklch": "oklch(82% 0.11 80)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [234, 188, 110],
+      "displayP3": [226, 190, 121]
+    },
+    {
+      "oklch": "oklch(56.8% 0.152 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [44, 141, 55],
+      "displayP3": [74, 139, 66]
+    },
+    {
+      "oklch": "oklch(75% 0.11 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [128, 193, 130],
+      "displayP3": [143, 191, 136]
+    },
+    {
+      "oklch": "oklch(70% 0 0)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [158, 158, 158],
+      "displayP3": [158, 158, 158]
+    },
+    {
+      "oklch": "oklch(56.4% 0.152 250)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [20, 120, 202],
+      "displayP3": [56, 119, 196]
+    },
+    {
+      "oklch": "oklch(37.5% 0.11 250)",
+      "inSrgb": false,
+      "inDisplayP3": true,
+      "srgb": [0, 66, 120],
+      "displayP3": [23, 65, 116]
+    },
+    {
+      "oklch": "oklch(56.4% 0.164 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [195, 68, 65],
+      "displayP3": [181, 77, 70]
+    },
+    {
+      "oklch": "oklch(37.5% 0.115 25)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [114, 32, 31],
+      "displayP3": [105, 38, 35]
+    },
+    {
+      "oklch": "oklch(61.2% 0.152 80)",
+      "inSrgb": false,
+      "inDisplayP3": false,
+      "srgb": [177, 119, 0],
+      "displayP3": [170, 121, 0]
+    },
+    {
+      "oklch": "oklch(39.5% 0.11 80)",
+      "inSrgb": false,
+      "inDisplayP3": false,
+      "srgb": [98, 62, 0],
+      "displayP3": [95, 63, 0]
+    },
+    {
+      "oklch": "oklch(58.8% 0.14 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [61, 146, 68],
+      "displayP3": [84, 144, 77]
+    },
+    {
+      "oklch": "oklch(38.5% 0.105 145)",
+      "inSrgb": true,
+      "inDisplayP3": true,
+      "srgb": [20, 81, 28],
+      "displayP3": [39, 80, 35]
     }
   ]
 }

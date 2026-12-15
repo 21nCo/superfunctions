@@ -6,12 +6,18 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const repoRoot = process.cwd();
+const packagePaths = new Map([
+  ['@uifn/patterns', 'patterns'],
+  ['@uifn/sf', 'sf'],
+  ['@uifn/shell', 'shell'],
+  ['@uifn/shell-svelte', 'shell-svelte'],
+]);
 
 function lanePolicyCheck() {
   const lanes = JSON.parse(readFileSync(path.join(repoRoot, 'uifn', 'release-lanes.json'), 'utf8'));
   const failures = [];
   for (const entry of lanes.experimental ?? []) {
-    const packagePath = entry.package === '@uifn/patterns' ? 'patterns' : entry.package === '@uifn/sf' ? 'sf' : undefined;
+    const packagePath = packagePaths.get(entry.package);
     if (!packagePath) {
       failures.push({ code: 'UIFN_EXPERIMENTAL_LANE_PACKAGE_UNKNOWN', package: entry.package });
       continue;
@@ -51,13 +57,15 @@ export function runExperimentalVerification(options = {}) {
     run(process.execPath, ['scripts/verify-uifn-package-graph.mjs']),
     run(process.execPath, ['scripts/verify-uifn-patterns.mjs']),
     run(process.execPath, ['scripts/verify-uifn-sf.mjs']),
+    run('npm', ['run', 'verify:uifn-shell']),
+    run('npm', ['run', 'verify:uifn-shell-svelte']),
   ];
   if (fixture) checks.push({ command: `experimental-fixture:${fixture}`, ok: false, status: 1, stdout: '', stderr: 'Synthetic experimental lane failure.' });
   return {
     ok: checks.every((check) => check.ok),
     command: 'verify:uifn-experimental',
     stableBlocking: false,
-    packages: ['@uifn/patterns', '@uifn/sf'],
+    packages: [...packagePaths.keys()],
     checks,
   };
 }

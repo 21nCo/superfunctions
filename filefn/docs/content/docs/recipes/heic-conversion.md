@@ -7,7 +7,12 @@ description: Handle iPhone HEIC photos correctly in browsers, native iOS, and on
 
 Goal: an upload pipeline that accepts HEIC inputs from iPhones and ends up with JPEG bytes everywhere downstream — no HEIC-decoding requirement on the server, no broken `<img>` tags in browsers.
 
-## Browser
+## Convert on the client
+
+Convert before upload. With client preprocessing enabled, the server receives JPEG; see [Server side](#server-side) for HEIC that still reaches it.
+
+<Tabs items={["Browser", "iOS native"]}>
+<Tab value="Browser">
 
 HEIC preprocessing is enabled by default, but conversion requires a supplied `converter` or a `globalThis.heic2any` implementation. FileFn does not bundle a decoder or infer universal browser HEIC support. Without a converter, HEIC uploads fail with `FILEFN_HEIC_CONVERSION_FAILED`.
 
@@ -33,7 +38,8 @@ const client = createFileFnClient({
 });
 ```
 
-## iOS native
+</Tab>
+<Tab value="iOS native">
 
 `FileFnForegroundUploader` and `FileFnBackgroundUploader` default to `FileFnHEICPreprocessor`:
 
@@ -51,6 +57,9 @@ let result = try await task.value()
 ```
 
 The preprocessor uses `CIImage` to transcode HEIC → JPEG before any bytes leave the app.
+
+</Tab>
+</Tabs>
 
 ## Server side
 

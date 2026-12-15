@@ -182,7 +182,7 @@ describe("schema index migrations", () => {
         if (query.includes("information_schema.columns")) {
           return { rows: [] };
         }
-        if (query.includes("FROM pg_indexes")) {
+        if (query.includes("FROM pg_catalog.pg_indexes")) {
           indexQuery = query;
           indexParams = params;
           return { rows: [] };
@@ -194,7 +194,7 @@ describe("schema index migrations", () => {
     await introspectPostgres(db, "tenant_a");
 
     expect(indexQuery).toContain(
-      "JOIN pg_namespace index_ns ON index_ns.oid = c.relnamespace",
+      "JOIN pg_catalog.pg_namespace index_ns ON index_ns.oid = c.relnamespace",
     );
     expect(indexQuery).toContain("AND index_ns.nspname = $1");
     expect(indexParams).toEqual(["tenant_a", "sync_jobs"]);

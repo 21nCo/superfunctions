@@ -7,7 +7,7 @@ Register a provider and its application credentials on the server. A user starts
 
 The TypeScript router exposes provider discovery, connection list/get/status, start, and disconnect routes. For non-webhook routes, it derives the principal from `auth.authenticate` unless a router override is supplied. Caller-provided `userId` and `tenantId` values are checked against that principal and rejected on mismatch.
 
-See the [source setup guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/getting-started.md) for route inventory and the [OAuth incident runbook](https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/runbooks/oauth-incident.md) for operations.
+See the [source setup guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/getting-started.md) for route inventory and the [OAuth incident runbook](https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/runbooks/oauth-incident.md) for operations.
 
 ## Connect from the browser
 

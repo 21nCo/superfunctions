@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.14
+
+- Supply decorative tone steps and body-copy-safe subtle text in first-party and brand themes.
+
+## 0.0.13
+
+- Apply optional coarse-pointer control dimensions in theme CSS and runtime mounts.
+
+## 0.0.12
+
+- Keep stale appearance profile changes in memory when storage contains a newer snapshot.
+
+## 0.0.11
+
+- Report whether the configured storage adapter accepted the last appearance profile change.
+
 ## 0.0.10
 
 - Apply a resolved appearance and select saved profiles before first paint.

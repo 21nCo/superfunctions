@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import path from 'node:path';
 
 test('TV-PRIM-003-P/N navigation browser matrix', async ({ page }, testInfo) => {
   await page.goto('/browser/index.html');
@@ -13,4 +14,11 @@ test('TV-PRIM-003-P/N navigation browser matrix', async ({ page }, testInfo) => 
   expect(result.dynamicRepair).toEqual(expect.objectContaining({ Menubar: 'file', Pagination: '2', Tabs: 'a', TreeView: 'blog' }));
   await testInfo.attach('TV-PRIM-003-result', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
   await page.screenshot({ path: testInfo.outputPath('TV-PRIM-003.png'), fullPage: true });
+});
+
+test('keeps styled context menu actions reachable in a short viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 350 });
+  await page.goto('/browser/index.html');
+  await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+  await page.evaluate(() => window.__UIFN_NAVIGATION_HARNESS__.runShortContextMenu());
 });

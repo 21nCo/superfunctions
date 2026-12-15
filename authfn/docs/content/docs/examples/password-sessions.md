@@ -59,4 +59,4 @@ The example is a clean reference for the **multi-device session UI**: the client
 - [Plugins → Password](../plugins/password)
 - [Concepts → Sessions](../core-concepts/sessions)
 - [SDKs → Client](../sdk/client)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/password-sessions)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/password-sessions)

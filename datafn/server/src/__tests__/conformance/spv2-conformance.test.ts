@@ -123,12 +123,12 @@ const TRACEABLE_EQUIVALENTS: Record<string, string[]> = {
 
 const REQUIRED_DOMAINS = [
   "Collections",
-  "Memotron",
-  "Selftron",
-  "Pointron",
-  "Finatron",
-  "Feedtron",
-  "Compoundum",
+  "Family notes",
+  "Journal",
+  "Team analytics",
+  "Finance",
+  "Community",
+  "Partner workspace",
 ];
 
 async function collectFiles(root: string): Promise<string[]> {
@@ -441,7 +441,7 @@ describe("SPV2 conformance gate (PHASE_12)", () => {
 
   it("TV-USE-001-N: fails mapping gate when one required domain is missing", async () => {
     const useCasesDoc = await readFile(DOC_USE_CASES, "utf8");
-    const mutated = useCasesDoc.replace(/^##\s+Finatron\s*$/m, "## Finatron_MISSING");
+    const mutated = useCasesDoc.replace(/^##\s+Finance\s*$/m, "## Finance_MISSING");
     const result = validateUseCaseMappings(mutated, REQUIRED_DOMAINS);
 
     expect(result).toEqual({
@@ -449,7 +449,7 @@ describe("SPV2 conformance gate (PHASE_12)", () => {
       error: {
         code: "INTERNAL",
         message: "Use-case mapping incomplete",
-        details: { path: "domains.Finatron" },
+        details: { path: "domains.Finance" },
       },
     });
   });

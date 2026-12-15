@@ -9,9 +9,9 @@ OAuth is wired through the social-OAuth plugin. authfn ships first-class support
 
 | Provider | Setup |
 | --- | --- |
-| Google | [Plugins → Social OAuth → Google](../plugins/social-oauth/google) |
-| Apple | [Plugins → Social OAuth → Apple](../plugins/social-oauth/apple) |
-| GitHub | [Plugins → Social OAuth → GitHub](../plugins/social-oauth/github) |
-| Anything else | [Plugins → Social OAuth → Custom providers](../plugins/social-oauth/custom-providers) |
+| Google | [Plugins → Social OAuth → Google](/docs/plugins/social-oauth/google) |
+| Apple | [Plugins → Social OAuth → Apple](/docs/plugins/social-oauth/apple) |
+| GitHub | [Plugins → Social OAuth → GitHub](/docs/plugins/social-oauth/github) |
+| Anything else | [Plugins → Social OAuth → Custom providers](/docs/plugins/social-oauth/custom-providers) |
 
-Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](../recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.
+Provider descriptors (the URLs, default scopes, profile-resolution code) live in `@superfunctions/oauth-providers`. The bundled descriptors are the reference implementation; you can author your own and pass them through a custom registry. See [Recipes → Adding a custom OAuth provider](/docs/recipes/custom-oauth-provider) for an end-to-end Microsoft Entra walkthrough.

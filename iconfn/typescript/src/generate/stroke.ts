@@ -1,3 +1,4 @@
+import { colorKeywords } from "@iconify/utils";
 import { strokeProperty } from "../component-tokens.js";
 
 export interface StrokeElement {
@@ -9,7 +10,29 @@ export interface StrokeElement {
 const paintedElements = new Set(["path", "circle", "ellipse", "line", "polyline", "polygon", "rect"]);
 const paintServers = new Set(["linearGradient", "radialGradient"]);
 const nonRendering = new Set(["defs", "clipPath", "mask", "linearGradient", "radialGradient"]);
+const animations = new Set(["set", "animate", "animateTransform"]);
 const strokeLength = /^\+?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?(?:%|px|cm|mm|q|in|pt|pc|em|ex|cap|ch|ic|lh|rem|rex|rcap|rch|ric|rlh|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))?$/i;
+
+const singleDisplay = new Set([
+  "none", "contents", "inherit", "initial", "unset", "revert", "revert-layer",
+  "inline-block", "inline-table", "inline-flex", "inline-grid", "inline-grid-lanes",
+  "table-row-group", "table-header-group", "table-footer-group", "table-row", "table-cell",
+  "table-column-group", "table-column", "table-caption", "ruby-base", "ruby-text",
+  "ruby-base-container", "ruby-text-container", "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
+]);
+const displayOutside = new Set(["block", "inline", "run-in"]);
+const displayInside = new Set(["flow", "flow-root", "table", "flex", "grid", "grid-lanes", "ruby", "math"]);
+
+function validDisplay(value: string): boolean {
+  const words = value.toLowerCase().split(/[ \t\r\n\f]+/);
+  if (words.length === 1 && singleDisplay.has(words[0])) return true;
+  const outside = words.filter((word) => displayOutside.has(word));
+  const inside = words.filter((word) => displayInside.has(word));
+  const listItem = words.includes("list-item");
+  return outside.length <= 1 && inside.length <= 1 &&
+    words.length === outside.length + inside.length + Number(listItem) &&
+    (!listItem || inside.length === 0 || inside[0] === "flow" || inside[0] === "flow-root");
+}
 
 function attribute(node: StrokeElement, name: string): string | undefined {
   return node.attributes.find(([key]) => key === name)?.[1];
@@ -19,7 +42,7 @@ function referenceTarget(node: StrokeElement): string | undefined {
   return (attribute(node, "href") ?? attribute(node, "xlink:href"))?.slice(1);
 }
 
-function presentationValue(node: StrokeElement, name: string) {
+function presentationDeclaration(node: StrokeElement, name: string, valid = (_value: string) => true) {
   const style = attribute(node, "style") ?? "";
   let inline: string | undefined;
   let important = false;
@@ -28,12 +51,19 @@ function presentationValue(node: StrokeElement, name: string) {
     if (colon < 0 || declaration.slice(0, colon).trim().toLowerCase() !== name) continue;
     const match = /^\s*([^!]+?)(\s*!\s*important)?\s*$/i.exec(declaration.slice(colon + 1));
     if (!match || !match[1].trim() || (important && !match[2])) continue;
+    const value = match[1].trim();
+    if (!valid(value) || (name === "display" && !validDisplay(value))) continue;
     // A length is a stroke width, even when written in the stroke declaration.
-    if (name === "stroke" && strokeLength.test(match[1].trim().replace(/^-/, ""))) continue;
-    inline = match[1].trim();
+    if (name === "stroke" && strokeLength.test(value.replace(/^-/, ""))) continue;
+    inline = value;
     important = match[2] !== undefined;
   }
-  return inline ?? attribute(node, name)?.trim();
+  const authored = attribute(node, name)?.trim();
+  return { value: inline ?? (authored !== undefined && valid(authored) ? authored : undefined), important };
+}
+
+function presentationValue(node: StrokeElement, name: string) {
+  return presentationDeclaration(node, name).value;
 }
 
 function usesCurrentColorStroke(
@@ -74,7 +104,135 @@ export function hasCurrentColorStroke(
   return false;
 }
 
-export function tokenizedWidth(value: string): string {
+function literalWidth(value: string): boolean {
+  return strokeLength.test(value) ||
+    (/^-(?:0+|0*\.0+)(?=[%a-z]|$)/i.test(value) && strokeLength.test(value.slice(1)));
+}
+
+export function tokenizedWidth(value: string, scoped = false): string {
   // Invalid widths must stay invalid so the authored cascade still works.
-  return strokeLength.test(value.trim()) ? `var(${strokeProperty}, ${value})` : value;
+  const width = value.trim();
+  return (scoped ? literalWidth(width) : strokeLength.test(width)) ? `var(${strokeProperty}, ${value})` : value;
+}
+
+function widthDeclaration(value: string): boolean {
+  return literalWidth(value) || /^(?:calc|min|max|clamp)\(.+\)$/is.test(value) ||
+    /^(?:inherit|unset|initial|revert|revert-layer)$/i.test(value);
+}
+
+function ownWidth(node: StrokeElement): string | undefined {
+  const width = presentationDeclaration(node, "stroke-width", widthDeclaration).value;
+  return width && !/^(?:inherit|unset)$/i.test(width) ? width : undefined;
+}
+
+function complexWidth(width: string | undefined): boolean {
+  if (!width || literalWidth(width) || /^initial$/i.test(width)) return false;
+  // Expressions outside simple addition or subtraction use the original
+  // cascade, which lets the browser decide if a declaration is valid.
+  const calc = /^calc\([ \t\r\n\f]*([^\s]+)[ \t\r\n\f]+[+-][ \t\r\n\f]+([^\s]+?)[ \t\r\n\f]*\)$/i.exec(width);
+  if (!calc || !literalWidth(calc[1]) || !literalWidth(calc[2])) return true;
+  const unit = /[a-z%]+$/i;
+  return unit.test(calc[1]) !== unit.test(calc[2]);
+}
+
+function hasComplexStyle(value: string): boolean {
+  if (/["'{}\[\]]/.test(value)) return true;
+  let inFunction = false;
+  for (const character of value) {
+    if (character === "(") {
+      if (inFunction) return true;
+      inFunction = true;
+    } else if (character === ")") {
+      if (!inFunction) return true;
+      inFunction = false;
+    } else if (character === ";" && inFunction) return true;
+  }
+  return inFunction;
+}
+
+function hasComplexPresentation(node: StrokeElement, localUrl: RegExp): boolean {
+  // CSS only treats ASCII space characters as whitespace. Keep the legacy
+  // cascade for syntax that can mask declaration boundaries.
+  return node.attributes.some(([name, value]) => value.match(localUrl) ||
+    (name === "style" && hasComplexStyle(value)) ||
+    (/^(?:style|stroke|stroke-width|display)$/.test(name) && /[^\t\r\n\f\x20-\x7e]/.test(value)));
+}
+
+function knownStroke(paint: string | undefined): boolean {
+  if (paint === undefined) return true;
+  return /^(?:none|currentcolor|inherit|unset|initial|transparent|#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8})$/i.test(paint) ||
+    (/^[A-Za-z]+$/.test(paint) && Object.hasOwn(colorKeywords, paint.toLowerCase()));
+}
+
+export function revealedStrokeTargets(
+  roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp,
+): Map<StrokeElement, "authored" | "inherited"> | undefined {
+  type Position = { node: StrokeElement; current: boolean; hidden: boolean; blocked?: boolean; width?: string };
+  const targets = new Map<StrokeElement, "authored" | "inherited">();
+  const definitions = new Set<StrokeElement>();
+  const uses: Array<Position & { own?: string; target: StrokeElement }> = [];
+  const pending: Position[] = roots.map((node) => ({ node, current: false, hidden: false }));
+  let includesHidden = false;
+  while (pending.length) {
+    const { node, current: inherited, hidden: parentHidden, blocked: parentBlocked, width: parentWidth } = pending.pop()!;
+    if (node.element === "defs") {
+      for (const child of node.children ?? []) {
+        if (!paintedElements.has(child.element) || child.children?.length) return;
+        definitions.add(child);
+      }
+      continue;
+    }
+    if (nonRendering.has(node.element) || node.element === "symbol" || hasComplexPresentation(node, localUrl)) return;
+    if (animations.has(node.element)) {
+      if (attribute(node, "attributeName") !== "display" || referenceTarget(node) || node.children?.length) return;
+      continue;
+    }
+    const display = presentationDeclaration(node, "display");
+    const ownHidden = display.value?.toLowerCase() === "none";
+    const blocked = parentBlocked || (ownHidden && display.important);
+    const hidden = parentHidden || ownHidden;
+    if (!blocked && !knownStroke(presentationValue(node, "stroke"))) return;
+    const current = usesCurrentColorStroke(node, inherited, elementsById, localUrl);
+    const own = ownWidth(node);
+    if (!blocked && complexWidth(own)) return;
+    const width = own ?? parentWidth;
+    if (node.element === "use") {
+      const href = referenceTarget(node);
+      const target = href && elementsById.get(href);
+      if (!target || node.children?.some((child) => !animations.has(child.element))) return;
+      uses.push({ node, current, hidden, blocked, own, width, target });
+    } else if (!blocked && paintedElements.has(node.element) && current && (width === undefined || literalWidth(width))) {
+      targets.set(node, own ? "authored" : "inherited");
+      includesHidden ||= hidden;
+    }
+    for (const child of node.children ?? []) pending.push({ node: child, current, hidden, width, blocked });
+  }
+
+  const paintByDefinition = new Map<StrokeElement, { paint?: string; width?: string }>();
+  let authoredReferenceWidth = false;
+  for (const { node, target, current, hidden, blocked, own, width } of uses) {
+    if (!definitions.has(target)) return;
+    let definition = paintByDefinition.get(target);
+    if (!definition) {
+      const paint = presentationValue(target, "stroke");
+      if (!knownStroke(paint) || hasComplexPresentation(target, localUrl) || presentationValue(target, "display")?.toLowerCase() === "none") return;
+      definition = { paint, width: ownWidth(target) };
+      if (complexWidth(definition.width)) return;
+      paintByDefinition.set(target, definition);
+    }
+    if (definition.width !== undefined) {
+      // Preserve existing overrides on definition-owned widths if visible
+      // strokes already enabled the legacy token.
+      authoredReferenceWidth = true;
+      continue;
+    }
+    const usesToken = definition.paint === undefined || /^(?:inherit|unset)$/i.test(definition.paint)
+      ? current : definition.paint.toLowerCase() === "currentcolor";
+    if (!blocked && usesToken && (width === undefined || literalWidth(width))) {
+      targets.set(node, own ? "authored" : "inherited");
+      includesHidden ||= hidden;
+    }
+  }
+  if (!includesHidden || (authoredReferenceWidth && hasCurrentColorStroke(roots, elementsById, localUrl, true))) return;
+  return targets;
 }

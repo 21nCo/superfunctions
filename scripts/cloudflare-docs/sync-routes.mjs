@@ -11,7 +11,7 @@ if (!environment) {
   process.exit(1);
 }
 
-const products = parseProducts(getArgValue("products") ?? "all", { existingOnly: false });
+const products = parseProducts(getArgValue("products") ?? "all", { existingOnly: false, environment });
 const token = process.env.CLOUDFLARE_ROUTES_TOKEN
   ?? process.env.CLOUDFLARE_USER_TOKEN
   ?? process.env.CLOUDFLARE_API_TOKEN;

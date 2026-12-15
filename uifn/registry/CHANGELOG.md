@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.32
+
+- Release alongside @uifn/core 0.0.32 and @uifn/components 0.0.23 so the uifn front door and the catalog match them.
+
+## 0.0.31
+
+- Release alongside @uifn/core 0.0.31 so the uifn front door matches both.
+
+## 0.0.30
+
+- Catalog @uifn/components-svelte 0.0.29 with the composed Svelte components.
+
+## 0.0.29
+
+- Pin generated source installs to the updated popup packages.
+
+## 0.0.28
+
+- Catalog the @uifn/components 0.0.21 styled data display release and its framework packages.
+
+## 0.0.27
+
+- Keep the scoped and bare UIfn front doors aligned with the Combobox filter fix.
+
+## 0.0.26
+
+- Pin generated presets to the styled selection follow-up versions.
+
+## 0.0.25
+
+- Use the current styled component packages in generated presets.
+
+## 0.0.24
+
+- Use the current overlay packages in generated presets.
+
+## 0.0.23
+
+- Regenerate the catalog for the updated styled controls.
+
+## 0.0.22
+
+- Regenerate the catalog for the new theme color roles.
+
+## 0.0.21
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Regenerate the catalog for the coarse-pointer control size tokens.
+
+## 0.0.18
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.17
+
+- Regenerate the catalog for the updated profile persistence dependencies.
+
+## 0.0.16
+
+- Regenerate the catalog for shape-aware styled components.
+
 ## 0.0.15
 
 - Regenerate the catalog for the appearance boot and apply APIs.

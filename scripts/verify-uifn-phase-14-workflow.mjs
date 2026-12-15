@@ -145,7 +145,7 @@ export function verifyPhase14WorkflowContract({ workflow, trustPolicy }) {
   if (/\bcontinue-on-error\s*:\s*true\b/.test(workflow) || /\|\|\s*true/.test(workflow)) issues.push({ code: 'UIFN_COMPAT_WORKFLOW_FAIL_OPEN', message: 'Compatibility evidence workflow MUST not suppress command or step failures.' });
 
   const trusted = trustPolicy?.github?.signerWorkflows ?? [];
-  if (trustPolicy?.github?.repository !== '21nCo/super-functions' || !trusted.includes('21nCo/super-functions/.github/workflows/uifn-phase-14-compat.yml')) {
+  if (trustPolicy?.github?.repository !== '21nCo/superfunctions' || !trusted.includes('21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml')) {
     issues.push({ code: 'UIFN_COMPAT_TRUST_POLICY_MISMATCH', message: 'Trust policy MUST pin the exact repository and compatibility workflow.' });
   }
   const signedCellCount = nodeCells.size + frameworkCells.size + browserCells.size + deviceCells.size + renderingCells.size;

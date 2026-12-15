@@ -11,7 +11,7 @@ When two users upload the same 50 MB PDF, you'd rather store one copy than two. 
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   dedup: { enabled: true },
 });
 ```

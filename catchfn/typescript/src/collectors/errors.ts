@@ -1,7 +1,7 @@
 import { EVIDENCE_SCHEMA_VERSION, freezeEvent, takeSeq, type ErrorEvidenceEvent } from "../events.js";
 import { apply, attribute, globalValue, intrinsic, listen, now, platform, platformRead, prototypeOf, unlisten, UNREADABLE, type Intrinsic } from "../utils/platform.js";
 import { redactUrl } from "../utils/redaction.js";
-import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
+import { RingBuffer, assertCapacity, type CollectResult, type CollectWindow } from "../utils/ring-buffer.js";
 import { redactStack } from "../utils/stack.js";
 import { MAX_ENTRY_BYTES, serializeEntry, STRING_SUFFIX, truncateToBytes, UNSERIALIZABLE, utf8Length, type SerializedValue } from "../utils/serialization.js";
 
@@ -265,7 +265,7 @@ export class ErrorCollector {
 
   constructor(maxSize = 50) {
     assertCapacity(maxSize);
-    this.events = new RingBuffer(maxSize);
+    this.events = new RingBuffer(maxSize, { trackEvictions: true });
   }
 
   start(): void {
@@ -307,6 +307,10 @@ export class ErrorCollector {
   /** Captured events, oldest first, optionally limited to a time window. */
   collect(window?: CollectWindow): ErrorEvidenceEvent[] {
     return this.events.query(window);
+  }
+
+  collectWithStats(window?: CollectWindow): CollectResult<ErrorEvidenceEvent> {
+    return this.events.queryWithStats(window);
   }
 
   clear(): void {

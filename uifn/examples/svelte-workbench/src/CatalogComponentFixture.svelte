@@ -30,11 +30,13 @@
   let tagsValue = $state(["item-1", "item-2"]);
   let tableQuery = $state("");
   let tablePage = $state(0);
-  let selectedDeployments = $state<string[]>([]);
+  // One row starts selected so the styled selected-row state is visible in the fixture.
+  let selectedDeployments = $state<string[]>(catalogDeploymentRows.slice(1, 2).map((row) => row.id));
   const tablePageSize = 4;
   const filteredDeployments = $derived(catalogDeploymentRows.filter((row) => (
     `${row.environment} ${row.release} ${row.status} ${row.region}`.toLowerCase().includes(tableQuery.toLowerCase())
-  )));
+    // The Environment header announces an ascending sort, so the rows follow it.
+  )).sort((first, second) => first.environment.localeCompare(second.environment)));
   const tablePageCount = $derived(Math.max(1, Math.ceil(filteredDeployments.length / tablePageSize)));
   const safeTablePage = $derived(Math.min(tablePage, tablePageCount - 1));
   const visibleDeployments = $derived(filteredDeployments.slice(safeTablePage * tablePageSize, (safeTablePage + 1) * tablePageSize));
@@ -233,16 +235,16 @@
             <TableHeader>
               <TableRow value="header">
                 <TableHead value="select"><input type="checkbox" aria-label="Select visible deployments" checked={allVisibleDeploymentsSelected} onchange={(event) => toggleVisibleDeployments(event.currentTarget.checked)} /></TableHead>
-                <TableHead value="environment">Environment</TableHead>
+                <TableHead value="environment" aria-sort="ascending">Environment</TableHead>
                 <TableHead value="release">Release</TableHead>
                 <TableHead value="status">Status</TableHead>
-                <TableHead value="updated">Updated</TableHead>
+                <TableHead value="updated" aria-sort="none">Updated</TableHead>
                 <TableHead value="action"><span class="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {#each visibleDeployments as deployment (deployment.id)}
-                <TableRow value={deployment.id}>
+                <TableRow value={deployment.id} data-selected={selectedDeployments.includes(deployment.id) ? "true" : undefined}>
                   <TableCell value={`${deployment.id}-select`}><input type="checkbox" aria-label={`Select ${deployment.environment}`} checked={selectedDeployments.includes(deployment.id)} onchange={(event) => toggleDeployment(deployment.id, event.currentTarget.checked)} /></TableCell>
                   <TableCell value={`${deployment.id}-environment`}><strong>{deployment.environment}</strong><span class="catalog-table-region">{deployment.region}</span></TableCell>
                   <TableCell value={`${deployment.id}-release`}><code>{deployment.release}</code></TableCell>
@@ -251,7 +253,7 @@
                   <TableCell value={`${deployment.id}-action`}><a class="catalog-table-action" href={`#deployment-${deployment.id}`}>Inspect</a></TableCell>
                 </TableRow>
               {:else}
-                <TableRow value="empty"><TableCell value="empty" colspan="6"><div class="catalog-table-empty"><strong>No deployments found</strong><span>Try another environment, release, status, or region.</span></div></TableCell></TableRow>
+                <TableRow value="empty"><TableCell value="empty" colspan="6" data-state="empty"><div class="catalog-table-empty"><strong>No deployments found</strong><span>Try another environment, release, status, or region.</span></div></TableCell></TableRow>
               {/each}
             </TableBody>
             <TableFooter>
@@ -439,6 +441,40 @@
         </DatePickerPositioner>
         <DatePickerHiddenInput />
       </DatePickerRoot>
+    {:else if slug === "context-menu" && route.fixtureId === "themes"}
+      {@const ContextMenuTrigger = componentMap.ContextMenuTrigger}
+      {@const ContextMenuPositioner = componentMap.ContextMenuPositioner}
+      {@const ContextMenuContent = componentMap.ContextMenuContent}
+      {@const ContextMenuGroup = componentMap.ContextMenuGroup}
+      {@const ContextMenuGroupLabel = componentMap.ContextMenuGroupLabel}
+      {@const ContextMenuItem = componentMap.ContextMenuItem}
+      {@const ContextMenuSeparator = componentMap.ContextMenuSeparator}
+      {@const ContextMenuSubmenuTrigger = componentMap.ContextMenuSubmenuTrigger}
+      {@const ContextMenuSubmenuContent = componentMap.ContextMenuSubmenuContent}
+      <Root {...rootProps} items={[
+        { id: "duplicate", textValue: "Duplicate project" },
+        { id: "rename", textValue: "Rename project" },
+        { id: "archive", textValue: "Archive project", disabled: true },
+        { id: "move", textValue: "Move to" },
+        { id: "shared", textValue: "Shared projects", parentId: "move" },
+      ]}>
+        <ContextMenuTrigger>Right-click this project</ContextMenuTrigger>
+        <ContextMenuPositioner>
+          <ContextMenuContent aria-label="Project actions">
+            <ContextMenuGroup value="project">
+              <ContextMenuGroupLabel value="project">Project</ContextMenuGroupLabel>
+              <ContextMenuItem value="duplicate">Duplicate project <kbd aria-hidden="true">⌘ D</kbd></ContextMenuItem>
+              <ContextMenuItem value="rename">Rename project</ContextMenuItem>
+              <ContextMenuItem value="archive">Archive project</ContextMenuItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator value="move" />
+            <ContextMenuSubmenuTrigger value="move">Move to</ContextMenuSubmenuTrigger>
+            <ContextMenuSubmenuContent value="move">
+              <ContextMenuItem value="shared">Shared projects</ContextMenuItem>
+            </ContextMenuSubmenuContent>
+          </ContextMenuContent>
+        </ContextMenuPositioner>
+      </Root>
     {:else if slug === "dialog"}
       {@const DialogRoot = componentMap.DialogRoot}
       {@const DialogTrigger = componentMap.DialogTrigger}
@@ -512,7 +548,7 @@
           <DrawerBackdrop />
           <DrawerPositioner>
             <DrawerContent>
-              <DrawerHandle aria-hidden="true" />
+              <DrawerHandle />
               <DrawerTitle>Filter activity</DrawerTitle>
               <DrawerDescription>Narrow the workspace feed without leaving the page.</DrawerDescription>
               <form class="catalog-drawer-form" onsubmit={(event) => event.preventDefault()}>

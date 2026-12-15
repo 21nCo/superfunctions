@@ -1,5 +1,5 @@
 import type { TableSchema, FieldSchema } from '@superfunctions/db';
-import type { DatabaseTable } from './introspection.js';
+import type { DatabaseTable, PostgresMigrationBatch, PostgresVersionTracker } from './introspection.js';
 import {
   databaseStringLength,
   isUnboundedMySqlTextType,
@@ -28,6 +28,27 @@ export function resolvePhysicalTableName(namespace: string, modelName: string): 
   }
 
   return `${normalizedNamespace}_${normalizedModelName}`;
+}
+
+export function indexPhysicalTables(namespace: string, tables: TableSchema[], strict = false) {
+  const indexed = new Map<string, TableSchema>();
+  for (const table of tables) {
+    const name = resolvePhysicalTableName(namespace, table.modelName);
+    const previous = indexed.get(name);
+    if (strict && previous) {
+      throw new Error(`Cannot plan PostgreSQL table ${name}: models ${previous.modelName} and ${table.modelName} in ${namespace} resolve to the same table. Correct the model names and retry.`);
+    }
+    indexed.set(name, table);
+  }
+  if (strict) {
+    for (const table of tables) {
+      const physical = indexed.get(table.modelName);
+      if (physical && physical !== table) {
+        throw new Error(`Cannot plan PostgreSQL table ${table.modelName}: models ${table.modelName} and ${physical.modelName} in ${namespace} conflict. Correct the model names and retry.`);
+      }
+    }
+  }
+  return indexed;
 }
 
 /**
@@ -119,6 +140,9 @@ export interface LibrarySchemaRequirement {
 
 export interface TableDiff {
   tableName: string;
+  tableSchema?: string;
+  postgresIdentifierLimit?: number;
+  requiredTable?: TableSchema;
   action: 'create' | 'alter' | 'drop';
   missingColumns?: string[];
   extraColumns?: string[];
@@ -175,6 +199,8 @@ export interface MigrationPlan {
   fromVersion: number;
   toVersion: number;
   changes: TableDiff[];
+  postgresTracker?: PostgresVersionTracker;
+  postgresBatch?: PostgresMigrationBatch;
 }
 
 /**
@@ -205,18 +231,13 @@ export function diffTables(
   required: TableSchema[],
   current: DatabaseTable[],
   namespace: string,
-  options: { preserveUnboundedMySqlStringColumnLengths?: ReadonlyMap<string, number> } = {},
+  options: { preserveUnboundedMySqlStringColumnLengths?: ReadonlyMap<string, number>; physicalTables?: Map<string, TableSchema> } = {},
 ): TableDiff[] {
   const diffs: TableDiff[] = [];
   const currentMap = new Map(current.map((t) => [t.name, t]));
 
   // Map required tables to their actual DB names (namespace_snake_case)
-  const requiredMap = new Map(
-    required.map((t) => {
-      const dbName = resolvePhysicalTableName(namespace, t.modelName);
-      return [dbName, t];
-    })
-  );
+  const requiredMap = options.physicalTables ?? indexPhysicalTables(namespace, required);
 
   // Check for missing tables (need to create)
   for (const [dbName, _reqTable] of requiredMap.entries()) {
@@ -643,6 +664,9 @@ export function diffTables(
     }
   }
 
+  if (options.physicalTables) {
+    for (const diff of diffs) diff.requiredTable = requiredMap.get(diff.tableName);
+  }
   return diffs;
 }
 

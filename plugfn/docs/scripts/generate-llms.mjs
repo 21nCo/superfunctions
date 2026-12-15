@@ -18,7 +18,7 @@ if (!artifacts.llmsFullTxt.includes(generatedFooter)) {
 }
 const pageIndexUrl = canonicalUrl
   ? `${canonicalUrl.replace(/\/$/, "")}/docs/llms.txt`
-  : "https://github.com/21nCo/super-functions/blob/dev/plugfn/docs/static/llms.txt";
+  : "https://github.com/21nCo/superfunctions/blob/dev/plugfn/docs/static/llms.txt";
 artifacts.llmsFullTxt = artifacts.llmsFullTxt.replace(generatedFooter, `For a page index, see ${pageIndexUrl}.`);
 artifacts.llmsTxt = withSourceLinks(artifacts.llmsTxt, manifest, "plugfn", canonicalUrl);
 artifacts.llmsFullTxt = withSourceLinks(artifacts.llmsFullTxt, manifest, "plugfn", canonicalUrl);

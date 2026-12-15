@@ -4,6 +4,7 @@ import { memoryAdapter } from '@superfunctions/db/testing';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
 import { createBillFn, createBillFnError, createBillFnReconciliationWorker, getSchema } from '../index.js';
 import type { BillFnCatalog, BillFnProviderAdapter, BillFnQueuedJob } from '../types.js';
+import { pauseStoreCall } from './refund-fixture.js';
 
 const catalog: BillFnCatalog = {
   plans: [
@@ -204,7 +205,7 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 describe('@billfn/core', () => {
   it('keeps schema model names logical for custom namespaces and enforces provider reference uniqueness', () => {
     const schema = getSchema({ namespace: 'custom_billfn' });
-    expect(schema.version).toBe(7);
+    expect(schema.version).toBe(8);
     expect(schema.schemas.map((table) => table.modelName)).toContain('subscriptions');
     expect(schema.schemas.some((table) => table.modelName.startsWith('custom_billfn_'))).toBe(false);
     const subscriptions = schema.schemas.find((table) => table.modelName === 'subscriptions');
@@ -1270,19 +1271,31 @@ describe('@billfn/core', () => {
       providers: { dodo: provider }
     });
 
-    const deliveries = await Promise.all([
-      billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() }),
-      billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() })
-    ]);
-    const jobs = await db.findMany({
-      model: 'reconciliationJobs',
-      where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_pending_duplicate' }],
-      namespace: 'billfn'
+    const handoff = pauseStoreCall(({ model, data }) =>
+      model === 'reconciliationJobs' && data?.payload?.webhookDeliveryHandedOff === true
+    );
+    const updateMany = db.updateMany.bind(db);
+    vi.spyOn(db, 'updateMany').mockImplementation(async (args) => {
+      await handoff.hook(args);
+      return updateMany(args);
     });
-
-    expect(deliveries.map((delivery) => delivery.ok ? delivery.data.processed : -1).sort()).toEqual([0, 1]);
-    expect(jobs).toHaveLength(1);
-    expect(await queue.size('billfn-reconciliation')).toBe(1);
+    const deliver = () => billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
+    const expectOneDelivery = async () => {
+      const jobs = await db.findMany({
+        model: 'reconciliationJobs',
+        where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_pending_duplicate' }],
+        namespace: 'billfn'
+      });
+      expect(jobs).toHaveLength(1);
+      expect(await queue.size('billfn-reconciliation')).toBe(1);
+    };
+    const first = handoff.around(deliver, async () => {
+      await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', retryable: true });
+      await expectOneDelivery();
+    });
+    await expect(first).resolves.toMatchObject({ ok: true, data: { processed: 1 } });
+    await expect(deliver()).resolves.toMatchObject({ ok: true, data: { processed: 0 } });
+    await expectOneDelivery();
   });
 
   it('reclaims an unfinished webhook receipt after its processing lease expires', async () => {
@@ -2121,11 +2134,14 @@ describe('@billfn/core', () => {
 
     const firstRun = billfn.runReconciliationJob({ jobId: firstReplay.data.job.id });
     await firstClaimed;
-    await expect(
-      billfn.runReconciliationJob({ jobId: secondReplay.data.job.id })
-    ).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
-    releaseFirstClaim();
-    await expect(firstRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+    try {
+      await expect(billfn.runReconciliationJob({ jobId: secondReplay.data.job.id })).rejects.toMatchObject({
+        code: 'BILLFN_CONFLICT', message: 'Webhook receipt is held by another runner'
+      });
+    } finally {
+      releaseFirstClaim();
+      await expect(firstRun).resolves.toMatchObject({ ok: true, data: { job: { status: 'succeeded' } } });
+    }
 
     const eventsAfter = await db.findMany({
       model: 'billingEvents',

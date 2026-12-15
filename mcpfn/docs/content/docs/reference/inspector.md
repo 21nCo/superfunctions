@@ -1,6 +1,6 @@
 ---
 title: Inspector
-description: Source-aligned McpFn inspector documentation.
+description: "Full API reference for @mcpfn/inspector: headless inspection and redacted scenario export."
 ---
 
 `@mcpfn/inspector` is a headless MCP inspection engine. It connects through

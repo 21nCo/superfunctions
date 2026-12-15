@@ -10,6 +10,7 @@ import type {
   StorageAdapterCapabilities,
   StorageObjectStat,
 } from '@superfunctions/storage';
+import { createBindingUploadStream, type R2BucketBinding } from './binding.js';
 import {
   encodeRfc3986,
   encodeS3Key,
@@ -22,7 +23,7 @@ import {
 
 export type R2Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
-export interface R2StorageConfig {
+interface R2Credentials {
   /** Cloudflare account ID; selects `https://<accountId>[.<jurisdiction>].r2.cloudflarestorage.com`. */
   accountId: string;
   bucket: string;
@@ -30,6 +31,9 @@ export interface R2StorageConfig {
   accessKeyId: string;
   /** R2 S3-API token secret access key. */
   secretAccessKey: string;
+}
+
+interface R2S3Options {
   jurisdiction?: 'eu' | 'fedramp';
   /**
    * Override the S3 API endpoint (for example a local S3-compatible server in
@@ -43,6 +47,16 @@ export interface R2StorageConfig {
   /** Retry policy for transient failures. Defaults to 3 attempts. */
   retry?: R2RetryOptions;
 }
+
+type R2S3Config = Partial<R2Credentials> & R2S3Options;
+
+export interface R2StorageConfig extends R2Credentials, R2S3Options {
+  binding?: R2BucketBinding;
+}
+
+export type R2BindingStorageConfig = R2S3Options & {
+  [Field in keyof R2Credentials]?: never;
+} & { binding: R2BucketBinding };
 
 /**
  * Bounded retry for transient failures: network errors (including a response
@@ -170,7 +184,7 @@ function trimTrailingSlashes(path: string): string {
   return path.slice(0, end);
 }
 
-function resolveEndpoint(config: R2StorageConfig): string {
+function resolveEndpoint(config: R2S3Config): string {
   if (config.endpoint) {
     const url = new URL(config.endpoint);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {
@@ -210,22 +224,96 @@ function emptyStream(): ReadableStream {
   });
 }
 
-/**
- * Cloudflare R2 storage adapter over R2's S3-compatible API. Uses only `fetch`
- * and Web Crypto (no AWS SDK), so it runs on Cloudflare Workers as well as
- * Node.js 20+. Requests and presigned URLs are signed with SigV4.
- */
-export function createR2StorageAdapter(config: R2StorageConfig): StorageAdapter {
-  for (const field of ['bucket', 'accessKeyId', 'secretAccessKey'] as const) {
-    if (typeof config[field] !== 'string' || config[field].length === 0) {
+/** Cloudflare R2 storage via a Workers binding, the SigV4 S3 API, or both. */
+export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorageConfig): StorageAdapter {
+  const { binding } = config;
+  if (binding === undefined) return createS3Adapter(config);
+  if (!binding || !(['head', 'get', 'put', 'delete', 'createMultipartUpload'] as const).every(
+    (method) => typeof binding[method] === 'function'
+  )) {
+    throw createStorageError('R2 binding must be an R2Bucket', 'STORAGE_CONFIG_INVALID');
+  }
+
+  let s3: StorageAdapter | undefined;
+  if (config.bucket !== undefined || config.accessKeyId !== undefined ||
+      config.secretAccessKey !== undefined || config.accountId !== undefined) {
+    if (typeof config.accountId !== 'string' || config.accountId.length === 0) {
+      throw createStorageError('R2 accountId is required with signing credentials', 'STORAGE_CONFIG_INVALID');
+    }
+    s3 = createS3Adapter(config);
+  }
+  const unsupported = async (): Promise<never> => {
+    throw createStorageError('R2 signing requires S3 API credentials', 'STORAGE_CAPABILITY_UNSUPPORTED');
+  };
+
+  return {
+    name: 'r2',
+    capabilities: {
+      signedUploadUrls: s3 !== undefined,
+      signedDownloadUrls: s3 !== undefined,
+      multipart: s3 !== undefined,
+      proxyStreamingUpload: true,
+      proxyStreamingDownload: true,
+    },
+    signUploadUrl: s3?.signUploadUrl ?? unsupported,
+    signDownloadUrl: s3?.signDownloadUrl ?? unsupported,
+    createMultipartUpload: s3?.createMultipartUpload ?? unsupported,
+    signMultipartUploadPartUrl: s3?.signMultipartUploadPartUrl ?? unsupported,
+    completeMultipartUpload: s3?.completeMultipartUpload ?? unsupported,
+    abortMultipartUpload: s3?.abortMultipartUpload ?? unsupported,
+
+    async statObject({ key }) {
+      assertValidKey(key);
+      const object = await binding.head(key);
+      if (!object) throw createNotFoundError();
+      return {
+        key,
+        size: object.size,
+        contentType: object.httpMetadata?.contentType,
+        etag: object.httpEtag,
+        lastModifiedAt: object.uploaded.toISOString(),
+      };
+    },
+
+    async deleteObject({ key }) {
+      assertValidKey(key);
+      await binding.delete(key);
+    },
+
+    async openUploadStream({ key, contentType }) {
+      assertValidKey(key);
+      return createBindingUploadStream(binding, key, contentType);
+    },
+
+    async openDownloadStream({ key, range }) {
+      assertValidKey(key);
+      const options = range
+        ? { range: { offset: range.start, length: range.endInclusive - range.start + 1 } }
+        : undefined;
+      const object = await binding.get(key, options);
+      if (!object) throw createNotFoundError();
+      const { body } = object;
+      // The native getter checks the stream brand and preserves its lock state.
+      Reflect.get(ReadableStream.prototype, 'locked', body);
+      return body as ReadableStream;
+    },
+  };
+}
+
+function createS3Adapter(config: R2S3Config): StorageAdapter {
+  function required(field: 'bucket' | 'accessKeyId' | 'secretAccessKey'): string {
+    const value = config[field];
+    if (typeof value !== 'string' || value.length === 0) {
       throw createStorageError(`R2 ${field} is required`, 'STORAGE_CONFIG_INVALID');
     }
+    return value;
   }
-  const baseUrl = `${resolveEndpoint(config)}/${encodeRfc3986(config.bucket)}`;
+  const bucket = required('bucket');
   const credentials: SigV4Credentials = {
-    accessKeyId: config.accessKeyId,
-    secretAccessKey: config.secretAccessKey,
+    accessKeyId: required('accessKeyId'),
+    secretAccessKey: required('secretAccessKey'),
   };
+  const baseUrl = `${resolveEndpoint(config)}/${encodeRfc3986(bucket)}`;
   const scope: SigV4Scope = { region: config.region ?? 'auto', service: 's3' };
   const doFetch: R2Fetch = config.fetch ?? ((input, init) => fetch(input, init));
   const retry = resolveRetry(config.retry);

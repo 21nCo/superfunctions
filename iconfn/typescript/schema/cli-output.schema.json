@@ -21,7 +21,16 @@
             }
           }
         },
-        "unused": { "$ref": "#/definitions/iconList" },
+        "unused": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "anyOf": [
+              { "$ref": "#/definitions/icon" },
+              { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
+            ]
+          }
+        },
         "unknown": {
           "type": "array",
           "items": {

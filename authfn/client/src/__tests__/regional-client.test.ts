@@ -166,6 +166,91 @@ describe('@authfn/client regional client', () => {
     ]);
   });
 
+  /** A regional client whose lookups are answered by `lookup`; other requests succeed. */
+  function lookupClient(lookup: (url: string) => Response) {
+    const urls: string[] = [];
+    const client = createAuthFnRegionalClient({
+      defaultRegionId: 'us-east-1',
+      resolveBaseUrl: (regionId) => `https://${regionId}.account.example.com/auth`,
+      storage: memoryRegionStorage(),
+      clientOptions: {
+        fetch: async (input) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          urls.push(url);
+          return url.endsWith('/regions/lookup')
+            ? lookup(url)
+            : Response.json({ ok: true, data: { challengeId: 'otp_1', sent: true }, requestId: 'req_send' });
+        }
+      }
+    });
+    return { client, urls };
+  }
+
+  const lookupAnswer = (data: Record<string, unknown>) => () =>
+    Response.json({ ok: true, data: { identifier: 'ada@example.com', ...data }, requestId: 'req_lookup' });
+  // US answers with a region mismatch pointing at EU; EU's lookup answer is `retry`.
+  const mismatchThenLookup = (retry: () => Response) => lookupClient((url) => url.startsWith('https://us-east-1.')
+    ? Response.json({
+        ok: false,
+        error: {
+          code: 'AUTHFN_REGION_MISMATCH',
+          message: 'Request must continue on a different region authority',
+          retryable: false,
+          details: { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com' }
+        },
+        requestId: 'req_mismatch'
+      }, { status: 409 })
+    : retry());
+
+  it.each([
+    ['an account owned by another region served from the same authority', { regionId: 'eu-west-1', authority: 'https://account.example.com', continueLocally: true, ownedElsewhere: true }, false],
+    ['an account owned by another region on its own authority', { regionId: 'eu-west-1', authority: 'https://eu-west-1.account.example.com', continueLocally: false, ownedElsewhere: true, redirectTo: 'https://eu-west-1.account.example.com' }, false],
+    ['an unknown or local identifier, which current servers answer alike', { regionId: 'us-east-1', authority: 'https://us-east-1.account.example.com', continueLocally: true }, true]
+  ])('sign-up preflight for %s', async (_label, data, allowed) => {
+    const { client } = lookupClient(lookupAnswer(data));
+    const sent = await client.sendOtp({ purpose: 'sign-up', email: 'ada@example.com' });
+    expect(sent.ok).toBe(allowed);
+    if (!sent.ok) {
+      expect(sent.error.code).toBe('AUTHFN_ACCOUNT_ALREADY_EXISTS');
+    }
+  });
+
+  it('refuses a sign-up whose lookup was redirected by a region mismatch', async () => {
+    // The owning region answers its own account like an unknown one (here a gateway answer, with no region).
+    const { client } = mismatchThenLookup(lookupAnswer({ authority: 'https://account.example.com', continueLocally: true }));
+    const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
+    expect(prepared.ok).toBe(false);
+    if (!prepared.ok) {
+      expect(prepared.error).toMatchObject({
+        code: 'AUTHFN_ACCOUNT_ALREADY_EXISTS',
+        details: {
+          regionId: 'eu-west-1',
+          authority: 'https://eu-west-1.account.example.com',
+          redirectTo: 'https://eu-west-1.account.example.com',
+          continueLocally: false
+        }
+      });
+    }
+  });
+
+  it('reports the owner a mismatch retry names in a sign-up conflict', async () => {
+    const { client } = mismatchThenLookup(lookupAnswer({ regionId: 'ap-south-1', authority: 'https://ap-south-1.account.example.com', continueLocally: false, ownedElsewhere: true, redirectTo: 'https://ap-south-1.account.example.com' }));
+    const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
+    expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({ regionId: 'ap-south-1', redirectTo: 'https://ap-south-1.account.example.com', continueLocally: false });
+  });
+
+  it('reports a mismatch retry owner served by the retry authority as not local to the caller', async () => {
+    // EU serves the APAC-owned account from its own authority, so it answers continueLocally: true.
+    const { client } = mismatchThenLookup(lookupAnswer({ regionId: 'ap-south-1', authority: 'https://eu-west-1.account.example.com', continueLocally: true, ownedElsewhere: true }));
+    const prepared = await client.prepareEmailAuth({ email: 'ada@example.com', flow: 'sign-up' });
+    expect(prepared.ok ? undefined : prepared.error.details).toMatchObject({
+      regionId: 'ap-south-1',
+      authority: 'https://eu-west-1.account.example.com',
+      redirectTo: 'https://eu-west-1.account.example.com',
+      continueLocally: false
+    });
+  });
+
   it('keeps new sign-up OTP in the selected region after lookup preflight', async () => {
     const storage = memoryRegionStorage();
     const urls: string[] = [];

@@ -5,6 +5,7 @@ import type {
   AuthFnCookieConfig,
   AuthFnDeliveryMessageResolver,
   AuthFnPasswordCompromiseChecker,
+  AuthFnPasswordHashCost,
   AuthFnEnvironment,
   AuthFnDeliveryProvider,
   AuthFnEvent
@@ -17,6 +18,11 @@ export interface AuthFnBundledPluginConfig {
 export interface PasswordPluginConfig extends AuthFnBundledPluginConfig {
   compromisedPasswordChecker?: AuthFnPasswordCompromiseChecker;
   requireEmailVerifiedForSignIn?: boolean;
+  /**
+   * Defaults to 'current'. During a rolling deployment, use 'legacy' to keep
+   * writing hashes previous versions can verify and disable sign-in upgrades.
+   */
+  passwordHashCost?: AuthFnPasswordHashCost;
   /** @deprecated Configure password OTP delivery through pluginRuntime.password.otp. */
   otp?: Partial<EmailOtpPluginRuntimeConfig>;
 }

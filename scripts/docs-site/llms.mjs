@@ -5,6 +5,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import nodePath, { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { assertYamlFrontMatter } from "./front-matter.mjs";
 
 /** Collection directories the filesystem provider resolves, with its defaults when a site sets none. */
@@ -134,6 +135,18 @@ export function createSnapshotPathMapper(prefixes, pathApi = nodePath, aliases =
 }
 
 /**
+ * @docsfn/core also accepts a list of directories per collection; the docs sites read one each.
+ * Checked before anything else, so a missing content root still reports the list.
+ * @param {Record<string, unknown>} content
+ */
+function assertSingleDirectories(content) {
+  for (const [collection, key] of COLLECTION_DIRECTORIES) {
+    const value = content[key];
+    if (Array.isArray(value)) throw new Error(`Docs sites read one ${collection} directory; got a list: ${value.join(", ")}`);
+  }
+}
+
+/**
  * Resolve each collection directory the way the provider does from the configuration it receives:
  * a configured value against the content root, otherwise the first existing default candidate.
  * @param {string} root
@@ -182,6 +195,7 @@ function assertStagingOutsideCollections(collections, stagingParent) {
  * @param {Record<string, unknown>} content
  */
 function createCheckedContentSnapshot(root, content) {
+  assertSingleDirectories(content);
   const collections = isDirectory(root) ? resolveCollections(root, content) : [];
   // One canonical absolute staging parent for both the containment check and the allocation: a
   // relative TMPDIR, or one that reaches outside through a symbolic link and "..", cannot make the
@@ -461,8 +475,42 @@ export function withSourceLinks(text, manifest, product, canonicalUrl) {
     const source = sources.get(url.pathname);
     if (!source) return match;
     const path = source.split("/").map(encodeURIComponent).join("/");
-    return `](https://github.com/21nCo/super-functions/blob/dev/${product}/docs/content/docs/${path}${url.search}${url.hash})`;
+    return `](https://github.com/21nCo/superfunctions/blob/dev/${product}/docs/content/docs/${path}${url.search}${url.hash})`;
   });
+}
+
+const generatedFooter = "For programmatic access, prefer the MCP server\nor the structured manifest emitted alongside this file.";
+
+/** @param {string} url */
+function withoutTrailingSlashes(url) {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
+
+/**
+ * The `generate:llms` prebuild of a Rails docs site: writes `static/llms.txt` and
+ * `static/llms-full.txt` (or, with `--check`, fails when they are stale). Deploy builds link
+ * pages on the public origin; other builds link the GitHub sources.
+ * @param {string | URL} siteDirectory the site's `<product>/docs` folder
+ * @param {string} product the product folder name, for example `catchfn`
+ * @param {Parameters<typeof buildLlmsSiteArtifacts>[1]} dependencies the site's own DocsFn packages
+ * @param {NodeJS.ProcessEnv} env
+ */
+export async function generateRailsSiteLlms(siteDirectory, product, dependencies, env = process.env) {
+  const cwd = siteDirectory instanceof URL ? fileURLToPath(siteDirectory) : siteDirectory;
+  const deploymentOrigin = env.CLOUDFLARE_DOCS_DEPLOY === "1" ? env.CLOUDFLARE_DOCS_PUBLIC_ORIGIN || undefined : undefined;
+  const { artifacts, manifest, canonicalUrl } = await buildLlmsSiteArtifacts(cwd, dependencies, { canonicalUrl: deploymentOrigin });
+  if (!artifacts.llmsFullTxt.includes(generatedFooter)) {
+    throw new Error("Unexpected DocsFn llms-full footer; review the generated artifact before publishing");
+  }
+  const indexUrl = canonicalUrl
+    ? `${withoutTrailingSlashes(canonicalUrl)}/docs/llms.txt`
+    : `https://github.com/21nCo/superfunctions/blob/dev/${product}/docs/static/llms.txt`;
+  artifacts.llmsFullTxt = artifacts.llmsFullTxt.replace(generatedFooter, `For a page index, see ${indexUrl}.`);
+  artifacts.llmsTxt = withSourceLinks(artifacts.llmsTxt, manifest, product, canonicalUrl);
+  artifacts.llmsFullTxt = withSourceLinks(artifacts.llmsFullTxt, manifest, product, canonicalUrl);
+  writeLlmsArtifacts(resolve(cwd, "static"), artifacts);
 }
 
 /**

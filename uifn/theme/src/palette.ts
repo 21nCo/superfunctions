@@ -1,6 +1,5 @@
 import {
   CONTRAST_MINIMUM,
-  formatOklch,
   measureDisplayContrastRatio,
   parseColorToOklch,
   PUBLIC_TOKEN_GROUPS,
@@ -12,7 +11,7 @@ import {
 } from '@uifn/tokens';
 import { createFoundationalTokens } from './foundations';
 import { assertPaletteCssValue } from './palette-css';
-import { colorToken, createBrandFoundationDefaults, DEFAULT_SCRIM } from './theme-values';
+import { colorToken, createBrandFoundationDefaults, decorativeToneSteps, DEFAULT_SCRIM, tint } from './theme-values';
 
 const ROLE_PATHS = {
   canvas: ['surface', 'canvas'],
@@ -46,7 +45,7 @@ const DARKEST: OklchColor = { l: 0, c: 0, h: 0 };
 const LIGHTEST: OklchColor = { l: 1, c: 0, h: 0 };
 type PaletteRole = keyof typeof ROLE_PATHS;
 type ColorGroup = (typeof ROLE_PATHS)[PaletteRole][0];
-type ColorGroups = Record<ColorGroup, Record<string, ReturnType<typeof colorToken>>>;
+type ColorGroups = Record<ColorGroup | 'custom', Record<string, ReturnType<typeof colorToken>>>;
 type Appearance = 'light' | 'dark';
 type RadiusName = (typeof PUBLIC_TOKEN_GROUPS.radius.value)[number];
 type FontFamilyName = (typeof PUBLIC_TOKEN_GROUPS.typography.family)[number];
@@ -99,14 +98,6 @@ function readPalette(palette: ThemePalette, appearance: Appearance): ThemePalett
   return values as ThemePalette;
 }
 
-function tint(background: OklchColor, ink: OklchColor, strength: number): string {
-  return formatOklch({
-    l: background.l + (ink.l - background.l) * strength,
-    c: background.c * (1 - strength) + ink.c * strength,
-    h: ink.c > 0.001 ? ink.h : background.h,
-  });
-}
-
 function labelOn(background: string): ReturnType<typeof colorToken> {
   const light = measureDisplayContrastRatio('#fff', background);
   const dark = measureDisplayContrastRatio('#000', background);
@@ -130,6 +121,7 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
   };
   const muted = values.textMuted ?? tint(canvas, ink, 0.77);
   const mutedText = readsOn(muted, canvasValue) ? muted : textValue;
+  const subtleText = tint(canvas, ink, 0.66);
   const raisedValue = values.surfaceRaised ?? readableSurface(LIGHTEST, 0.07);
   const sunkenValue = values.surfaceMuted ?? readableSurface(DARKEST, 0.07);
   const overlayValue = readableSurface(LIGHTEST, 0.12);
@@ -155,6 +147,7 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
       primary: colorToken(textValue, 'color.surface.raised'),
       secondary: colorToken(secondary, 'color.surface.raised'),
       muted: colorToken(mutedText, 'color.surface.canvas'),
+      subtle: colorToken(readsOn(subtleText, canvasValue) ? subtleText : mutedText),
       disabled: towardInk(0.44),
     },
     border: { subtle: towardInk(0.11), default: towardInk(0.22), strong: towardInk(0.39) },
@@ -163,6 +156,7 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     warning: { solid: colorToken('oklch(66% 0.16 80)') },
     success: { solid: colorToken('oklch(54% 0.14 145)') },
     info: { solid: colorToken(accentValue) },
+    custom: {},
     overlay: { scrim: colorToken(DEFAULT_SCRIM) },
     focus: { ring: colorToken('initial') },
   };
@@ -199,6 +193,11 @@ function paletteColorGroups(palette: ThemePalette, appearance: Appearance): Colo
     }
   }
   if (accent.hover) accent['hover-contrast'] = labelOn(accent.hover.$value);
+  for (const tone of TONES) {
+    const group = colors[tone];
+    Object.assign(group, decorativeToneSteps(group.solid.$value, group.subtle.$value));
+  }
+  colors.custom = decorativeToneSteps(accent.solid.$value, accent.subtle.$value);
   return colors;
 }
 

@@ -3,77 +3,17 @@ import {
   normalizeDataAttributes,
   toCssStyleEntries,
   toCssStyleString,
+  toUIFnPartEvent,
+  type UIFnNativePartEvent,
 } from '@uifn/adapter-kit';
-import type { UIFnPartEvent, UIFnPartProps, UIFnPartRef } from '@uifn/core/parts';
+import type { UIFnPartProps, UIFnPartRef } from '@uifn/core/parts';
 
 type DomEventHandler = (event: Event) => void;
-type NativePartEvent = UIFnPartEvent & { readonly nativeEvent: Event };
 
 const RESERVED = new Set([
   'children', 'render', 'value', 'forceMount', 'container', 'environment', 'ref',
 ]);
 
-function toCoreEvent(type: string, event: Event): NativePartEvent {
-  const currentTarget = event.currentTarget as (EventTarget & {
-    value?: unknown;
-    selectionStart?: number | null;
-    selectionEnd?: number | null;
-  }) | null;
-  const richEvent = event as Event & {
-    key?: unknown;
-    pointerType?: unknown;
-    button?: unknown;
-    clientX?: unknown;
-    clientY?: unknown;
-    altKey?: unknown;
-    ctrlKey?: unknown;
-    metaKey?: unknown;
-    shiftKey?: unknown;
-    relatedTarget?: unknown;
-    data?: unknown;
-    inputType?: unknown;
-    isComposing?: unknown;
-    clipboardData?: { getData(type: string): string } | null;
-  };
-  let clipboardData: string | undefined;
-  if (type === 'paste' && richEvent.clipboardData) {
-    try {
-      clipboardData = richEvent.clipboardData.getData('text/plain');
-    } catch {
-      clipboardData = undefined;
-    }
-  }
-  return {
-    type,
-    nativeEvent: event,
-    key: typeof richEvent.key === 'string' ? richEvent.key : undefined,
-    pointerType: typeof richEvent.pointerType === 'string' ? richEvent.pointerType : undefined,
-    button: typeof richEvent.button === 'number' ? richEvent.button : undefined,
-    clientX: typeof richEvent.clientX === 'number' ? richEvent.clientX : undefined,
-    clientY: typeof richEvent.clientY === 'number' ? richEvent.clientY : undefined,
-    altKey: typeof richEvent.altKey === 'boolean' ? richEvent.altKey : undefined,
-    ctrlKey: typeof richEvent.ctrlKey === 'boolean' ? richEvent.ctrlKey : undefined,
-    metaKey: typeof richEvent.metaKey === 'boolean' ? richEvent.metaKey : undefined,
-    shiftKey: typeof richEvent.shiftKey === 'boolean' ? richEvent.shiftKey : undefined,
-    relatedTarget: richEvent.relatedTarget,
-    currentTarget,
-    isComposing: typeof richEvent.isComposing === 'boolean' ? richEvent.isComposing : undefined,
-    data: clipboardData ?? (typeof richEvent.data === 'string' || richEvent.data === null ? richEvent.data : undefined),
-    inputType: typeof richEvent.inputType === 'string' ? richEvent.inputType : undefined,
-    value: typeof currentTarget?.value === 'string' ? currentTarget.value : undefined,
-    selectionStart: typeof currentTarget?.selectionStart === 'number' || currentTarget?.selectionStart === null
-      ? currentTarget.selectionStart
-      : undefined,
-    selectionEnd: typeof currentTarget?.selectionEnd === 'number' || currentTarget?.selectionEnd === null
-      ? currentTarget.selectionEnd
-      : undefined,
-    get defaultPrevented() {
-      return event.defaultPrevented;
-    },
-    preventDefault: () => event.preventDefault(),
-    stopPropagation: () => event.stopPropagation(),
-  };
-}
 
 function assignRef<TElement>(ref: UIFnPartRef<TElement>, value: TElement | null): void {
   if (typeof ref === 'function') ref(value);
@@ -122,7 +62,7 @@ export function toSvelteUserPartProps(input: Record<string, unknown>): UIFnPartP
     const eventName = eventNameFromProp(key);
     if (eventName && typeof value === 'function') {
       on[eventName] = (event) => {
-        const native = (event as NativePartEvent | undefined)?.nativeEvent;
+        const native = (event as UIFnNativePartEvent | undefined)?.nativeEvent;
         (value as DomEventHandler)(native ?? event as unknown as Event);
       };
     } else if (key === 'on' && value && typeof value === 'object') {
@@ -182,7 +122,7 @@ export function applySveltePartProps(
   Object.entries(partProps.on ?? {}).forEach(([name, handler]) => {
     if (!handler) return;
     const listener: DomEventHandler = (event) => {
-      handler(toCoreEvent(name, event));
+      handler(toUIFnPartEvent(name, event));
       options.afterEvent?.();
     };
     node.addEventListener(name, listener);
@@ -235,7 +175,7 @@ export function createSveltePartAction(
       for (const [name, handler] of Object.entries(next.on ?? {})) {
         if (!handler) continue;
         const listener: DomEventHandler = (event) => {
-          handler(toCoreEvent(name, event));
+          handler(toUIFnPartEvent(name, event));
           afterCommit();
         };
         node.addEventListener(name, listener);

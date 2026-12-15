@@ -1,6 +1,6 @@
 {
   "name": "sendfn",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "Unified communications platform SDK for email and push notifications",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -45,6 +45,21 @@
       "types": "./dist/adapters/connected-mailbox.d.ts",
       "import": "./dist/adapters/connected-mailbox.mjs",
       "require": "./dist/adapters/connected-mailbox.js"
+    },
+    "./adapters/cloudflare-email": {
+      "types": "./dist/adapters/cloudflare-email.d.ts",
+      "import": "./dist/adapters/cloudflare-email.mjs",
+      "require": "./dist/adapters/cloudflare-email.js"
+    },
+    "./adapters/aws-ses": {
+      "import": {
+        "types": "./dist/adapters/aws-ses.d.mts",
+        "default": "./dist/adapters/aws-ses.mjs"
+      },
+      "require": {
+        "types": "./dist/adapters/aws-ses.d.ts",
+        "default": "./dist/adapters/aws-ses.js"
+      }
     }
   },
   "scripts": {
@@ -52,7 +67,8 @@
     "dev": "tsup --watch",
     "test": "vitest run",
     "lint": "tsc --noEmit",
-    "release:verify": "npm run build && npm run lint && npm test -- --run"
+    "release:verify": "npm run build && npm run lint && npm test -- --run",
+    "verify:ses-package": "node scripts/verify-ses-package.mjs"
   },
   "keywords": [
     "email",
@@ -66,7 +82,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
@@ -90,7 +106,7 @@
   "dependencies": {
     "@aws-sdk/client-ses": "^3.400.0",
     "@superfunctions/delivery": "0.1.1",
-    "@superfunctions/db": "0.4.0",
+    "@superfunctions/db": "0.4.3",
     "@superfunctions/http": "0.1.2",
     "apns2": "^11.0.0",
     "firebase-admin": "^12.0.0",
@@ -100,6 +116,8 @@
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/uuid": "^9.0.0",
+    "esbuild": "0.21.5",
+    "miniflare": "4.20251113.0",
     "tsup": "^8.0.0",
     "typescript": "^5.3.0",
     "vitest": "^2.0.0"

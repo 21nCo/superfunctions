@@ -90,6 +90,35 @@ describe('applying an appearance to the document', () => {
     expect(root.style.getPropertyValue('display')).toBe('grid');
     controller.destroy();
   });
+
+  it('applies the coarse control override and restores a prior inline priority', () => {
+    const query = new EventTarget() as EventTarget & { matches: boolean };
+    query.matches = true;
+    vi.stubGlobal('matchMedia', (feature: string) => feature === '(pointer: coarse)' ? query : undefined);
+    const key = '--uifn-control-size-md';
+    root.style.setProperty(key, '1rem', 'important');
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
+    theme.name = 'test-coarse';
+    theme.tokens.control = { coarseSize: { md: { $type: 'dimension', $value: '2.75rem' } } };
+    const controller = createAppearance({
+      scheme: { mode: 'light', light: theme.name },
+      themes: { [theme.name]: { theme } },
+    });
+
+    const undo = applyAppearance(root, controller.getSnapshot());
+    expect(root.style.getPropertyValue(key)).toBe('2.75rem');
+    query.matches = false;
+    query.dispatchEvent(new Event('change'));
+    expect(root.style.getPropertyValue(key)).toBe('1rem');
+    expect(root.style.getPropertyPriority(key)).toBe('important');
+    query.matches = true;
+    query.dispatchEvent(new Event('change'));
+    expect(root.style.getPropertyValue(key)).toBe('2.75rem');
+    undo();
+    expect(root.style.getPropertyValue(key)).toBe('1rem');
+    expect(root.style.getPropertyPriority(key)).toBe('important');
+    controller.destroy();
+  });
 });
 
 describe('inline appearance boot script', () => {

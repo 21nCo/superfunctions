@@ -5,9 +5,10 @@ and bounded transports. No runtime dependencies.
 
 This is the reusable LogFn event pipeline on `dev`, ported from
 `21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/typescript`). The HTTP framework middleware (`http/express`,
-`http/fastify`, `http/hono`, `http/watch`) and the LogFn admin product are not
-part of this package.
+(`logfn/typescript`). The separate `@logfn/admin` workspace package binds emit
+and flush operations to a configured logger and scope under the WatchFn module.
+The HTTP framework middleware (`http/express`, `http/fastify`, `http/hono`,
+`http/watch`) is tracked in SFNS-154.
 
 ## Entry points
 

@@ -1,9 +1,9 @@
 ---
 title: Operations and limits
-description: Deployment gates, retention, and evidence boundaries.
+description: What a deployment needs, how long ReviewFn keeps data, and what its results do and don't prove.
 ---
 
-ReviewFn's release gate runs package suites, Docker containment cases, Action shell-input tests, and an external installed CLI pipeline. Docker images, Composio/Linear access, GitHub publication credentials, and the inference proxy need explicit setup. Local docs validation cannot prove those hosted systems.
+A deployment needs its own setup for Docker images, Composio access to Linear (if you use it), GitHub publication credentials and the model's inference access. Run `reviewfn preflight --base <base-ref> --head <head-ref>` (for example `--base origin/main --head HEAD`) in the environment that runs reviews to check the review side. It doesn't check GitHub publication credentials; see [publication](/docs/publication) for what the publisher needs.
 
 The output is advisory. A `ready` verdict requires complete coverage and validated evidence; it is not a merge authorization. Required GitHub checks need a later calibrated policy and release. The publisher uses a neutral check and one profile summary for the exact reviewed head.
 

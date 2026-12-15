@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.0.34
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.0.29
+
+- Align exact UIfn dependencies with the styled data display release.
+
+## 0.0.28
+
+- Align exact UIfn dependencies with the Combobox filter fix.
+
+## 0.0.27
+
+- Align exact UIfn dependencies with the styled selection follow-ups.
+
+## 0.0.26
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.21
+
+- Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.17
+
+- Update exact UIfn package versions for shape-aware styled components.
+
 ## 0.0.16
 
 - Update exact UIfn package versions for the appearance boot and apply APIs.

@@ -16,7 +16,7 @@ describe('TV-SVELTE-001-P: catalog-complete Svelte 5 compounds', () => {
     const view = renderClient(AllRootsHarness, { props: { angleName: 'angle' } });
     await tick();
     expect(manifest.primitiveCount).toBe(69);
-    expect(manifest.anatomyCount).toBe(465);
+    expect(manifest.anatomyCount).toBe(466);
     expect(manifest.primitives.map((primitive) => primitive.id)).toEqual(
       catalog.primitives.map((primitive) => primitive.id),
     );

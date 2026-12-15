@@ -6,7 +6,7 @@ const config: DocsConfig = {
     title: "BotFn",
     description: "Discord and Slack bot integrations, issue linking, persistence, and operator controls.",
     basePath: "/docs",
-    editLink: { pattern: "https://github.com/21nCo/super-functions/edit/dev/botfn/docs/{path}" },
+    editLink: { pattern: "https://github.com/21nCo/superfunctions/edit/dev/botfn/docs/{path}" },
   },
   compat: { preset: "none" },
   content: {
@@ -21,14 +21,14 @@ const config: DocsConfig = {
   navigation: {
     topNav: [
       { label: "Docs", href: "/docs" },
-      { label: "Packages", href: "/docs/reference" },
-      { label: "GitHub", href: "https://github.com/21nCo/super-functions/tree/dev/botfn", external: true },
+      { label: "Packages", href: "/docs/reference/packages" },
+      { label: "GitHub", href: "https://github.com/21nCo/superfunctions/tree/dev/botfn", external: true },
     ],
     sidebars: {
       docs: { title: "Documentation", root: true, include: ["docs/**"] },
     },
   },
-  search: { enabled: true, scopes: ["docs"], bodyIndexing: "summary" },
+  search: { enabled: true, scopes: ["docs"], bodyIndexing: "full" },
   auth: { enabled: false, mode: "public" },
   analytics: { enabled: false, provider: "watchfn", respectDnt: true },
 };

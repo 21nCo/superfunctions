@@ -4,7 +4,8 @@ import type {
   WhereClause,
 } from "@superfunctions/db";
 import type { DatafnLogger } from "../../logger.js";
-import { hasResourceScopeOwnerAccess } from "../../validation/authz.js";
+import { hasResourceScopeOwnerAccess, resolveShareableRecordAccessLevel } from "../../validation/authz.js";
+import type { AccessLevel } from "../auth/access-resolver.js";
 import {
   emitLegacyShareDeprecationWarning,
   getLegacyPermissionsTable,
@@ -434,16 +435,42 @@ function isPrincipalInNamespace(
   return principalId === namespace || principalId.startsWith(`${namespace}:`);
 }
 
+function getShareGrantPolicyError(
+  config: ShareableConfig,
+  namespace: string,
+  principalId: string,
+  level: string,
+): { ok: false; code: string; message: string; path: string } | null {
+  if (config.crossNsShareable === false && !isPrincipalInNamespace(principalId, namespace)) {
+    return {
+      ok: false,
+      code: "DFQL_CROSS_NS_SHARE_FORBIDDEN",
+      message: "Cross-namespace sharing is disabled for this resource",
+      path: "shareWith.principalId",
+    };
+  }
+  if (!config.levels.includes(level)) {
+    return {
+      ok: false,
+      code: "DFQL_INVALID",
+      message: `Invalid DFQL: shareWith.level must be one of [${config.levels.join(", ")}]`,
+      path: "shareWith.level",
+    };
+  }
+  return null;
+}
+
 type OwnershipResult =
   | { ok: true; record: Record<string, unknown> }
   | { ok: false; code: string; message: string; path: string };
 
 async function ensureOwnerAccess(
-  db: Adapter,
+  db: Pick<Adapter, "findOne" | "findMany">,
   resource: string,
   recordId: string,
   namespace: string,
   actorId: string | undefined,
+  { directGrantOnly = false } = {},
 ): Promise<OwnershipResult> {
   if (!actorId) {
     return {
@@ -493,7 +520,8 @@ async function ensureOwnerAccess(
   const ownerPermission = ownerGrants.find(
     (entry) =>
       (entry.revokedAt === undefined || entry.revokedAt === null) &&
-      (entry.resourceId === recordId || entry.resourceId === null),
+      (entry.resourceId === recordId || entry.resourceId === null) &&
+      (!directGrantOnly || entry.grantKind === (entry.resourceId === null ? "scope" : "record")),
   );
 
   if (!ownerPermission) {
@@ -506,6 +534,38 @@ async function ensureOwnerAccess(
   }
 
   return { ok: true, record: record as Record<string, unknown> };
+}
+
+/** A grant derived from a relation cannot itself supply authority to issue another grant. */
+export async function canGrantRelationAccess(input: {
+  db: Pick<Adapter, "findOne" | "findMany">;
+  resolvedCapabilities: unknown[];
+  namespace: string;
+  actorId: string;
+  resource: string;
+  id: string;
+  principalId: string;
+  level: AccessLevel;
+}): Promise<boolean> {
+  const config = getShareableConfig(input.resolvedCapabilities);
+  if (!config || getShareGrantPolicyError(config, input.namespace, input.principalId, input.level)) {
+    return false;
+  }
+  const owner = await ensureOwnerAccess(
+    input.db, input.resource, input.id, input.namespace, input.actorId, { directGrantOnly: true },
+  );
+  if (!owner.ok) return false;
+
+  const accessLevel = await resolveShareableRecordAccessLevel({
+    db: input.db,
+    resource: input.resource,
+    recordId: input.id,
+    actorId: input.actorId,
+    namespace: input.namespace,
+    record: owner.record,
+    throwOnLegacyReadError: true,
+  });
+  return accessLevel === "owner";
 }
 
 export async function executeShare(
@@ -594,27 +654,9 @@ export async function executeShare(
   }
   const sharePrincipalId = canonicalPrincipalResult.principalId;
 
-  if (
-    shareableConfig.crossNsShareable === false &&
-    !isPrincipalInNamespace(sharePrincipalId, namespace)
-  ) {
-    return {
-      ok: false,
-      code: "DFQL_CROSS_NS_SHARE_FORBIDDEN",
-      message: "Cross-namespace sharing is disabled for this resource",
-      path: "shareWith.principalId",
-    };
-  }
-
   const requestedLevel = mutation.shareWith?.level ?? "viewer";
-  if (!shareableConfig.levels.includes(requestedLevel)) {
-    return {
-      ok: false,
-      code: "DFQL_INVALID",
-      message: `Invalid DFQL: shareWith.level must be one of [${shareableConfig.levels.join(", ")}]`,
-      path: "shareWith.level",
-    };
-  }
+  const grantError = getShareGrantPolicyError(shareableConfig, namespace, sharePrincipalId, requestedLevel);
+  if (grantError) return grantError;
 
   const resourceId = shareScope === "resource" ? null : (mutation.id as string);
   const grantKind = shareScope === "resource" ? "scope" : "record";

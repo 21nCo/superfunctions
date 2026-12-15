@@ -982,7 +982,7 @@ export function isPrivateShareableResource(
 }
 
 async function resolveAccessLevelFromV2(
-  db: Adapter,
+  db: Pick<Adapter, "findMany">,
   resource: string,
   recordId: string,
   actorId: string,
@@ -1207,13 +1207,28 @@ export async function resolveAccessLevel(
     return null;
   }
 
-  const recordObject = record as Record<string, unknown>;
+  return resolveShareableRecordAccessLevel({
+    db, resource, recordId, actorId, namespace, record,
+  });
+}
+
+/** Resolve sharing access for a record already loaded through the caller's adapter. */
+export async function resolveShareableRecordAccessLevel(input: {
+  db: Pick<Adapter, "findMany">;
+  resource: string;
+  recordId: string;
+  actorId: string;
+  namespace: string;
+  record: Record<string, unknown>;
+  throwOnLegacyReadError?: boolean;
+}): Promise<ShareAccessLevel | null> {
+  const { db, resource, recordId, actorId, namespace, record, throwOnLegacyReadError } = input;
   const actorPrincipal = canonicalizeActorPrincipal(actorId);
   if (isNamespaceOwnerActor(actorId, namespace)) {
     return "owner";
   }
 
-  const createdByValue = normalizeNonEmptyString(recordObject.createdBy);
+  const createdByValue = normalizeNonEmptyString(record.createdBy);
   if (
     createdByValue &&
     (createdByValue === actorId ||
@@ -1223,14 +1238,9 @@ export async function resolveAccessLevel(
   }
 
   const readMode = getSpv2MigrationRuntimeConfig().readMode;
+  const legacyInput = { db, namespace, resource, recordId, actorId, throwOnReadError: throwOnLegacyReadError };
   if (readMode === "v1") {
-    return await resolveAccessLevelFromLegacyV1({
-      db,
-      namespace,
-      resource,
-      recordId,
-      actorId,
-    });
+    return resolveAccessLevelFromLegacyV1(legacyInput);
   }
 
   const v2Level = await resolveAccessLevelFromV2(
@@ -1240,17 +1250,13 @@ export async function resolveAccessLevel(
     actorId,
     namespace,
   );
-  if (readMode === "v2") {
+  // In dual mode, an optional legacy query must not abort a transaction
+  // once v2 has established the highest access level.
+  if (readMode === "v2" || (throwOnLegacyReadError && v2Level === "owner")) {
     return v2Level;
   }
 
-  const v1Level = await resolveAccessLevelFromLegacyV1({
-    db,
-    namespace,
-    resource,
-    recordId,
-    actorId,
-  });
+  const v1Level = await resolveAccessLevelFromLegacyV1(legacyInput);
   return resolveDualReadAccessDecision({
     v1Level,
     v2Level,
