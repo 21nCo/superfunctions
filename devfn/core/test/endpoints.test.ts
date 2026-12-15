@@ -902,6 +902,8 @@ describe("endpoint and template contract", () => {
 
   it("rejects URL userinfo after WHATWG control stripping across all template consumers", async () => {
     const marker = "SYNTHETIC_DO_NOT_USE";
+    const userInfo = ["alice", marker].join(":");
+    const authority = (control: string) => [userInfo + control, "host.test"].join("@");
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-url-controls-"));
     const stateDir = path.join(root, "state");
     const sources = ["profile", "process-env", "command", "script", "health", "compose-health"] as const;
@@ -911,13 +913,13 @@ describe("endpoint and template contract", () => {
       for (const source of sources) {
         for (const control of ["\n", "\r", "\t"]) {
           for (const value of [
-            `https://alice:${marker}${control}@host.test/path`,
-            `https:alice:${marker}${control}@host.test/path`,
-            `{"next":"https:\\/\\/alice:${marker}${control}@host.test/path"}`,
-            `https://outer.test/?next=${encodeURIComponent(`//alice:${marker}${control}@host.test/path`)}`,
+            `https://${authority(control)}/path`,
+            `https:${authority(control)}/path`,
+            `{"next":"https:\\/\\/${authority(control)}/path"}`,
+            `https://outer.test/?next=${encodeURIComponent(`//${authority(control)}/path`)}`,
           ]) expect(() => resolve(configure(source, value)), source).toThrow(/secret channel/);
         }
-        const config = configure(source, `https://alice:${marker}\n@host.test/path`);
+        const config = configure(source, `https://${authority("\n")}/path`);
         const failure = await new DevFnOrchestrator().up({ config, root, stateDir }).then(() => "", (error: Error) => error.message);
         expect(failure).toMatch(/secret channel/);
         expect(failure).not.toContain(marker);
@@ -931,12 +933,14 @@ describe("endpoint and template contract", () => {
 
   it("rejects normalized HTTP health URL credentials before leased-origin replacement", async () => {
     const marker = "SYNTHETIC_DO_NOT_USE";
+    const userInfo = ["alice", marker].join(":");
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-health-controls-"));
     const stateDir = path.join(root, "state");
     try {
       for (const kind of ["process", "service"] as const) for (const leased of [true, false]) for (const control of ["\n", "\r", "\t", "%0A"]) {
         const config = fixture();
-        const health = { type: "http" as const, ...(leased ? { port: "api" } : {}), url: `https://alice:${marker}${control}@host.test/ready` };
+        const authority = [userInfo + control, "host.test"].join("@");
+        const health = { type: "http" as const, ...(leased ? { port: "api" } : {}), url: `https://${authority}/ready` };
         if (kind === "process") {
           config.processes!.api.health = health;
           config.profiles.default.processes = ["api"];
@@ -956,6 +960,7 @@ describe("endpoint and template contract", () => {
       }
       for (const kind of ["process", "service"] as const) {
         const config = fixture();
+        const authority = [userInfo + control, "host.test"].join("@");
         const health = { type: "http" as const, url: "https://host.test/ready?theme=dark" };
         if (kind === "process") {
           config.processes!.api.health = health;
