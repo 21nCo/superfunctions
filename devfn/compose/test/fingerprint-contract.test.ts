@@ -58,18 +58,22 @@ describe.skipIf(!live)("effective Compose startup fingerprint", () => {
   }, 30_000);
 
   it("fingerprints decoded env_file values rather than their quote spelling", async () => {
+    const serviceEnv = (token: string, mode: string, newline: string) =>
+      ["API_TOKEN=" + token, "MODE=" + mode, 'ALIAS="${API_TOKEN}' + newline + '${MODE}"', ""].join("\n");
+    const initialToken = "test-token-one";
+    const rotatedToken = "test-token-two";
     await withComposeSource({
       "compose.yaml": "services:\n  api:\n    image: busybox\n    env_file: service.env\n",
-      "service.env": 'API_TOKEN=private-one\nMODE=one\nALIAS="${API_TOKEN}\\n${MODE}"\n',
+      "service.env": serviceEnv(initialToken, "one", "\\n"),
     }, async (root) => {
       const spec = { adapter: "compose" as const, service: "api", secretEnv: ["API_TOKEN"] };
       const fingerprint = () => fingerprintComposeSource(spec, root, "owner", createComposeEnvironment(spec));
       const first = await fingerprint();
-      await writeFile(path.join(root, "service.env"), 'API_TOKEN=private-one\nMODE=one\nALIAS="${API_TOKEN}\n${MODE}"\n');
+      await writeFile(path.join(root, "service.env"), serviceEnv(initialToken, "one", "\n"));
       expect(await fingerprint()).toBe(first);
-      await writeFile(path.join(root, "service.env"), 'API_TOKEN=private-two\nMODE=one\nALIAS="${API_TOKEN}\n${MODE}"\n');
+      await writeFile(path.join(root, "service.env"), serviceEnv(rotatedToken, "one", "\n"));
       expect(await fingerprint()).toBe(first);
-      await writeFile(path.join(root, "service.env"), 'API_TOKEN=private-two\nMODE=two\nALIAS="${API_TOKEN}\n${MODE}"\n');
+      await writeFile(path.join(root, "service.env"), serviceEnv(rotatedToken, "two", "\n"));
       expect(await fingerprint()).not.toBe(first);
     });
   }, 30_000);
@@ -646,13 +650,16 @@ configs:
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 30_000);
 
+  const credentialEnv = (password: string, mode: string) =>
+    ["db.password=" + password, "db-password=" + password, "MODE=" + mode, ""].join("\n");
+
   it.each([
     {
       name: "credential keys outside Compose interpolation grammar",
       files: { "compose.yaml": "services:\n  api:\n    image: busybox\n    env_file: service.env\n",
-        "service.env": "db.password=private-one\ndb-password=private-one\nMODE=one\n" },
-      ignoredFile: "service.env", ignoredEdit: "db.password=private-two\ndb-password=private-two\nMODE=one\n",
-      changedFile: "service.env", changedEdit: "db.password=private-two\ndb-password=private-two\nMODE=two\n",
+        "service.env": credentialEnv("test-password-one", "one") },
+      ignoredFile: "service.env", ignoredEdit: credentialEnv("test-password-two", "one"),
+      changedFile: "service.env", changedEdit: credentialEnv("test-password-two", "two"),
     },
     {
       name: "dotted env_file keys and overridden values",
@@ -920,6 +927,9 @@ configs:
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 30_000);
 
+  const initialToken = "test-token-one";
+  const rotatedToken = "test-token-two";
+
   it.each([
     {
       name: "env_file alias", files: {
@@ -930,34 +940,34 @@ configs:
     },
     {
       name: "project dotenv alias", files: {
-        ".env": "API_TOKEN=guessable-one\nPUBLIC_VALUE=${API_TOKEN}\n",
+        ".env": `API_TOKEN=${initialToken}\nPUBLIC_VALUE=\${API_TOKEN}\n`,
         "compose.yaml": "services:\n  api:\n    image: busybox\n    command: 'echo ${PUBLIC_VALUE}'\n",
-      }, secretFile: ".env", secretEdit: "API_TOKEN=guessable-two\nPUBLIC_VALUE=${API_TOKEN}\n",
+      }, secretFile: ".env", secretEdit: `API_TOKEN=${rotatedToken}\nPUBLIC_VALUE=\${API_TOKEN}\n`,
       ordinaryFile: "compose.yaml", ordinaryEdit: "services:\n  api:\n    image: busybox\n    command: 'changed ${PUBLIC_VALUE}'\n",
     },
     {
       name: "ordered env_file branch", files: {
-        ".env": "API_TOKEN=guessable-one\n",
+        ".env": `API_TOKEN=${initialToken}\n`,
         "compose.yaml": "services:\n  api:\n    image: busybox\n    env_file: service.env\n",
         "service.env": "ACTIVATE=yes\nALIAS=${ACTIVATE:+${API_TOKEN}}\n",
-      }, secretFile: ".env", secretEdit: "API_TOKEN=guessable-two\n",
+      }, secretFile: ".env", secretEdit: `API_TOKEN=${rotatedToken}\n`,
       ordinaryFile: "service.env", ordinaryEdit: "ACTIVATE=\nALIAS=${ACTIVATE:+${API_TOKEN}}\n",
     },
     {
       name: "literal service override", files: {
-        ".env": "API_TOKEN=guessable-one\n",
+        ".env": `API_TOKEN=${initialToken}\n`,
         "compose.yaml": "services:\n  api:\n    image: busybox\n    env_file: service.env\n    environment:\n      PUBLIC_VALUE: one\n",
         "service.env": "PUBLIC_VALUE=${API_TOKEN}\n",
-      }, secretFile: ".env", secretEdit: "API_TOKEN=guessable-two\n",
+      }, secretFile: ".env", secretEdit: `API_TOKEN=${rotatedToken}\n`,
       ordinaryFile: "compose.yaml", ordinaryEdit: "services:\n  api:\n    image: busybox\n    env_file: service.env\n    environment:\n      PUBLIC_VALUE: two\n",
     },
     {
       name: "project and env_file same key", files: {
-        ".env": "ACTIVATE=one\nAPI_TOKEN=guessable-one\n",
+        ".env": `ACTIVATE=one\nAPI_TOKEN=${initialToken}\n`,
         "compose.yaml": "services:\n  api:\n    image: busybox\n    env_file: service.env\n",
         "service.env": "ACTIVATE=${API_TOKEN}\nPUBLIC=${ACTIVATE}\n",
-      }, secretFile: ".env", secretEdit: "ACTIVATE=one\nAPI_TOKEN=guessable-two\n",
-      ordinaryFile: ".env", ordinaryEdit: "ACTIVATE=two\nAPI_TOKEN=guessable-two\n",
+      }, secretFile: ".env", secretEdit: `ACTIVATE=one\nAPI_TOKEN=${rotatedToken}\n`,
+      ordinaryFile: ".env", ordinaryEdit: `ACTIVATE=two\nAPI_TOKEN=${rotatedToken}\n`,
     },
   ])("distinguishes secret rotation from ordinary drift in $name", async ({ files, secretFile, secretEdit, ordinaryFile, ordinaryEdit }) => {
     await withComposeSource(files, async (root) => {
