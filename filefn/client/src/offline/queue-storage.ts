@@ -112,6 +112,7 @@ export async function transact<T>(
   const name = await this.partitionLockName();
   const root = await this.getRoot!();
   const signal = options.signal;
+  let entered = false;
   let recovering = false; // a pending action is recovered behind the principal check, also when the transaction is exempt
   const fence = async (signal = options.signal) => {
     this.assertUsable();
@@ -126,6 +127,7 @@ export async function transact<T>(
     // as a disposal does, without taking it.
     return await withLinkedSignal([signal, options.admissionSignal, this.lifetime.signal], (waiting) =>
       this.coordinator!.request(name, { signal: waiting }, async () => {
+        entered = true;
         await fence(options.admissionSignal ? waiting : signal);
         // Every transaction reads the partition revision first (see
         // `seenRevision`); a change raises it before its first write.
@@ -147,9 +149,12 @@ export async function transact<T>(
       }),
     );
   } catch (error) {
-    if (this.state.disposed && isAbort(error)) {
+    // Web Locks can reject with any signal reason before granting the lock.
+    const abortedWhileWaiting = !entered && (signal?.aborted || options.admissionSignal?.aborted || this.lifetime.signal.aborted);
+    if (this.state.disposed && (abortedWhileWaiting || isAbort(error))) {
       throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
     }
+    if (abortedWhileWaiting) throw abortError();
     throw error;
   }
 }

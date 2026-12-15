@@ -509,16 +509,19 @@ export function createReplayHttpClientFactory(config: FileFnClientConfig): (opti
         service.href !== service.origin + service.pathname) {
       throw new TypeError("Offline replay requires a resolvable HTTP(S) service base URL");
     }
-    return buildHttpClient({ ...config, baseUrl: service.href }, options, pageBase ?? service.href);
+    return buildHttpClient(config, options, { baseUrl: service.href, pageBase: pageBase ?? service.href });
   };
 }
 
-function buildHttpClient(config: FileFnClientConfig, httpOptions: HttpClientOptions, replayPageBase?: string): HttpClient {
-  const replay = replayPageBase !== undefined;
+function buildHttpClient(
+  config: FileFnClientConfig,
+  httpOptions: HttpClientOptions,
+  replay?: { baseUrl: string; pageBase: string },
+): HttpClient {
   const retryOptions = resolveRetryOptions(config.retryOptions);
-  const baseUrl = config.baseUrl.replace(/\/$/, "");
+  const baseUrl = (replay?.baseUrl ?? config.baseUrl).replace(/\/$/, "");
   const transport = resolveTransport(config);
-  const resolvePartUrl = createPartUrlResolver(baseUrl, replayPageBase);
+  const resolvePartUrl = createPartUrlResolver(baseUrl, replay?.pageBase);
 
   async function readResponseBody(response: Response): Promise<{
     rawBody: string;

@@ -260,9 +260,13 @@ describe('two tabs sharing one storage and lock manager', () => {
     expect(dataFiles()).toEqual([]);
   });
 
-  it.each(['partition lock', 'initial principal check'] as const)(
-    'aborts admission during the %s before reserving a replacement',
-    async (blockedOn) => {
+  it.each([
+    { blockedOn: 'partition lock', reason: undefined },
+    { blockedOn: 'partition lock', reason: null },
+    { blockedOn: 'initial principal check', reason: null },
+  ])(
+    'aborts admission during the $blockedOn with reason $reason before reserving a replacement',
+    async ({ blockedOn, reason }) => {
       const a = tab('a');
       const prior = (await stage(a, 'old')).entry;
       const partitionLock = locks.requests[0]!;
@@ -275,15 +279,21 @@ describe('two tabs sharing one storage and lock manager', () => {
         uploader,
         coordinator: {
           request(name, options, callback) {
-            if (blockedOn === 'partition lock' && name === partitionLock) waiting();
-            return inner.request(name, options, callback);
+            const running = inner.request(name, options, callback);
+            if (blockedOn !== 'partition lock' || name !== partitionLock) return running;
+            waiting();
+            // Web Locks rejects a queued request with the signal's own reason.
+            return running.catch((error: unknown) => {
+              if (options.signal?.aborted) throw options.signal.reason;
+              throw error;
+            });
           },
         },
         currentPrincipal: async () => {
           if (blockedOn === 'initial principal check') {
             waiting();
-            await release.promise;
           }
+          await release.promise;
           return ALICE.principal;
         },
       });
@@ -301,7 +311,7 @@ describe('two tabs sharing one storage and lock manager', () => {
         void admitted.then(settled, settled);
         await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
         expect(locks.isHeld(partitionLock)).toBe(true);
-        controller.abort();
+        controller.abort(reason);
         await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' })));
         expect(locks.isHeld(partitionLock)).toBe(Boolean(blocker));
         if (!blocker) expect(await a.get(FILE_ID)).toEqual(prior);
@@ -316,6 +326,23 @@ describe('two tabs sharing one storage and lock manager', () => {
       expect((await stage(a, 'later')).entry.generation).toBe(prior.generation + 1);
     },
   );
+
+  it('uses the admitted upload input captured before the blob read finished', async () => {
+    const queue = tab('a');
+    const input = { policy: 'original', file: new Blob(['original']), fileId: FILE_ID, fileName: 'original.txt' };
+    const release = deferred<ArrayBuffer>();
+    const read = vi.spyOn(input.file, 'arrayBuffer').mockReturnValue(release.promise);
+    const staging = queue.stageAdmitted(input, new AbortController().signal);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    input.file = new Blob(['changed'], { type: 'text/plain' });
+    input.fileName = 'changed.txt';
+    input.policy = 'changed';
+    release.resolve(new ArrayBuffer(8));
+    await expect(staging).resolves.toMatchObject({
+      status: 'staged',
+      entry: { policy: 'original', fileName: 'original.txt', mimeType: 'application/octet-stream', size: 8 },
+    });
+  });
 
   it('runs one upload when both tabs process an entry, and resumes in the other tab with the same key after the first closes', async () => {
     const hanging = deferred<{ fileId: string; versionId: string }>();

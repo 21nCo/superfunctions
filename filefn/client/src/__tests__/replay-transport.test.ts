@@ -811,6 +811,22 @@ describe('bound offline replay transport', () => {
     expect(init).not.toHaveProperty('redirect');
   });
 
+  it('honors transport configuration supplied by prototype getters', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ status: 'pending', recordedParts: [] }));
+    class Config {
+      readonly baseUrl = 'https://api.test/files';
+      get credentials() { return 'omit' as const; }
+      get fetch() { return fetch; }
+    }
+
+    await createReplayHttpClientFactory(new Config())({}).getUploadStatus('ups_1');
+
+    expect(fetch).toHaveBeenCalledWith('https://api.test/files/upload/ups_1/status', expect.objectContaining({
+      credentials: 'omit', redirect: 'error',
+    }));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('pins proxy part PUTs and leaves presigned storage PUTs on their existing credential path', async () => {
     vi.stubGlobal('document', { baseURI: 'https://original.test/app/index.html' });
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(null, { headers: { ETag: '"test-etag"' } }));

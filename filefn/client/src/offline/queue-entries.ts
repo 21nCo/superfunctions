@@ -72,10 +72,10 @@ export async function stageAdmitted(
       try {
         return await this.coordinator!.request(lockName, { signal: this.lifetime.signal }, async () => {
           // An abort before the staging's transaction acts leaves the previous generation and its bytes.
-          const staged = await this.stageWith(input, holdId, signal).catch(async (error) => {
+          const staged = await this.stageWith({ ...input }, holdId, signal).catch(async (error) => {
             // An abort of a possibly committed staging is applied while this call still holds its admission lock.
             // Only the generation of this operation, if its reservation landed: never one staged since.
-            const { entryId, generation, operationId, reason } = (error as OfflineQueueError).details ?? {};
+            const { entryId, generation, operationId, reason } = (error as OfflineQueueError | null)?.details ?? {};
             if (reason !== 'unfinished' || !signal.aborted) throw error;
             const found = await this.transact(async (root) => (await this.readEntry(root, entryId as string))?.record.current).catch(() => undefined);
             if (found?.generation !== generation || found?.operationId !== operationId) throw error;
