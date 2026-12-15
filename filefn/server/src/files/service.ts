@@ -367,7 +367,8 @@ export function createFileService(config: FileServiceConfig) {
     file: Pick<FileRecord, 'policy' | 'fileId'>,
     artifact: FileArtifactRecord,
   ): Promise<{ url: string; headers?: Record<string, string> }> {
-    const artifactStorageTarget = resolveArtifactStorageTarget(policies?.get(file.policy) ?? {});
+    // The target the artifact was published to; the file's current policy only for a row that recorded none.
+    const artifactStorageTarget = recordedStorageTarget(artifact) ?? resolveArtifactStorageTarget(policies?.get(file.policy) ?? {});
     if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
       const result = await storage.signDownloadUrl({
         key: artifact.storageKey,

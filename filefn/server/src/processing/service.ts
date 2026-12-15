@@ -856,6 +856,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     return resolveArtifactStorageTarget(policies?.get(file.policy) ?? {});
   }
 
+  /** The target an artifact's object was published to; the file's current policy only for a row that recorded none. */
+  function getArtifactReadTarget(file: Pick<FileRecord, 'policy'>, artifact: FileArtifactRecord): string {
+    return recordedStorageTarget(artifact) ?? getArtifactStorageTarget(file);
+  }
+
   async function getBoundArtifact(fileId: string, artifactId: string): Promise<FileArtifactRecord> {
     const artifact = await db.findOne<FileArtifactRecord>({
       model: 'fileArtifacts',
@@ -2267,7 +2272,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         throw errors.notFound('Artifact');
       }
       await requireReadableFile(file.fileId, ctx);
-      const artifactStorageTarget = getArtifactStorageTarget(file);
+      const artifactStorageTarget = getArtifactReadTarget(file, artifact);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
@@ -2294,7 +2299,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
@@ -2326,7 +2331,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
       const stream = await storage.openDownloadStream({ key: artifact.storageKey, target: artifactStorageTarget });
       return {
         stream: stream as unknown as ReadableStream,
