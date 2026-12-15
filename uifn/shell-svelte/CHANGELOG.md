@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.2
+
+- Fix the Svelte shell build against the published `@uifn/components-svelte` types while preserving component recipe defaults.
+
 ## 0.1.0-experimental.1
 
 - Add `AppShell`, `Sidebar`, `SidebarSection`, `SidebarItem`, `SidebarToggle`, `TopBar` and `PanelToggle` for Svelte, driven by the `@uifn/shell` layout controller.

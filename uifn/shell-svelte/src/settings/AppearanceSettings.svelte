@@ -40,6 +40,7 @@
 
 <script lang="ts">
   import { Button } from '@uifn/components-svelte/button';
+  import { styledDefaults } from '../styled-defaults.js';
   import type { AppearanceAxis, AppearanceSize, AppearanceTypeface, ThemeDensity, ThemePreference } from '@uifn/theme';
   import ChoiceGroup, { type ChoiceOption } from './ChoiceGroup.svelte';
   import {
@@ -221,7 +222,7 @@
     {/if}
 
     <div data-uifn-settings-part="actions">
-      <Button type="button" variant="outline" data-uifn-settings-part="reset" onclick={reset}>{labels.reset}</Button>
+      <Button {...styledDefaults} type="button" variant="outline" data-uifn-settings-part="reset" onclick={reset}>{labels.reset}</Button>
     </div>
   {/if}
 </div>
