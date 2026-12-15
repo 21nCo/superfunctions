@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,12 +47,17 @@ try {
   `);
   execFileSync(process.execPath, [tsc, '--strict', '--noEmit', '--target', 'ES2022',
     '--module', 'NodeNext', '--types', 'node', '--typeRoots', typeRoots, filename], { cwd: temporary, stdio: 'inherit', timeout: 30_000 });
-  const { outputFiles } = await build({
-    entryPoints: [filename], bundle: true, write: false, format: 'esm', platform: 'neutral',
-  });
-  const bundle = join(temporary, 'worker.mjs');
-  writeFileSync(bundle, outputFiles[0].contents);
-  execFileSync(process.execPath, [bundle], { cwd: temporary, stdio: 'inherit', timeout: 30_000 });
+  async function verifyDelivery(directory, entry) {
+    const { outputFiles, metafile } = await build({
+      entryPoints: [entry], bundle: true, write: false, format: 'esm', platform: 'neutral', metafile: true,
+    });
+    assert(!Object.keys(metafile.inputs).some(path => /(?:^|\/)node_modules\/apns2\//.test(path)));
+    const bundle = join(directory, 'worker.mjs');
+    writeFileSync(bundle, outputFiles[0].contents);
+    execFileSync(process.execPath, [bundle], { cwd: directory, stdio: 'inherit', timeout: 30_000 });
+  }
+
+  await verifyDelivery(temporary, filename);
 
   const verifyProviders = `
     const cases = [
@@ -94,7 +99,18 @@ try {
   `);
   execFileSync(process.execPath, [mixed], { cwd: temporary, stdio: 'inherit', timeout: 30_000 });
 
-  console.log('Fresh SendFn edge install, types, bundle and missing provider checks passed.');
+  const newerApns = join(temporary, 'newer-apns');
+  mkdirSync(newerApns);
+  writeFileSync(join(newerApns, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  runNpm(['install', '--ignore-scripts', '--no-audit', 'apns2@14.0.0'], newerApns);
+  runNpm(['install', '--ignore-scripts', '--no-audit', join(temporary, pack.filename)], newerApns);
+  const withApns = JSON.parse(readFileSync(join(newerApns, 'package-lock.json'), 'utf8'));
+  assert.equal(withApns.packages['node_modules/apns2'].version, '14.0.0');
+  const newerApnsEntry = join(newerApns, 'consumer.mts');
+  copyFileSync(filename, newerApnsEntry);
+  await verifyDelivery(newerApns, newerApnsEntry);
+
+  console.log('Fresh SendFn edge install, delivery with and without APNs, types and missing provider checks passed.');
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

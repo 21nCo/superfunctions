@@ -31,13 +31,14 @@ npm install sendfn @superfunctions/db@0.4.3 zod@4
 ```
 
 Install the SDK for each Node provider you use. These installs are also required
-when using the corresponding legacy configuration fields.
+when using the corresponding legacy configuration fields. Use the tested SDK
+versions for Node provider calls.
 
-| Provider | Install |
-| --- | --- |
-| AWS SES | `npm install @aws-sdk/client-ses@^3.400.0` |
-| Apple Push (APNs) | `npm install apns2@^11` |
-| Firebase Cloud Messaging (FCM) | `npm install firebase-admin@^12` |
+| Provider | Install | Tested SDK version |
+| --- | --- | --- |
+| AWS SES | `npm install @aws-sdk/client-ses@^3.400.0` | 3.1121.0 |
+| Apple Push (APNs) | `npm install apns2@^11` | 11.8.0 |
+| Firebase Cloud Messaging (FCM) | `npm install firebase-admin@^12` | 12.7.0 |
 
 The Node quick start below uses SES, APNs and Express. For that example, also
 install `@superfunctions/http-express@0.2.2` and `express`.
