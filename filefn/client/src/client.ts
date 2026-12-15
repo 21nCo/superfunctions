@@ -968,10 +968,8 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
           // answer stay an uncoded HTTP error: never a FileFn code.
           const contentType =
             typeof response.headers?.get === "function" ? response.headers.get("content-type") : null;
-          // A failure or a JSON answer is decoded. A successful non-JSON
-          // answer, an empty-body FileFn proxy-part success included, still
-          // reads its ETag header as before (0.4 behavior).
-          if (!response.ok || (contentType && contentType.includes("application/json"))) {
+          // FileFn's verified part route always answers with a body to decode.
+          if (!response.ok || partRequest || (contentType && contentType.includes("application/json"))) {
             const decoded = await decodeFileFnResult(response, uploadSchemas.part, partRequest);
             if (decoded.kind !== "ok") throw decoded.error;
             return { etag: decoded.data.etag || "", recorded: decoded.data.recorded };

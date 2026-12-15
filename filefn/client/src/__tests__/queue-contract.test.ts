@@ -97,11 +97,11 @@ it('checks the forwarding class for missing and incompatible members', () => {
   expectTypeOf<QueueContextMismatches<QueueWithWrongState>>().toEqualTypeOf<'state'>();
 });
 
-it('keeps the queue contract internal to the 0.4 client', () => {
-  expectTypeOf<client.FileFnClientConfig['offline']>().toEqualTypeOf<{
-    enabled: boolean;
-    opfsDir?: string;
-  } | undefined>();
-  expect(client).not.toHaveProperty('OfflineQueueError');
-  expect(client).not.toHaveProperty('DEFAULT_OFFLINE_QUEUE_LIMITS');
+it('exports the queue contract through the client entry point', () => {
+  expectTypeOf<NonNullable<client.FileFnClientConfig['offline']>['partition']>().toEqualTypeOf<
+    client.OfflineQueuePartition | undefined
+  >();
+  expect(client.OfflineQueue).toBe(OfflineQueue);
+  expect(client.OfflineQueueError).toBeDefined();
+  expect(client.DEFAULT_OFFLINE_QUEUE_LIMITS).toBeDefined();
 });
