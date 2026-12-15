@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as entries from '../offline/queue-entries.js';
 import * as lifecycle from '../offline/queue-lifecycle.js';
 import { MemDir, MemFs, lockManager } from './helpers/queue-memfs.js';
-import type { QueueContext } from '../offline/queue-context.js';
+import { QueueState, type QueueContext } from '../offline/queue-context.js';
 import {
   OfflineQueueError,
   type OfflineQueueDirectoryHandle,
@@ -152,7 +152,7 @@ function makeQueue(fs = new MemFs()) {
     terminalRetentionMs: 1e9,
     maxUploadAttempts: 3,
     observeIntervalMs: 0,
-    observeTimer: undefined,
+    state: new QueueState(),
     lifetime: new AbortController(),
     entryControllers: new Map(),
     stepAdmissions: new WeakMap(),
@@ -160,12 +160,8 @@ function makeQueue(fs = new MemFs()) {
     listeners: new Set(),
     workListeners: new Set(),
     disposeListeners: new Set(),
-    txFence: undefined,
-    txRevision: undefined,
     objectUrls: new Map(),
     applied: new Map(),
-    posting: Promise.resolve(),
-    disposed: false,
     capabilities: () => ({ durable: true }),
   } as unknown as QueueContext;
   return { fs, queue, switchTo: (next: OfflineQueuePrincipal) => (principal = next) };

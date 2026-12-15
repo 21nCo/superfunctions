@@ -173,7 +173,7 @@ export async function migrateLegacyUpload(
           };
           try {
             await this.transact(async (root) => {
-              await writeFile(await claimsDir(root), claimName, JSON.stringify(written), this.txFence);
+              await writeFile(await claimsDir(root), claimName, JSON.stringify(written), this.state.txFence);
             });
           } catch (error) {
             if (isQuotaError(error)) return quotaRefusal();
@@ -242,7 +242,7 @@ export async function migrateLegacyUpload(
                 ? admitted.migrationAdmission === admissionId
                 : (await this.loadMeta(partitionDir)).migrated.includes(source);
               if (!ours) return 'kept';
-              await this.txFence!();
+              await this.state.txFence!();
               await store.deletePendingUpload(uploadSessionId);
               return 'removed';
             });
@@ -335,7 +335,7 @@ export async function withLegacyLock<T>(this: QueueContext, fn: () => Promise<T>
       fn,
     );
   } catch (error) {
-    if (this.disposed && isAbort(error))
+    if (this.state.disposed && isAbort(error))
       throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
     throw error;
   }
