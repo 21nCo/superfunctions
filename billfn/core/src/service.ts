@@ -1080,10 +1080,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     // Only the delivery that still holds the message hands the job back. One whose lease a later delivery took leaves
     // the job to it: that delivery may already have dead-lettered it. Renewing the lease keeps it for the write.
     // A failure recorded by a run that claimed the job after this delivery read it (another message for the job) is
-    // that run's to dispose of, too.
+    // that run's to dispose of, so this message leaves without handing the job back or running it again.
     const ownFailure = failure !== undefined && job?.attempts === failure.attempts && job.updatedAt === failure.updatedAt;
-    const laterFailure = job?.status === 'failed' && job.attempts > attemptsBeforeRun && !ownFailure;
-    if (job && !laterFailure && await holdsMessage() && await moveWebhookRetry(job, 'unqueued') === 1) {
+    if (job?.status === 'failed' && job.attempts > attemptsBeforeRun && !ownFailure) {
+      return true;
+    }
+    if (job && await holdsMessage() && await moveWebhookRetry(job, 'unqueued') === 1) {
       return true;
     }
     // A concurrent change can defeat the update. Confirm its durable result before discarding the message.

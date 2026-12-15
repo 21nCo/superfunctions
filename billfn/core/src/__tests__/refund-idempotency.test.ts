@@ -5263,7 +5263,7 @@ describe('queued refund events that meet a conflict', () => {
 
   it('does not let a capped delivery hand back a job another message for it dead-lettered', async () => {
     const fixture = await queuedSettledPartial();
-    const { env, queue, worker, contend, event } = fixture;
+    const { env, queue, worker, contend, event, advance } = fixture;
     const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
     const jobId = retry!.id;
     await spendDeliveriesBeforeCap(queue);
@@ -5304,8 +5304,11 @@ describe('queued refund events that meet a conflict', () => {
     const [job] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
     expect(job).toMatchObject({ id: jobId, status: 'failed' });
     expect(job!.deferredHistoryRetry ?? null).toBeNull();
-    // The capped delivery still holds its own message, so it keeps it for a later delivery instead.
-    expect(await queue.peek(queueName, 40)).toMatchObject([{ state: 'pending', attempt: 40, payload: { jobId } }]);
+    // The later run decides the job, so the capped message leaves without running it again.
+    expect(await queue.peek(queueName, 40)).toEqual([]);
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, []);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
   async function failHistoryRetryWithConflict(fixture: QueuedRefundFixture) {
