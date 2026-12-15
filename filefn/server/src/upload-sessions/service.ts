@@ -21,7 +21,7 @@ import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isAnonymousContext } from '../authz/ownership.js';
-import { findReferencedStorageRefs, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAlreadyDeleted, storageRef } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
@@ -970,7 +970,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       await storage.deleteObject({ key: session.storageKey, target: storageTarget });
       return true;
     } catch (error) {
-      return isMissingStorageObject(error);
+      return isObjectAlreadyDeleted(error);
     }
   }
 
@@ -2907,12 +2907,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         let deletedSessions = 0;
         let abortedMultipart = 0;
 
-        // Refused sessions include recorded expiries. A failed completion can
-        // release its claim after finalizing storage, so sweep those objects
-        // even when the claim is gone. A completion of an unfenced session
-        // may still be running and publish its object.
-        // One reference lookup for the whole sweep keeps any refused session's
-        // object that a version or artifact references anyway.
+        // Check references before sweeping refused uploads, even when the completion claim is gone.
         const candidateRefs = new Set<string>();
         for (const session of expiredSessions) {
             const ownRef = ownObjectRef(session);

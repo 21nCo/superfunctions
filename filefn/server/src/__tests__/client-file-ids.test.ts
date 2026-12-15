@@ -978,7 +978,7 @@ describe('refused completion cleanup', () => {
       namespace: 'filefn',
     });
 
-  it.each(['present', 'missing'] as const)('retries cleanup of a released multipart completion (object %s on retry)', async (objectState) => {
+  it.each(['present', 'missing', 'ambiguous 404'] as const)('retries cleanup of a released multipart completion (delete result: %s)', async (deleteResult) => {
     const database = memoryAdapter();
     const storageFixture = createStorage('multipart');
     const app = createApp({ mode: 'multipart', database, storageFixture });
@@ -1006,9 +1006,16 @@ describe('refused completion cleanup', () => {
     expect(await rawSession(database, session.uploadSessionId)).toMatchObject(expired);
     expect(storageFixture.objects.has(key)).toBe(true);
 
-    if (objectState === 'missing') {
+    if (deleteResult === 'missing') {
       storageFixture.objects.delete(key);
       vi.spyOn(storageFixture.storage, 'deleteObject').mockRejectedValueOnce(createNotFoundError('test-object-missing'));
+    }
+    if (deleteResult === 'ambiguous 404') {
+      const error = Object.assign(new Error('test-delete-route-missing'), { statusCode: 404 });
+      vi.spyOn(storageFixture.storage, 'deleteObject').mockRejectedValueOnce(error);
+      expect(await app.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+      expect(await rawSession(database, session.uploadSessionId)).toMatchObject(expired);
+      expect(storageFixture.objects.has(key)).toBe(true);
     }
     expect(await app.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
     expect(await rawSession(database, session.uploadSessionId)).toBeNull();
