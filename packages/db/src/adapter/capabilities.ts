@@ -24,6 +24,8 @@ export interface AdapterCapabilities {
     returning: boolean; // RETURNING clause support
     /** Exact text predicates in reads, counts, updates and deletes. */
     exactStringEquality?: boolean;
+    /** The `json_array_contains_any` where-operator in reads, counts, updates and deletes. */
+    jsonArrayMembership?: boolean;
     strictUpdateNotFound?: boolean; // update() throws NotFoundError/canonical not-found on zero matched rows
   };
 
@@ -79,6 +81,7 @@ export const DEFAULT_CAPABILITIES: AdapterCapabilities = {
     returning: false,
     strictUpdateNotFound: false,
     exactStringEquality: false,
+    jsonArrayMembership: false,
   },
   transactions: {
     supported: false,

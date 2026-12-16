@@ -23,6 +23,11 @@ import type {
 import { mergeCapabilities } from "./capabilities.js";
 import { carryDeleteReturningScopes } from "./delete-returning-scope.js";
 import { OperationNotSupportedError } from "./errors.js";
+import {
+  assertJsonArrayMembershipValue,
+  JSON_ARRAY_CONTAINS_ANY,
+  rejectJsonArrayMembershipInDeleteReturning,
+} from "./json-array-membership.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 export function validateExactText(value: unknown): void {
@@ -145,6 +150,13 @@ export function transformWhereForStorage(
 
   return where.map((clause) => {
     const field = table.fields[clause.field];
+    if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
+      if (field?.type === "json" && field.jsonStorageType === "json-text") {
+        throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
+      }
+      // The value is a list of element strings, never a stored field value to encode.
+      return clause;
+    }
     if (clause.operator === 'eq_exact') {
       if (field && field.type !== 'string') {
         throw new TypeError(`eq_exact requires a text field: ${model}.${clause.field}`);
@@ -217,6 +229,20 @@ function wrapAdapterBaseWithSchema(
   const executeDelete = typeof deleteManyReturning === "function"
     ? deleteManyReturning.bind(adapter)
     : undefined;
+  // Report an unsupported membership filter as the adapter would, before the schema checks its fields.
+  const storageWhere = (model: string, where: WhereClause[] | undefined, upsert = false) => {
+    for (const clause of where ?? []) {
+      if (clause.operator !== JSON_ARRAY_CONTAINS_ANY) continue;
+      if (upsert || !adapter.capabilities?.operations?.jsonArrayMembership) {
+        throw new OperationNotSupportedError(
+          upsert ? `upsert with ${JSON_ARRAY_CONTAINS_ANY}` : JSON_ARRAY_CONTAINS_ANY,
+          adapter.id,
+        );
+      }
+      assertJsonArrayMembershipValue(clause.field, clause.value);
+    }
+    return transformWhereForStorage(schema, model, where);
+  };
   return {
     ...source,
     id: adapter.id,
@@ -248,7 +274,7 @@ function wrapAdapterBaseWithSchema(
       const result = await adapter.findOne<T>({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
       });
       return result
@@ -261,7 +287,7 @@ function wrapAdapterBaseWithSchema(
         await adapter.findMany<T>({
           ...params,
           where:
-            transformWhereForStorage(schema, params.model, params.where) ??
+            storageWhere(params.model, params.where) ??
             params.where,
         })
       ).map((record) =>
@@ -274,35 +300,36 @@ function wrapAdapterBaseWithSchema(
         await adapter.update<T>({
           ...params,
           where:
-            transformWhereForStorage(schema, params.model, params.where) ??
+            storageWhere(params.model, params.where) ??
             params.where,
           data: transformRecordForStorage(schema, params.model, params.data),
         }),
       ),
-    updateMany: (params: UpdateManyParams): Promise<number> =>
+    updateMany: async (params: UpdateManyParams): Promise<number> =>
       adapter.updateMany({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
         data: transformRecordForStorage(schema, params.model, params.data),
       }),
-    delete: (params: DeleteParams): Promise<void> =>
+    delete: async (params: DeleteParams): Promise<void> =>
       adapter.delete({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
       }),
-    deleteMany: (params: DeleteManyParams): Promise<number> =>
+    deleteMany: async (params: DeleteManyParams): Promise<number> =>
       adapter.deleteMany({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
       }),
     ...(executeDelete && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        rejectJsonArrayMembershipInDeleteReturning(params.where);
         validateExactTextWhere(params.where);
         // An inner namespace wrapper turns the namespace into an exact-text predicate after these codecs run.
         if (params.namespace && params.where?.some(({ operator }) => operator === 'eq_exact')) {
@@ -310,7 +337,7 @@ function wrapAdapterBaseWithSchema(
         }
         const rows = await executeDelete<T>(carryDeleteReturningScopes(params, {
           ...params,
-          where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,
+          where: storageWhere(params.model, params.where) ?? params.where,
         }));
         return rows.map((row) => transformRecordForRuntime(schema, params.model, row));
       },
@@ -322,7 +349,7 @@ function wrapAdapterBaseWithSchema(
         await adapter.upsert<T>({
           ...params,
           where:
-            transformWhereForStorage(schema, params.model, params.where) ??
+            storageWhere(params.model, params.where, true) ??
             params.where,
           create: transformRecordForStorage(
             schema,
@@ -336,10 +363,10 @@ function wrapAdapterBaseWithSchema(
           ),
         }),
       ),
-    count: (params: CountParams): Promise<number> =>
+    count: async (params: CountParams): Promise<number> =>
       adapter.count({
         ...params,
-        where: transformWhereForStorage(schema, params.model, params.where),
+        where: storageWhere(params.model, params.where),
       }),
     initialize: (): Promise<void> => adapter.initialize(),
     isHealthy: () => adapter.isHealthy(),

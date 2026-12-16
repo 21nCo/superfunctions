@@ -6,6 +6,11 @@ import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js'
 import { mergeCapabilities } from './capabilities.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 import { OperationNotSupportedError } from './errors.js';
+import {
+  assertJsonArrayMembershipValue,
+  JSON_ARRAY_CONTAINS_ANY,
+  rejectJsonArrayMembershipInDeleteReturning,
+} from './json-array-membership.js';
 import type {
   Adapter,
   AdapterFactoryConfig,
@@ -57,6 +62,7 @@ export function wrapDeleteManyReturning(
 ): NonNullable<TransactionAdapter['deleteManyReturning']> {
   return async (params) => {
     context.log.debug('deleteManyReturning', params);
+    rejectJsonArrayMembershipInDeleteReturning(params.where);
     validateExactTextWhere(params.where);
     for (const { operator, value } of params.where ?? []) {
       // An empty list would be invalid SQL or match every row, and a gap would bind no value.
@@ -181,6 +187,17 @@ function wrapAdapter(
 
   function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
     for (const clause of where ?? []) {
+      if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
+        // Conflict updates in SQL ignore the filter, so upsert never accepts it.
+        if (upsert || !capabilities.operations.jsonArrayMembership) {
+          throw new OperationNotSupportedError(
+            upsert ? `upsert with ${JSON_ARRAY_CONTAINS_ANY}` : JSON_ARRAY_CONTAINS_ANY,
+            config.adapterId,
+          );
+        }
+        assertJsonArrayMembershipValue(clause.field, clause.value);
+        continue;
+      }
       if (clause.operator !== 'eq_exact') continue;
       if (upsert || !capabilities.operations.exactStringEquality) {
         throw new OperationNotSupportedError(upsert ? 'upsert with eq_exact' : 'eq_exact', config.adapterId);
