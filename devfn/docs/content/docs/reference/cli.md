@@ -23,7 +23,7 @@ npx devfn domains register dev.example.test --tls internal
 npx devfn domains list
 ```
 
-`init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It passes the leased port to Vite scripts (`vite`, `vite dev`, `vite serve` plus flags, without a port flag or shell syntax) and leaves `next dev|start` and every other script on `PORT`, with a `// REVIEW:` line to check.
+`init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It runs Vite scripts (`vite [dev|serve] [flags]`) on the leased port and loopback, and adds `--hostname 127.0.0.1` to `next dev|start`; scripts with a port flag, shell syntax or a `pre`/`post` hook, and every other script, stay on `PORT` with a `// REVIEW:` line to check.
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
 

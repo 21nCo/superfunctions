@@ -398,9 +398,18 @@ describe("DevFn configuration", () => {
       if (lock) await writeFile(path.join(root, lock), "");
       return discoverProject(root);
     };
-    const vite = (...args: string[]) => ({ adapter: "command", command: ["npm", "exec", "--", "vite", ...args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health });
+    const npmScript = { adapter: "npm", script: "dev", ports: ["app"], health };
+    const vite = (...args: string[]) => ({ adapter: "command", command: ["npm", "exec", "--offline", "--", "vite", ...args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health });
 
-    it.each([["vite", []], ["vite dev", []], ["vite serve", []], ["vite --host", ["--host"]], ["vite dev --host 0.0.0.0 --mode=staging", ["--host", "0.0.0.0", "--mode=staging"]]])("passes the leased port to %s", async (script, args) => {
+    it.each([
+      ["vite", ["--host", "127.0.0.1"]],
+      ["vite dev", ["dev", "--host", "127.0.0.1"]],
+      ["vite serve", ["serve", "--host", "127.0.0.1"]],
+      ["vite --host", ["--host", "127.0.0.1"]],
+      ["vite --host 0.0.0.0 --open", ["--open", "--host", "127.0.0.1"]],
+      ["vite dev --mode=staging --host=0.0.0.0", ["dev", "--mode=staging", "--host", "127.0.0.1"]],
+      ["vite dev --host 127.0.0.1 build", ["dev", "build", "--host", "127.0.0.1"]],
+    ])("passes the leased port to %s on loopback", async (script, args) => {
       const result = await discover(script);
       expect(result.config.processes.app).toEqual(vite(...args));
       expect(result.config.ports.app).toEqual({ preferred: 3000, range: [3000, 3099], env: "PORT" });
@@ -408,18 +417,29 @@ describe("DevFn configuration", () => {
       expect(validateDevFnConfig(JSON.parse(JSON.stringify(result.config)))).toBeDefined();
     });
 
-    it("uses the pnpm exec form", async () => {
-      expect((await discover("vite", {}, "pnpm-lock.yaml")).config.processes.app).toEqual({ ...vite(), command: ["pnpm", "exec", "vite", "--port", "{{env.PORT}}", "--strictPort"] });
+    it("uses the Corepack pnpm exec form", async () => {
+      expect((await discover("vite", {}, "pnpm-lock.yaml")).config.processes.app).toEqual({ ...vite(), command: ["corepack", "pnpm", "exec", "vite", "--host", "127.0.0.1", "--port", "{{env.PORT}}", "--strictPort"] });
     });
 
-    it.each(["vite --port 5173", "vite -p 5173", "vite --port=5173", "vite && echo x", "vite || x", "vite | cat", "vite; x", "vite $X", "vite `x`", "vite > log", "vite build", "vite ./app", "FOO=1 vite", "vite --strictPort", "vite 'a b'"])("leaves %s unchanged", async (script) => {
-      expect((await discover(script)).config.processes.app).toEqual({ adapter: "npm", script: "dev", ports: ["app"], health });
+    it.each([
+      "vite --port 5173", "vite -p 5173", "vite --port=5173", "vite -p5173", "vite && echo x", "vite || x", "vite | cat", "vite; x", "vite $X", "vite `x`", "vite > log",
+      "vite build", "vite ./app", "FOO=1 vite", "vite --strictPort", "vite 'a b'", "vite --", "vite --config vite[1].ts", "vite --config a\u00a0b.ts",
+    ])("leaves %s unchanged", async (script) => {
+      expect((await discover(script)).config.processes.app).toEqual(npmScript);
     });
 
-    it.each(["next dev", "next start", "next dev --turbo"])("keeps %s unchanged because Next reads PORT", async (script) => {
+    it.each(["next dev", "next start", "next dev --turbo"])("runs %s on loopback and keeps its script, because Next reads PORT", async (script) => {
       const result = await discover(script);
-      expect(result.config.processes.app).toEqual({ adapter: "npm", script: "dev", ports: ["app"], health });
+      expect(result.config.processes.app).toEqual({ ...npmScript, command: ["--hostname", "127.0.0.1"] });
       expect(result.findings).not.toContainEqual(expect.objectContaining({ source: "framework default" }));
+    });
+
+    it.each(["next dev -p 4000", "next dev -p4000", "next dev --port 4000", "next dev -H 0.0.0.0", "next dev --hostname=0.0.0.0", "next build"])("leaves %s unchanged", async (script) => {
+      expect((await discover(script)).config.processes.app).toEqual(npmScript);
+    });
+
+    it.each([["predev", "vite"], ["postdev", "next dev"], ["predev", "next dev"]])("leaves a script with a %s hook to the package manager (%s)", async (hook, script) => {
+      expect((await discover(script, { scripts: { dev: script, [hook]: "node setup.js" } })).config.processes.app).toEqual(npmScript);
     });
 
     it("leaves other servers with PORT and the port proposal", async () => {

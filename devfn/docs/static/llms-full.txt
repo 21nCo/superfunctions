@@ -33,7 +33,7 @@ Read the [complete configuration reference](https://github.com/21nCo/superfuncti
 > Initialize, trust, inspect, and start a local profile.
 
 
-DevFn needs Node 22 or newer. Install `@devfn/cli` in the repository you want to run, then run the `devfn` command with `npx devfn` (or `npm exec devfn --`). `init` previews detected configuration; review it before accepting generated files. For a `dev` or `start` script, `init` writes an `app` process that is ready only when `/` answers HTTP 200 (60 s timeout) and publishes `DEVFN_URL_APP`, so `devfn url app` prints its address. It passes the leased port to `vite [dev|serve] [flags]` (through `npm exec` or `pnpm exec`, with `--port {{env.PORT}} --strictPort`, only when the script has no port flag or shell syntax) and keeps `next dev|start` unchanged because Next reads `PORT`. Every other script keeps `PORT` with a `// REVIEW:` line; check the readiness path, expected status and port handling against your app. The first load of any manifest needs `--trust`, even for JSON, because it can declare lifecycle commands. Trust is bound to the exact manifest digest, so an edit requires review and trust again.
+DevFn needs Node 22 or newer. Install `@devfn/cli` in the repository you want to run, then run the `devfn` command with `npx devfn` (or `npm exec devfn --`). `init` previews detected configuration; review it before accepting generated files. For a `dev` or `start` script, `init` writes an `app` process that is ready only when `/` answers HTTP 200 (60 s timeout) and publishes `DEVFN_URL_APP`, so `devfn url app` prints its address. For `vite [dev|serve] [flags]` it runs Vite through `npm exec --offline` (or `corepack pnpm exec`) with `--host 127.0.0.1 --port {{env.PORT}} --strictPort`, replacing any `--host` of the script; for `next dev|start [flags]` it keeps the script and adds `--hostname 127.0.0.1` (Next reads `PORT`). Scripts with a port flag, `--`, shell syntax or a `pre`/`post` hook stay on the package-manager script with `PORT` and a `// REVIEW:` line. Check the readiness path, expected status and port handling against your app. The first load of any manifest needs `--trust`, even for JSON, because it can declare lifecycle commands. Trust is bound to the exact manifest digest, so an edit requires review and trust again.
 
 ```sh
 npm install --save-dev @devfn/cli
@@ -182,7 +182,7 @@ npx devfn domains register dev.example.test --tls internal
 npx devfn domains list
 ```
 
-`init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It passes the leased port to Vite scripts (`vite`, `vite dev`, `vite serve` plus flags, without a port flag or shell syntax) and leaves `next dev|start` and every other script on `PORT`, with a `// REVIEW:` line to check.
+`init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It runs Vite scripts (`vite [dev|serve] [flags]`) on the leased port and loopback, and adds `--hostname 127.0.0.1` to `next dev|start`; scripts with a port flag, shell syntax or a `pre`/`post` hook, and every other script, stay on `PORT` with a `// REVIEW:` line to check.
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
 

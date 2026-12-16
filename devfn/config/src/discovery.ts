@@ -15,30 +15,39 @@ async function readPackage(root: string): Promise<Record<string, unknown> | null
   try { return JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as Record<string, unknown>; } catch { return null; }
 }
 
-/** Shell syntax, quoting and expansion: a script containing any of it is not a plain command line, so init does not rewrite it. */
-const SHELL_SYNTAX = /[&|;$`<>(){}"'\\*?!~#\n\r]/;
+/** Shell syntax, quoting, expansion and globbing: a script containing any of it is not a plain command line, so init does not rewrite it. */
+const SHELL_SYNTAX = /[&|;$`<>(){}[\]"'\\*?!~#\n\r]/;
+const PORT_FLAG = /^(?:-p|--port)(?:=|$)|^-p\d/;
+const HOST_FLAG = /^(?:-H|--hostname|--host)(?:=|$)/;
+const LOOPBACK = "127.0.0.1";
 
-type DevServer = { kind: "vite"; args: string[] } | { kind: "next" };
+type DevServer = { kind: "vite"; args: string[] } | { kind: "next"; args: string[] };
 
 /**
  * Recognizes the closed set of dev-server scripts whose leased port init can pass: `vite [dev|serve] [flags]`
- * without a port flag, and `next dev|start`. Anything else, including any shell syntax, returns undefined.
+ * and `next dev|start [flags]`, without a port flag, option terminator or shell syntax. Vite is run on the loopback
+ * address DevFn probes (its own host flag, if any, is replaced); Next reads PORT and gets `--hostname`.
+ * Anything else returns undefined.
  */
 function recognizeDevServer(script: string): DevServer | undefined {
   const text = script.trim();
   if (SHELL_SYNTAX.test(text)) return undefined;
-  const tokens = text.split(/\s+/);
-  if (tokens[0] === "next") {
-    const flags = tokens.slice(2);
-    const portFlag = flags.some((arg) => /^(?:-p|--port)(?:=|$)/.test(arg));
-    return (tokens[1] === "dev" || tokens[1] === "start") && !portFlag ? { kind: "next" } : undefined;
-  }
-  if (tokens[0] !== "vite") return undefined;
+  const tokens = text.split(/[ \t]+/);
   const args = tokens.slice(1);
-  if (args[0] === "dev" || args[0] === "serve") args.shift();
+  if (args.includes("--") || args.some((arg) => PORT_FLAG.test(arg))) return undefined;
+  if (tokens[0] === "next") {
+    if ((args[0] !== "dev" && args[0] !== "start") || args.some((arg) => /^-H./.test(arg) || HOST_FLAG.test(arg))) return undefined;
+    return { kind: "next", args: ["--hostname", LOOPBACK] };
+  }
+  if (tokens[0] !== "vite" || args.includes("--strictPort")) return undefined;
+  const subcommand = args[0] === "dev" || args[0] === "serve" ? args.shift()! : undefined;
   if (args.length && !args[0].startsWith("-")) return undefined;
-  if (args.some((arg) => /^(?:-p|--port)(?:=|$)/.test(arg) || arg === "--strictPort")) return undefined;
-  return { kind: "vite", args };
+  const kept: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (!/^--host(?:=|$)/.test(args[index])) { kept.push(args[index]); continue; }
+    if (args[index] === "--host" && args[index + 1] !== undefined && !args[index + 1].startsWith("-")) index += 1;
+  }
+  return { kind: "vite", args: [...(subcommand ? [subcommand] : []), ...kept, "--host", LOOPBACK] };
 }
 
 export async function discoverProject(root = process.cwd()): Promise<DiscoveryResult> {
@@ -69,10 +78,15 @@ export async function discoverProject(root = process.cwd()): Promise<DiscoveryRe
   for (const candidate of ["dev", "start"] as const) {
     if (packageManager && typeof scripts[candidate] === "string") {
       const health = { type: "http", port: "app", path: "/", timeoutMs: 60_000 } as const;
-      const server = recognizeDevServer(scripts[candidate] as string);
+      // A pre or post hook runs only through the package manager's script runner, so such a script is left as it is.
+      const hooked = typeof scripts[`pre${candidate}`] === "string" || typeof scripts[`post${candidate}`] === "string";
+      const server = hooked ? undefined : recognizeDevServer(scripts[candidate] as string);
       if (server?.kind === "vite") {
-        const exec = packageManager === "pnpm" ? ["pnpm", "exec"] : ["npm", "exec", "--"];
+        // The same launch forms the npm and pnpm adapters use: no registry download, pnpm through Corepack.
+        const exec = packageManager === "pnpm" ? ["corepack", "pnpm", "exec"] : ["npm", "exec", "--offline", "--"];
         processes.app = { adapter: "command", command: [...exec, "vite", ...server.args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health };
+      } else if (server?.kind === "next") {
+        processes.app = { adapter: packageManager, script: candidate, command: server.args, ports: ["app"], health };
       } else {
         processes.app = { adapter: packageManager, script: candidate, ports: ["app"], health };
       }
@@ -99,7 +113,7 @@ export async function discoverProject(root = process.cwd()): Promise<DiscoveryRe
   }
   if (Object.keys(processes).length > 0) {
     if (devServer) {
-      findings.push({ kind: "process", confidence: "confirmed", source: `${devServer} dev server`, detail: `The leased app port is passed to ${devServer}.` });
+      findings.push({ kind: "process", confidence: "confirmed", source: `${devServer} dev server`, detail: `The leased app port is passed to ${devServer}, bound to loopback.` });
     } else {
       findings.push({ kind: "process", confidence: "proposed", source: "framework default", detail: "The initial app port 3000 is a proposal and must be checked against the actual development server." });
     }

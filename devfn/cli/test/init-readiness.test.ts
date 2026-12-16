@@ -10,13 +10,21 @@ const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 afterAll(async () => { await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))); });
 
-// A dev server stub: `vite` honors --port and ignores PORT, falling back to its own default; `next` honors PORT.
-const SERVER = (port: string) => `#!/usr/bin/env node
+// Dev server stubs with their frameworks' defaults. `vite` honors --host and --port, ignores PORT and, as Vite does on many machines,
+// listens on the IPv6 loopback address without --host. `next` needs PORT and listens on every interface without --hostname.
+const SERVERS = {
+  vite: `#!/usr/bin/env node
 import http from "node:http";
-const flag = process.argv.indexOf("--port");
-const port = ${port};
-http.createServer((_request, response) => { response.writeHead(200); response.end("ok"); }).listen(port, "127.0.0.1");
-`;
+const option = (name) => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined;
+http.createServer((_request, response) => { response.writeHead(200); response.end("ok"); }).listen(Number(option("--port") ?? 5173), option("--host") ?? "::1");
+`,
+  next: `#!/usr/bin/env node
+import http from "node:http";
+if (!process.env.PORT) throw new Error("PORT is required");
+const index = process.argv.indexOf("--hostname");
+http.createServer((_request, response) => { response.writeHead(200); response.end("ok"); }).listen(Number(process.env.PORT), index > 0 ? process.argv[index + 1] : "0.0.0.0");
+`,
+};
 
 async function fixture(script: string, bin: string, body: string): Promise<{ cwd: string; stateDir: string }> {
   const parent = await realpath(await mkdtemp(path.join(tmpdir(), "devfn-init-ready-")));
@@ -37,13 +45,10 @@ async function run(cwd: string, stateDir: string, ...args: string[]) {
 }
 
 describe("devfn init manifests run a real dev server", () => {
-  // The vite stub's own default (5173) is never the leased port, so ready proves the leased port reached the server.
-  for (const [name, script, bin, port] of [
-    ["vite", "vite --host 127.0.0.1", "vite", 'Number(process.argv[flag + 1] ?? 5173)'],
-    ["next", "next dev", "next", "Number(process.env.PORT ?? 3000)"],
-  ] as const) {
-    it(`reaches ready on the leased port and publishes its URL for a ${name} script`, async () => {
-      const { cwd, stateDir } = await fixture(script, bin, SERVER(port));
+  // Ready proves the leased port and the loopback host reached the server: each stub's default differs from both.
+  for (const [name, script] of [["vite", "vite"], ["vite", "vite --host 0.0.0.0"], ["next", "next dev"]] as const) {
+    it(`reaches ready on the leased port and publishes its URL for ${script}`, async () => {
+      const { cwd, stateDir } = await fixture(script, name, SERVERS[name]);
       expect((await run(cwd, stateDir, "init", "--yes")).code).toBe(0);
       try {
         const up = await run(cwd, stateDir, "up");
