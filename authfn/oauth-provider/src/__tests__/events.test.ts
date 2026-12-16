@@ -206,11 +206,22 @@ describe.each([['memory', false], ['SQL', true]])('OAuth lifecycle events (%s)',
     expect(await readAll(store, provider)).toEqual([]);
     expect(await consentRows()).toEqual([]);
 
-    // The approval's own commit point, its event, fails: no code, no consent.
+    // The approval's own commit point, its event, fails: withdrawn, no code, no consent.
     provider.control.failNext(EVENTS, ({ data }) => data?.committedAt !== undefined, 'updateManyRejected');
-    expect((await approve()).status).toBe(500);
+    const withdrawn = await (await approve()).json() as { data: { redirectTo: string } };
+    expect(new URL(withdrawn.data.redirectTo).searchParams.get('error')).toBe('access_denied');
     expect(await readAll(store, provider)).toEqual([]);
     expect(await consentRows()).toEqual([]);
+
+    // A failed approval keeps the consent the user gave before.
+    await provider.authorize({ scope: 'memotron:read' });
+    await acknowledgeOAuthLifecycleEvents(store, (await readAll(store, provider)).map((event) => event.id));
+    provider.control.failNext('oauth_provider_grants', () => true);
+    expect((await approve()).status).toBe(500);
+    expect((await consentRows()).map((row) => (row as { scopes: string[] }).scopes)).toEqual([['memotron:read']]);
+    expect(await readAll(store, provider)).toEqual([]);
+    await disconnectOAuthClient(store, { userId: provider.user.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON });
+    await acknowledgeOAuthLifecycleEvents(store, (await readAll(store, provider)).map((event) => event.id));
 
     // Disconnected while the approval runs: it is withdrawn, the disconnect is recorded.
     const reached = provider.control.arm('oauth_provider_codes');
@@ -221,6 +232,21 @@ describe.each([['memory', false], ['SQL', true]])('OAuth lifecycle events (%s)',
     const body = await (await approval).json() as { data: { redirectTo: string } };
     expect(new URL(body.data.redirectTo).searchParams.get('error')).toBe('access_denied');
     expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.revoked']);
+  });
+
+  it('records a disconnect that ends an authorization made while it read', async () => {
+    const provider = await setupProvider({ sql });
+    const store = { database: provider.database };
+    const triple = { userId: provider.user.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON };
+    // Nothing to end when the disconnect reads; an approval stands before its generation write.
+    const reached = provider.control.arm('oauth_provider_disconnects');
+    const disconnect = disconnectOAuthClient({ database: provider.control.database }, triple);
+    await reached;
+    const issued = await provider.obtainTokens();
+    provider.control.release();
+    expect(await disconnect).toBe(1);
+    expect((await provider.introspect(issued.access_token)).body).toEqual({ active: false });
+    expect(kinds(await readAll(store, provider)).sort()).toEqual(['oauth.consent.granted', 'oauth.consent.revoked']);
   });
 
   it('records a disconnect once, also when concurrent, retried or left unsettled by its writer', async () => {

@@ -47,10 +47,11 @@ interface Scope {
  * - `claim`: the row `id` of `model` stores `claimId` in its `claimId`
  *   column. A claim is never undone, so another stored claim or a missing row
  *   proves it never will; an unclaimed row leaves the event pending.
- * - `generation`: the user, client and resource's disconnect generation is no
- *   longer `claimId`, the generation the disconnect superseded. Only a
- *   disconnect moves it, and every disconnect from that generation shares the
- *   event, so a moved generation proves it; an unmoved one leaves it pending.
+ * - `generation`: the user, client and resource's disconnect row holds a
+ *   generation other than `claimId`, the one the disconnect superseded. Only
+ *   a disconnect moves it, and every disconnect from that generation shares
+ *   the event, so a moved generation proves it; an unmoved one, or no row,
+ *   leaves it pending.
  * - `writer`: only the writer settles it (an approval, which commits its event
  *   before it hands out the code).
  */
@@ -178,10 +179,9 @@ export function findEvent(store: Scope, id: string): Promise<EventRow | null> {
  * `writer` event's own writer and a read that finds a `claim` event's claim
  * stored by someone else drop a pending row, so a missing row is an
  * acknowledged one wherever this is used. When the write fails, the read-back
- * still decides; when that fails too, the error is thrown.
+ * still decides; when that fails too, its error is thrown.
  */
 export async function markEventCommitted(store: Scope, id: string, now: Date): Promise<boolean> {
-  let writeError: { error: unknown } | undefined;
   try {
     await store.database.updateMany({
       model: OAUTH_EVENTS_MODEL,
@@ -189,13 +189,11 @@ export async function markEventCommitted(store: Scope, id: string, now: Date): P
       data: { committedAt: now },
       namespace: namespace(store)
     });
-  } catch (error) {
-    writeError = { error };
+  } catch {
+    // It may have committed before its acknowledgement was lost: the read-back decides.
   }
   const row = await findEvent(store, id);
-  if (!row || row.committedAt) return true;
-  if (writeError) throw writeError.error;
-  return false;
+  return !row || Boolean(row.committedAt);
 }
 
 /** Drops a pending event; a committed one is kept. */
@@ -224,8 +222,12 @@ export async function settleWitnessedEvent(store: Scope, id: string, committed: 
   }
 }
 
-/** The user, client and resource's current disconnect generation (as `readGeneration`). */
-async function currentGeneration(store: Scope, row: EventRow): Promise<string> {
+/**
+ * The user, client and resource's current disconnect generation (as
+ * `readGeneration`), or null without a disconnect row: no evidence of a
+ * disconnect, as when its writes failed or the user is being erased.
+ */
+async function currentGeneration(store: Scope, row: EventRow): Promise<string | null> {
   const rows = await store.database.findMany<{ id: string; generation: string }>({
     model: 'oauth_provider_disconnects',
     where: [
@@ -236,7 +238,7 @@ async function currentGeneration(store: Scope, row: EventRow): Promise<string> {
     namespace: namespace(store)
   });
   const [first] = rows.sort((a, b) => (a.id < b.id ? -1 : 1));
-  return first?.generation ?? 'initial';
+  return first?.generation ?? null;
 }
 
 type Settlement = 'committed' | 'dropped' | 'pending';
@@ -244,7 +246,8 @@ type Settlement = 'committed' | 'dropped' | 'pending';
 /** What the witness says about a pending event; see `EventWitness`. */
 async function witnessed(store: Scope, row: EventRow): Promise<Settlement> {
   if (row.witnessField === 'generation') {
-    return (await currentGeneration(store, row)) === row.claimId ? 'pending' : 'committed';
+    const generation = await currentGeneration(store, row);
+    return generation === null || generation === row.claimId ? 'pending' : 'committed';
   }
   if (row.witnessField !== 'claim') return 'pending';
   const witness = await store.database.findOne<{ claimId?: string | null }>({

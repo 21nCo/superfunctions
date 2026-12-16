@@ -21,6 +21,7 @@ import {
   recordConsent,
   revokeGrantWithBoundedRetirement,
   commitApprovalEvent,
+  deleteMergedConsents,
   dropApprovalEvent
 } from '../store.js';
 import type { OAuthAuthorizationRequestParams, OAuthProviderClient, OAuthProviderUser } from '../types.js';
@@ -199,15 +200,12 @@ async function issueCodeFenced(
   // otherwise it is withdrawn and records no grant of consent.
   let stands = await readGeneration(store, triple) === generation &&
     consentCovers(await findConsentScopes(store, triple, generation), request.scopes);
-  if (stands && consent) {
-    try {
-      stands = await commitApprovalEvent(store, consent.event, runtime.now());
-    } catch (error) {
-      await withdraw(issued.grantId).catch(() => undefined);
-      throw error;
-    }
-  }
+  // An error here leaves the outcome unknown (the write may have committed),
+  // so nothing is rolled back: the request fails without its code.
+  if (stands && consent) stands = await commitApprovalEvent(store, consent.event, runtime.now());
   if (stands) {
+    // The approvals this one merged go once it stands; leftovers only repeat scopes.
+    if (consent) await deleteMergedConsents(store, consent.merged).catch(() => undefined);
     return { code: issued.code, state: request.params.state };
   }
   await withdraw(issued.grantId);
