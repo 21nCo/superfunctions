@@ -202,7 +202,7 @@ describe(`${PACKAGE_NAME} root entry`, () => {
     const pair = root.generatePkcePair();
     expect(pair.codeChallengeMethod).toBe("S256");
     expect(pair.codeChallenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(root.redactOAuthValue({ code: "test-oauth-code" })).toEqual({ code: "[REDACTED]" });
+    expect(root.redactOAuthValue({ token: "test-link-token" })).toEqual({ token: "[REDACTED]" });
     const graph = await importGraph(join(installedPackage, "dist/index.js"));
     expect(graph.imports).toContain("crypto");
   });
