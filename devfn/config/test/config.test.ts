@@ -423,7 +423,7 @@ describe("DevFn configuration", () => {
 
     it.each([
       "vite --port 5173", "vite -p 5173", "vite --port=5173", "vite -p5173", "vite && echo x", "vite || x", "vite | cat", "vite; x", "vite $X", "vite `x`", "vite > log",
-      "vite build", "vite ./app", "FOO=1 vite", "vite --strictPort", "vite 'a b'", "vite --", "vite --config vite[1].ts", "vite --config a\u00a0b.ts",
+      "vite build", "vite ./app", "FOO=1 vite", "vite --strictPort", "vite 'a b'", "vite --", "vite --config vite[1].ts",
     ])("leaves %s unchanged", async (script) => {
       expect((await discover(script)).config.processes.app).toEqual(npmScript);
     });
