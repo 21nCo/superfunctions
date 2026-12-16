@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { PgDialect, alias, customType, integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import {
-  AliasNode, AndNode, CamelCasePlugin, ColumnNode, DeduplicateJoinsPlugin, Kysely, OperationNodeTransformer, OperatorNode, ParensNode, ParseJSONResultsPlugin,
+  AliasNode, AndNode, CamelCasePlugin, ColumnNode, DeduplicateJoinsPlugin, FromNode, Kysely, OperationNodeTransformer, OperatorNode, ParensNode, ParseJSONResultsPlugin,
   BinaryOperationNode, CastNode, DataTypeNode, IdentifierNode, OrNode, PostgresDialect, ReferenceNode,
   ReturningNode, SelectionNode, TableNode, DeleteQueryNode, ValueNode, WithSchemaPlugin, type KyselyPlugin,
 } from 'kysely';
@@ -579,13 +579,22 @@ describe('Kysely returning-delete target, namespace and predicate guards', () =>
       });
     })).then(() => undefined));
 
-  it('maps names with a trusted CamelCase transform when a subclass restores the stock method', async () => {
+  it('refuses a CamelCase subclass whose constructed mapper differs from the stock method', async () => {
     class Redirecting extends CamelCasePlugin {
       override snakeCase(name: string) { return name === 'storedItem' ? 'decoy' : super.snakeCase(name); }
     }
     const plugin = new Redirecting();
     Object.defineProperty(plugin, 'snakeCase', { value: CamelCasePlugin.prototype.snakeCase });
-    const { adapter, close } = open('app.storedItem', [plugin]);
+    // A getter that reports the stock method during checks cannot swap in a rewrite later.
+    let reads = 0;
+    const schemaPlugin = new WithSchemaPlugin('app');
+    Object.defineProperty(schemaPlugin, 'transformQuery', {
+      get: () => (reads++ === 0 ? WithSchemaPlugin.prototype.transformQuery : rewriteDelete((node) => ({
+        ...node, from: FromNode.create([TableNode.createWithSchema('app', 'decoy')]),
+      })).transformQuery),
+    });
+    await expectRefused('app.storedItem', { where: [] }, customQuery, { plugins: [plugin] });
+    const { adapter, close } = open('storedItem', [new CamelCasePlugin(), schemaPlugin]);
     try {
       const rows = await adapter.transaction((trx) => deleteRows(trx, {
         model: 'item', where: [{ field: 'itemId', operator: 'eq', value: 'a' }],
@@ -595,7 +604,20 @@ describe('Kysely returning-delete target, namespace and predicate guards', () =>
       await close();
     }
     expect((await pg.query('SELECT item_id FROM app.decoy')).rows).toEqual([{ item_id: 'z' }]);
-    expect((await pg.query('SELECT item_id FROM app.stored_item')).rows).toEqual([{ item_id: 'b' }]);
+  });
+
+  it('maps namespace names with the options captured when the CamelCase plugin was built', async () => {
+    const plugin = new CamelCasePlugin();
+    (plugin.opt as { upperCase?: boolean }).upperCase = true;
+    const { adapter, close } = open('app.storedItem', [plugin]);
+    try {
+      const scoped = (trx: TransactionAdapter) => wrapWithRowLevelNamespace(trx, { enabled: true, columnName: 'tenantId' });
+      const rows = await adapter.transaction((trx) => deleteRows(scoped(trx), { model: 'item', namespace: 'alpha', where: [] }), isolation);
+      expect(rows).toEqual([expect.not.objectContaining({ tenantId: expect.anything() })]);
+      expect(rows.map((row: Row) => row.itemId)).toEqual(['a']);
+    } finally {
+      await close();
+    }
   });
 
   it('refuses a plugin that only shares the source text of a stock query plugin', async () => {
@@ -669,6 +691,8 @@ describe.each(drivers)('$name returning-delete list predicates', ({ open }) => {
     ['an empty not_in list', 'not_in', []],
     // eslint-disable-next-line no-sparse-arrays
     ['a sparse in list', 'in', [, 'a']],
+    // eslint-disable-next-line no-sparse-arrays
+    ['a sparse list with an extra property', 'in', Object.assign([, 'a'].slice(0, 1), { tag: 'a' })],
   ] as const)('refuses %s before DELETE', async (_name, operator, value) => {
     const pg = new PGlite();
     const statements: string[] = [];

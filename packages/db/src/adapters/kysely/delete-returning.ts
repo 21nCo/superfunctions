@@ -38,23 +38,42 @@ function parseTarget(table: unknown): Target {
   return parts.length === 2 ? { schema: parts[0], table: parts[1] } : { table: parts[0] };
 }
 
-// Classify plugins by the exact stock method objects. Private-field brand checks in those
-// methods reject foreign receivers, so a lookalike with copied source cannot pass.
-// A CamelCase subclass binds its own mapper at construction, so names are mapped by a
-// fresh stock instance built from the plugin's options rather than by the plugin itself.
-function trustedQueryPlugin(plugin: KyselyPlugin, modules: readonly KyselyModule[]): KyselyPlugin & { naming?: boolean } {
-  const naming = plugin as KyselyPlugin & { snakeCase?: unknown; opt?: unknown };
-  for (const { CamelCasePlugin, WithSchemaPlugin, ParseJSONResultsPlugin } of modules) {
-    const camel = CamelCasePlugin.prototype as unknown as { transformQuery: unknown; snakeCase: unknown };
-    if (plugin instanceof CamelCasePlugin && plugin.transformQuery === camel.transformQuery
-      && naming.snakeCase === camel.snakeCase && naming.opt !== null && typeof naming.opt === 'object') {
-      return Object.assign(new CamelCasePlugin({ ...naming.opt }), { naming: true });
+type QueryArgs = Parameters<KyselyPlugin['transformQuery']>[0];
+interface TrustedQueryStep {
+  transform(args: QueryArgs): ReturnType<KyselyPlugin['transformQuery']>;
+  mapColumn?(name: string, queryId: QueryArgs['queryId']): string;
+}
+
+// Classify plugins by the exact stock method objects and keep those captured functions.
+// Private-field brand checks in them reject foreign receivers, so a lookalike with copied
+// source cannot pass, and later getter changes on the plugin cannot swap the method.
+function trustedQueryStep(plugin: KyselyPlugin, modules: readonly KyselyModule[]): TrustedQueryStep | undefined {
+  const naming = plugin as KyselyPlugin & { snakeCase?: unknown };
+  for (const { CamelCasePlugin, ColumnNode, WithSchemaPlugin, ParseJSONResultsPlugin } of modules) {
+    const camel = CamelCasePlugin.prototype as unknown as { transformQuery: KyselyPlugin['transformQuery']; snakeCase: unknown };
+    const stockCamel = camel.transformQuery;
+    if (plugin instanceof CamelCasePlugin && plugin.transformQuery === stockCamel && naming.snakeCase === camel.snakeCase) {
+      // Map names with the query's own transformer and require it to agree with the stock mapper
+      // captured at construction, which a subclass cannot replace.
+      const stockSnake = camel.snakeCase as (name: string) => string;
+      return {
+        transform: (args) => stockCamel.call(plugin, args),
+        mapColumn(name, queryId) {
+          const mapped = stockCamel.call(plugin, { node: ColumnNode.create(name) as never, queryId }) as unknown;
+          const physical = ColumnNode.is(mapped as never) ? (mapped as { column: { name: string } }).column.name : undefined;
+          if (physical === undefined || physical !== stockSnake.call(plugin, name)) {
+            throw new Error('Kysely DELETE RETURNING cannot verify a custom query plugin');
+          }
+          return physical;
+        },
+      };
     }
-    if (plugin instanceof WithSchemaPlugin && plugin.transformQuery === WithSchemaPlugin.prototype.transformQuery) {
-      return plugin;
+    const stockSchema = WithSchemaPlugin.prototype.transformQuery;
+    if (plugin instanceof WithSchemaPlugin && plugin.transformQuery === stockSchema) {
+      return { transform: (args) => stockSchema.call(plugin, args) };
     }
-    // The stock no-op ignores its receiver, so result-only plugins may reuse it.
-    if (plugin.transformQuery === ParseJSONResultsPlugin.prototype.transformQuery) return plugin;
+    // The stock no-op ignores its receiver, so result-only plugins may reuse it and are skipped.
+    if (plugin.transformQuery === ParseJSONResultsPlugin.prototype.transformQuery) return undefined;
   }
   throw new Error('Kysely DELETE RETURNING cannot verify a custom query plugin');
 }
@@ -149,7 +168,7 @@ export async function executeDeleteReturning(
   const nodes = await import('kysely');
   const modules = await loadStockModules();
   const plugins = db.getExecutor().plugins;
-  const queryPlugins = plugins.map((plugin) => trustedQueryPlugin(plugin, modules));
+  const steps = plugins.flatMap((plugin) => trustedQueryStep(plugin, modules) ?? []);
   let columns: string[];
   return returning.withPlugin({
     transformQuery({ node, queryId }) {
@@ -162,13 +181,13 @@ export async function executeDeleteReturning(
 
       let query = node;
       columns = scopes.map(({ columnName }) => columnName);
-      for (const plugin of queryPlugins) {
-        const transformed = plugin.transformQuery({ node: query, queryId });
+      for (const step of steps) {
+        for (const name of [target.table, target.schema]) if (name !== undefined) step.mapColumn?.(name, queryId);
+      }
+      for (const step of steps) {
+        const transformed = step.transform({ node: query, queryId });
         if (!nodes.DeleteQueryNode.is(transformed)) throw new Error('Expected a Kysely DELETE query');
-        if (plugin.naming) {
-          const naming = plugin as unknown as { snakeCase(name: string): string };
-          columns = columns.map((name) => naming.snakeCase(name));
-        }
+        if (step.mapColumn) columns = columns.map((name) => step.mapColumn!(name, queryId));
         query = transformed;
       }
 
