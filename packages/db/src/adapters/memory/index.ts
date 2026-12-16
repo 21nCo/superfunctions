@@ -7,6 +7,7 @@ import { createMemoryRelatedPages } from './related-page.js';
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
+import { assertJsonArrayMembershipValue, jsonArrayContainsAny } from '../../adapter/json-array-membership.js';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -282,6 +283,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           returning: true,
           strictUpdateNotFound: true,
           exactStringEquality: true,
+          jsonArrayMembership: true,
         },
         transactions: {
           supported: true,
@@ -765,6 +767,9 @@ function matchesClause(value: any, clause: WhereClause): boolean {
         typeof clause.value === 'string' &&
         value.endsWith(clause.value)
       );
+    case 'json_array_contains_any':
+      assertJsonArrayMembershipValue(clause.field, clause.value);
+      return jsonArrayContainsAny(value, clause.value);
     default:
       return false;
   }

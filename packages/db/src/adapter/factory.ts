@@ -5,6 +5,7 @@
 import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js';
 import { mergeCapabilities } from './capabilities.js';
 import { OperationNotSupportedError } from './errors.js';
+import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY } from './json-array-membership.js';
 import type {
   Adapter,
   AdapterFactoryConfig,
@@ -153,6 +154,13 @@ function wrapAdapter(
 
   function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
     for (const clause of where ?? []) {
+      if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
+        if (!capabilities.operations.jsonArrayMembership) {
+          throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, config.adapterId);
+        }
+        assertJsonArrayMembershipValue(clause.field, clause.value);
+        continue;
+      }
       if (clause.operator !== 'eq_exact') continue;
       if (upsert || !capabilities.operations.exactStringEquality) {
         throw new OperationNotSupportedError(upsert ? 'upsert with eq_exact' : 'eq_exact', config.adapterId);

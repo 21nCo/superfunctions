@@ -156,6 +156,54 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### JSON array membership filters
+
+Use `operator: 'json_array_contains_any'` with a `string[]` value to select rows
+whose field holds a JSON array with at least one element that is a string equal
+to one of the values. Matching is exact and case-sensitive; a one-element value
+tests a single tag. It works with `findOne`, `findMany`, `count`, `update`,
+`updateMany`, `delete`, and `deleteMany`, and combines with other clauses
+through `connector` like every other operator.
+
+```typescript
+const links = await adapter.findMany({
+  model: 'record_links',
+  where: [
+    { field: 'namespace_id', operator: 'eq', value: namespaceId },
+    { field: 'tags', operator: 'json_array_contains_any', value: ['tag-a', 'tag-b'] },
+  ],
+});
+```
+
+- An object whose key equals a value, a top-level string, a nested array, a
+  number, `null`, a missing field and a stored JSON string (not parsed) never match.
+- An empty value array matches no rows.
+- A value that is not an array, or that has a non-string element, is rejected
+  with `SchemaValidationError` before any query runs.
+
+Check `adapter.capabilities.operations.jsonArrayMembership === true` before
+using this operator. Adapters without it throw `OperationNotSupportedError`.
+
+| Adapter | JSON array membership |
+| --- | --- |
+| Memory | Array values |
+| Drizzle and Kysely on PostgreSQL | `jsonb` columns |
+| Drizzle and Kysely on MySQL or SQLite | Unsupported |
+| Prisma | Unsupported |
+
+On PostgreSQL the clause compiles to
+`jsonb_typeof(<column>) = 'array' AND <column> ?| $n::text[]`, with the values
+bound as one `text[]` parameter. The column must be `jsonb`; `json` and `text`
+columns are not supported. Create a GIN index with the default `jsonb_ops`
+operator class so the planner can use it for `?|`:
+
+```sql
+CREATE INDEX record_links_tags_gin ON record_links USING gin (tags);
+```
+
+A `jsonb_path_ops` index (`USING gin (tags jsonb_path_ops)`) does not support
+`?|` and cannot serve this filter.
+
 ### Namespace Isolation
 
 Scope records by the `namespace` supplied on each operation:
@@ -315,6 +363,7 @@ const adapter = drizzleAdapter({
 - Transactions (async for Postgres/MySQL)
 - Upsert with conflict resolution
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
+- `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
 ### Prisma Adapter
 
@@ -551,6 +600,15 @@ connected to a test database. The suite creates and drops its two tables for
 adapters exposing PostgreSQL `rawSql`, and calls `adapter.close()` after each
 test. Pass `{ serializable: false }` as the second argument to run the three
 cases supported by the memory adapter.
+
+`testAdapterContract(config).testJsonArrayMembership()` returns the
+`json_array_contains_any` conformance cases for adapters that report
+`jsonArrayMembership`. `runAll()` and `describeAdapterContract` include them
+when `config.jsonArrayMembership` is set. The cases use one model (default
+`json_array_members`) with an `id` text primary key, a `label` text column and a
+`tags` JSON column (`jsonb` on PostgreSQL), which the caller creates for SQL
+adapters. Pass `jsonArrayMembership: { encodeJson: JSON.stringify }` when the
+driver does not encode JavaScript arrays as JSON, as with Kysely on node-postgres.
 
 ## TypeScript
 
