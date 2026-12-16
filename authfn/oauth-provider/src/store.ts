@@ -900,8 +900,9 @@ function cached<T>(cache: Map<string, Promise<T>>, key: string, read: () => Prom
 }
 
 /**
- * Expiry first, with no read at all; then the owner, then the grant, so an
- * expired token never waits on (or fails with) a lookup it does not need.
+ * Expiry first; an expired token reads only its owner (so a deleted user's
+ * kept row is removed), and never fails on that read; then the owner, then
+ * the grant, so an expired token never waits on a grant lookup.
  */
 async function scannedTokenStatus(
   store: OAuthStore,
@@ -912,7 +913,11 @@ async function scannedTokenStatus(
     ownerExists: (userId: string) => Promise<boolean>;
   }
 ): Promise<AuthFnStoredCredentialStatus> {
-  if (record.expiresAt.getTime() <= now.getTime()) return 'expired';
+  if (record.expiresAt.getTime() <= now.getTime()) {
+    // A deleted user's row that account deletion kept is still removed once it
+    // expires; a failed owner read leaves it expired, so the scan goes on.
+    return (await lookups.ownerExists(record.userId).catch(() => true)) ? 'expired' : 'orphaned';
+  }
   if (!(await lookups.ownerExists(record.userId))) return 'orphaned';
   const grant = await lookups.grant(record.grantId);
   if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
@@ -1158,7 +1163,17 @@ export class OAuthUserDeletedError extends OAuthError {
  * refuses its token, so that repeating the call or a backfill retires the
  * entry and removes the row.
  */
-export async function eraseOAuthUserData(store: OAuthStore, userId: string): Promise<void> {
+export async function eraseOAuthUserData(
+  store: OAuthStore,
+  userId: string,
+  options: {
+    /**
+     * The user's identity key, resolved before the user was deleted (account
+     * deletion's hook passes it), for a resolver that can no longer key them.
+     */
+    identityKey?: string;
+  } = {}
+): Promise<void> {
   // Grants first: a grant is what makes a code or token valid. Built here, not
   // at load, because the device module imports this one.
   const models = [MODELS.grants, MODELS.tokens, MODELS.codes, MODELS.consents, MODELS.disconnects, DEVICE_CODE_MODEL];
@@ -1166,7 +1181,7 @@ export async function eraseOAuthUserData(store: OAuthStore, userId: string): Pro
   for (const model of models) {
     // Sequential by design: the order above is the fail-closed order.
     if (model === MODELS.tokens && placement) {
-      await eraseTokensOnceUnroutable(store, placement, userId); // NOSONAR S9382
+      await eraseTokensOnceUnroutable(store, placement, userId, options.identityKey); // NOSONAR S9382
       continue;
     }
     await store.database.deleteMany({ // NOSONAR S9382
@@ -1181,14 +1196,17 @@ export async function eraseOAuthUserData(store: OAuthStore, userId: string): Pro
 async function eraseTokensOnceUnroutable(
   store: OAuthStore,
   placement: AuthFnResolvedCredentialPlacement,
-  userId: string
+  userId: string,
+  identityKey: string | undefined
 ): Promise<void> {
   const tokens = await store.database.findMany<OAuthTokenRecord>({
     model: MODELS.tokens,
     where: [{ field: 'userId', operator: 'eq', value: userId }],
     namespace: namespace(store)
   });
-  const unroutable = await retireAuthFnDeletedUserCredentials(placement, userId, tokens.map(tokenCredential), new Date());
+  const unroutable = await retireAuthFnDeletedUserCredentials(
+    placement, userId, tokens.map(tokenCredential), new Date(), identityKey
+  );
   const ids = tokens.filter((token) => unroutable.has(token.tokenHash)).map((token) => token.id);
   for (let start = 0; start < ids.length; start += ERASE_CHUNK_SIZE) {
     await store.database.deleteMany({ // NOSONAR S9382: bounded chunks

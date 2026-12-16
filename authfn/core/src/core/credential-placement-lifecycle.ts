@@ -1,6 +1,6 @@
 import type { AuthFnCredentialPlacementConfig } from '../plugin-types.js';
 import type { AuthFnRuntimeConfig } from '../types.js';
-import type { AuthFnCredentialPlacementEntry, AuthFnCredentialPlacementIndex } from './credential-placement.js';
+import type { AuthFnCredentialPlacementIndex } from './credential-placement.js';
 import {
   AuthFnConfigError,
   AuthFnConflictError,
@@ -172,7 +172,8 @@ export function resolveAuthFnCredentialPlacement(
 
 /**
  * Indexes a credential being issued, before it is returned to its caller.
- * Fails closed: any index or identity-key failure throws a retryable
+ * Fails closed: any index or identity-key failure, or no answer within
+ * `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`, throws a retryable
  * `AuthFnPlacementDirectoryUnavailableError`, so the issuer returns no
  * credential. An unowned credential is not indexed (it has no identity to route to).
  */
@@ -181,16 +182,16 @@ export async function indexAuthFnCredentialPlacement(
   credential: AuthFnStoredCredential
 ): Promise<void> {
   if (credential.userId === null) return;
-  try {
-    const identityKey = await placement.identityKeyForUserId(credential.userId);
+  const { userId } = credential;
+  // Bounded like a revocation, so a stalled index answers the retryable error instead of hanging the issuer.
+  await awaitAuthFnPlacementDeadline((async () => {
+    const identityKey = await placement.identityKeyForUserId(userId);
     await placement.index.put({
       credentialHash: credential.credentialHash,
       identityKey,
       expiresAt: placementExpiry(credential.expiresAt)
     });
-  } catch {
-    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
-  }
+  })());
 }
 
 /**
@@ -644,48 +645,71 @@ async function retireWithinWait(
 }
 
 /**
+ * Where an account deletion leaves the user's identity key, resolved before
+ * it deleted the user, in its hooks' `operationState`, for a plugin's
+ * erasure to pass to `retireAuthFnDeletedUserCredentials`.
+ */
+export const AUTHFN_DELETED_USER_IDENTITY_KEY = Symbol.for('authfn.accountDeletion.identityKey');
+
+/** Entry reads `retireAuthFnDeletedUserCredentials` keeps in flight at once when it must read identities. */
+const DELETED_USER_ENTRY_READERS = 4;
+
+/**
  * Retires the stored credentials of a user an account deletion has removed,
  * for a plugin erasing the user's rows: waits at most
  * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS` for the retirements and never
- * fails on the index. Each credential is keyed by the cell's resolver or,
- * once the deleted user cannot be keyed (a resolver that loads the user), by
- * the identity its routable entry names; one no entry routes needs nothing,
- * as for a backfill. Resolves the hashes that no longer route (retired,
- * expired or unrouted): the plugin deletes their rows and keeps the rest for
- * a repeat or a backfill, which retires a deleted owner's credentials.
+ * fails on the index. Each credential is keyed by `identityKey` (the key the
+ * deletion resolved before it removed the user), else the cell's resolver,
+ * else, once the deleted user cannot be keyed (a resolver that loads the
+ * user), the identity its routable entry names; one no entry routes needs
+ * nothing, as for a backfill. Entry reads run a few at a time and what was
+ * read within the wait counts, so a stalled read holds back only its own credential.
+ * Resolves the hashes that no longer route (retired, expired or unrouted):
+ * the plugin deletes their rows and keeps the rest for a repeat or a
+ * backfill, which retires a deleted owner's credentials.
  */
 export async function retireAuthFnDeletedUserCredentials(
   placement: AuthFnResolvedCredentialPlacement,
   userId: string,
   credentials: AuthFnStoredCredential[],
-  now: Date
+  now: Date,
+  identityKey?: string
 ): Promise<Set<string>> {
-  const keyed = (identityKey: string): AuthFnResolvedCredentialPlacement =>
-    ({ index: placement.index, identityKeyForUserId: () => identityKey });
+  const keyed = (key: string): AuthFnResolvedCredentialPlacement =>
+    ({ index: placement.index, identityKeyForUserId: () => key });
+  if (identityKey !== undefined) return retireWithinWait(keyed(identityKey), credentials, now);
   const resolved = await settleWithin(
     Promise.resolve().then(() => placement.identityKeyForUserId(userId)),
     AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS
   );
   if (resolved) return retireWithinWait(keyed(resolved.value), credentials, now);
-  const expired = (credential: AuthFnStoredCredential) => hasExpired(credential, () => now);
-  const entries = await settleWithin((async () => {
-    const read: Array<AuthFnCredentialPlacementEntry | null> = [];
-    for (const credential of credentials) {
-      read.push(expired(credential) ? null : await placement.index.resolve(credential.credentialHash)); // NOSONAR S9382: one read at a time
-    }
-    return read;
-  })(), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
-  // Unreadable: only the expired ones are known not to route.
-  if (!entries) return new Set(credentials.filter(expired).map((credential) => credential.credentialHash));
   const settled = new Set<string>();
   const byIdentity = new Map<string, AuthFnStoredCredential[]>();
-  credentials.forEach((credential, position) => {
-    const identityKey = entries.value[position]?.identityKey;
-    if (identityKey === undefined) settled.add(credential.credentialHash);
-    else byIdentity.set(identityKey, [...(byIdentity.get(identityKey) ?? []), credential]);
+  const unexpired = credentials.filter((credential) => {
+    if (!hasExpired(credential, () => now)) return true;
+    settled.add(credential.credentialHash);
+    return false;
   });
-  for (const [identityKey, routed] of byIdentity) {
-    for (const hash of await retireWithinWait(keyed(identityKey), routed, now)) settled.add(hash); // NOSONAR S9382: one identity at a time
+  // A few readers share the queue, so a stalled read holds up one of them;
+  // what was read when the wait ends counts, the rest is kept.
+  let next = 0;
+  let open = true;
+  const reader = async () => {
+    while (open && next < unexpired.length) {
+      const credential = unexpired[next++];
+      const entry = await placement.index.resolve(credential.credentialHash).catch(() => undefined); // NOSONAR S9382: one read per reader at a time
+      if (!open || entry === undefined) continue;
+      if (entry === null) settled.add(credential.credentialHash);
+      else byIdentity.set(entry.identityKey, [...(byIdentity.get(entry.identityKey) ?? []), credential]);
+    }
+  };
+  await settleWithin(
+    Promise.all(Array.from({ length: Math.min(DELETED_USER_ENTRY_READERS, unexpired.length) }, reader)),
+    AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS
+  );
+  open = false;
+  for (const [key, routed] of byIdentity) {
+    for (const hash of await retireWithinWait(keyed(key), routed, now)) settled.add(hash); // NOSONAR S9382: one identity at a time
   }
   return settled;
 }

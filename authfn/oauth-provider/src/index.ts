@@ -1,4 +1,5 @@
 import { findUserById } from 'authfn/core/users';
+import { AUTHFN_DELETED_USER_IDENTITY_KEY } from 'authfn/core/credential-placement-lifecycle';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from 'authfn';
 import { createAuthorizeRoutes } from './authorize/index.js';
 import { createDeviceRoutes, createDeviceSchema, validateDeviceConfig } from './device/index.js';
@@ -96,7 +97,10 @@ export function authFnOAuthProviderPlugin(
     // and calling `eraseOAuthUserData` again finishes it.
     hooks: {
       afterAccountDelete: async (ctx, result) => {
-        await eraseOAuthUserData(hookStore(ctx.config), result.userId);
+        const identityKey = ctx.operationState?.get(AUTHFN_DELETED_USER_IDENTITY_KEY);
+        await eraseOAuthUserData(hookStore(ctx.config), result.userId, {
+          identityKey: typeof identityKey === 'string' ? identityKey : undefined
+        });
       },
       // A delete whose acknowledgement was lost reports a failure although
       // the user row is gone; erase only when it really is.

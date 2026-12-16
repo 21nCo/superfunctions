@@ -10,6 +10,7 @@ import type {
 import { getPasswordCredentialByUserId } from './passwords.js';
 import { hasConfirmedTwoFactorEnrollment } from './two-factor.js';
 import {
+  AUTHFN_DELETED_USER_IDENTITY_KEY,
   readAuthFnUserOAuthTokenCredentials,
   retireAuthFnUserCredentials,
   revokeAuthFnUserApiKeys,
@@ -173,6 +174,8 @@ export async function deleteAccountForUser(
     counts.sessions = await deleteMany(config, 'sessions', 'userId', user.id);
     // Carried past the user's deletion for retiring the entries below; bounded and never failing.
     const identityKey = await identityKeyResolution.settle();
+    // For a plugin's erasure after the deletion (`retireAuthFnDeletedUserCredentials`).
+    if (identityKey !== undefined) hookContext.operationState.set(AUTHFN_DELETED_USER_IDENTITY_KEY, identityKey);
     counts.users = await deleteMany(config, 'users', 'id', user.id);
     // Only after every local deletion, bounded, and never failing it: the
     // revoked key rows it cannot retire stay until a backfill retires their
