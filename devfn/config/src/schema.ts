@@ -7,6 +7,7 @@ import type {
   EnvironmentOutput,
   HealthCheck,
   HostnameSpec,
+  RouteHealthCheck,
   PortPolicyEntry,
   PortSpec,
   ProcessSpec,
@@ -313,6 +314,24 @@ function profileTunnelSpec(value: unknown, field: string): ProfileTunnelSpec {
   return { binding, routes, ...(ephemeral ? { ephemeral } : {}) };
 }
 
+/** The most a route check may wait: the default startup readiness deadline of a process or service. */
+const ROUTE_HEALTH_MAX_TIMEOUT_MS = 120_000;
+
+function routeHealth(value: unknown, field: string, match: string | undefined): RouteHealthCheck {
+  const input = record(value, field);
+  for (const key of Object.keys(input)) if (!["path", "expectedStatus", "timeoutMs"].includes(key)) fail(`${field}.${key} is not a route health field.`, `${field}.${key}`);
+  const healthPath = optionalString(input.path, `${field}.path`);
+  // The check path is relative to the route, so it can only reach what the route serves.
+  if (healthPath !== undefined && (!/^\/(?:[A-Za-z0-9._~!$&'()+,;=:@/-]*)$/.test(healthPath) || healthPath.includes("//") || healthPath.split("/").some((part) => part === "." || part === ".."))) {
+    fail(`${field}.path must be an unambiguous path below the route, starting with "/".`, `${field}.path`);
+  }
+  if (healthPath && healthPath !== "/" && match === "exact") fail(`${field}.path must be "/" for an exact route, which serves one path.`, `${field}.path`);
+  const expectedStatus = input.expectedStatus === undefined ? undefined : integer(input.expectedStatus, `${field}.expectedStatus`, 100, 599);
+  if (expectedStatus !== undefined && expectedStatus >= 300 && expectedStatus <= 399) fail(`${field}.expectedStatus cannot be a redirect; the check never follows redirects.`, `${field}.expectedStatus`);
+  const timeoutMs = input.timeoutMs === undefined ? undefined : integer(input.timeoutMs, `${field}.timeoutMs`, 1, ROUTE_HEALTH_MAX_TIMEOUT_MS);
+  return { ...(healthPath ? { path: healthPath } : {}), ...(expectedStatus === undefined ? {} : { expectedStatus }), ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+}
+
 function hostnameSpec(value: unknown, field: string): HostnameSpec {
   const input = record(value, field);
   const tls = input.tls === undefined ? "off" : string(input.tls, `${field}.tls`);
@@ -349,6 +368,7 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
     ...(match ? { match: match as "exact" | "prefix" } : {}),
     ...(stripPrefix === undefined ? {} : { stripPrefix }),
     ...(domain ? {} : { tls }),
+    ...(input.health === undefined ? {} : { health: routeHealth(input.health, `${field}.health`, match) }),
     ...(stringArray(input.profiles, `${field}.profiles`) ? { profiles: stringArray(input.profiles, `${field}.profiles`) } : {}),
   };
 }

@@ -120,6 +120,7 @@ export class DevFnError extends Error {
       | "DEVFN_RESOURCE_INVALID"
       | "DEVFN_TASK_FAILED"
       | "DEVFN_TASK_TIMEOUT"
+      | "DEVFN_ROUTE_UNHEALTHY"
       | "DEVFN_TASK_RERUN_REQUIRED"
       | "DEVFN_TASK_INPUT_CHANGED"
       | "DEVFN_CANCELLED",

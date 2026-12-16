@@ -15,6 +15,7 @@ export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, re
 
 const execFileAsync = promisify(execFile);
 const PROXY_LOCK_TIMEOUT_MS = 30_000;
+export { inspectRouteCertificate, inspectRouteDns, probeRoute, proxyHttpsListenerState, waitForRouteHealth, type ProxyListenerState, type RouteCertificateDiagnostic, type RouteDnsDiagnostic, type RouteProbeInput, type RouteProbeResult, type RouteProbeState } from "./route-health.js";
 export { ProxySettingsError, type ProxySettings } from "@devfn/ports";
 
 /** The admin and listener ports this invocation's environment requests (DEVFN_PROXY_ADMIN_PORT, _HTTP_PORT, _HTTPS_PORT), else the platform defaults. */

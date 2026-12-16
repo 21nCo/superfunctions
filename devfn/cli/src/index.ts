@@ -576,6 +576,11 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
+  if (args.command === "status") {
+    for (const route of (result as { routes?: Array<{ name: string; hostname: string; health: string; message: string }> }).routes ?? []) {
+      output[route.health === "unhealthy" ? "warn" : "info"](`route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`);
+    }
+  }
   output.success(`${args.command} completed.`, result);
 }
 
