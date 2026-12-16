@@ -1,6 +1,6 @@
 {
   "name": "@devfn/proxy",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Lock-safe shared Caddy route management for DevFn localhost names",
   "repository": {
     "type": "git",
