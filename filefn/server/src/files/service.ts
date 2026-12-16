@@ -390,9 +390,18 @@ function isMediaPreviewMimeType(mimeType: string): boolean {
   return mimeType.startsWith('audio/') || mimeType.startsWith('video/');
 }
 
+const SVG_MIME_TYPE = 'image/svg+xml';
+
+/** The raster artifact kinds an SVG renders from, in order of preference per intent. */
+const SVG_RENDER_KINDS = {
+  thumbnail: ['thumbnail-small', 'thumbnail-medium'],
+  preview: ['thumbnail-large', 'render-full'],
+  full: ['render-full', 'thumbnail-large'],
+} as const satisfies Record<'thumbnail' | 'preview' | 'full', readonly string[]>;
+
 function selectArtifactByKind(
   artifacts: FileArtifactRecord[],
-  preferredKinds: string[],
+  preferredKinds: readonly string[],
 ): FileArtifactRecord | null {
   for (const kind of preferredKinds) {
     const found = artifacts.find((artifact) => artifact.kind === kind);
@@ -1324,8 +1333,16 @@ export function createFileService(config: FileServiceConfig) {
         };
       };
 
-      if (options.intent === 'full' || options.intent === 'download') {
+      if (options.intent === 'download') {
         return originalDescriptor();
+      }
+
+      // An SVG is uploader markup that can run script and is served only as an
+      // attachment, so it renders from its raster artifacts, never from the original.
+      const isSvg = contentTypeEssence(version.mimeType) === SVG_MIME_TYPE;
+      if (options.intent === 'full') {
+        const artifact = isSvg ? selectArtifactByKind(previewArtifacts, SVG_RENDER_KINDS.full) : null;
+        return artifact ? artifactDescriptor(artifact) : originalDescriptor();
       }
 
       const placeholder = (
@@ -1346,7 +1363,7 @@ export function createFileService(config: FileServiceConfig) {
         });
       // An image: its preview artifact, else the original when it renders
       // inline; SVG and other images served only as downloads get no preview.
-      const imagePreview = (kinds: string[], unsupportedKind: 'generic-file' | 'unsupported-preview') => {
+      const imagePreview = (kinds: readonly string[], unsupportedKind: 'generic-file' | 'unsupported-preview') => {
         const artifact = selectArtifactByKind(previewArtifacts, kinds);
         if (artifact) return artifactDescriptor(artifact);
         if (isInlineSafeContentType(version.mimeType)) return originalDescriptor();
@@ -1360,6 +1377,12 @@ export function createFileService(config: FileServiceConfig) {
         if (guestOnPrivate) return placeholder('unsupported', 'generic-file');
         return placeholder('processing', 'pdf-processing', ['PDF preview artifact is not available yet.']);
       };
+
+      if (isSvg) {
+        return options.intent === 'thumbnail'
+          ? imagePreview(SVG_RENDER_KINDS.thumbnail, 'generic-file')
+          : imagePreview(SVG_RENDER_KINDS.preview, 'unsupported-preview');
+      }
 
       if (options.intent === 'thumbnail') {
         if (isImageMimeType(version.mimeType)) return imagePreview(['thumbnail-small', 'thumbnail-medium'], 'generic-file');

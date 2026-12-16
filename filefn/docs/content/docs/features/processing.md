@@ -138,6 +138,23 @@ interface FlowFnQueue {
 
 For Cloudflare Queues, `@filefn/processing/queues/cloudflare` provides `createCloudflareFlowFnProvider`.
 
+## Backfilling existing versions
+
+Versions stored before a processor could handle them, such as SVGs uploaded before `createSvgRasterProcessor` was enabled, have no artifacts until they are processed. `fileFn.services.processing.backfillMissingRenders()` processes them from your own server code; it has no HTTP route.
+
+```ts
+let after: string | undefined;
+do {
+  const page = await fileFn.services.processing.backfillMissingRenders({ limit: 100, after });
+  console.log(page.triggered, page.skipped, page.failed);
+  after = page.next ?? undefined;
+} while (after);
+```
+
+It walks current file versions in `fileId` order whose type is one of `mimeTypes` (default `['image/svg+xml']`, matched ignoring case and parameters). It skips a version that already has a `render-full` artifact or that no configured processor supports, and triggers processing for the rest. With a queue configured it enqueues a job with the usual idempotency key; without one it runs each version's processors to completion before moving on, so it never starts background work. `limit` (default 100, at most 1000) caps the versions handled per call; a call also stops after reading ten times that many files, so it can return fewer with a cursor. It returns `{ triggered, skipped, failed, next }`; pass `next` back as `after` until it is `null`.
+
+The operation changes no file, version or original object, and is safe to stop and re-run: a version processed by an earlier run is skipped, and two runs over the same versions leave one set of artifacts. With processing disabled it returns zero counts.
+
 ## Routes
 
 | Route | Description |
