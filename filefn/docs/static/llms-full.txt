@@ -1404,6 +1404,8 @@ Useful when:
 
 `GET /:fileId/render?intent=thumbnail` looks up `fileArtifacts` filtered by `kind` matching the intent's preferred kinds. If no artifact exists yet, the resolver returns `state: "processing"` plus a placeholder. The client polls `/:fileId/artifacts` (or re-renders) to discover when the artifact lands.
 
+An SVG version renders only from its raster artifacts, never from the original: `thumbnail` uses `thumbnail-small`, then `thumbnail-medium`; `preview` uses `thumbnail-large`, then `render-full`; and `full` uses `render-full`, then `thumbnail-large`. Only an inline-safe raster artifact (PNG, JPEG, WebP, GIF, AVIF or BMP) qualifies, whether a processor or the client supplied it. Without one, `thumbnail` and `preview` return the `unsupported` placeholder and `full` returns the original descriptor. `download` always names the original, which is served as an `application/octet-stream` attachment. SVGs stored before processing could render them get their artifacts from [`backfillMissingRenders`](../features/processing#backfilling-existing-versions).
+
 ## Off-pipeline workflows
 
 If you want processing in a separate worker (recommended for heavy CPU work):
@@ -2561,8 +2563,10 @@ filefn collapses all of these into a single API: `GET /:fileId/render?intent=…
 | --- | --- |
 | `thumbnail` | Smallest viable raster (typically a 256-px image artifact). Falls back to a placeholder. |
 | `preview` | Mid-size raster — typically 1024-px. PDFs return a first-page raster. |
-| `full` | Original bytes (for images, audio, video that the browser can render natively). |
+| `full` | Original bytes (for images, audio, video that the browser can render natively). An SVG uses its `render-full` (else `thumbnail-large`) raster artifact instead, and the original only when it has none. |
 | `download` | Original bytes with `Content-Disposition: attachment`. |
+
+An SVG never renders from its original, which is served only as an attachment: `thumbnail` and `preview` use its raster artifacts, as [Artifacts › Render-intent integration](./artifacts#render-intent-integration) describes.
 
 ## The `RenderDescriptor` shape
 
@@ -4264,6 +4268,23 @@ interface FlowFnQueue {
 ```
 
 For Cloudflare Queues, `@filefn/processing/queues/cloudflare` provides `createCloudflareFlowFnProvider`.
+
+## Backfilling existing versions
+
+Versions stored before a processor could handle them, such as SVGs uploaded before `createSvgRasterProcessor` was enabled, have no artifacts until they are processed. `fileFn.services.processing.backfillMissingRenders()` processes them from your own server code; it has no HTTP route.
+
+```ts
+let after: string | undefined;
+do {
+  const page = await fileFn.services.processing.backfillMissingRenders({ limit: 100, after });
+  console.log(page.triggered, page.skipped, page.failed);
+  after = page.next ?? undefined;
+} while (after);
+```
+
+It walks current file versions in `fileId` order whose type is one of `mimeTypes` (default `['image/svg+xml']`, matched ignoring case and parameters). It skips a version that already has a `render-full` artifact of an inline-safe raster type (the marker the SVG processor writes) or that no configured processor supports, and triggers processing for the rest. A type whose processors write no `render-full` artifact, such as `image/png` with the thumbnail processor, is processed again on every call. With a queue, `triggered` counts jobs enqueued: the consumer acknowledges a job whose idempotency key (the version and its processor names) already completed as a duplicate, so a processor that gains `render-full` without changing its name does not run again for versions it already processed. With a queue configured it enqueues a job with the usual idempotency key; without one it runs each version's processors to completion before moving on, so it never starts background work. `limit` (default 100, at most 1000) caps the versions handled per call; a call also stops after reading ten times that many files, so it can return fewer with a cursor. It returns `{ triggered, skipped, failed, next }`; pass `next` back as `after` until it is `null`.
+
+The operation changes no file, version or original object, and is safe to stop and re-run: a version processed by an earlier run is skipped, and two runs over the same versions leave one set of artifacts. With processing disabled it returns zero counts. It throws if the database adapter returns rows at or before the cursor, rather than reporting an unfinished walk as done.
 
 ## Routes
 
@@ -8490,6 +8511,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](../features/processing#backfilling-existing-versions).
 - Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. With `getSchemaMap({ relatedPaging: true })` declared on an adapter that serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later; the memory adapter or Drizzle on PostgreSQL), the store selects the page in one bounded read, grants included, however many grants the caller holds; other adapters use portable reads. Schema version 2 adds two list indexes, and `relatedPaging` declares the relation from `filePermissions.fileId` to `files.fileId` and adds two grant indexes, and you create a files list index by hand (see the visibility page). Run `superfunctions generate-migration filefn` and apply the migration.
 - FileFn server 0.8.0 requires the [schema version 2 upgrade](./schema) before serving traffic. Concurrent keyed inits share one session, and retries see `409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` while admission is undecided. Marked inits verify the authenticated replay scope before allocation, and replays report the stored session state and version when available.
 - **Breaking (`@filefn/server` 0.7.6, for processors and `importObject` callers):** a processor result is now refused when it emits SVG, HTML or any non-inline image type for `thumbnail-small`, `thumbnail-medium`, `thumbnail-large` or `render-full`, repeats a kind, emits a kind over 64 characters or an invalid `mimeType`; and `importObject` refuses a new import of a key under `filefn/generated-artifacts/` (a retry of an earlier import still resolves). `@filefn/server` 0.7.6 stores every artifact a processor generates under a key of its own, `filefn/generated-artifacts/<id>-<kind>.<extension>` (`<id>` is an opaque ID derived from the namespace, file, version and kind), unique to the namespace, file, version and kind. Before, it used the processor's key, which the bundled processors derive from the source key alone: deduplicated versions shared artifact objects, a long source key could produce a key too long to store, and a key could name an object imported earlier, which processing overwrote. `importObject` now refuses a key in that prefix. An artifact row written before this change keeps its key until the version is processed again, which records the new key and leaves the old object for cleanup. Processing also refuses a result whose artifact kind is over 64 characters, that repeats a kind, whose `mimeType` is not a valid MIME type declaration, or whose `thumbnail-small`, `thumbnail-medium`, `thumbnail-large` or `render-full` artifact is not an image type FileFn serves inline (PNG, JPEG, WebP, GIF, AVIF or BMP, case, parameters and aliases such as `image/jpg` aside), so SVG or HTML is never stored as an image. Types are stored as declared. A `supportedMimeTypes` entry of `image/svg+xml` now also matches a version declared with other case or parameters; other entries still match exactly.
