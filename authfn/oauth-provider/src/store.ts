@@ -28,12 +28,14 @@ import { OAuthError } from './http.js';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
 import {
-  abandonStagedEvent,
   buildEventRow,
-  commitStagedEvent,
-  commitWitnessedEvents,
   createEventSchema,
+  disconnectEventId,
+  dropPendingEvent,
+  findEvent,
+  markEventCommitted,
   OAUTH_EVENTS_MODEL,
+  settleWitnessedEvent,
   type OAuthLifecycleEventKind,
   type StagedEventInput
 } from './events.js';
@@ -304,16 +306,35 @@ export async function stageEvent(store: OAuthStore, input: StagedEventInput): Pr
   return row;
 }
 
-/** Settles a staged event once its transition's outcome is known; best effort. */
+/**
+ * Settles a `claim` or `generation` event once its transition's outcome is
+ * known; best effort, since a read settles it from its witness otherwise.
+ */
 export function settleEvent(store: OAuthStore, row: StagedEvent, committed: boolean, now: Date): Promise<void> {
-  return committed
-    ? commitStagedEvent(store, row, (copy) => insert(store, OAUTH_EVENTS_MODEL, copy).then(() => undefined), now)
-    : abandonStagedEvent(store, row);
+  return settleWitnessedEvent(store, row.id, committed, now);
+}
+
+/**
+ * Commits an approval's `oauth.consent.granted` event, the approval's commit
+ * point: false (or a thrown error) means it did not commit, and the approval
+ * must not hand out its code.
+ */
+export function commitApprovalEvent(store: OAuthStore, row: StagedEvent, now: Date): Promise<boolean> {
+  return markEventCommitted(store, row.id, now);
+}
+
+/** Drops an approval's event when the approval is withdrawn; best effort, a pending one is never returned. */
+export async function dropApprovalEvent(store: OAuthStore, row: StagedEvent): Promise<void> {
+  try {
+    await dropPendingEvent(store, row.id);
+  } catch {
+    // A pending approval event is never returned.
+  }
 }
 
 /** A refresh token's spending claim, which commits its rotation. */
 export function refreshClaimWitness(tokenId: string) {
-  return { model: MODELS.tokens, id: tokenId, field: 'claimId' };
+  return { kind: 'claim' as const, model: MODELS.tokens, id: tokenId };
 }
 
 /** The event a grant revocation records, and whom it concerns. */
@@ -439,13 +460,14 @@ async function markGrantRevoked(
 ): Promise<boolean> {
   const data = { revokedAt: now, revokedReason: reason, updatedAt: now };
   const claimId = createIdentifier('ocl');
-  const staged = event && await stageEvent(store, {
+  // A user already erased has nothing left to record.
+  const staged = event && await userExists(store, event.userId) ? await stageEvent(store, {
     ...event,
     grantId,
-    witness: { model: MODELS.grants, id: grantId, field: 'claimId' },
+    witness: { kind: 'claim', model: MODELS.grants, id: grantId },
     claimId,
     now
-  });
+  }) : undefined;
   const revoked = await claimIfUnset(store, MODELS.grants, grantId, ['revokedAt'], data, claimId);
   if (staged) await settleEvent(store, staged, revoked, now);
   return revoked;
@@ -851,7 +873,8 @@ export async function revokeToken(store: OAuthStore, record: OAuthTokenRecord, n
   if (record.kind !== 'access') {
     throw new Error('revokeToken revokes access tokens; revoke a refresh token through its grant');
   }
-  if (!record.revokedAt) {
+  // A token of an erased user (kept until its entry stops routing) records nothing.
+  if (!record.revokedAt && await userExists(store, record.userId)) {
     const claimId = createIdentifier('ocl');
     const staged = await stageEvent(store, {
       kind: 'oauth.token.revoked',
@@ -860,7 +883,7 @@ export async function revokeToken(store: OAuthStore, record: OAuthTokenRecord, n
       resource: record.resource,
       grantId: record.grantId,
       tokenKind: 'access',
-      witness: { model: MODELS.tokens, id: record.id, field: 'claimId' },
+      witness: { kind: 'claim', model: MODELS.tokens, id: record.id },
       claimId,
       now
     });
@@ -1095,17 +1118,10 @@ export async function disconnectOAuthClient(
   const triple = { userId, clientId, resource };
   const now = input.now?.() ?? new Date();
   placementOf(store); // A misconfigured placement fails before any write.
-  const consented = (await store.database.findMany<OAuthConsentRecord>({
-    model: MODELS.consents,
-    where: whereTriple(triple),
-    namespace: namespace(store)
-  })).length > 0;
-  const event = await writeNewGeneration(store, triple, now);
-  // An approval's event whose consent row is about to go is settled first.
-  await commitWitnessedEvents(store, [
-    ...whereTriple(triple),
-    { field: 'kind', operator: 'eq', value: 'oauth.consent.granted' }
-  ], now);
+  const event = await stageDisconnectEvent(store, triple, now);
+  await writeNewGeneration(store, triple, now);
+  // The new generation committed the disconnect.
+  if (event) await settleEvent(store, event, true, now);
   // Consent goes before the grants: if revoking a grant then fails, a retry
   // still finds the grant, while consent left behind would silently re-authorize.
   await store.database.deleteMany({ model: MODELS.consents, where: whereTriple(triple), namespace: namespace(store) });
@@ -1123,8 +1139,6 @@ export async function disconnectOAuthClient(
       revoked += 1;
     }
   }
-  // The new generation committed the disconnect; it is recorded when it ended a consent or a live grant.
-  await settleEvent(store, event, consented || revoked > 0, now);
   // Only once every grant is revoked locally, so the placement index never
   // holds back a revocation: retire their tokens' entries, earlier revoked
   // grants' too (a retry retires what a failed disconnect left), in one pass,
@@ -1156,7 +1170,7 @@ export async function revokeOAuthGrant(
 /** The generation before the triple's first disconnect. */
 const INITIAL_GENERATION = 'initial';
 
-type DisconnectRow = { id: string; generation: string };
+type DisconnectRow = { id: string; generation: string; updatedAt?: Date | string | null };
 
 function findDisconnects(store: OAuthStore, triple: OAuthTriple): Promise<DisconnectRow[]> {
   return store.database.findMany<DisconnectRow>({ model: MODELS.disconnects, where: whereTriple(triple), namespace: namespace(store) });
@@ -1175,39 +1189,56 @@ export async function readGeneration(store: OAuthStore, triple: OAuthTriple): Pr
 }
 
 /**
- * Writes a fresh generation to every disconnect row of the triple, adding
- * one first if there is none, and stages its `oauth.consent.revoked` event
- * under that generation (the disconnect's commit point). Events of earlier
- * disconnects that their generation still proves are settled before it is
- * superseded.
+ * Stages the disconnect's `oauth.consent.revoked` event when the triple has a
+ * consent or a live grant to end; none otherwise. Every disconnect that
+ * supersedes the same generation shares one event, by ID, so concurrent and
+ * retried disconnects record the transition once. It commits once the
+ * generation has moved past the superseded one (see `EventWitness`).
  */
-async function writeNewGeneration(store: OAuthStore, triple: OAuthTriple, now: Date): Promise<StagedEvent> {
-  const rows = await findDisconnects(store, triple);
-  if (rows.length > 0) {
-    await commitWitnessedEvents(store, [
-      ...whereTriple(triple),
-      { field: 'kind', operator: 'eq', value: 'oauth.consent.revoked' }
-    ], now);
-  }
-  const generation = createIdentifier('ogn');
-  const id = rows[0]?.id ?? createIdentifier('odc');
-  const event = await stageEvent(store, {
-    kind: 'oauth.consent.revoked',
-    ...triple,
-    witness: { model: MODELS.disconnects, id, field: 'generation' },
-    claimId: generation,
-    now
+async function stageDisconnectEvent(store: OAuthStore, triple: OAuthTriple, now: Date): Promise<StagedEvent | undefined> {
+  const [first] = (await findDisconnects(store, triple)).sort((a, b) => (a.id < b.id ? -1 : 1));
+  const consents = await store.database.findMany<OAuthConsentRecord>({
+    model: MODELS.consents,
+    where: whereTriple(triple),
+    namespace: namespace(store)
   });
-  if (rows.length === 0) {
-    await insertForUser(store, MODELS.disconnects, { ...triple, id, generation, createdAt: now, updatedAt: now });
+  const grants = consents.length > 0 ? [] : await store.database.findMany<OAuthGrantRecord>({
+    model: MODELS.grants,
+    where: whereTriple(triple),
+    namespace: namespace(store)
+  });
+  if (consents.length === 0 && grants.every((grant) => grant.revokedAt)) return undefined;
+  const superseded = first?.generation ?? INITIAL_GENERATION;
+  const supersededAt = first?.updatedAt ? new Date(first.updatedAt) : null;
+  const id = disconnectEventId(triple, superseded, supersededAt);
+  try {
+    return await stageEvent(store, {
+      id,
+      kind: 'oauth.consent.revoked',
+      ...triple,
+      witness: { kind: 'generation' },
+      claimId: superseded,
+      now
+    });
+  } catch (error) {
+    // Another disconnect of the same generation staged it first.
+    const existing = await findEvent(store, id);
+    if (existing) return existing;
+    throw error;
+  }
+}
+
+async function writeNewGeneration(store: OAuthStore, triple: OAuthTriple, now: Date): Promise<void> {
+  if ((await findDisconnects(store, triple)).length === 0) {
+    const id = createIdentifier('odc');
+    await insertForUser(store, MODELS.disconnects, { ...triple, id, generation: createIdentifier('ogn'), createdAt: now, updatedAt: now });
   }
   await store.database.updateMany({
     model: MODELS.disconnects,
     where: whereTriple(triple),
-    data: { generation, updatedAt: now },
+    data: { generation: createIdentifier('ogn'), updatedAt: now },
     namespace: namespace(store)
   });
-  return event;
 }
 
 function findConsents(store: OAuthStore, triple: OAuthTriple, generation: string): Promise<OAuthConsentRecord[]> {
@@ -1235,9 +1266,9 @@ export async function findConsentScopes(store: OAuthStore, triple: OAuthTriple, 
 
 /**
  * Records that the user approved `scopes` for the triple in `generation`;
- * returns the approval's ID and its `oauth.consent.granted` event, which the
- * caller settles (`settleEvent`) once the authorization succeeds or is
- * withdrawn. The new row stores the union of the approvals it
+ * returns the approval's ID and its pending `oauth.consent.granted` event,
+ * which the caller commits (`commitApprovalEvent`) before it hands out the
+ * code, or drops when the approval is withdrawn. The new row stores the union of the approvals it
  * read, which it then deletes, so a generation keeps one row plus one per
  * approval that ran concurrently. Concurrent approvals never overwrite each
  * other: each only deletes rows written before it read them.
@@ -1249,13 +1280,13 @@ export async function recordConsent(
   const { now, scopes, ...consent } = input;
   const earlier = await findConsents(store, consent, consent.generation);
   const id = createIdentifier('ocs');
-  // The consent row is the commit point; its ID is the event's claim.
+  // Committed by the approval itself, once it stands (`commitApprovalEvent`).
   const event = await stageEvent(store, {
     kind: 'oauth.consent.granted',
     userId: consent.userId,
     clientId: consent.clientId,
     resource: consent.resource,
-    witness: { model: MODELS.consents, id, field: 'id' },
+    witness: { kind: 'writer' },
     claimId: id,
     now
   });
@@ -1263,10 +1294,6 @@ export async function recordConsent(
   // deleted, so a failure part way never loses an approval. The deletes run
   // one at a time after it; they are not batched.
   await insertForUser(store, MODELS.consents, { ...consent, scopes: unionScopes(earlier, scopes), id, createdAt: now });
-  if (earlier.length > 0) {
-    // Earlier approvals' events whose rows are about to go are settled first.
-    await commitWitnessedEvents(store, [{ field: 'claimId', operator: 'in', value: earlier.map((record) => record.id) }], now);
-  }
   for (const record of earlier) {
     await deleteConsent(store, record.id); // NOSONAR S9382: sequential by design (required order above)
   }

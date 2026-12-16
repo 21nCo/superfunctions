@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { AuthFnRuntimeConfig, AuthFnSchemaDefinition } from 'authfn';
 import { AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH } from 'authfn';
 
@@ -36,31 +36,32 @@ export interface OAuthLifecycleEvent {
 export const OAUTH_EVENTS_DEFAULT_PAGE_SIZE = 100;
 export const OAUTH_EVENTS_MAX_PAGE_SIZE = 500;
 
-/**
- * How long a staged event whose commit row does not prove its outcome waits
- * before a read settles it from that row (see `readOAuthLifecycleEvents`).
- */
-export const OAUTH_EVENT_SETTLE_MS = 5 * 60 * 1000;
-
 interface Scope {
   database: AuthFnRuntimeConfig['database'];
   namespace?: string;
 }
 
 /**
- * The row whose `field` holding `claimId` proves the transition committed.
- * A `claimId` field is a claim, which is never undone, so any other value or a
- * missing row proves it did not. Any other field (a consent row's `id`, a
- * disconnect's `generation`) proves only a match, and only once the writer
- * has had `OAUTH_EVENT_SETTLE_MS` to settle the event itself.
+ * What proves the transition committed, so a read can settle an event its
+ * writer left pending:
+ * - `claim`: the row `id` of `model` stores `claimId` in its `claimId`
+ *   column. A claim is never undone, so another stored claim or a missing row
+ *   proves it never will; an unclaimed row leaves the event pending.
+ * - `generation`: the user, client and resource's disconnect generation is no
+ *   longer `claimId`, the generation the disconnect superseded. Only a
+ *   disconnect moves it, and every disconnect from that generation shares the
+ *   event, so a moved generation proves it; an unmoved one leaves it pending.
+ * - `writer`: only the writer settles it (an approval, which commits its event
+ *   before it hands out the code).
  */
-export interface EventWitness {
-  model: string;
-  id: string;
-  field: string;
-}
+export type EventWitness =
+  | { kind: 'claim'; model: string; id: string }
+  | { kind: 'generation' }
+  | { kind: 'writer' };
 
 export interface StagedEventInput {
+  /** A fixed ID, for an event several writers share; a fresh one otherwise. */
+  id?: string;
   kind: OAuthLifecycleEventKind;
   userId: string;
   clientId: string;
@@ -102,8 +103,8 @@ export function createEventSchema(): AuthFnSchemaDefinition['schemas'] {
       resource: { type: 'string', required: true, fieldName: 'resource' },
       grantId: ref('grant_id', false),
       tokenKind: { type: 'string', required: false, fieldName: 'token_kind', maxLength: 16 },
-      witnessModel: { type: 'string', required: true, fieldName: 'witness_model', maxLength: 64 },
-      witnessId: ref('witness_id'),
+      witnessModel: { type: 'string', required: false, fieldName: 'witness_model', maxLength: 64 },
+      witnessId: ref('witness_id', false),
       witnessField: { type: 'string', required: true, fieldName: 'witness_field', maxLength: 64 },
       claimId: { type: 'string', required: true, fieldName: 'claim_id', maxLength: 64 },
       occurredAt: date('occurred_at'),
@@ -130,19 +131,32 @@ function createEventId(now: Date): string {
   return `oev_${time}${sequence.toString(16).padStart(8, '0')}_${randomBytes(8).toString('hex')}`;
 }
 
+/** Generation-witnessed events of one disconnect transition share this ID. */
+export function disconnectEventId(
+  triple: { userId: string; clientId: string; resource: string },
+  superseded: string,
+  supersededAt: Date | null
+): string {
+  const time = Math.max(0, supersededAt?.getTime() ?? 0).toString(16).padStart(12, '0');
+  const key = createHash('sha256')
+    .update(JSON.stringify([triple.userId, triple.clientId, triple.resource, superseded]))
+    .digest('hex');
+  return `oev_${time}ffffffff_${key.slice(0, 32)}`;
+}
+
 /** The row `stageEvent` inserts; the caller inserts it before the commit point. */
 export function buildEventRow(input: StagedEventInput): EventRow {
   return {
-    id: createEventId(input.now),
+    id: input.id ?? createEventId(input.now),
     kind: input.kind,
     userId: input.userId,
     clientId: input.clientId,
     resource: input.resource,
     grantId: input.grantId ?? null,
     tokenKind: input.tokenKind ?? null,
-    witnessModel: input.witness.model,
-    witnessId: input.witness.id,
-    witnessField: input.witness.field,
+    witnessModel: input.witness.kind === 'claim' ? input.witness.model : '',
+    witnessId: input.witness.kind === 'claim' ? input.witness.id : '',
+    witnessField: input.witness.kind,
     claimId: input.claimId,
     occurredAt: input.now,
     committedAt: null,
@@ -150,7 +164,7 @@ export function buildEventRow(input: StagedEventInput): EventRow {
   };
 }
 
-function findEvent(store: Scope, id: string): Promise<EventRow | null> {
+export function findEvent(store: Scope, id: string): Promise<EventRow | null> {
   return store.database.findOne<EventRow>({
     model: OAUTH_EVENTS_MODEL,
     where: [{ field: 'id', operator: 'eq', value: id }],
@@ -158,19 +172,34 @@ function findEvent(store: Scope, id: string): Promise<EventRow | null> {
   });
 }
 
-/** Marks a pending event committed; true when it is committed (by this call or earlier). */
-async function markCommitted(store: Scope, row: EventRow, now: Date): Promise<boolean> {
-  await store.database.updateMany({
-    model: OAUTH_EVENTS_MODEL,
-    where: [{ field: 'id', operator: 'eq', value: row.id }, { field: 'committedAt', operator: 'eq', value: null }],
-    data: { committedAt: now },
-    namespace: namespace(store)
-  });
-  return Boolean((await findEvent(store, row.id))?.committedAt);
+/**
+ * Marks a pending event committed and reads it back: true once it is
+ * committed, by this call or earlier, or already acknowledged (gone). Only a
+ * `writer` event's own writer and a read that finds a `claim` event's claim
+ * stored by someone else drop a pending row, so a missing row is an
+ * acknowledged one wherever this is used. When the write fails, the read-back
+ * still decides; when that fails too, the error is thrown.
+ */
+export async function markEventCommitted(store: Scope, id: string, now: Date): Promise<boolean> {
+  let writeError: { error: unknown } | undefined;
+  try {
+    await store.database.updateMany({
+      model: OAUTH_EVENTS_MODEL,
+      where: [{ field: 'id', operator: 'eq', value: id }, { field: 'committedAt', operator: 'eq', value: null }],
+      data: { committedAt: now },
+      namespace: namespace(store)
+    });
+  } catch (error) {
+    writeError = { error };
+  }
+  const row = await findEvent(store, id);
+  if (!row || row.committedAt) return true;
+  if (writeError) throw writeError.error;
+  return false;
 }
 
 /** Drops a pending event; a committed one is kept. */
-async function dropPending(store: Scope, id: string): Promise<void> {
+export async function dropPendingEvent(store: Scope, id: string): Promise<void> {
   await store.database.deleteMany({
     model: OAUTH_EVENTS_MODEL,
     where: [{ field: 'id', operator: 'eq', value: id }, { field: 'committedAt', operator: 'eq', value: null }],
@@ -179,86 +208,60 @@ async function dropPending(store: Scope, id: string): Promise<void> {
 }
 
 /**
- * The writer's own settlement once its transition committed. Best effort: a
- * failure leaves the event pending for a read to settle from its commit row.
- * If a read already dropped it (the commit landed after `OAUTH_EVENT_SETTLE_MS`),
- * a committed copy with a fresh ID is recorded instead.
+ * Best-effort settlement of a `claim` or `generation` event by its writer once
+ * the outcome is known; a failure leaves it pending for a read to settle from
+ * its witness.
  */
-export async function commitStagedEvent(
-  store: Scope,
-  row: EventRow,
-  insert: (row: EventRow) => Promise<void>,
-  now: Date
-): Promise<void> {
+export async function settleWitnessedEvent(store: Scope, id: string, committed: boolean, now: Date): Promise<void> {
   try {
-    if (!(await markCommitted(store, row, now))) {
-      await insert({ ...row, id: createEventId(now), committedAt: now });
+    if (committed) {
+      await markEventCommitted(store, id, now);
+    } else {
+      await dropPendingEvent(store, id);
     }
   } catch {
-    // A read settles it from the commit row.
+    // A read settles it from its witness.
   }
 }
 
-/** The writer's own settlement when its transition did not commit; best effort. */
-export async function abandonStagedEvent(store: Scope, row: EventRow): Promise<void> {
-  try {
-    await dropPending(store, row.id);
-  } catch {
-    // A read settles it from the commit row.
-  }
+/** The user, client and resource's current disconnect generation (as `readGeneration`). */
+async function currentGeneration(store: Scope, row: EventRow): Promise<string> {
+  const rows = await store.database.findMany<{ id: string; generation: string }>({
+    model: 'oauth_provider_disconnects',
+    where: [
+      { field: 'userId', operator: 'eq', value: row.userId },
+      { field: 'clientId', operator: 'eq', value: row.clientId },
+      { field: 'resource', operator: 'eq', value: row.resource }
+    ],
+    namespace: namespace(store)
+  });
+  const [first] = rows.sort((a, b) => (a.id < b.id ? -1 : 1));
+  return first?.generation ?? 'initial';
 }
 
 type Settlement = 'committed' | 'dropped' | 'pending';
 
-/** What the commit row says about a pending event; see `EventWitness`. */
-async function witnessed(store: Scope, row: EventRow, now: Date): Promise<Settlement> {
-  const witness = await store.database.findOne<Record<string, unknown>>({
+/** What the witness says about a pending event; see `EventWitness`. */
+async function witnessed(store: Scope, row: EventRow): Promise<Settlement> {
+  if (row.witnessField === 'generation') {
+    return (await currentGeneration(store, row)) === row.claimId ? 'pending' : 'committed';
+  }
+  if (row.witnessField !== 'claim') return 'pending';
+  const witness = await store.database.findOne<{ claimId?: string | null }>({
     model: row.witnessModel,
     where: [{ field: 'id', operator: 'eq', value: row.witnessId }],
     namespace: namespace(store)
   });
-  const value = witness?.[row.witnessField];
-  const settled = now.getTime() - new Date(row.createdAt).getTime() >= OAUTH_EVENT_SETTLE_MS;
-  if (row.witnessField === 'claimId') {
-    if (value === row.claimId) return 'committed';
-    return value === undefined || value === null ? (witness && !settled ? 'pending' : 'dropped') : 'dropped';
-  }
-  if (!settled) return 'pending';
-  return value === row.claimId ? 'committed' : 'dropped';
+  if (!witness) return 'dropped';
+  if (witness.claimId === row.claimId) return 'committed';
+  return witness.claimId ? 'dropped' : 'pending';
 }
 
 async function settle(store: Scope, row: EventRow, now: Date): Promise<boolean> {
-  const outcome = await witnessed(store, row, now);
-  if (outcome === 'committed') return markCommitted(store, row, now);
-  if (outcome === 'dropped') await dropPending(store, row.id);
+  const outcome = await witnessed(store, row);
+  if (outcome === 'committed') return markEventCommitted(store, row.id, now);
+  if (outcome === 'dropped') await dropPendingEvent(store, row.id);
   return false;
-}
-
-/**
- * Commits pending events whose commit row proves them right now, before a
- * write deletes or supersedes that row (a consent merged or removed, a new
- * disconnect generation).
- */
-export async function commitWitnessedEvents(
-  store: Scope,
-  where: Array<{ field: string; operator: 'eq' | 'in'; value: unknown }>,
-  now: Date
-): Promise<void> {
-  const pending = await store.database.findMany<EventRow>({
-    model: OAUTH_EVENTS_MODEL,
-    where: [...where, { field: 'committedAt', operator: 'eq', value: null }],
-    namespace: namespace(store)
-  });
-  for (const row of pending) {
-    const witness = await store.database.findOne<Record<string, unknown>>({ // NOSONAR S9382: few rows per triple
-      model: row.witnessModel,
-      where: [{ field: 'id', operator: 'eq', value: row.witnessId }],
-      namespace: namespace(store)
-    });
-    if (witness?.[row.witnessField] === row.claimId) {
-      await markCommitted(store, row, now); // NOSONAR S9382
-    }
-  }
 }
 
 function toEvent(row: EventRow): OAuthLifecycleEvent {
@@ -294,11 +297,13 @@ export interface OAuthLifecycleEventPage {
  * starts with the staging time), up to `limit` stored rows per page, so a
  * page can hold fewer events than `limit` and still have a `nextCursor`.
  *
- * Every event is stored before its transition commits, under the same claim,
- * so a crash, a concurrent request or an unavailable audit sink cannot lose a
- * committed one, and one whose transition never committed is never returned.
- * A read settles the pending events it passes from their commit rows; an
- * event still in flight is skipped and found by a later pass.
+ * Every event is stored before its transition commits and is bound to it
+ * (see `EventWitness`), so a crash, a concurrent request or an unavailable
+ * audit sink cannot lose a committed one, and one whose transition never
+ * committed is never returned. A read settles the pending events it passes
+ * from their witnesses; an event still in flight is skipped and found by a
+ * later pass, and one whose transition failed stays pending, never returned,
+ * until it is settled or its user is erased.
  *
  * Delivery is at least once: deliver each event to your audit sink keyed by
  * its `id`, then `acknowledgeOAuthLifecycleEvents`. Until acknowledged an

@@ -30,7 +30,6 @@ import type { OAuthProviderPluginConfig, OAuthProviderPluginRuntimeConfig } from
 export { OAUTH_AUTHORIZE_PATH } from './authorize/index.js';
 export {
   acknowledgeOAuthLifecycleEvents,
-  OAUTH_EVENT_SETTLE_MS,
   OAUTH_EVENTS_DEFAULT_PAGE_SIZE,
   OAUTH_EVENTS_MAX_PAGE_SIZE,
   readOAuthLifecycleEvents,

@@ -3,7 +3,6 @@ import { hashSecret } from 'authfn/core/sessions';
 import {
   acknowledgeOAuthLifecycleEvents,
   disconnectOAuthClient,
-  OAUTH_EVENT_SETTLE_MS,
   readOAuthLifecycleEvents,
   verifyOAuthAccessToken,
   type OAuthLifecycleEvent,
@@ -84,14 +83,15 @@ describe.each([['memory', false], ['SQL', true]])('OAuth lifecycle events (%s)',
     expect(await disconnectOAuthClient(store, triple)).toBe(0);
 
     const first = await readAll(store, provider);
+    // By ID: staging order, except that a disconnect's ID starts with the time of the generation it superseded.
     expect(kinds(first)).toEqual([
+      'oauth.consent.revoked',
       'oauth.consent.granted',
       'oauth.refresh.rotated',
       'oauth.refresh.reuse_detected',
       'oauth.consent.granted',
       'oauth.token.revoked',
-      'oauth.token.revoked',
-      'oauth.consent.revoked'
+      'oauth.token.revoked'
     ]);
     // Stable IDs and content across repeated reads.
     expect(await readAll(store, provider)).toEqual(first);
@@ -191,18 +191,59 @@ describe.each([['memory', false], ['SQL', true]])('OAuth lifecycle events (%s)',
     expect(kinds(await readAll(store, provider))).toEqual(['oauth.refresh.rotated', 'oauth.refresh.rotated']);
   });
 
-  it('holds an approval in flight until its writer or the settle time decides it', async () => {
+  it('records no grant of consent for an approval that fails or is withdrawn', async () => {
     const provider = await setupProvider({ sql });
     const store = { database: provider.database };
-    // The approval is recorded, then the request stops before it settles its event.
+    const consentRows = () => provider.database.findMany({ model: 'oauth_provider_consents', namespace: 'authfn' });
+    const approve = async () => {
+      expect((await provider.getAuthorize(provider.authorizeQuery())).status).toBe(200);
+      return provider.decide({ ...provider.consents[provider.consents.length - 1].params }, 'approve');
+    };
+
+    // The approval fails before it issues its code.
     provider.control.failNext('oauth_provider_grants', () => true);
-    expect((await provider.getAuthorize(provider.authorizeQuery())).status).toBe(200);
-    const params = provider.consents[provider.consents.length - 1].params;
-    expect((await provider.decide({ ...params }, 'approve')).status).toBe(500);
+    expect((await approve()).status).toBe(500);
     expect(await readAll(store, provider)).toEqual([]);
-    provider.advance(OAUTH_EVENT_SETTLE_MS / 1000);
-    // The consent row was recorded, so the approval stands.
-    expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.granted']);
+    expect(await consentRows()).toEqual([]);
+
+    // The approval's own commit point, its event, fails: no code, no consent.
+    provider.control.failNext(EVENTS, ({ data }) => data?.committedAt !== undefined, 'updateManyRejected');
+    expect((await approve()).status).toBe(500);
+    expect(await readAll(store, provider)).toEqual([]);
+    expect(await consentRows()).toEqual([]);
+
+    // Disconnected while the approval runs: it is withdrawn, the disconnect is recorded.
+    const reached = provider.control.arm('oauth_provider_codes');
+    const approval = approve();
+    await reached;
+    await disconnectOAuthClient(store, { userId: provider.user.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON });
+    provider.control.release();
+    const body = await (await approval).json() as { data: { redirectTo: string } };
+    expect(new URL(body.data.redirectTo).searchParams.get('error')).toBe('access_denied');
+    expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.revoked']);
+  });
+
+  it('records a disconnect once, also when concurrent, retried or left unsettled by its writer', async () => {
+    const provider = await setupProvider({ sql });
+    const store = { database: provider.database };
+    const triple = { userId: provider.user.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON };
+    await provider.obtainTokens();
+    await acknowledgeOAuthLifecycleEvents(store, (await readAll(store, provider)).map((event) => event.id));
+
+    // Two concurrent disconnects of the same generation share one event.
+    const counts = await Promise.all([disconnectOAuthClient(store, triple), disconnectOAuthClient(store, triple)]);
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1);
+    expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.revoked']);
+    await acknowledgeOAuthLifecycleEvents(store, (await readAll(store, provider)).map((event) => event.id));
+
+    // A disconnect whose writer cannot settle its event: a read settles it from the moved generation.
+    await provider.obtainTokens();
+    await acknowledgeOAuthLifecycleEvents(store, (await readAll(store, provider)).map((event) => event.id));
+    provider.control.failNext(EVENTS, ({ data }) => data?.committedAt !== undefined, 'updateManyRejected');
+    expect(await disconnectOAuthClient(store, triple)).toBe(1);
+    // A retry finds nothing left to end.
+    expect(await disconnectOAuthClient(store, triple)).toBe(0);
+    expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.revoked']);
   });
 
   it('records one transition for concurrent requests', async () => {
