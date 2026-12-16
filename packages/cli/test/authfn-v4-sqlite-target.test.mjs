@@ -19,7 +19,7 @@ register('data:text/javascript,' + encodeURIComponent(`
     return next(specifier, context);
   }
 `), import.meta.url);
-const { refuseSQLiteAuthFnUpgrade, resolveSQLiteAuthFnTarget } = await import('../src/utils/authfn-v4-sqlite-target.ts');
+const { resolveSQLiteAuthFnTarget } = await import('../src/utils/authfn-v4-sqlite-target.ts');
 const { createMigrationPlan, diffTables } = await import('../src/utils/schema-diff.ts');
 const { generateDrizzleMigration, generateKyselyMigration } = await import('../src/utils/generators.ts');
 
@@ -51,13 +51,12 @@ function fixture(t, { version = 3, table = tokenTable, trackerTable = tracker, t
   return { db, catalog, read };
 }
 
-async function assertRefusedAtBoundary(db, adapter, read, catalog, expected) {
+/** Resolution reads the target without changing the database; the planner and migration take it from here. */
+async function assertResolved(db, adapter, read, catalog, expected) {
   const before = catalog();
   const target = await resolveSQLiteAuthFnTarget(db, adapter, auth, 3);
   assert.equal(target.version, 3);
   assert.deepEqual({ schema: target.token.schema, name: target.token.name, marker: target.token.marker }, expected);
-  assert.throws(() => refuseSQLiteAuthFnUpgrade(target, auth.version),
-    /verified SQLite AuthFn upgrade of tenant_auth from v3 to v4 is not yet available.*no migration was generated/);
   assert.equal(read(), 3);
   assert.equal(catalog(), before);
   return target;
@@ -66,7 +65,7 @@ async function assertRefusedAtBoundary(db, adapter, read, catalog, expected) {
 test('1. Drizzle resolves the registry table and refuses without the registry key', async (t) => {
   const { db, read, catalog } = fixture(t, { table: 'OAuth Tokens' });
   const mapped = sqliteTable('OAuth Tokens', { id: text('id').primaryKey(), placementRetiredIndexId: text('retired_marker') });
-  await assertRefusedAtBoundary(db, drizzle({ oauth_provider_tokens: mapped }), read, catalog,
+  await assertResolved(db, drizzle({ oauth_provider_tokens: mapped }), read, catalog,
     { schema: 'main', name: 'OAuth Tokens', marker: 'retired_marker' });
 
   // The conventional table exists too, but must never stand in for the missing mapping.
@@ -95,7 +94,7 @@ test('2. Prisma @@map and @map resolve the physical token table, marker and trac
     } },
   };
   const adapter = { type: 'prisma', prisma: { prisma, modelMap: { oauth_provider_tokens: 'oAuthProviderToken' }, schemaVersionsTable: 'schemaVersion' } };
-  const target = await assertRefusedAtBoundary(prisma, adapter, () => read('schema_versions_physical', 'schema_version'), catalog,
+  const target = await assertResolved(prisma, adapter, () => read('schema_versions_physical', 'schema_version'), catalog,
     { schema: 'main', name: 'oauth_tokens_physical', marker: 'retired_marker' });
   assert.deepEqual([target.tracker.name, target.tracker.namespace, target.tracker.version], ['schema_versions_physical', 'ns', 'schema_version']);
 
@@ -119,7 +118,7 @@ test('3. resolution uses the persistent table and refuses a TEMP shadow of the t
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   db.prepare('ATTACH DATABASE ? AS "test attached"').run(join(dir, 'attached.sqlite'));
   db.exec(`CREATE TABLE "test attached"."${tokenTable}" (id TEXT PRIMARY KEY)`);
-  await assertRefusedAtBoundary(db, drizzle(), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
+  await assertResolved(db, drizzle(), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
 
   for (const [setup, shadow] of [
     [`CREATE TEMP TABLE "${tokenTable.toUpperCase()}" (id TEXT)`, `TEMP table temp\\.${tokenTable.toUpperCase()} shadows the token table`],
@@ -160,9 +159,9 @@ test('5. a genuine fresh install still generates the fresh-install migration', a
   assert.equal(read(), 4);
 });
 
-test('6. a cleanly resolved v3 database is refused at the boundary with v3 intact', async (t) => {
+test('6. a cleanly resolved v3 database resolves with v3 intact', async (t) => {
   const { db, read, catalog } = fixture(t);
-  await assertRefusedAtBoundary(db, drizzle(), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
+  await assertResolved(db, drizzle(), read, catalog, { schema: 'main', name: tokenTable, marker: 'placement_retired_index_id' });
   const current = await resolveSQLiteAuthFnTarget(db, drizzle(), { ...auth, version: 3 }, 3);
   assert.equal(current.version, 3);
 });

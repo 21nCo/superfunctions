@@ -51,7 +51,8 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
-import { refuseSQLiteAuthFnUpgrade, resolveSQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
+import { resolveSQLiteAuthFnTarget, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
+import { assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -516,6 +517,7 @@ export async function generateMigrations(
     // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
+    const sqliteTargets = new Map<LibrarySchema, SQLiteAuthFnTarget>();
     const readPostgresVersion = async (namespace: string) => {
       const rawVersion = await connection.adapter.getSchemaVersion(namespace);
       try {
@@ -547,7 +549,13 @@ export async function generateMigrations(
         const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, lib, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
         preflightVersions.set(lib, target.version);
-        if (target.version > 0 && needsAuthFnMarker(lib, target.version)) refuseSQLiteAuthFnUpgrade(target, lib.version);
+        if (target.version > 0 && needsAuthFnMarker(lib, target.version)) {
+          if (lib.unresolvedPlugins?.length) {
+            throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
+              'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
+          }
+          sqliteTargets.set(lib, target);
+        }
       }
       if (lib.pluginDiscoveryError !== undefined) {
         console.error(`   ❌ Error processing ${lib.libraryName}:`, lib.pluginDiscoveryError);
@@ -674,15 +682,19 @@ export async function generateMigrations(
         continue;
       }
 
-      const plan = planPendingMigration({
-        dialect: connection.dialect as Dialect,
-        library: lib,
-        currentVersion,
-        currentTables,
-        postgresSchema,
-        postgresIdentifierLimit: postgresTarget?.identifierLimit,
-        postgresMarker: markers.get(lib),
-      });
+      const sqliteTarget = sqliteTargets.get(lib);
+      const plan = sqliteTarget
+        // Plan and prove the v4 DDL on a disposable copy; the migration re-checks the catalog when it applies.
+        ? (await planSQLiteAuthFnUpgrade(db, config.adapter, lib, sqliteTarget)).plan // NOSONAR S9382: Read catalogs on the shared connection in order.
+        : planPendingMigration({
+          dialect: connection.dialect as Dialect,
+          library: lib,
+          currentVersion,
+          currentTables,
+          postgresSchema,
+          postgresIdentifierLimit: postgresTarget?.identifierLimit,
+          postgresMarker: markers.get(lib),
+        });
       if (plan === null) {
         console.log(`   ✅ Already up-to-date\n`);
         continue;
@@ -717,6 +729,8 @@ export async function generateMigrations(
 
       pendingMigrations.push({ plan, library: lib, tables: lib.tables, adapterType });
     }
+
+    assertSQLiteVerifiedSiblings(pendingMigrations.map(({ plan }) => plan));
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     const isBatchRetry = batch !== undefined;
@@ -806,9 +820,12 @@ export async function generateMigrations(
       console.log(`\n✨ Generated ${generatedFiles.length} migration file(s)`);
       console.log('\n💡 Next steps:');
       console.log('   1. Review the generated migration files');
-      console.log('   2. Apply migrations using your ORM tool:');
+      const verifiedSQLite = pendingMigrations.some(({ plan }) => plan.sqliteVerification);
+      console.log(verifiedSQLite
+        ? '   2. Apply the migrations with your ORM\'s migration runner, which stops on the first error:'
+        : '   2. Apply migrations using your ORM tool:');
       if (adapterType === 'drizzle') {
-        console.log('      npx drizzle-kit push');
+        console.log(verifiedSQLite ? '      drizzle-orm migrate()' : '      npx drizzle-kit push');
       } else if (adapterType === 'prisma') {
         console.log('      npx prisma migrate deploy');
       } else if (adapterType === 'kysely') {

@@ -381,7 +381,6 @@ describe('generate-migration AuthFn v4 preflight', () => {
     }
 
     it.each([
-      { scenario: 'a cleanly resolved v3 database', diagnostic: /verified SQLite AuthFn upgrade of tenant_auth from v3 to v4 is not yet available/ },
       { scenario: 'a v3 tracker row hidden from the adapter', adapterSeesTracker: false, diagnostic: /records v3, but the adapter reads v0/ },
       { scenario: 'a TEMP shadow of the token table', setup: `CREATE TEMP TABLE ${tokenTable} (id TEXT)`, diagnostic: /TEMP table temp\.\S+ shadows the token table/ },
       { scenario: 'a Drizzle registry without the token key', registry: {}, diagnostic: /missing physical mapping for oauth_provider_tokens/ },
@@ -396,6 +395,62 @@ describe('generate-migration AuthFn v4 preflight', () => {
           expect(process.exitCode).toBe(1);
           expect(stderr).toMatch(diagnostic);
           expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|Introspecting/);
+          expect(fs.existsSync(migrationsDir)).toBe(false);
+          expect(read()).toBe(3);
+          expect(catalog()).toBe(before);
+          process.exitCode = undefined;
+        }
+      } finally {
+        db.close();
+      }
+    });
+
+    it('generates the verified v3-to-v4 upgrade, previews it in a dry run, and the file applies once', async () => {
+      const { db, read } = sqliteFixture();
+      try {
+        const preview = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(preview.stderr).toBe('');
+        expect(process.exitCode).toBeUndefined();
+        expect(preview.stdout).toContain('File: ');
+        expect(preview.stdout).toContain('SAVEPOINT superfunctions_authfn_v4;');
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(read()).toBe(3);
+
+        const { stdout, stderr } = await runCli({ mixed: false });
+        expect(stderr).toBe('');
+        expect(stdout).toContain('migration runner, which stops on the first error');
+        const files = fs.readdirSync(migrationsDir);
+        expect(files).toHaveLength(1);
+        const content = fs.readFileSync(path.join(migrationsDir, files[0]), 'utf8');
+        expect(content).toContain('--> statement-breakpoint');
+        db.exec(content);
+        expect(read()).toBe(4);
+        expect(db.prepare('SELECT 1 FROM pragma_table_xinfo(?) WHERE name = ?').get(tokenTable, 'placement_retired_index_id')).toBeTruthy();
+        expect(() => db.exec(content)).toThrow(/AuthFn SQLite migration verification failed/);
+        expect(read()).toBe(4);
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([
+      { scenario: 'a trigger on the token table', setup: `CREATE TRIGGER test_trigger AFTER UPDATE ON ${tokenTable} BEGIN SELECT 1; END`,
+        diagnostic: /trigger main\.test_trigger is on the affected table/ },
+      { scenario: 'a sibling library that changes the token table', plugNamespace: 'tenant_auth_oauth',
+        diagnostic: /pending migration of tenant_auth_oauth also changes tenant_auth_oauth_provider_tokens/ },
+      { scenario: 'a sibling library that writes the same tracker row', plugNamespace: 'TENANT_AUTH',
+        diagnostic: /pending migration of TENANT_AUTH writes the same tracker row/ },
+    ])('refuses the verified upgrade with $scenario before any file or dry-run content', async ({ setup, plugNamespace, diagnostic }) => {
+      const { db, read, catalog } = sqliteFixture();
+      try {
+        if (setup) db.exec(setup);
+        if (plugNamespace) plugFnCliTables = [{ modelName: 'provider_tokens', fields: { id: { type: 'string', required: true } } }];
+        const before = catalog();
+        for (const args of [[], ['--dry-run']]) {
+          const { stdout, stderr } = await runCli({ mixed: Boolean(plugNamespace), plugNamespace, args });
+          expect(process.exitCode).toBe(1);
+          expect(stderr).toMatch(diagnostic);
+          expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|SAVEPOINT/);
           expect(fs.existsSync(migrationsDir)).toBe(false);
           expect(read()).toBe(3);
           expect(catalog()).toBe(before);
@@ -451,7 +506,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it.each(['target', 'planner'])('passes the SQLite %s regressions on the platform SQLite runtime', async (name) => {
+    it.each(['target', 'planner', 'marker'])('passes the SQLite %s regressions on the platform SQLite runtime', async (name) => {
       const suite = fileURLToPath(new URL(`../../test/authfn-v4-sqlite-${name}.test.mjs`, import.meta.url));
       try {
         await promisify(execFile)(process.execPath, ['--experimental-strip-types', '--test', '--test-timeout=10000', suite], { timeout: 30_000 });

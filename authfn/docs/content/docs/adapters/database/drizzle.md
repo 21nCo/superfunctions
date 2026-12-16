@@ -239,6 +239,39 @@ Before replacing attached partition indexes, replica identity indexes, unique in
 `NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
 changes with the owning application. Apply in a transaction without concurrent schema changes.
 
+### AuthFn v4 token-table upgrades on SQLite
+
+Run `superfunctions generate-migration` against the v3 database, with the same
+adapter mappings and persistent attachments the migration will run with, on
+Node.js 22.13 or later (the CLI proves the plan with `node:sqlite`). For
+Drizzle, pass the token table in `adapter.drizzle.schema` and the tracker as
+`adapter.drizzle.schemaVersionsTable`, with explicit column names. For Prisma,
+map the token delegate in `adapter.prisma.modelMap` and expose the marker field
+in the generated client. An existing marker must be nullable, writable, have
+TEXT affinity and default to NULL. The tracker must store the version as an
+INTEGER.
+
+The CLI stops before previewing or writing any file, naming the object, when it
+finds a TEMP shadow, a trigger on an affected table, an incompatible or
+dependent marker, an unresolved plugin, an occupied index name, an index
+replacement that would leave an incoming foreign key without a parent key, or
+another library in the same run that changes the token table or the tracker
+or writes the same tracker row. Correct the reported schema or mapping, or
+generate the other library separately, and regenerate from v3.
+
+The generated migration checks the catalog and the tracker row, runs the
+planned DDL, checks the catalog again and advances the tracker only when every
+check holds, all in one transaction. It rolls back with the tracker still at
+v3 if the schema changed after generation: an object that shadows the token
+table or tracker, a reordered or detached attachment, or SQL that drops,
+renames or recreates the marker. Apply the file with the runner for your
+adapter (Drizzle's `migrate()` with the file and its `meta/_journal.json`
+entry, `prisma migrate deploy`, or the Kysely `Migrator`) and stop on the first
+error. A runner that continues after an error still cannot record v4. After a
+rollback, correct the schema and regenerate. A Kysely down migration restores
+replaced indexes, including their uniqueness and partial predicates, and the
+tracker version. Updating the tracker timestamp keeps its storage type.
+
 ### Generating migrations with Drizzle Kit
 
 For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and

@@ -4,9 +4,11 @@ import type { AdapterConfig } from '../index.js';
 import { sqlitePhysicalModel } from './adapter-helper.js';
 import { assertPlacementId, OAUTH_TOKEN_MODEL, type PlacementIndexId } from './authfn-marker-schema.js';
 import { foldSQLite, sqliteQuery, type SQLiteAuthFnTarget } from './authfn-v4-sqlite-target.js';
-import { generateMigrationStatements } from './generators.js';
+import { generateMigrationStatements, SQLITE_GUARD_PREFIX } from './generators.js';
 import { introspectSQLite, quotePostgresIdentifier as quote, sqliteCatalog } from './introspection.js';
-import { createMigrationPlan, diffTables, resolvePhysicalTableName, type MigrationPlan, type TableDiff } from './schema-diff.js';
+import {
+  createMigrationPlan, diffTables, resolvePhysicalTableName, type MigrationPlan, type SQLiteApplyVerification, type TableDiff,
+} from './schema-diff.js';
 
 type Scratch = import('node:sqlite').DatabaseSync;
 type CatalogObject = { schema: string; type: string; name: string; tbl_name: string; sql: string | null; repeated?: boolean };
@@ -26,6 +28,8 @@ export interface SQLiteAuthFnPlan {
   forward: string[];
   /** DDL that restores the original catalog after forward, including replaced index definitions. */
   inverse: string[];
+  /** The proven DDL and the catalog checks the generated migration evaluates inside its transaction. */
+  verification: SQLiteApplyVerification;
 }
 
 const AUTHFN_MARKER_VERSION = 4;
@@ -35,6 +39,24 @@ const qualified = ({ schema, name }: Location) => `${quote(schema)}.${quote(name
 const describe = (object: Pick<CatalogObject, 'schema' | 'type' | 'name'>) => `${object.type} ${object.schema}.${object.name}`;
 const isVirtual = ({ sql }: CatalogObject) => /^CREATE\s+VIRTUAL\s+TABLE\b/i.test(sql ?? '');
 const value = (row: Record<string, unknown> | undefined) => (row ? Object.values(row)[0] : undefined);
+const sqliteString = (text: string) => "'" + text.replaceAll("'", "''") + "'";
+
+/**
+ * A query that returns, as one JSON text, the catalog entries of one database that the apply-time check compares:
+ * in TEMP every entry but the migration's own guard; elsewhere the affected tables and everything on them, the
+ * planned index names, every view and trigger, tables with a foreign key to an affected table, and any object
+ * that could shadow a catalog pragma function.
+ */
+function catalogQuery(schema: string, tables: string[], indexes: string[]): string {
+  const list = (names: string[]) => (names.length ? names.map(sqliteString).join(', ') : 'NULL');
+  const scope = schema === 'temp'
+    ? `name NOT GLOB '${SQLITE_GUARD_PREFIX}*'`
+    : `(tbl_name COLLATE NOCASE IN (${list(tables)}) OR name COLLATE NOCASE IN (${list(indexes)}) OR type IN ('view', 'trigger')` +
+      ` OR name LIKE 'pragma\\_%' ESCAPE '\\' OR (type = 'table' AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(o.name, ${sqliteString(schema)})` +
+      ` WHERE "table" COLLATE NOCASE IN (${list(tables)}))))`;
+  return `(SELECT json_group_array(json_array(type, name, tbl_name, sql)) FROM (SELECT type, name, tbl_name, sql FROM ${sqliteCatalog(schema)} AS o` +
+    ` WHERE name NOT GLOB 'sqlite_*' AND ${scope} ORDER BY type, name, tbl_name))`;
+}
 
 /** SQLite removes the database qualifier from the object name in catalog CREATE statements. */
 function qualifiedDefinition(schema: string, definition: string): string {
@@ -151,7 +173,7 @@ export async function planSQLiteAuthFnUpgrade(
     ?? refuse(`the library schema does not declare ${OAUTH_TOKEN_MODEL}`);
 
   const query = sqliteQuery(connection);
-  const databases: Array<{ seq: number; name: string }> = await query('PRAGMA database_list');
+  const databases: Array<{ seq: number; name: string; file: string }> = await query('PRAGMA database_list');
   // Copy order: persistent databases first, then TEMP, whose objects may refer to any of them.
   const schemas = ['main', ...databases.filter(({ seq }) => Number(seq) > 1).sort((a, b) => Number(a.seq) - Number(b.seq))
     .map(({ name }) => name), 'temp'];
@@ -370,15 +392,86 @@ export async function planSQLiteAuthFnUpgrade(
     const orphaned = children().find((child) => !foreignKeyValid(child));
     if (orphaned) refuse(`the planned DDL would leave the incoming foreign key on ${orphaned.schema}.${orphaned.name} without a unique parent key`);
 
+    // The catalog the generated migration compares inside its transaction, before forward, after it and after the inverse.
+    const tracker = target.tracker;
+    const scoped = [...new Set([token.schema, tracker.schema])].map((schema) => {
+      const tables = [...schema === token.schema ? [token.name, ...changedNames] : [], ...schema === tracker.schema ? [tracker.name] : []];
+      return { schema, query: catalogQuery(schema, tables, schema === token.schema ? [...claims.keys()] : []) };
+    });
+    const catalogs = [...scoped, { schema: 'temp', query: catalogQuery('temp', [], []) }]
+      .map(({ query: select }) => ({ select, after: String(value(scratch.prepare(`SELECT ${select}`).get())) }));
     const inverse = inverseStatements(plan);
     for (const statement of inverse) scratch.exec(statement);
     if (snapshot(scratch, schemas) !== original) refuse('the inverse DDL does not restore the original catalog');
-    return { plan, forward, inverse };
+    const reverted = catalogs.map(({ select }) => String(value(scratch.prepare(`SELECT ${select}`).get())));
+    const before: string[] = [];
+    for (const [index, { select }] of catalogs.entries()) {
+      const read = String(value((await query(`SELECT ${select}`))[0])); // NOSONAR S9382: Read the shared connection in order.
+      if (read !== reverted[index]) refuse('cannot reproduce the catalog the migration checks on a disposable copy');
+      before.push(read);
+    }
+
+    // Unqualified names resolve in TEMP, then main, then attachments in order: an object of the same name created in an
+    // earlier database, or an attachment reordered or detached, would make the runtime read another table.
+    const lookups: string[] = [];
+    for (const { schema } of scoped.filter(({ schema }) => schema !== 'main')) {
+      const seq = Number(databases.find(({ name }) => name === schema)?.seq);
+      const earlier = databases.filter((database) => Number(database.seq) !== 1 && Number(database.seq) < seq)
+        .sort((a, b) => Number(a.seq) - Number(b.seq)).map(({ name }) => name);
+      lookups.push(`(SELECT json_group_array(name) FROM (SELECT name FROM pragma_database_list WHERE seq <> 1 AND seq <= ` +
+        `(SELECT seq FROM pragma_database_list WHERE name = ${sqliteString(schema)}) ORDER BY seq)) = ${sqliteString(JSON.stringify([...earlier, schema]))}`,
+      `EXISTS (SELECT 1 FROM pragma_database_list WHERE name = ${sqliteString(schema)} AND file <> '')`);
+      const names = [...schema === token.schema ? [token.name, ...changedNames] : [], ...schema === tracker.schema ? [tracker.name] : []];
+      for (const database of earlier) {
+        for (const name of names) {
+          // A qualified reference, such as a Kysely tracker, already reads past an object of the same name.
+          if (live.some((object) => object.schema === database && foldSQLite(object.name) === foldSQLite(name))) continue;
+          lookups.push(`NOT EXISTS (SELECT 1 FROM ${sqliteCatalog(database)} WHERE type IN ('table', 'view') AND name = ${sqliteString(name)} COLLATE NOCASE)`);
+        }
+      }
+    }
+    const predicate = (values: string[]) =>
+      [...lookups, ...catalogs.map(({ select }, index) => `${select} = ${sqliteString(values[index])}`)].join(' AND ');
+    const verification: SQLiteApplyVerification = {
+      forward, inverse, before: predicate(before), after: predicate(catalogs.map(({ after }) => after)), reverted: predicate(reverted),
+      tracker: { schema: tracker.schema, table: tracker.name, namespace: tracker.namespace, version: tracker.version,
+        ...(tracker.timestamp ? { timestamp: tracker.timestamp } : {}) },
+      affectedTables: [...new Set(affected)],
+    };
+    // The check the migration starts with must hold now, or the migration could never apply.
+    if (Number(value((await query(`SELECT (${verification.before}) AS ok`))[0])) !== 1) { // NOSONAR S9382: Read the shared connection in order.
+      refuse('the catalog check the migration runs before its DDL does not hold on the connected database');
+    }
+    plan.sqliteVerification = verification;
+    return { plan, forward, inverse, verification };
   } catch (error) {
     if ((error as Error).message.startsWith('Cannot verify the SQLite AuthFn upgrade')) throw error;
     return refuse((error as Error).message);
   } finally {
     scratch.close();
+  }
+}
+
+/**
+ * Refuse a batch in which another pending migration writes the tracker row of a verified SQLite AuthFn upgrade
+ * or creates or alters one of its tables. A drop is only rendered as a comment, so it changes nothing.
+ */
+export function assertSQLiteVerifiedSiblings(plans: MigrationPlan[]): void {
+  for (const plan of plans) {
+    const verification = plan.sqliteVerification;
+    if (!verification) continue;
+    for (const sibling of plans) {
+      if (sibling === plan) continue;
+      if (foldSQLite(sibling.namespace) === foldSQLite(plan.namespace)) {
+        throw new Error(`Cannot verify the SQLite AuthFn upgrade of ${plan.namespace}: the pending migration of ${sibling.namespace} ` +
+          'writes the same tracker row. Use distinct namespaces and regenerate.');
+      }
+      const overlap = sibling.changes.find(({ action, tableName }) => action !== 'drop' && verification.affectedTables.includes(foldSQLite(tableName)));
+      if (overlap) {
+        throw new Error(`Cannot verify the SQLite AuthFn upgrade of ${plan.namespace}: the pending migration of ${sibling.namespace} ` +
+          `also changes ${overlap.tableName}. Generate the libraries separately.`);
+      }
+    }
   }
 }
 

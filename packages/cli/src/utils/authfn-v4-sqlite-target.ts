@@ -141,10 +141,3 @@ function kyselyTable(reference: string): [string | undefined, string] {
   const [schema, name] = table.split('.').map((part) => part.trim());
   return [schema, name];
 }
-
-/** The verified SQLite AuthFn v4 upgrade is not available yet (AUTH-87). */
-export function refuseSQLiteAuthFnUpgrade(target: SQLiteAuthFnTarget, toVersion: number): never {
-  const token = target.token?.exists ? `${target.token.schema}.${target.token.name}` : 'no existing token table';
-  throw new Error(`The verified SQLite AuthFn upgrade of ${target.namespace} from v${target.version} to v${toVersion} is not yet available ` +
-    `(token table: ${token}; tracker: ${target.tracker.schema}.${target.tracker.name}). Keep the current schema; no migration was generated.`);
-}
