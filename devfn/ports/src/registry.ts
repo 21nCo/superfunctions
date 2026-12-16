@@ -147,7 +147,7 @@ async function proxyClaimHasNoBoundListener(stateDir: string, ports: readonly nu
   let adminPort: number;
   try { adminPort = requestedProxySettings().adminPort; } catch { return false; }
   // The old Caddy's recorded admin port still counts after a settings change.
-  const recordedAdmin = owner?.ports?.adminPort;
+  const recordedAdmin = owner ? owner.ports?.adminPort ?? defaultProxySettings().adminPort : undefined;
   return await isPortAvailable(adminPort, "tcp", "127.0.0.1") && (recordedAdmin === undefined || await isPortAvailable(recordedAdmin, "tcp", "127.0.0.1"));
 }
 

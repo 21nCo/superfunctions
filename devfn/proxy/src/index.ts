@@ -168,7 +168,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   const publicRoutes = routes.filter(isPublic);
   // strict_sni_host keyed by the first bound address applies to every bind of
   // that server; a bare :port key silently matches nothing under default_bind.
-  const lines = ["{", `  admin 127.0.0.1:${adminPort}`, `  http_port ${ports.httpPort}`, `  https_port ${ports.httpsPort}`, `  default_bind 127.0.0.1${ipv6Loopback ? " [::1]" : ""}`, "  skip_install_trust", "  auto_https disable_redirects", "  persist_config off",
+  const lines = ["{", `  admin 127.0.0.1:${adminPort}`, `  http_port ${ports.httpPort}`, `  https_port ${ports.httpsPort}`, `  default_bind 127.0.0.1${ipv6Loopback ? " [::1]" : ""}`, "  skip_install_trust", "  auto_https disable_redirects",
     ...(publicRoutes.length ? [`  servers 127.0.0.1:${publicPort} {`, "    strict_sni_host on", "  }"] : []), "}", ""];
   const hosts = new Map<string, ProxyRoute[]>();
   const publicHosts = new Map<string, ProxyRoute[]>();
@@ -288,7 +288,7 @@ async function listenerAccepts(port: number, host: string): Promise<boolean> {
 /** Whether anything answers HTTP on the admin port. A plain request, because fetch refuses some ports (for example 6000) before connecting. */
 async function adminAnswers(adminPort: number): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/config/", timeout: 1000 }, (response) => { response.resume(); resolve(true); });
+    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/config/", timeout: 1000, signal: AbortSignal.timeout(1000) }, (response) => { response.resume(); resolve(true); });
     request.once("timeout", () => { request.destroy(); resolve(false); });
     request.once("error", () => resolve(false));
   });
@@ -482,6 +482,7 @@ export class CaddyProxyController {
       // Render exactly as activation does: activated siblings use their
       // private certificate snapshots, not sources that may since be gone.
       const effective = await effectiveProxySettings(this.stateDir);
+      if (effective.running && effective.requested === undefined) requestedProxySettings();
       if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
       const settings = effective.settings;
       const config = this.renderState({ version: 1, routes: candidateRoutes }, await ipv6LoopbackAvailable(), settings);
@@ -499,8 +500,13 @@ export class CaddyProxyController {
       const adminResponds = await adminAnswers(settings.adminPort);
       const scan = await scanListenerState(false);
       // A reused PID proves nothing about the old Caddy: the admin port it recorded must be free too.
-      const staleAdminHeld = ownerStatus === "identity-mismatch" && owner !== null && !await isPortAvailable(owner.ports?.adminPort ?? defaultProxySettings().adminPort, "tcp", "127.0.0.1");
-      if (ownerStatus === "active" ? !adminResponds : adminResponds || staleAdminHeld || !await isPortAvailable(settings.adminPort, "tcp", "127.0.0.1")) {
+      const staleAdminPort = owner?.ports?.adminPort ?? defaultProxySettings().adminPort;
+      const staleAdminHeld = ownerStatus === "identity-mismatch" && owner !== null && !await isPortAvailable(staleAdminPort, "tcp", "127.0.0.1");
+      if (staleAdminHeld) {
+        throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy (pid ${owner?.pid}) is no longer running, but its admin port ${staleAdminPort} is held${describeHolder(scan.listeners, staleAdminPort)}. DevFn cannot tell whether that holder is its old Caddy. If it is not, remove ${this.ownerPath} and retry.`,
+          { port: staleAdminPort });
+      }
+      if (ownerStatus === "active" ? !adminResponds : adminResponds || !await isPortAvailable(settings.adminPort, "tcp", "127.0.0.1")) {
         throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The Caddy admin listener on port ${settings.adminPort} is missing or owned by another process${describeHolder(scan.listeners, settings.adminPort)}. Set ${ADMIN_PORT_ENV} to a free port to give DevFn's Caddy its own admin endpoint.`,
           { port: settings.adminPort, setting: ADMIN_PORT_ENV });
       }
@@ -825,7 +831,7 @@ export class CaddyProxyController {
         const oldAdmin = owner.ports?.adminPort ?? defaultProxySettings().adminPort;
         if (!await isPortAvailable(settings.adminPort, "tcp", "127.0.0.1") || !await isPortAvailable(oldAdmin, "tcp", "127.0.0.1")) {
           await rm(candidate, { force: true });
-          throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", "The recorded DevFn Caddy PID belongs to a different live process and the Caddy admin listener is occupied.");
+          throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy PID belongs to a different live process and a Caddy admin port (${oldAdmin} recorded, ${settings.adminPort} requested) is occupied.`);
         }
         await rm(this.ownerPath, { force: true });
         owner = null;
@@ -1011,6 +1017,7 @@ export class CaddyProxyController {
       if (routes.length) {
         // New routes would reconfigure a Caddy that is running with other ports.
         const effective = await effectiveProxySettings(this.stateDir);
+        if (effective.running && effective.requested === undefined) requestedProxySettings();
         if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
       }
       const state = await this.read();
