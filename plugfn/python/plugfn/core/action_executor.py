@@ -467,7 +467,7 @@ class ActionExecutor:
         successful = len([log for log in logs if log.get("success")])
         failed = total - successful
 
-        avg_duration = 0
+        avg_duration: float = 0
         if logs:
             avg_duration = sum(log.get("duration", 0) for log in logs) / len(logs)
 
