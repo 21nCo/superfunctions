@@ -793,10 +793,16 @@ export class CaddyProxyController {
       const confirmed = new Promise<boolean>((resolve) => {
         pingback.on("connection", (socket) => {
           pingbackSockets.add(socket);
-          const chunks: Buffer[] = [];
-          socket.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+          // Caddy 2.10 keeps the connection open after echoing the nonce, so
+          // the nonce is checked as it arrives rather than waiting for EOF.
+          // The buffer never grows past the nonce: a mismatch or overflow drops the connection.
+          let received = Buffer.alloc(0);
+          socket.on("data", (chunk: Buffer) => {
+            received = Buffer.concat([received, chunk]);
+            if (received.length > nonce.length || !nonce.subarray(0, received.length).equals(received)) { socket.destroy(); return; }
+            if (received.length === nonce.length) resolve(true);
+          });
           socket.once("error", () => undefined);
-          socket.once("end", () => { if (Buffer.concat(chunks).equals(nonce)) resolve(true); });
         });
       });
       try { await new Promise<void>((resolve, reject) => { pingback.once("error", reject); pingback.listen(0, "127.0.0.1", resolve); }); }
