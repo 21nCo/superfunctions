@@ -23,10 +23,21 @@ import {
   eraseOAuthUserData,
   type OAuthStore
 } from './store.js';
+import { createEventSchema } from './events.js';
 import { createTokenRoute } from './token/index.js';
 import type { OAuthProviderPluginConfig, OAuthProviderPluginRuntimeConfig } from './types.js';
 
 export { OAUTH_AUTHORIZE_PATH } from './authorize/index.js';
+export {
+  acknowledgeOAuthLifecycleEvents,
+  OAUTH_EVENTS_DEFAULT_PAGE_SIZE,
+  OAUTH_EVENTS_MAX_PAGE_SIZE,
+  readOAuthLifecycleEvents,
+  type OAuthLifecycleEvent,
+  type OAuthLifecycleEventKind,
+  type OAuthLifecycleEventPage,
+  type ReadOAuthLifecycleEventsOptions
+} from './events.js';
 export {
   OAUTH_DEVICE_AUTHORIZATION_PATH,
   OAUTH_DEVICE_CODE_GRANT_TYPE,
@@ -85,12 +96,12 @@ export function authFnOAuthProviderPlugin(
 ): AuthFnPlugin<typeof OAUTH_PROVIDER_PLUGIN_NAME, OAuthProviderPluginRuntimeConfig, true> {
   return {
     name: OAUTH_PROVIDER_PLUGIN_NAME,
-    // A custom schema predating client registration or the device grant
-    // still gets their tables, which `resolveClient` and token validity
-    // read; a table it defines itself is kept.
+    // A custom schema predating client registration, the device grant or
+    // lifecycle events still gets their tables, which `resolveClient`, token
+    // validity and the recorded transitions use; a table it defines itself is kept.
     schema: () => config.schema ? [
       ...config.schema,
-      ...[...createRegistrationSchema(), ...createDeviceSchema()]
+      ...[...createRegistrationSchema(), ...createDeviceSchema(), ...createEventSchema()]
         .filter((table) => !config.schema!.some((own) => own.modelName === table.modelName))
     ] : createOAuthProviderSchema(),
     // Account deletion erases the user's provider data once the user row is
