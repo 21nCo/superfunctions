@@ -31,6 +31,11 @@ from ..types import (
 ASSERTION_HEADER = "x-authfn-routing-assertion"
 MISMATCH_HEADER = "x-authfn-routing-mismatch"
 INTERNAL_HEADER_PREFIX = "x-authfn-routing-"
+# Domain label of the keyed request binding. It derives the binding key from a routing key and
+# prefixes every binding message, so a binding can never be read as a signed payload.
+KEYED_REQUEST_BINDING_LABEL = b"authfn-routing-request-binding-v2"
+KEYED_REQUEST_BINDING_VERSION = 2
+REQUEST_BINDINGS = ("keyed", "legacy")
 
 
 @dataclass
@@ -150,6 +155,9 @@ class CanonicalRoutingConfig:
     keyring: Optional[RoutingKeyring] = None
     replay_store: Optional[Any] = None
     clock_skew_seconds: int = 5
+    # Accepts assertions from gateways that still send the legacy binding (clear path and
+    # query plus an unkeyed body digest). Turn it off once every gateway sends the keyed binding.
+    accept_legacy_request_binding: bool = True
 
 
 @dataclass(frozen=True)
@@ -184,6 +192,10 @@ class CanonicalGatewayOptions:
     handle_global: Optional[Callable[[Any, RouteClassification], Any]] = None
     base_path: str = "/auth"
     assertion_ttl_seconds: int = 20
+    # "keyed" (default) binds method, path, query, and body with a keyed MAC, so the assertion
+    # carries no path, query, or body digest. "legacy" sends the earlier clear path and query
+    # plus an unkeyed body digest, only for cells that cannot yet verify the keyed binding.
+    request_binding: str = "keyed"
     placement_cache_ttl_seconds: float = 5.0
     placement_cache_max_entries: int = 10_000
     clock_skew_seconds: int = 5
@@ -203,6 +215,8 @@ class CanonicalGateway:
             raise ConfigError("AuthFn placement cache maximum must be positive")
         if not 0 <= options.clock_skew_seconds <= 60:
             raise ConfigError("AuthFn gateway clock skew must be between 0 and 60 seconds")
+        if options.request_binding not in REQUEST_BINDINGS:
+            raise ConfigError("AuthFn request binding must be 'keyed' or 'legacy'")
         self.options = options
         self.public_authority = _normalize_authority(options.public_authority)
         self.base_path = _normalize_base_path(options.base_path)
@@ -311,8 +325,8 @@ class CanonicalGateway:
         if not cell or cell.region_id != placement.region_id:
             return _error_response(request, RoutingCellUnavailableError())
         issued_at = int(self.options.clock())
-        parsed_url = urlparse(request.url)
-        payload = {
+        nonce = secrets.token_urlsafe(18)
+        payload: Dict[str, Any] = {
             "kind": "request",
             "keyId": self.options.keyring.active.key_id,
             "identityKey": identity.identity_key,
@@ -320,13 +334,26 @@ class CanonicalGateway:
             "epoch": placement.epoch,
             "requestId": _request_id(request),
             "method": request.method,
-            "path": _path_and_query(parsed_url),
             "audience": cell.audience,
             "issuedAt": issued_at,
             "expiresAt": issued_at + self.options.assertion_ttl_seconds,
-            "nonce": secrets.token_urlsafe(18),
-            "bodySha256": _body_digest(request._body),
+            "nonce": nonce,
         }
+        path_and_query = _path_and_query(urlparse(request.url))
+        if self.options.request_binding == "legacy":
+            payload["path"] = path_and_query
+            payload["bodySha256"] = _body_digest(request._body)
+        else:
+            payload["bindingVersion"] = KEYED_REQUEST_BINDING_VERSION
+            payload["requestMac"] = _b64(
+                _keyed_request_binding(
+                    self.options.keyring.active.secret,
+                    nonce=nonce,
+                    method=request.method,
+                    path_and_query=path_and_query,
+                    body_digest=hashlib.sha256(request._body).digest(),
+                )
+            )
         routed = _strip_routing_headers(request)
         routed.headers[ASSERTION_HEADER] = _sign(payload, self.options.keyring)
         try:
@@ -396,6 +423,8 @@ def create_cell_routing_middleware(
     _validate_keyring(keyring)
     if not 0 <= routing.clock_skew_seconds <= 60:
         raise ConfigError("AuthFn cell clock skew must be between 0 and 60 seconds")
+    if not isinstance(routing.accept_legacy_request_binding, bool):
+        raise ConfigError("AuthFn cell accept_legacy_request_binding must be a boolean")
 
     async def middleware(request: Any, context: Any, next_handler: Callable[..., Any]) -> Response:
         buffered = await _buffer_request(
@@ -410,14 +439,13 @@ def create_cell_routing_middleware(
             payload = _verify(token, keyring, time.time, routing.clock_skew_seconds)
             if payload.get("kind") != "request":
                 raise RoutingAssertionInvalidError()
-            if (
-                payload.get("audience") != cell_audience
-                or payload.get("requestId") != _request_id(buffered)
-                or payload.get("method") != buffered.method
-                or payload.get("path") != _path_and_query(urlparse(buffered.url))
-                or payload.get("bodySha256") != _body_digest(buffered._body)
-            ):
-                raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
+            _validate_request_binding(
+                payload,
+                buffered,
+                cell_audience,
+                keyring,
+                accept_legacy=routing.accept_legacy_request_binding,
+            )
             if not await replay_store.claim(
                 payload["nonce"], payload["expiresAt"] + routing.clock_skew_seconds
             ):
@@ -796,6 +824,71 @@ def _body_digest(body: bytes) -> str:
     return _b64(hashlib.sha256(body).digest())
 
 
+def _validate_request_binding(
+    payload: Dict[str, Any],
+    request: _BufferedRequest,
+    audience: str,
+    keyring: RoutingKeyring,
+    *,
+    accept_legacy: bool,
+) -> None:
+    """Verifies audience, request id, method, and the path, query, and body binding.
+
+    A legacy assertion is accepted only while the cell still allows legacy gateways.
+    """
+    keyed = "bindingVersion" in payload
+    if not keyed and not accept_legacy:
+        raise RoutingAssertionInvalidError("Gateway routing assertion uses a retired request binding")
+    if (
+        payload.get("audience") != audience
+        or payload.get("requestId") != _request_id(request)
+        or payload.get("method") != request.method
+    ):
+        raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
+    path_and_query = _path_and_query(urlparse(request.url))
+    body_digest = hashlib.sha256(request._body).digest()
+    if keyed:
+        # _verify accepted the assertion, so its key is in the keyring.
+        key = next(
+            entry for entry in [keyring.active, *keyring.previous] if entry.key_id == payload["keyId"]
+        )
+        expected = _keyed_request_binding(
+            key.secret,
+            nonce=payload["nonce"],
+            method=request.method,
+            path_and_query=path_and_query,
+            body_digest=body_digest,
+        )
+        try:
+            actual = _unb64(payload["requestMac"])
+        except Exception:  # noqa: BLE001
+            actual = b""
+        matches = hmac.compare_digest(actual, expected)
+    else:
+        matches = payload.get("path") == path_and_query and payload.get("bodySha256") == _b64(body_digest)
+    if not matches:
+        raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
+
+
+def _keyed_request_binding(
+    secret: bytes | str,
+    *,
+    nonce: str,
+    method: str,
+    path_and_query: str,
+    body_digest: bytes,
+) -> bytes:
+    """HMAC-SHA256 under a key derived from the routing key, over the nonce, method, path and
+    query, and body digest. Without the routing key it reveals nothing about the path, query, or
+    body, and the nonce makes every binding distinct. Matches the TypeScript package byte for byte.
+    """
+    binding_key = hmac.new(_secret_bytes(secret), KEYED_REQUEST_BINDING_LABEL, hashlib.sha256).digest()
+    mac = hmac.new(binding_key, KEYED_REQUEST_BINDING_LABEL + b"\x00", hashlib.sha256)
+    for field_value in (nonce.encode("utf-8"), method.encode("utf-8"), path_and_query.encode("utf-8"), body_digest):
+        mac.update(len(field_value).to_bytes(4, "big") + field_value)
+    return mac.digest()
+
+
 def _path_and_query(parsed_url: Any) -> str:
     return f"{parsed_url.path}?{parsed_url.query}" if parsed_url.query else parsed_url.path
 
@@ -855,10 +948,28 @@ def _validate_signed_payload(payload: Dict[str, Any]) -> None:
     ):
         raise RoutingAssertionInvalidError()
     if payload.get("kind") == "request":
-        fields = ["identityKey", "regionId", "requestId", "method", "path", "audience", "bodySha256"]
+        fields = ["identityKey", "regionId", "requestId", "method", "audience"]
         if not all(isinstance(payload.get(field), str) for field in fields):
             raise RoutingAssertionInvalidError()
         if not isinstance(payload.get("epoch"), int) or payload["epoch"] < 1:
+            raise RoutingAssertionInvalidError()
+        # Exactly one binding: a keyed assertion carries no clear path or body digest, and a
+        # legacy one carries no binding version.
+        if "bindingVersion" in payload:
+            version = payload.get("bindingVersion")
+            if (
+                version != KEYED_REQUEST_BINDING_VERSION
+                or not isinstance(payload.get("requestMac"), str)
+                or "path" in payload
+                or "bodySha256" in payload
+            ):
+                raise RoutingAssertionInvalidError()
+            return
+        if (
+            "requestMac" in payload
+            or not isinstance(payload.get("path"), str)
+            or not isinstance(payload.get("bodySha256"), str)
+        ):
             raise RoutingAssertionInvalidError()
         return
     if payload.get("kind") == "mismatch":

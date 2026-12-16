@@ -90,7 +90,8 @@ export type {
   AuthFnGatewayResourceRoutes,
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
-  AuthFnRouteScope
+  AuthFnRouteScope,
+  AuthFnRoutingRequestBinding
 } from 'authfn/core/gateway-routing';
 export {
   createAuthFnBearerIdentityResolver,

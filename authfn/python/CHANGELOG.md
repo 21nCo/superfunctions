@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- The canonical gateway binds a forwarded request's path, query, and body to its routing assertion with a keyed MAC (`request_binding="keyed"`, the default), so the assertion no longer carries the path, query string, or an unkeyed digest of a password-bearing body. Cells accept both bindings while `accept_legacy_request_binding` is true (the default). Upgrade every cell before sending the keyed binding: a cell from an earlier release refuses it before execution. Set `accept_legacy_request_binding=False` once every gateway sends the keyed binding. The binding matches the TypeScript package, so gateways and cells of either language interoperate ([AUTH-109](https://linear.app/21n/issue/AUTH-109)).
+
 ## [0.3.1]
 
 ### Security

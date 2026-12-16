@@ -1,0 +1,97 @@
+{
+  "description": "Synthetic AuthFn gateway request-binding fixture shared by the TypeScript and Python tests. Every key, password, and request here is a made-up test value. Each assertion's payload is the exact JSON a gateway of that origin signed; the tests sign it with the fixture key at run time.",
+  "keyring": {
+    "keyId": "routing-binding-fixture",
+    "secret": "test-routing-secret-with-enough-entropy"
+  },
+  "cell": {
+    "regionId": "us-east-1",
+    "audience": "cell:us-east-1",
+    "identityKey": "person:ada",
+    "epoch": 1
+  },
+  "bindingVectors": [
+    {
+      "name": "password sign-in",
+      "nonce": "nonce-binding-vector-0001",
+      "method": "POST",
+      "pathAndQuery": "/auth/sign-in/password?returnTo=%2Faccount",
+      "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}",
+      "requestMac": "1N4Z_Kd3XKRcKXbQL54jX46MV4MF0eJMocavKpCkZnY"
+    },
+    {
+      "name": "password reset query",
+      "nonce": "nonce-binding-vector-0002",
+      "method": "GET",
+      "pathAndQuery": "/auth/password/reset?token=test-reset-token&next=%2Faccount",
+      "body": "",
+      "requestMac": "CFco_g6wBkifO9RkIHzECFPnCnUF9V_K93PcDTBeskU"
+    },
+    {
+      "name": "empty body",
+      "nonce": "nonce-binding-vector-0003",
+      "method": "POST",
+      "pathAndQuery": "/auth/sign-out",
+      "body": "",
+      "requestMac": "vf7jI6hALtVN18UtRtTIGaZzb9m4kiL-QkqX_hvAmEw"
+    },
+    {
+      "name": "same request, new nonce",
+      "nonce": "nonce-binding-vector-0004",
+      "method": "POST",
+      "pathAndQuery": "/auth/sign-in/password?returnTo=%2Faccount",
+      "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}",
+      "requestMac": "cxBIaOfKutyFtObjLw3uRcMGbFoZT2BiTYFfYz8AWFE"
+    }
+  ],
+  "assertions": [
+    {
+      "origin": "typescript",
+      "binding": "keyed",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+        "requestId": "req_fixture_typescript_keyed",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"yZrT8ls-gGodsl3BocXRhQ\",\"bindingVersion\":2,\"requestMac\":\"DBPYD4Ux2pdHlcBIGeXavVUO3lItZYdguoyKFd7Gjvo\"}"
+    },
+    {
+      "origin": "typescript",
+      "binding": "legacy",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+        "requestId": "req_fixture_typescript_legacy",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"n0ZwH4k4uiSYmY9NAXXU0w\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+    },
+    {
+      "origin": "python",
+      "binding": "keyed",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+        "requestId": "req_fixture_python_keyed",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"cTlyYT8iYww19MPL5TA2-8_U\",\"bindingVersion\":2,\"requestMac\":\"cL0pfowYjfydKhnMto9-xatD51mPyP_WAFcUsn0VWoU\"}"
+    },
+    {
+      "origin": "python",
+      "binding": "legacy",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+        "requestId": "req_fixture_python_legacy",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"ztcWNHd7dXfr080C-xFG_e1x\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+    }
+  ]
+}
