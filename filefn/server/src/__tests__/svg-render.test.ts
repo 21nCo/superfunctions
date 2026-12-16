@@ -467,6 +467,27 @@ describe('SVG render descriptors and backfill (FILE-117)', () => {
     expect(await artifactRows(file.fileId)).toEqual([]);
   });
 
+  it('counts a failed version lookup against that file and carries on', async () => {
+    const before = makeFileFn({ processing: false });
+    const broken = await upload(before);
+    const healthy = await upload(before);
+    const inner = database;
+    database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== 'findOne') return Reflect.get(target, property, receiver);
+        return (params: Parameters<Adapter['findOne']>[0]) => {
+          const fileId = params.where.find((clause) => clause.field === 'fileId')?.value;
+          if (params.model === 'fileVersions' && fileId === broken.fileId) return Promise.reject(new Error('database unavailable'));
+          return target.findOne(params);
+        };
+      },
+    });
+    const seen: ProcessorInput[] = [];
+    const app = makeFileFn({ processors: [fakeSvgProcessor(seen)] });
+    expect(await app.services.processing.backfillMissingRenders()).toEqual({ triggered: 1, skipped: 0, failed: 1, next: null });
+    expect(seen.map((input) => input.versionId)).toEqual([healthy.versionId]);
+  });
+
   it('enqueues backfill jobs with the usual idempotency key when a queue is configured', async () => {
     const before = makeFileFn({ processing: false });
     const file = await upload(before, { mimeType: 'Image/Svg+Xml' });

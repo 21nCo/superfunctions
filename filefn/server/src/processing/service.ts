@@ -2401,16 +2401,26 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         for (const file of files) {
           after = file.fileId;
           scanned += 1;
-          const version = file.currentVersionId
-            ? await db.findOne<FileVersionRecord>({
-              model: 'fileVersions',
-              where: [
-                { field: 'fileId', operator: 'eq', value: file.fileId },
-                { field: 'versionId', operator: 'eq', value: file.currentVersionId },
-              ],
-              namespace,
-            })
-            : null;
+          let version: FileVersionRecord | null = null;
+          try {
+            version = file.currentVersionId
+              ? await db.findOne<FileVersionRecord>({
+                model: 'fileVersions',
+                where: [
+                  { field: 'fileId', operator: 'eq', value: file.fileId },
+                  { field: 'versionId', operator: 'eq', value: file.currentVersionId },
+                ],
+                namespace,
+              })
+              : null;
+          } catch (error) {
+            // Its type is unknown: counted as failed so the call keeps its counts and cursor.
+            logger?.error('backfill version lookup failed', {
+              fileId: file.fileId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            result.failed += 1;
+          }
           if (version && mimeTypes.has(contentTypeEssence(version.mimeType))) {
             const input = {
               fileId: file.fileId,
