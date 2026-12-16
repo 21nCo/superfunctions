@@ -98,6 +98,8 @@ Useful when:
 
 `GET /:fileId/render?intent=thumbnail` looks up `fileArtifacts` filtered by `kind` matching the intent's preferred kinds. If no artifact exists yet, the resolver returns `state: "processing"` plus a placeholder. The client polls `/:fileId/artifacts` (or re-renders) to discover when the artifact lands.
 
+An SVG version renders only from its raster artifacts, never from the original: `thumbnail` uses `thumbnail-small`, then `thumbnail-medium`; `preview` uses `thumbnail-large`, then `render-full`; and `full` uses `render-full`, then `thumbnail-large`. Only an inline-safe raster artifact (PNG, JPEG, WebP, GIF, AVIF or BMP) qualifies, whether a processor or the client supplied it. Without one, `thumbnail` and `preview` return the `unsupported` placeholder and `full` returns the original descriptor. `download` always names the original, which is served as an `application/octet-stream` attachment. SVGs stored before processing could render them get their artifacts from [`backfillMissingRenders`](../features/processing#backfilling-existing-versions).
+
 ## Off-pipeline workflows
 
 If you want processing in a separate worker (recommended for heavy CPU work):
