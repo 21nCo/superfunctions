@@ -51,6 +51,8 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
+import { resolveSQLiteAuthFnTarget, sqliteQuery, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
+import { assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -142,9 +144,12 @@ function authFnV1UnboundedMySqlColumnLengths(namespace: string): ReadonlyMap<str
   ));
 }
 
+function needsAuthFnMarker(library: LibrarySchema, currentVersion: number): boolean {
+  return (library.libraryName ?? library.namespace) === 'authfn' && currentVersion < 4 && library.version >= 4;
+}
+
 function needsPostgresAuthFnMarker(dialect: string, library: LibrarySchema, currentVersion: number): boolean {
-  return dialect === 'postgres' && (library.libraryName ?? library.namespace) === 'authfn' &&
-    currentVersion < 4 && library.version >= 4;
+  return dialect === 'postgres' && needsAuthFnMarker(library, currentVersion);
 }
 
 function oauthTokenTable(library: LibrarySchema) {
@@ -281,7 +286,8 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    return introspectSQLite(rawConn);
+    // better-sqlite3 and Prisma clients have no all(); read through the shared SQLite query helper.
+    return introspectSQLite({ all: sqliteQuery(rawConn) });
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -451,7 +457,7 @@ export async function generateMigrations(
 
         // Import library's schema generator
         const libraryPackage = await import(init.packageName);
-        if (connection.dialect === 'postgres' && (init.unresolvedConfig || init.unresolvedNamespace) &&
+        if (connection.dialect !== 'mysql' && (init.unresolvedConfig || init.unresolvedNamespace) &&
             libraryPackage.AUTHFN_SCHEMA_VERSION >= 4) {
           authFnConfigError = init.unresolvedConfig
             ? `Cannot resolve AuthFn config at ${init.unresolvedConfig}. Declare the config inline or with local constants.`
@@ -473,7 +479,7 @@ export async function generateMigrations(
         try {
           schema = libraryPackage.getSchema(init.config);
         } catch (e: any) {
-          if (connection.dialect !== 'postgres' || !init.unresolvedPlugins?.length) throw e;
+          if (connection.dialect === 'mysql' || !init.unresolvedPlugins?.length) throw e;
           // Read the AuthFn target version even when unresolved plugin values
           // prevent discovery. This fallback schema must never be emitted.
           schema = libraryPackage.getSchema({ ...init.config, plugins: [] });
@@ -512,6 +518,7 @@ export async function generateMigrations(
     // Refuse unsupported AuthFn upgrades before introspecting or planning any library.
     const preflightVersions = new Map<LibrarySchema, number>();
     const markers = new Map<LibrarySchema, PostgresMarkerCatalog>();
+    const sqliteTargets = new Map<LibrarySchema, SQLiteAuthFnTarget>();
     const readPostgresVersion = async (namespace: string) => {
       const rawVersion = await connection.adapter.getSchemaVersion(namespace);
       try {
@@ -536,6 +543,19 @@ export async function generateMigrations(
         if (version < 4 && lib.unresolvedPlugins?.length) {
           throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
             'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
+        }
+      }
+      if (connection.dialect === 'sqlite' && needsAuthFnMarker(lib, 0)) {
+        // Read the version from the tracker the adapter uses, and refuse before any planning or output.
+        const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
+        const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, lib, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
+        preflightVersions.set(lib, target.version);
+        if (target.version > 0 && needsAuthFnMarker(lib, target.version)) {
+          if (lib.unresolvedPlugins?.length) {
+            throw new Error(`Cannot resolve AuthFn plugin declarations (${lib.unresolvedPlugins.join(', ')}). ` +
+              'Keep the current schema until CLI plugin schema discovery supports them (AUTH-68).');
+          }
+          sqliteTargets.set(lib, target);
         }
       }
       if (lib.pluginDiscoveryError !== undefined) {
@@ -636,6 +656,14 @@ export async function generateMigrations(
       : await introspectCurrentTables(connection);
 
     console.log(`   Found ${currentTables.length} existing tables\n`);
+    if (connection.dialect === 'sqlite') {
+      // A fresh install read before introspection must still have no tracker row: one committed in
+      // between is visible to this second read, so the planner never mixes version 0 with newer tables.
+      for (const lib of plannableLibraries) {
+        if (preflightVersions.get(lib) !== 0 || !needsAuthFnMarker(lib, 0)) continue;
+        await resolveSQLiteAuthFnTarget(db, config.adapter, lib, 0); // NOSONAR S9382: Re-read catalogs on the shared connection in order.
+      }
+    }
 
     // Plan each library before rendering anything so the batch can be validated together.
     const pendingMigrations: Array<{ plan: MigrationPlan; library: LibrarySchema; tables: TableSchema[]; adapterType: MigrationAdapter }> = [];
@@ -655,15 +683,19 @@ export async function generateMigrations(
         continue;
       }
 
-      const plan = planPendingMigration({
-        dialect: connection.dialect as Dialect,
-        library: lib,
-        currentVersion,
-        currentTables,
-        postgresSchema,
-        postgresIdentifierLimit: postgresTarget?.identifierLimit,
-        postgresMarker: markers.get(lib),
-      });
+      const sqliteTarget = sqliteTargets.get(lib);
+      const plan = sqliteTarget
+        // Plan and prove the v4 DDL on a disposable copy; the migration re-checks the catalog when it applies.
+        ? (await planSQLiteAuthFnUpgrade(db, config.adapter, lib, sqliteTarget)).plan // NOSONAR S9382: Read catalogs on the shared connection in order.
+        : planPendingMigration({
+          dialect: connection.dialect as Dialect,
+          library: lib,
+          currentVersion,
+          currentTables,
+          postgresSchema,
+          postgresIdentifierLimit: postgresTarget?.identifierLimit,
+          postgresMarker: markers.get(lib),
+        });
       if (plan === null) {
         console.log(`   ✅ Already up-to-date\n`);
         continue;
@@ -698,6 +730,8 @@ export async function generateMigrations(
 
       pendingMigrations.push({ plan, library: lib, tables: lib.tables, adapterType });
     }
+
+    assertSQLiteVerifiedSiblings(pendingMigrations);
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     const isBatchRetry = batch !== undefined;
@@ -787,9 +821,12 @@ export async function generateMigrations(
       console.log(`\n✨ Generated ${generatedFiles.length} migration file(s)`);
       console.log('\n💡 Next steps:');
       console.log('   1. Review the generated migration files');
-      console.log('   2. Apply migrations using your ORM tool:');
+      const verifiedSQLite = pendingMigrations.some(({ plan }) => plan.sqliteVerification);
+      console.log(verifiedSQLite
+        ? '   2. Apply the migrations with your ORM\'s migration runner, which stops on the first error:'
+        : '   2. Apply migrations using your ORM tool:');
       if (adapterType === 'drizzle') {
-        console.log('      npx drizzle-kit push');
+        console.log(verifiedSQLite ? '      drizzle-orm migrate()' : '      npx drizzle-kit push');
       } else if (adapterType === 'prisma') {
         console.log('      npx prisma migrate deploy');
       } else if (adapterType === 'kysely') {

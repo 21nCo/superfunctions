@@ -57,6 +57,8 @@ interface AuthFnEvent {
 | `authfn.account_linking.conflict` | A link was attempted but the policy declined. |
 | `authfn.account.deleted` | A user was deleted. Carries cascade counts in `metadata`. |
 | `authfn.password.signup.rollback_failed` | A password sign-up failed mid-write and the rollback could not be completed cleanly. |
+| `authfn.password.hash_invalid` | A password sign-in found a stored hash AuthFn cannot read; the caller gets invalid credentials. |
+| `authfn.password.hash_upgrade_failed` | Writing an upgraded password hash failed; sign-in continued with the legacy hash. |
 | `authfn.session.issued` | A session was just issued. |
 | `authfn.session.revoked` | A session was just revoked. |
 | `authfn.otp.sent` | An OTP was generated and handed to delivery. |

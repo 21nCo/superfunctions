@@ -31,6 +31,8 @@ export interface ShellLayoutOptions {
 export interface ShellLayout {
   readonly state: ShellLayoutState;
   readonly sidebarWidthBounds: Readonly<{ min: number; max: number }>;
+  /** The layout was created with the `rightPanel` option, so `setRightPanelOpen` applies. */
+  readonly hasRightPanel: boolean;
   subscribe(listener: (state: ShellLayoutState) => void): () => void;
   setSidebarMode(mode: SidebarMode): void;
   toggleSidebar(): void;
@@ -204,6 +206,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
   return {
     get state() { return state; },
     sidebarWidthBounds,
+    hasRightPanel,
     subscribe(listener) {
       if (destroyed) return () => {};
       const subscription = (next: ShellLayoutState) => listener(next);

@@ -87,6 +87,8 @@ export interface UIFnPartEvent<TCurrentTarget = unknown> {
   readonly relatedTarget?: unknown;
   readonly currentTarget?: TCurrentTarget | null;
   readonly isComposing?: boolean;
+  /** The legacy key code; 229 marks a key the IME is handling. */
+  readonly keyCode?: number;
   readonly data?: string | null;
   readonly inputType?: string;
   readonly value?: string;

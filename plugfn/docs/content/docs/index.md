@@ -9,7 +9,7 @@ storage, webhook verification, provider actions, workflows and sync jobs. Your a
 users, the database and the authorization rules; `@plugfn/client` is a small browser helper for
 the routes you mount.
 
-**Status:** `plugfn` 0.3.2 and `@plugfn/providers` 0.0.4 on npm. Pre-1.0, so the API can change
+**Status:** `plugfn` 0.3.2 and `@plugfn/providers` 0.0.5 on npm. Pre-1.0, so the API can change
 between minor releases. In TypeScript, GitHub, Linear, ClickUp, Gmail and Notion are supported;
 Yahoo, iCloud and IMAP read inbound mail only; Outlook and the rest are beta or experimental. The
 Python package is experimental. See [Provider status](/docs/provider-readiness).

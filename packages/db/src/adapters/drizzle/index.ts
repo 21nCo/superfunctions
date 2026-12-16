@@ -8,6 +8,7 @@
 
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
+import { PgTable } from 'drizzle-orm/pg-core';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
@@ -28,9 +29,12 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
+import { createPostgresRelatedPage } from '../related-page-sql.js';
+import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/related-page.js';
+import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { createDrizzleInternalCrud, createDrizzleRawSql } from './internal.js';
+import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
@@ -46,6 +50,8 @@ function isRenderableSqliteIdentifier(value: unknown): boolean {
 export interface DrizzleAdapterConfig {
   db: any; // Drizzle database instance
   dialect: DrizzleDialect;
+  /** Identify a CockroachDB connection, where related paging is unavailable. */
+  relatedPageDialect?: 'cockroachdb';
   // Upsert conflict targets by model. If string[], will be used as composite key.
   upsertKeys?: Record<string, string | string[]>;
   // Optional Drizzle table for schema version tracking; if omitted, schema version methods will be no-ops.
@@ -90,6 +96,7 @@ function buildWhere(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
   where: WhereClause[] | undefined,
+  dialect: DrizzleDialect,
 ) {
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
@@ -99,6 +106,8 @@ function buildWhere(
     const val = clause.value as any;
 
     switch (op) {
+      case 'eq_exact':
+        return exactTextSql(sql, dialect, col, val);
       case 'eq':
         if (val === null) {
           return isNull(col);
@@ -193,7 +202,40 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       return tbl;
     };
 
+    const pageDialect = config.relatedPageDialect ?? dialect;
+    const canPagePostgres = pageDialect === 'postgres' && !db.$primary
+      && typeof db.session?.prepareQuery === 'function' && typeof db.dialect?.sqlToQuery === 'function';
+    const relatedPage = canPagePostgres
+      ? hasRelatedPageIndexes(ctx.schema) && createPostgresRelatedPage(
+        createDrizzlePostgresTupleReader(db, drizzleOps.sql), ctx.schema, (model, fields) => {
+          const table = resolveTable(model);
+          if (!drizzleOps.is(table, PgTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
+            throw new OperationNotSupportedError('findRelatedPage requires a physical PostgreSQL table mapping', 'drizzle');
+          }
+          const columns = drizzleOps.getTableColumns(table);
+          return {
+            table: drizzleOps.getTableName(table),
+            schema: Reflect.get(table, Symbol.for('drizzle:Schema')),
+            fields: Object.fromEntries(fields.map(field => {
+              if (!Object.hasOwn(columns, field)) throw new TypeError(`No Drizzle column for field "${field}"`);
+              const column = columns[field];
+              const integerBoolean = ctx.schema[model].fields[field].booleanStorageType === 'integer';
+              return [field, {
+                column: db.dialect?.casing?.getColumnCasing(column) ?? column.name,
+                integerStorage: /^(smallint|integer|bigint|smallserial|serial|bigserial)$/.test(column.getSQLType()),
+                integerDriverText: ['PgBigInt53', 'PgBigSerial53'].includes(column.columnType),
+                encode: (value: string | number | boolean) =>
+                  column.mapToDriverValue(integerBoolean && typeof value === 'boolean' ? Number(value) : value),
+                decode: column.mapFromDriverValue.bind(column),
+              }];
+            })),
+          };
+        },
+      )
+      : unsupportedRelatedPage(`drizzle/${pageDialect}`);
+
     return {
+      ...relatedPage,
       inspectSqliteModel: canInspectSqlite ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
         const table = resolveTable(model);
         if (!drizzleOps.is(table, SQLiteTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
@@ -257,7 +299,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         const q = db.select(selection as any).from(tbl);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const rows = await q.where(cond).limit(1).execute();
         return rows?.[0] ?? null;
       },
@@ -266,7 +308,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         let q = db.select(selection as any).from(tbl);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         if (cond) q = q.where(cond) as any;
         const order = buildOrder(drizzleOps, tbl, orderBy);
         if (order && order.length > 0) q = q.orderBy(...order) as any;
@@ -281,7 +323,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!where || where.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
           await q.execute();
@@ -299,7 +341,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async updateMany({ model, where, data }: UpdateManyParams): Promise<number> {
         const tbl = resolveTable(model);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const q = db.update(tbl).set(data as any).where(cond);
         const result = await q.execute();
         // drizzle returns driver-dependent result; for better-sqlite3 it's { changes: N, lastInsertRowid: X }
@@ -311,13 +353,13 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!where || where.length === 0) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         await db.delete(tbl).where(cond).execute();
       },
 
       async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
         const tbl = resolveTable(model);
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const res = await db.delete(tbl).where(cond).execute();
         return normalizeInternalResultCount(res);
       },
@@ -398,7 +440,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       async count({ model, where }: CountParams): Promise<number> {
         const tbl = resolveTable(model);
         const { sql } = drizzleOps;
-        const cond = buildWhere(drizzleOps, tbl, where);
+        const cond = buildWhere(drizzleOps, tbl, where, dialect);
         const rows = await db
           .select({ value: sql<number>`count(*)`.as('value') })
           .from(tbl)
@@ -497,7 +539,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql' },
         transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },

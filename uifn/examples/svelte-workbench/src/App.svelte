@@ -56,6 +56,8 @@
   } from "@uifn/examples-shared";
   import type { PatternName, PatternRenderModel } from "@uifn/patterns";
   import CatalogComponentFixture from "./CatalogComponentFixture.svelte";
+  import SettingsDemo from "./SettingsDemo.svelte";
+  import ShellDemo from "./ShellDemo.svelte";
   import { svelteComponentLoaders } from "./component-loaders";
 
   type PatternMap = Record<string, (props: Record<string, unknown>) => PatternRenderModel>;
@@ -83,7 +85,9 @@
   const query = $derived(new URLSearchParams(search));
   const shape = $derived(["square", "soft", "round"].find((preset) => preset === query.get("shape")));
   const currentHook = $derived(path.startsWith("/hooks/") ? getCatalogHookBySlug(path.slice("/hooks/".length)) : undefined);
-  const pageTitle = $derived(catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
+  // The app shell pages render without the catalog chrome, so they name themselves rather than take the route fallback.
+  const shellPageTitle = $derived(path === "/shell" ? "App shell" : path === "/shell/settings" || path === "/shell/settings/scheme" ? "App shell settings" : undefined);
+  const pageTitle = $derived(shellPageTitle ?? catalogPageTitle(path, path === "/hooks" ? "Hooks" : currentHook?.displayName ?? route.title));
   const pageDescription = $derived(catalogPageDescription(path, route, "svelte"));
   const pageKind = $derived(catalogPageKind(path, route));
 
@@ -118,7 +122,8 @@
   });
 
   $effect(() => {
-    if (!shape) return;
+    // The app shell page's command palette portals to body too, with or without a shape.
+    if (!shape && !path.startsWith("/shell")) return;
     // Overlays portal to body, outside the themed workbench shell.
     const body = document.body;
     const previousShape = body.getAttribute("data-uifn-shape");
@@ -131,7 +136,7 @@
       body.style.setProperty(property, value);
       return previous;
     });
-    body.setAttribute("data-uifn-shape", shape);
+    if (shape) body.setAttribute("data-uifn-shape", shape);
     return () => {
       if (previousShape === null) body.removeAttribute("data-uifn-shape");
       else body.setAttribute("data-uifn-shape", previousShape);
@@ -241,6 +246,16 @@
   }
 </script>
 
+{#if path === "/shell"}
+  <!-- The app shell owns the whole page, so it renders without the catalog chrome and its landmarks. -->
+  <ShellDemo {theme} {shape} />
+{:else if path === "/shell/settings" || path === "/shell/settings/scheme"}
+  <!-- Settings in the app shell: every appearance axis editable, or only the colour scheme. -->
+  <!-- The demo starts from the page's theme and shape, so it starts again when either changes. -->
+  {#key `${path}|${theme}|${shape ?? ""}`}
+    <SettingsDemo {theme} {shape} policyName={path === "/shell/settings/scheme" ? "scheme" : "all"} />
+  {/key}
+{:else}
 <div bind:this={shellElement} class="workbench-shell" style={catalogThemeStyle(theme)} data-uifn-workbench="svelte" data-uifn-loaded="true" data-uifn-theme={theme} data-uifn-shape={shape}>
   <div class="catalog-sidebar-host">{@html sidebarHtml}</div>
 
@@ -403,3 +418,4 @@
     <footer class="catalog-site-footer"><span>uifn · actual components, three native frameworks</span><a href="/components/">All frameworks</a></footer>
   </main>
 </div>
+{/if}

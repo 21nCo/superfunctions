@@ -3,7 +3,7 @@ title: Reconciliation
 description: Queue-driven replay, provider backfills, and operational job control.
 ---
 
-BillFn Phase 2 adds a first-class reconciliation layer instead of treating webhook replay and subscription repair as ad hoc scripts.
+BillFn has a first-class reconciliation layer instead of treating webhook replay and subscription repair as ad hoc scripts.
 
 ## Routes
 
@@ -77,7 +77,7 @@ await billfn.services.subscriptions.import({
   provider: 'dodo',
   providerSubscriptionId: 'sub_...', // or, for Apple, originalTransactionId
   billingAccountId,
-  planKey: 'nucleus',
+  planKey: 'pro',
   operator: { id: operatorId, type: 'user', requestId },
   reason: 'legacy cutover'
 });

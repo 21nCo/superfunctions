@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `7` with seventeen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `8` with seventeen table definitions.
 
 ## Tables
 
@@ -29,7 +29,7 @@ description: The normalized BillFn persistence model in the current TypeScript c
 
 ## Important Indexes
 
-Phase 1 relies on a few critical indexes:
+BillFn relies on a few critical indexes:
 
 - `subscriptions.provider + providerSubscriptionId` as a unique provider reference
 - `subscriptions.provider + providerChargeId`
@@ -60,9 +60,13 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `7`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `8`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 7 to 8 (`@billfn/core` 0.10.0)
+
+Version `8` adds the optional string field `historyRetryDispatchAt` to `reconciliationJobs`. Create the nullable column before deploying `@billfn/core` or `billfn` 0.10.0. BillFn uses it to limit how often a backfill redispatches an inactive queued retry. No data migration is needed. A null value means the job is eligible for redispatch once it meets the inactivity bound. This includes 0.9.x jobs whose messages were dead-lettered while their job records still said `queued`. When a redispatched job is dead-lettered again and BillFn records the disposition, later backfills skip it. BillFn marks a history retry's permanent failures such as a missing receipt `exhausted`, and any other dead-lettered webhook event or replay job `stopped` (a new value of the existing string field, so no schema change): no backfill or queue message runs a stopped job again, but it can still run by ID. If that write fails, BillFn keeps the message and retries it instead of dead-lettering it, except a legacy replay message without a job ID, whose follow-up message runs the job again. The migration is additive, so rolling back to 0.9.x leaves the column unused.
 
 ### Schema 6 to 7 (`@billfn/core` 0.9.0)
 

@@ -102,7 +102,8 @@ function origin(site: RailsSite, source: Pick<DocsSiteSource, "canonicalUrl">): 
 
 /** The canonical URL of a docs path: the live product origin on live builds. */
 export function canonicalUrl(site: RailsSite, path: string): string {
-  return `${site.liveOrigin}${path.startsWith("/") ? path : `/${path}`}`;
+  const absolutePath = path.startsWith("/") ? path : "/" + path;
+  return site.liveOrigin + absolutePath;
 }
 
 function escapeXml(value: string): string {
@@ -131,7 +132,7 @@ export function docsSitemapXml(site: RailsSite, source: Pick<DocsSiteSource, "ma
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-    ...docsPaths(source.manifest).map((path) => `  <url><loc>${escapeXml(`${base}${path}`)}</loc></url>`),
+    ...docsPaths(source.manifest).map((path) => `  <url><loc>${escapeXml(base + path)}</loc></url>`),
     "</urlset>",
     "",
   ].join("\n");
@@ -197,7 +198,7 @@ export function absoluteLinks(markdown: string, base: string): string {
       const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
       if (marker) {
         if (!fence) fence = marker;
-        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+        else if (marker.startsWith(fence[0]) && marker.length >= fence.length) fence = undefined;
         return line;
       }
       if (fence) return line;
