@@ -349,7 +349,9 @@ export async function planSQLiteAuthFnUpgrade(
       ...changedNames.filter((name) => foldSQLite(name) !== foldSQLite(token.name)).map((name) => ({ schema: token.schema, name }))];
     for (const location of probed) {
       for (const object of dependents(scratch, schemas, 'RENAME', location)) {
-        const natural = object.type === 'view' && widened.includes(location.name) && /\bNATURAL\b/i.test(object.sql ?? '');
+        // NATURAL and USING joins, and wildcard subqueries, can bind a new column by name without SQLite rewriting it on rename.
+        const implicit = (sql: string) => /\b(?:NATURAL|USING)\b/i.test(sql) || sql.replace(/\bcount\s*\(\s*\*\s*\)/gi, '').includes('*');
+        const natural = object.type === 'view' && widened.includes(location.name) && implicit(object.sql ?? '');
         if (object.type === 'trigger' || natural) refuse(`${describe(object)} depends on the affected table ${location.schema}.${location.name}`);
       }
     }

@@ -108,6 +108,14 @@ const refusals = [
   ['a TEMP NATURAL JOIN view', {},
     `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE TEMP VIEW test_natural AS SELECT ${tokenTable}.id FROM main.${tokenTable} NATURAL JOIN main.test_other`,
     /view temp\.test_natural depends on the affected table/, 'DROP VIEW temp.test_natural'],
+  ['a USING join view over a table gaining columns', {},
+    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE TABLE test_third (${markerColumn} TEXT, label TEXT);
+     CREATE VIEW test_using AS SELECT label FROM ${tokenTable} JOIN test_other JOIN test_third USING (${markerColumn})`,
+    /view main\.test_using depends on the affected table/, 'DROP VIEW test_using'],
+  ['a TEMP view over a wildcard subquery', {},
+    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE TEMP VIEW test_wildcard AS SELECT id FROM main.test_other
+     WHERE EXISTS (SELECT 1 FROM (SELECT * FROM main.${tokenTable}) WHERE ${markerColumn} = 'test-x')`,
+    /view temp\.test_wildcard depends on the affected table/, 'DROP VIEW temp.test_wildcard'],
   ['a trigger on another table that writes the tracker', {},
     `CREATE TRIGGER test_tracker_writer AFTER INSERT ON parent BEGIN UPDATE ${tracker} SET version = 9; END`,
     /trigger main\.test_tracker_writer depends on the affected table main\._superfunctions_schema_versions/, 'DROP TRIGGER test_tracker_writer'],
