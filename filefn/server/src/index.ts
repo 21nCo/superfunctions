@@ -144,6 +144,7 @@ export interface FileFnServices {
     | 'getArtifactDownloadStreamForFile'
     | 'getReadableVersionForFile'
     | 'attachClientArtifact'
+    | 'backfillMissingRenders'
   > & {
     /**
      * Enqueues or runs processing of a file version. `force` replaces
@@ -519,6 +520,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
         getArtifactDownloadStreamForFile: processingService.getArtifactDownloadStreamForFile.bind(processingService),
         getReadableVersionForFile: processingService.getReadableVersionForFile.bind(processingService),
         attachClientArtifact: processingService.attachClientArtifact.bind(processingService),
+        backfillMissingRenders: processingService.backfillMissingRenders.bind(processingService),
         async triggerProcessingForFile(fileId, ctx, versionId, options) {
           const force = options?.force === true;
           // Forcing replaces client-supplied artifacts: it needs write access,
@@ -675,6 +677,8 @@ export type { Logger, LogContext, LoggerOptions } from './observability/logger.j
 export { createProcessingService, PROCESSING_QUEUE_NAME, PROCESSING_RUN_KIND } from './processing/service.js';
 export type {
   ArtifactProcessingMetadata,
+  BackfillMissingRendersOptions,
+  BackfillMissingRendersResult,
   ClientArtifactUpload,
   ProcessingJob,
   ProcessingJobDelivery,
