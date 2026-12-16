@@ -28,7 +28,8 @@ dump netstat -an -p tcp
 echo; echo "## tcpdump -i lo0 (about 5s) while connecting directly to 127.0.0.1:$PORT"
 tcpdump -n -i lo0 -v "tcp port $PORT" 2>&1 &
 DUMP=$!
-stop_dump() { [ -n "${DUMP:-}" ] && { kill "$DUMP" 2>/dev/null; wait "$DUMP" 2>/dev/null; DUMP=""; }; return 0; }
+# Signal the capture through its shell job (%1), never through a saved PID that the system could have reused.
+stop_dump() { if [ -n "${DUMP:-}" ]; then DUMP=""; kill %1 2>/dev/null; wait 2>/dev/null; fi; return 0; }
 trap 'stop_dump' EXIT
 trap 'stop_dump; exit 130' INT TERM
 sleep 1
