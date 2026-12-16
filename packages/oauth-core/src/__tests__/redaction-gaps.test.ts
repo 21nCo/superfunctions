@@ -2090,6 +2090,21 @@ describe("keyless and escaped-key assignments", () => {
       "note https://h.test/?%61uthorization=%5BREDACTED%5D [REDACTED]",
     );
   });
+
+  it("masks an escaped authorization key's payload when its scheme is inside an embedded URL", () => {
+    for (const value of [
+      `note https://h.test/?%61uthorization=Digest response=${LINK}`,
+      `note https://h.test/?%61uthorization=Bearer ${LINK}`,
+      `note https://h.test/?a=1&proxy%2Dauthorization=Bearer ${LINK}`,
+      `note https://h.test/?%61uthorization=Digest username=u, response=${LINK}`,
+      `note /cb?next=https://h.test/?%61uthorization=Bearer ${LINK}`,
+    ]) {
+      expect(String(redactOAuthValue(value))).not.toContain(LINK);
+    }
+    expect(redactOAuthValue(`note https://h.test/?%61uthorization=Bearer ${LINK}\nnext line`)).toBe(
+      "note https://h.test/?%61uthorization=%5BREDACTED%5D [REDACTED]\nnext line",
+    );
+  });
 });
 
 describe("malformed input", () => {
@@ -2190,6 +2205,7 @@ describe("linear-time redaction", () => {
       "authorization=,x:/S:".repeat(Math.floor(ONE_MB / 20)),
       `${"1:/".repeat(Math.floor(ONE_MB / 3))}https://h.test/`,
       `${"1:/".repeat(Math.floor(ONE_MB / 3))}${withUserinfo("https://", "u", LINK, "h.test/")}`,
+      "https://h.test/?%61uthorization=Bearer x\n".repeat(Math.floor(ONE_MB / 41)),
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

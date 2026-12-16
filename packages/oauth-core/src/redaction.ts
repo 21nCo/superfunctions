@@ -434,7 +434,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number, c
     cursor = urlEnd;
     const trailing = laterEnd(
       findTrailingCredential(text, urlStart, urlEnd, redactionMarker, depth, false, decided),
-      findContinuedCredential(text, urlStart, urlEnd, redactionMarker, decided),
+      findContinuedCredential(text, urlStart, urlEnd, redactionMarker, depth, decided),
     );
     if (trailing !== undefined) {
       redacted += redactTrailingCredential(text, urlEnd, trailing, redactionMarker);
@@ -649,6 +649,7 @@ function findContinuedCredential(
   urlStart: number,
   urlEnd: number,
   redactionMarker: string,
+  depth: number,
   decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
 ): TrailingCredential | undefined {
   // Keys are searched only in the URL's own text, so a URL without a
@@ -668,8 +669,23 @@ function findContinuedCredential(
     const keyStart = match.index + match[1].length;
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    const key = credentialKeyRun(urlText, keyStart, match[2], [redactionMarker]);
-    if (isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) || key === undefined) {
+    let key = credentialKeyRun(urlText, keyStart, match[2], [redactionMarker]);
+    // An escaped authorization key (`%61uthorization`) is read decoded, as
+    // base's text pass read it: its payload runs to the end of its line, even
+    // when it is a URL parameter, since the authorization line pass cannot see
+    // the escaped spelling.
+    let escapedAuthorization = false;
+    if (key === undefined && depth < MAX_DECODE_LAYERS && keyStart > 0 && "%+".includes(urlText[keyStart - 1])) {
+      let parameterStart = keyStart;
+      while (parameterStart > 0 && !PARAMETER_KEY_DELIMITERS.includes(urlText[parameterStart - 1])) parameterStart -= 1;
+      const decodedKey = decodeFormComponent(urlText.slice(parameterStart, keyStart + match[2].length));
+      if (AUTHORIZATION_KEY.test(decodedKey)) {
+        key = decodedKey;
+        escapedAuthorization = true;
+      }
+    }
+    if (key === undefined ||
+      (!escapedAuthorization && isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)))) {
       continue;
     }
     const originalValueStart = urlStart + valueStart;
@@ -677,7 +693,13 @@ function findContinuedCredential(
     if (credential === undefined) continue;
     // A marker-led key (`%22authorization`, after a rewritten quote) is read
     // as text: the URL redaction did not see it as a key.
-    const valueEnd = credentialExtent(text, key, credential, key === match[2] ? urlEnd : -1, decided).end;
+    const valueEnd = credentialExtent(
+      text,
+      key,
+      credential,
+      key === match[2] && !escapedAuthorization ? urlEnd : -1,
+      decided,
+    ).end;
     if (valueEnd > end) end = valueEnd;
     // A value that reaches the URL's end covers every later key in it.
     if (valueEnd >= urlEnd) break;
