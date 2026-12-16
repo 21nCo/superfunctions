@@ -150,6 +150,19 @@ describe("proxy port settings", () => {
   });
 });
 
+describe("environment independence", () => {
+  it("renders and validates persisted routes without reading the requested settings, and doctor still reports an invalid one while DevFn's Caddy runs", async () => {
+    const stateDir = await stateDirectory();
+    const recorded = { adminPort: 2999, httpPort: 8081, httpsPort: 8445 };
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: recorded }));
+    process.env.DEVFN_PROXY_HTTP_PORT = "abc";
+    expect(() => renderCaddyfile([])).not.toThrow();
+    expect(await resolveProxySettings(stateDir)).toEqual(recorded);
+    expect(await new CaddyProxyController(stateDir).routes()).toEqual([]);
+    expect(await proxyPreflight(stateDir, { listeners: [] })).toContainEqual(expect.objectContaining({ code: "DEVFN_PROXY_SETTINGS_INVALID", severity: "error" }));
+  });
+});
+
 describe("proxy preflight (doctor)", () => {
   it("reports foreign holders of the admin and listener ports as errors with port, pid and command", async () => {
     const stateDir = await stateDirectory();

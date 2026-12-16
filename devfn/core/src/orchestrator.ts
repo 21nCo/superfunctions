@@ -286,7 +286,7 @@ export function hasRecordedProcessOwner(allocations: readonly PortAllocation[], 
   return allocations.some((allocation) => allocation.projectId === projectId && allocation.instanceId === instanceId && allocation.state === "active" && allocation.process !== undefined && allocation.protocol === protocol && localProcessPorts.get(allocation.service) === protocol);
 }
 
-export function resolveAllocationUrls(allocations: readonly PortAllocation[], routes: readonly ProxyRoute[], httpPorts: ReadonlySet<string>, directUrls: Readonly<Record<string, string>> = {}, listenerPorts: { httpPort: number; httpsPort: number } = proxyListenerPorts()): Record<string, string> {
+export function resolveAllocationUrls(allocations: readonly PortAllocation[], routes: readonly ProxyRoute[], httpPorts: ReadonlySet<string>, directUrls: Readonly<Record<string, string>> = {}, listenerPorts?: { httpPort: number; httpsPort: number }): Record<string, string> {
   const urls: Record<string, string> = {};
   for (const allocation of allocations) {
     // A service can have several aliases and paths. Prefer a root URL, then
@@ -299,7 +299,8 @@ export function resolveAllocationUrls(allocations: readonly PortAllocation[], ro
         return rootA - rootB || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
       })[0] : undefined;
     if (route) {
-      const port = route.tls === "off" ? listenerPorts.httpPort : listenerPorts.httpsPort;
+      const resolvedPorts = listenerPorts ?? proxyListenerPorts();
+      const port = route.tls === "off" ? resolvedPorts.httpPort : resolvedPorts.httpsPort;
       urls[allocation.service] = `${route.tls === "off" ? "http" : "https"}://${route.hostname}${port === (route.tls === "off" ? 80 : 443) ? "" : `:${port}`}${route.path && route.path !== "/" ? route.path : ""}`;
     }
     else if (allocation.protocol === "tcp" && httpPorts.has(allocation.service)) urls[allocation.service] = directUrls[allocation.service] ?? `http://127.0.0.1:${allocation.port}`;
@@ -449,7 +450,7 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
       if (!publicUrls) return false;
       live.publicUrls = publicUrls;
     }
-    const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls, await resolveProxySettings(receipt.stateDir ?? defaultStateDir()));
+    const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(receipt.stateDir ?? defaultStateDir()) : undefined);
     if (Object.keys(currentUrls).length !== Object.keys(receipt.urls).length ||
       Object.entries(currentUrls).some(([name, url]) => receipt.urls[name] !== url)) return false;
     // Receipts without startup fingerprints (v0.1) still record the resource
@@ -937,7 +938,7 @@ export class DevFnOrchestrator {
           const routes = await selectedProxyRoutes(options.config, plan, identity, ports, suffix, stateDir);
           receipt.routes = await proxy.upsert(routes, identity.instanceId);
         } else if (activatedRoutes) receipt.routes = activatedRoutes;
-        receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls, await resolveProxySettings(stateDir));
+        receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(stateDir) : undefined);
         // Public exposure starts last, once every node is ready and the
         // public origin routes are active; a profile without a tunnel
         // withdraws any this owner still publishes.

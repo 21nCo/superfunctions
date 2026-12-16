@@ -54,9 +54,9 @@ export function parseRecordedProxySettings(value: unknown): ProxySettings | unde
 export const sameProxySettings = (a: ProxySettings, b: ProxySettings): boolean => a.adminPort === b.adminPort && a.httpPort === b.httpPort && a.httpsPort === b.httpsPort;
 
 /** Names the recorded and requested ports; thrown only by operations that would start or reconfigure DevFn's Caddy. */
-export function proxySettingsConflict(recorded: ProxySettings, requested: ProxySettings): ProxySettingsError {
+export function proxySettingsConflict(recorded: ProxySettings, requested: ProxySettings, pid?: number): ProxySettingsError {
   const text = (settings: ProxySettings) => `admin ${settings.adminPort}, HTTP ${settings.httpPort}, HTTPS ${settings.httpsPort}`;
   return new ProxySettingsError("DEVFN_PROXY_SETTINGS_CONFLICT",
-    `DevFn's running Caddy uses ${text(recorded)}, but this invocation requests ${text(requested)}. Stop DevFn's Caddy (remove every proxied runtime) before changing ${ADMIN_PORT_ENV}, ${HTTP_PORT_ENV} or ${HTTPS_PORT_ENV}, or unset them to match.`,
+    `DevFn's running Caddy uses ${text(recorded)}, but this invocation requests ${text(requested)}. Stop DevFn's Caddy${pid === undefined ? "" : ` (pid ${pid})`} once no runtime uses it (removing the last route keeps it running) before changing ${ADMIN_PORT_ENV}, ${HTTP_PORT_ENV} or ${HTTPS_PORT_ENV}, or unset them to match.`,
     { recorded: { ...recorded }, requested: { ...requested } });
 }
