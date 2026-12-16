@@ -45,17 +45,15 @@ if (!client.getOfflineQueue().capabilities().durable) {
 
 ```mermaid
 flowchart TD
-  A[uploadFile call] --> B{shouldUseOfflineMode?}
-  B -- no, online --> C[Direct multipart upload]
-  B -- yes, online --> D[Stage to OPFS]
-  D --> E[Background sync starts immediately]
-  B -- offline --> D
+  A[uploadFile call] --> B{navigator.onLine?}
+  B -- online --> C[Direct multipart upload]
+  B -- offline --> D[Stage to OPFS queue]
   D --> F[Wait for connectivity]
-  F -- online --> G[Replay multipart upload]
-  G --> H[Delete OPFS entry]
+  F -- online --> G[Replay under the generation's key]
+  G --> H[Verify, publish, then remove the entry]
 ```
 
-The check `shouldUseOfflineMode(true)` defaults to `true` — meaning the client *always* stages to OPFS first, even when online. The replay starts immediately, but the OPFS staging is the source of truth until the upload finishes.
+With `offline.enabled`, `uploadFile` stages to the OPFS queue only while the browser reports itself offline (`navigator.onLine` is `false`); online, it uploads directly and nothing is staged, so an online upload interrupted by a reload does not resume. A staged upload stays in the queue until its generation is published.
 
 Turn it off with `offline: { enabled: false }`, or check `client.getOfflineQueue().capabilities()` (available even where the queue cannot be durable) and fall back to the direct path when it is not `durable`.
 

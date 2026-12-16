@@ -65,8 +65,10 @@ and its records belong to no verified principal (see
 
 ```ts
 const handle = client.uploadFile({ policy: "user-image", file });
-handle.abort(); // removes OPFS row, cancels in-flight requests
+handle.abort();
 ```
+
+An abort before the first upload request was admitted removes the staged generation and sends nothing. Once a request was admitted nothing is removed: `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation can still be published, so cancel it through the queue (`client.getOfflineQueue().cancel(...)`) if it must not be. See [Features › Offline](../features/offline).
 
 ## Quota
 

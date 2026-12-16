@@ -55,6 +55,8 @@ app.add_middleware(
 )
 ```
 
+`x-filefn-replay-scope` is allowed so a browser can send it, but the Python server does not yet bind offline replays to it: replays from the `@filefn/client` offline queue need `@filefn/server` 0.8 or later.
+
 ## Session resolution
 
 If you're using `authfn-py`:

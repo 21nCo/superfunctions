@@ -315,25 +315,46 @@ test("the SvelteKit quickstart's offline client typechecks against the public cl
   assert.deepEqual(diagnostics, []);
 });
 
-test("the SvelteKit quickstart's offline client follows the live session and sends only that user's token", async () => {
+test("the SvelteKit quickstart's offline client follows the live session, sends only that user's token and starts replay", async () => {
   const { createFilefnClient } = await importBlock(read(sveltekitQuickstart), "src/lib/filefn.ts", { "@filefn/client": fakeFileFnClient });
-  let session = { userId: "user-a", accessToken: "test-token-a" };
-  const { options } = await withGlobals({ fakeFiles: {} }, () => createFilefnClient("user-a", () => session));
+  let started = 0;
+  const signedIn = { userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" };
+  let session = signedIn;
+  const { options } = await withGlobals(
+    { fakeFiles: { createOfflineSync: () => ({ start: () => { started += 1; } }) } },
+    () => createFilefnClient(signedIn, () => session),
+  );
+  assert.equal(started, 1, "replays work queued before a reload");
   const { offline } = options;
+  const userA = { kind: "user", principalId: "user-a", tenantId: "tenant-1" };
   assert.equal(offline.enabled, true);
-  assert.deepEqual(offline.partition, { serviceId: "app", principal: { kind: "user", principalId: "user-a" } });
-  assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-a" });
-  assert.deepEqual(offline.getAuthHeaders({ kind: "user", principalId: "user-a" }), { Authorization: "Bearer test-token-a" });
+  // The tenant the server resolves is part of the replay scope.
+  assert.deepEqual(offline.partition, { serviceId: "app", principal: userA });
+  assert.deepEqual(offline.currentPrincipal(), userA);
+  assert.deepEqual(offline.getAuthHeaders(userA), { Authorization: "Bearer test-token-a" });
+
+  // Same user in another tenant: not this partition's principal, so no token.
+  session = { userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-a2" };
+  assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-a", tenantId: "tenant-2" });
+  assert.equal(offline.getAuthHeaders(userA), null);
 
   // Another tab switched accounts: the queue sees the switch and user A's work gets no token.
-  session = { userId: "user-b", accessToken: "test-token-b" };
-  assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-b" });
-  assert.equal(offline.getAuthHeaders({ kind: "user", principalId: "user-a" }), null);
+  session = { userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" };
+  assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-b", tenantId: "tenant-1" });
+  assert.equal(offline.getAuthHeaders(userA), null);
   assert.equal(offline.getAuthHeaders({ kind: "guest", namespace: "guest-test" }), null);
 
   session = null;
   assert.equal(offline.currentPrincipal(), null);
-  assert.equal(offline.getAuthHeaders({ kind: "user", principalId: "user-a" }), null);
+  assert.equal(offline.getAuthHeaders(userA), null);
+});
+
+test("the SvelteKit quickstart's server accepts the bearer token offline replays send", () => {
+  const server = extractBlocks(read(sveltekitQuickstart)).find((b) => b.code.includes("resolveSession"));
+  assert.ok(server, "no resolveSession block");
+  assert.match(server.code, /authorization/i);
+  assert.match(server.code, /Bearer/);
+  assert.match(server.code, /tenantId/);
 });
 
 test("the documented and example CORS allowlists carry every header an upload or offline replay sends", () => {

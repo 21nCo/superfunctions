@@ -20,13 +20,13 @@ x-idempotency-key: f9f1e51a-9a76-4c0a-9f96-3a5e1cdd2a8b
 
 The server:
 
-1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + metadata`, sorted keys).
+1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + fileId + metadata`, sorted keys).
 2. Looks up `uploadSessions` by `(idempotencyKey, ownerId, tenantId)`.
 3. If a row exists with the **same** payload hash → return the existing session.
 4. If a row exists with a **different** payload hash → fail with `FILEFN_IDEMPOTENCY_CONFLICT`.
 5. Otherwise → create a new session and store the key + hash.
 
-A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId`, and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it; `expired` (past its TTL) and `aborted` are final, and the client starts again under a new key.
+A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId`, and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it; `expired` (past its TTL) and `aborted` are final: a direct `uploadFile` rejects with `FILEFN_UPLOAD_SESSION_ENDED` (`details.status`), so start again with a new key, while the offline queue moves to a new key on its own.
 
 An `in_progress` replay whose completion was already decided adds `completionStarted: true` (so does the session status): send no part, finish it with the completion call.
 
@@ -44,6 +44,7 @@ Unauthenticated (anonymous) callers get no idempotency: they all share one scope
   fileName: string,
   size: number,
   mimeType: string,
+  fileId: string | undefined,
   metadata: Record<string, JSONValue> | undefined,
 }
 ```
@@ -73,7 +74,7 @@ client.uploadFile({ policy: "public-image", file, fileId, idempotencyKey });
 
 Useful when your app has its own retry logic and wants to stitch retries to a particular logical upload. The server matches a replay on the key *and* the request, file ID included: a retry without `fileId` gets a newly generated one and is refused with `FILEFN_IDEMPOTENCY_CONFLICT`. A key is 1-255 visible ASCII characters (it travels in the `x-idempotency-key` header); anything else throws `FILEFN_INVALID_IDEMPOTENCY_KEY` before a request is sent.
 
-Offline, your key becomes the prefix of each staged generation's own key (`<key>:<operation id>`), so a later generation, or a re-staging after a cancel, never replays an earlier generation's session.
+Offline, your key becomes the prefix of each staged generation's own key (`<key>:<operation id>`), so a later generation, or a re-staging after a cancel, never replays an earlier generation's session. That prefix is limited to 1-200 visible ASCII characters: an offline `uploadFile` with a longer key throws `FILEFN_INVALID_IDEMPOTENCY_KEY`.
 
 ## Idempotency vs. dedup
 

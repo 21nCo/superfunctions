@@ -74,9 +74,10 @@ export const fileFn = createFileFn({
   auth: {
     required: true,
     resolveSession: async (request) => {
-      // SvelteKit-issued session cookie / JWT — your shape goes here.
-      const cookie = request.headers.get("cookie");
-      const session = parseSessionCookie(cookie);
+      // Your shapes go here. Offline replays send the bearer access token your
+      // server issued at sign-in and never cookies, so accept both.
+      const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+      const session = bearer ? verifyAccessToken(bearer) : parseSessionCookie(request.headers.get("cookie"));
       if (!session) return null;
       return { principalId: session.userId, tenantId: session.tenantId };
     },
@@ -90,37 +91,45 @@ export const fileFn = createFileFn({
 // src/lib/filefn.ts
 import { createFileFnClient } from "@filefn/client";
 
-// One client per signed-in user; call dispose() on sign-out.
+// One client per signed-in user; call dispose() on sign-out or an account switch.
 // `readSession()` reads the session your app keeps current locally (for
 // example a store updated on sign-in, sign-out and from other tabs): the
 // offline queue calls it before every local read and staging, also offline,
 // so it must not make a network request. Its `accessToken` is the token your
-// server issued for that user at sign-in (sent as a bearer header).
-export function createFilefnClient(userId: string, readSession: () => { userId: string; accessToken: string } | null) {
-  return createFileFnClient({
+// server issued for that user at sign-in (sent as a bearer header), and its
+// `tenantId` is the one your server's `resolveSession` returns for that token.
+type LocalSession = { userId: string; tenantId?: string; accessToken: string };
+
+export function createFilefnClient(signedIn: LocalSession, readSession: () => LocalSession | null) {
+  const client = createFileFnClient({
     baseUrl: "/filefn",
     offline: {
       enabled: true,
-      partition: { serviceId: "app", principal: { kind: "user", principalId: userId } },
-      // The live session (another tab may have switched it), not the captured userId.
+      // Replays are pinned to this user and tenant, as the server resolves them.
+      partition: { serviceId: "app", principal: { kind: "user", principalId: signedIn.userId, tenantId: signedIn.tenantId } },
+      // The live session (another tab may have switched it), not the captured one.
       currentPrincipal: () => {
         const session = readSession();
-        return session ? { kind: "user", principalId: session.userId } : null;
+        return session ? { kind: "user", principalId: session.userId, tenantId: session.tenantId } : null;
       },
       // A token issued for exactly this principal: every queued replay sends
       // it and no cookies (another tab may switch the cookie).
       getAuthHeaders: (principal) => {
         const session = readSession();
-        return principal.kind === "user" && session?.userId === principal.principalId
+        return principal.kind === "user" && session?.userId === principal.principalId && session.tenantId === principal.tenantId
           ? { Authorization: `Bearer ${session.accessToken}` }
           : null;
       },
     },
   });
+  // Replays uploads queued earlier (before a reload, or offline) now, when the
+  // connection returns and when another tab queues work. client.dispose() stops it.
+  client.createOfflineSync().start();
+  return client;
 }
 ```
 
-`offline.enabled` activates the OPFS-staged offline pipeline, scoped to that user — uploads survive page reloads and reconnect automatically. See [Core Concepts › Offline](../core-concepts/offline).
+`offline.enabled` activates the OPFS-staged offline pipeline, scoped to that user — uploads started offline survive page reloads and replay on reconnect. Replays need the authenticated server from [Connect SvelteKit auth](#connect-sveltekit-auth): the `auth: { required: false }` server above refuses every replay (`401`), because an anonymous caller gets no idempotent replay. See [Core Concepts › Offline](../core-concepts/offline).
 
 ## Next steps
 
