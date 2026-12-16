@@ -2071,6 +2071,25 @@ describe("keyless and escaped-key assignments", () => {
       "404:/cb?next=https://h.test/x?redirect=%2Fshare%23token%3D%5BREDACTED%5D",
     );
   });
+
+  it("reads an embedded URL after several digit-led prefixes", () => {
+    expect(redactOAuthValue(`42:/cb?at=7:/${withUserinfo("https://", "u", LINK, "h.test/x")}`)).toBe(
+      "42:/cb?at=7:/https://h.test/x",
+    );
+    expect(redactOAuthValue(`42:/a/7:/${withUserinfo("https://", "u", LINK, "h.test/x")}`)).toBe(
+      "42:/a/7:/https://h.test/x",
+    );
+    expect(redactOAuthValue(`42:/7:/https://h.test/x?%74oken=${LINK}`)).toBe(
+      "42:/7:/https://h.test/x?%74oken=%5BREDACTED%5D",
+    );
+    expect(redactOAuthValue(`1:/2:/https://h.test/#${LINK}`)).toBe("1:/2:/https://h.test/");
+  });
+
+  it("masks a whole authorization payload after an escaped key ending an embedded URL", () => {
+    expect(redactOAuthValue(`note https://h.test/?%61uthorization= Digest response=${LINK}`)).toBe(
+      "note https://h.test/?%61uthorization=%5BREDACTED%5D [REDACTED]",
+    );
+  });
 });
 
 describe("malformed input", () => {
@@ -2170,6 +2189,7 @@ describe("linear-time redaction", () => {
       ",https://h.test/authorization=".repeat(Math.floor(ONE_MB / 30)),
       "authorization=,x:/S:".repeat(Math.floor(ONE_MB / 20)),
       `${"1:/".repeat(Math.floor(ONE_MB / 3))}https://h.test/`,
+      `${"1:/".repeat(Math.floor(ONE_MB / 3))}${withUserinfo("https://", "u", LINK, "h.test/")}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

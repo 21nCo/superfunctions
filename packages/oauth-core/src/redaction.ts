@@ -393,6 +393,8 @@ function findEmbeddedSchemeStart(candidate: string): number {
   for (let match = schemeRun.exec(candidate); match !== null; match = schemeRun.exec(candidate)) {
     const offset = findSchemeStart(`${match[2]}:`);
     if (offset !== -1) return match.index + match[1].length + offset;
+    // The run's last slash can lead the next run (`7:/https://`).
+    schemeRun.lastIndex -= 1;
   }
   return -1;
 }
@@ -533,7 +535,8 @@ function findTrailingCredential(
     // The assignment run can start inside an escape (`74oken` in `%74oken`).
     while (keyStart > urlStart && !PARAMETER_KEY_DELIMITERS.includes(text[keyStart - 1])) keyStart -= 1;
     const rawKey = text.slice(keyStart, keyEnd);
-    if (isCredentialParameterKey(rawKey, depth < MAX_DECODE_LAYERS)) key = rawKey;
+    // The key is read decoded (`%61uthorization`), as its parameter reads it.
+    if (isCredentialParameterKey(rawKey, depth < MAX_DECODE_LAYERS)) key = decodeFormComponent(rawKey);
   }
   if (key === undefined) return undefined;
   const start = separator + 1;
@@ -1391,7 +1394,11 @@ function stripEmbeddedUserinfo(
   for (let match = schemeRun.exec(value); match !== null; match = schemeRun.exec(value)) {
     const run = match[2];
     const schemeOffset = findSchemeStart(`${run}:`);
-    if (schemeOffset === -1) continue;
+    if (schemeOffset === -1) {
+      // A run with no scheme (`7:/`) lets its last slash lead the next run.
+      schemeRun.lastIndex -= 1;
+      continue;
+    }
     const scheme = run.slice(schemeOffset);
     const schemeStart = match.index + match[1].length + schemeOffset;
     const slashStart = schemeStart + scheme.length + 1;
