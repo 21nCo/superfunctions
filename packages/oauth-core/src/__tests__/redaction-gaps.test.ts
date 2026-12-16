@@ -2105,6 +2105,18 @@ describe("keyless and escaped-key assignments", () => {
     expect(redactOAuthValue(`note https://h.test/?%61uthorization=abc&a=1 public text`)).toBe(
       "note https://h.test/?%61uthorization=[REDACTED]&a=1 public text",
     );
+    for (const value of [
+      `100%authorization=Bearer ${LINK}`,
+      `50%authorization: Bearer ${LINK}`,
+      `"%authorization": "Bearer ${LINK}"`,
+      `%Authorization:\n  Bearer ${LINK}`,
+      `note %authorization=Digest username=u, response=${LINK}`,
+    ]) {
+      expect(String(redactOAuthValue(value))).not.toContain(LINK);
+    }
+    expect(redactOAuthValue("note https://h.test/?x%41authorization=abc&a=1 public")).toBe(
+      "note https://h.test/?x%41authorization=abc&a=1 public",
+    );
     expect(redactOAuthValue(`note https://h.test/?tag=%61uthorization=off statusCode=500`)).toBe(
       "note https://h.test/?tag=authorization%3D%5BREDACTED%5D statusCode=500",
     );

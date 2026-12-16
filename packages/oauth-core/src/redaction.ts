@@ -725,9 +725,12 @@ function escapableKey(key: string): string {
 // An authorization key as the standalone line pass reads it. A key kept in
 // its escaped spelling by the URL redaction (`?%61uthorization=…`,
 // `proxy%2Dauthorization`, `x%2F%61uthorization`) is one too, as base read
-// it after decoding, so its payload is masked to the end of its line.
+// it after decoding, so its payload is masked to the end of its line. The
+// key starts as the raw key does (no word character before it, so a bare `%`
+// may precede it) or after an escape of a non-word character (`%2F`), never
+// after an escaped letter or digit (`x%41authorization` is a look-alike).
 const AUTHORIZATION_ASSIGNMENT = new RegExp(
-  String.raw`(?:(?<![a-z0-9_%])|(?<=%[0-9a-f]{2}))(?:${escapableKey("proxy")}(?:[-_]|%2d|%5f))?${escapableKey("authorization")}\b["']?\s*[=:]`,
+  String.raw`(?:(?<![a-z0-9_])|(?<=%(?:[0-2][0-9a-f]|3[a-f]|40|5[b-e]|60|7[b-f])))(?:${escapableKey("proxy")}(?:[-_]|%2d|%5f))?${escapableKey("authorization")}\b["']?\s*[=:]`,
   "gi",
 );
 const LEADING_WHITESPACE = /\s*/y;
