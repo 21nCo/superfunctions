@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
+import { drizzle as postgresJsDrizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
 import { jsonb, pgTable, text as pgText } from 'drizzle-orm/pg-core';
 import { sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { Kysely, PostgresDialect, SqliteDialect } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OperationNotSupportedError, SchemaValidationError } from '../adapter/errors.js';
-import type { Adapter, WhereClause } from '../adapter/types.js';
+import { wrapWithSchema } from '../adapter/schema-codecs.js';
+import type { Adapter, TableSchemaMap, WhereClause } from '../adapter/types.js';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter } from '../adapters/memory/index.js';
 import { prismaAdapter } from '../adapters/prisma/index.js';
 import { connectionString, createPool } from '../../test-support/postgres-fixture.js';
 import {
+  JSON_ARRAY_MEMBERSHIP_INJECTION_VALUE,
+  JSON_ARRAY_MEMBERSHIP_INVALID_VALUES,
   JSON_ARRAY_MEMBERSHIP_QUERIES,
   JSON_ARRAY_MEMBERSHIP_ROWS,
   testAdapterContract,
@@ -120,7 +125,7 @@ describe.each(contractAdapters)('$name json_array_contains_any contract', ({ ope
 
 describe('json_array_contains_any contract wiring', () => {
   it('has a case for every query and invalid value', () => {
-    expect(contractCases.length).toBe(JSON_ARRAY_MEMBERSHIP_QUERIES.length + 1 + 4);
+    expect(contractCases.length).toBe(JSON_ARRAY_MEMBERSHIP_QUERIES.length + 1 + JSON_ARRAY_MEMBERSHIP_INVALID_VALUES.length);
   });
 
   it('runs the cases from runAll only when asked to', async () => {
@@ -156,6 +161,27 @@ describe('json_array_contains_any memory semantics', () => {
       .rejects.toBeInstanceOf(SchemaValidationError);
   });
 
+  it('accepts a well-formed surrogate pair', async () => {
+    const adapter = memoryAdapter();
+    await adapter.create({ model, data: { id: 'emoji', label: 'emoji', tags: ['\u{1F680}'] } });
+    expect(await adapter.findMany({ model, where: [membership(['\u{1F680}'])] })).toMatchObject([{ id: 'emoji' }]);
+  });
+
+  it('rejects the operator in upsert before writing', async () => {
+    const adapter = memoryAdapter();
+    const result = adapter.upsert({
+      model,
+      where: [{ field: 'id', operator: 'eq', value: 'x' }, membership(['tag-a'])],
+      create: { id: 'x', label: 'created' },
+      update: { label: 'updated' },
+    });
+    await expect(result).rejects.toBeInstanceOf(OperationNotSupportedError);
+    await expect(result).rejects.toMatchObject({
+      options: { context: { operation: 'upsert with json_array_contains_any', adapterName: 'memory' } },
+    });
+    expect(await adapter.count({ model })).toBe(0);
+  });
+
   it('validates the value inside a transaction', async () => {
     const adapter = memoryAdapter();
     await expect(adapter.transaction((trx) => trx.findMany({ model, where: [membership(['tag-a', 2])] })))
@@ -174,6 +200,44 @@ function sqliteFixture(orm: Orm): Fixture {
   const db = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) });
   return { adapter: kyselyAdapter({ db, dialect: 'sqlite', schema: { [model]: model } }), close: () => db.destroy() };
 }
+
+const jsonTextSchema: TableSchemaMap = {
+  [model]: {
+    modelName: model,
+    fields: { id: { type: 'string' }, label: { type: 'string' }, tags: { type: 'json', jsonStorageType: 'json-text' } },
+  },
+};
+
+describe('json_array_contains_any through wrapWithSchema', () => {
+  it('reports an unsupported adapter before checking the JSON text field', async () => {
+    const fixture = sqliteFixture('Kysely');
+    try {
+      const adapter = wrapWithSchema(fixture.adapter, jsonTextSchema);
+      await expect(adapter.findMany({ model, where: [membership(['tag-a'])] }))
+        .rejects.toBeInstanceOf(OperationNotSupportedError);
+      await expect(adapter.transaction((trx) => trx.count({ model, where: [membership(['tag-a'])] })))
+        .rejects.toBeInstanceOf(OperationNotSupportedError);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('rejects a JSON text field on a supporting adapter, and upsert on any adapter', async () => {
+    const adapter = wrapWithSchema(memoryAdapter(), jsonTextSchema);
+    await expect(adapter.findMany({ model, where: [membership(['tag-a'])] })).rejects.toThrow('for JSON text');
+    await expect(adapter.upsert({
+      model, where: [membership(['tag-a'])], create: { id: 'x', label: 'created' }, update: { label: 'updated' },
+    })).rejects.toBeInstanceOf(OperationNotSupportedError);
+  });
+
+  it('passes the value through unchanged for a native JSON field', async () => {
+    const adapter = wrapWithSchema(memoryAdapter(), {
+      [model]: { modelName: model, fields: { id: { type: 'string' }, tags: { type: 'json' } } },
+    });
+    await adapter.create({ model, data: { id: 'native', tags: ['tag-a'] } });
+    expect(await adapter.findMany({ model, where: [membership(['tag-a'])] })).toMatchObject([{ id: 'native' }]);
+  });
+});
 
 const unusedMysqlDb = new Proxy({}, { get: () => { throw new Error('the MySQL test double must not be queried'); } });
 
@@ -276,7 +340,26 @@ describe.skipIf(!connectionString)('json_array_contains_any on Postgres', () => 
     const [query] = fixture.queries;
     expect(query.sql).toMatch(/jsonb_typeof\(.*\) = 'array' and .* \?\| \$1::text\[\]/i);
     expect(query.sql).not.toContain('DROP TABLE');
-    expect(query.parameters).toContainEqual(values);
+    expect(query.parameters).toContainEqual(`{"x'); DROP TABLE users; --","tag-b"}`);
+  });
+
+  it('matches on Drizzle with Postgres.js without fetched array types', async () => {
+    const client = postgres(connectionString!, { max: 1, prepare: false, fetch_types: false, connect_timeout: 5 });
+    try {
+      const { table } = fixtures.Drizzle;
+      const db = postgresJsDrizzle(client, {
+        schema: { [model]: pgTable(table, { id: pgText('id').primaryKey(), label: pgText('label'), tags: jsonb('tags') }) },
+      });
+      const adapter = drizzleAdapter({ db, dialect: 'postgres' });
+      for (const values of [['tag-c', 'tag-b'], [JSON_ARRAY_MEMBERSHIP_INJECTION_VALUE], []]) {
+        const ids = (await adapter.findMany({ model, where: [membership(values)] })).map((row) => String(row.id)).sort();
+        expect(ids).toEqual(
+          (await memory.adapter.findMany({ model, where: [membership(values)] })).map((row) => String(row.id)).sort(),
+        );
+      }
+    } finally {
+      await client.end({ timeout: 1 });
+    }
   });
 
   it.each(['Kysely', 'Drizzle'] as const)('%s emits SQL a GIN jsonb_ops index serves', async (orm) => {

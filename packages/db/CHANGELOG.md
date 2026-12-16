@@ -6,7 +6,7 @@ Add the `json_array_contains_any` where-operator for reads, counts, updates and
 deletes. Memory and Drizzle and Kysely on PostgreSQL support it, reported by
 `capabilities.operations.jsonArrayMembership`; on PostgreSQL it compiles to
 `jsonb_typeof(...) = 'array' AND ... ?| $n::text[]`, which a GIN `jsonb_ops`
-index serves. Other adapters throw `OperationNotSupportedError`, and invalid
+index serves. Other adapters and `upsert` throw `OperationNotSupportedError`, and invalid
 values throw `SchemaValidationError` before any query runs.
 
 ## 0.4.3

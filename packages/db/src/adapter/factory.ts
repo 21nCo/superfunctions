@@ -155,8 +155,12 @@ function wrapAdapter(
   function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
     for (const clause of where ?? []) {
       if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
-        if (!capabilities.operations.jsonArrayMembership) {
-          throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, config.adapterId);
+        // Conflict updates in SQL ignore the filter, so upsert never accepts it.
+        if (upsert || !capabilities.operations.jsonArrayMembership) {
+          throw new OperationNotSupportedError(
+            upsert ? `upsert with ${JSON_ARRAY_CONTAINS_ANY}` : JSON_ARRAY_CONTAINS_ANY,
+            config.adapterId,
+          );
         }
         assertJsonArrayMembershipValue(clause.field, clause.value);
         continue;

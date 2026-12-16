@@ -34,7 +34,7 @@ import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/rel
 import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY } from '../../adapter/json-array-membership.js';
+import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
@@ -141,8 +141,8 @@ function buildWhere(
         if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'drizzle');
         assertJsonArrayMembershipValue(clause.field, val);
         // `?|` is served by a GIN jsonb_ops index; the type guard excludes object keys and top-level strings.
-        // sql.param keeps the array one text[] parameter instead of expanding it into a list.
-        return sql`(jsonb_typeof(${col}) = 'array' and ${col} ?| ${sql.param(val)}::text[])`;
+        // One array-literal parameter, cast to text[], so no driver expands or re-encodes the list.
+        return sql`(jsonb_typeof(${col}) = 'array' and ${col} ?| ${postgresTextArrayLiteral(val)}::text[])`;
       default:
         throw new Error(`Unsupported operator: ${op}`);
     }

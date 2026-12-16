@@ -178,8 +178,12 @@ const links = await adapter.findMany({
 - An object whose key equals a value, a top-level string, a nested array, a
   number, `null`, a missing field and a stored JSON string (not parsed) never match.
 - An empty value array matches no rows.
-- A value that is not an array, or that has a non-string element, is rejected
-  with `SchemaValidationError` before any query runs.
+- A value that is not an array, or that has a hole, a non-string element, or a
+  string with a NUL character or an unpaired surrogate (neither can be stored
+  in `jsonb`), is rejected with `SchemaValidationError` before any query runs.
+- `upsert` rejects the operator with `OperationNotSupportedError`, because SQL
+  conflict updates would not apply it. Fields stored as JSON text
+  (`jsonStorageType: 'json-text'`) are rejected too.
 
 Check `adapter.capabilities.operations.jsonArrayMembership === true` before
 using this operator. Adapters without it throw `OperationNotSupportedError`.
@@ -193,7 +197,7 @@ using this operator. Adapters without it throw `OperationNotSupportedError`.
 
 On PostgreSQL the clause compiles to
 `jsonb_typeof(<column>) = 'array' AND <column> ?| $n::text[]`, with the values
-bound as one `text[]` parameter. The column must be `jsonb`; `json` and `text`
+bound as one parameter (PostgreSQL array text cast to `text[]`). The column must be `jsonb`; `json` and `text`
 columns are not supported. Create a GIN index with the default `jsonb_ops`
 operator class so the planner can use it for `?|`:
 

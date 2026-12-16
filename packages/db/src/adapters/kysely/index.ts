@@ -28,7 +28,7 @@ import type {
 import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY } from '../../adapter/json-array-membership.js';
+import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createKyselyInternalCrud, createKyselyRawSql, getKyselySql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -111,7 +111,7 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
       const sql = getKyselySql();
       const column = eb.ref(field);
       // `?|` is served by a GIN jsonb_ops index; the type guard excludes object keys and top-level strings.
-      return sql<boolean>`(jsonb_typeof(${column}) = 'array' and ${column} ?| ${sql.val(value)}::text[])`;
+      return sql<boolean>`(jsonb_typeof(${column}) = 'array' and ${column} ?| ${sql.val(postgresTextArrayLiteral(value))}::text[])`;
     }
     default:
       throw new Error(`Unsupported operator: ${operator}`);

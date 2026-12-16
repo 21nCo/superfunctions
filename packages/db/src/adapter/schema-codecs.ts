@@ -22,6 +22,7 @@ import type {
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
 import { OperationNotSupportedError } from "./errors.js";
+import { JSON_ARRAY_CONTAINS_ANY } from "./json-array-membership.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 // Tracks codec ownership so wrapping an already-configured adapter never encodes JSON twice.
@@ -131,6 +132,13 @@ export function transformWhereForStorage(
 
   return where.map((clause) => {
     const field = table.fields[clause.field];
+    if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
+      if (field?.type === "json" && field.jsonStorageType === "json-text") {
+        throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
+      }
+      // The value is a list of element strings, never a stored field value to encode.
+      return clause;
+    }
     if (clause.operator === 'eq_exact') {
       if (field && field.type !== 'string') {
         throw new TypeError(`eq_exact requires a text field: ${model}.${clause.field}`);
@@ -196,6 +204,19 @@ function relatedPageCodec(adapter: RelatedPageMethods, schema: TableSchemaMap): 
 }
 
 function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMap) {
+  // Report an unsupported membership filter as the adapter would, before the schema checks its fields.
+  const storageWhere = (model: string, where: WhereClause[] | undefined, upsert = false) => {
+    for (const clause of where ?? []) {
+      if (clause.operator !== JSON_ARRAY_CONTAINS_ANY) continue;
+      if (upsert || !adapter.capabilities?.operations?.jsonArrayMembership) {
+        throw new OperationNotSupportedError(
+          upsert ? `upsert with ${JSON_ARRAY_CONTAINS_ANY}` : JSON_ARRAY_CONTAINS_ANY,
+          adapter.id,
+        );
+      }
+    }
+    return transformWhereForStorage(schema, model, where);
+  };
   return {
     create: async <T = any>(params: CreateParams): Promise<T> =>
       transformRecordForRuntime(
@@ -221,7 +242,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
       const result = await adapter.findOne<T>({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
       });
       return result
@@ -234,7 +255,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
         await adapter.findMany<T>({
           ...params,
           where:
-            transformWhereForStorage(schema, params.model, params.where) ??
+            storageWhere(params.model, params.where) ??
             params.where,
         })
       ).map((record) =>
@@ -247,7 +268,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
         await adapter.update<T>({
           ...params,
           where:
-            transformWhereForStorage(schema, params.model, params.where) ??
+            storageWhere(params.model, params.where) ??
             params.where,
           data: transformRecordForStorage(schema, params.model, params.data),
         }),
@@ -256,7 +277,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
       adapter.updateMany({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
         data: transformRecordForStorage(schema, params.model, params.data),
       }),
@@ -264,14 +285,14 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
       adapter.delete({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
       }),
     deleteMany: (params: DeleteManyParams): Promise<number> =>
       adapter.deleteMany({
         ...params,
         where:
-          transformWhereForStorage(schema, params.model, params.where) ??
+          storageWhere(params.model, params.where) ??
           params.where,
       }),
     upsert: async <T = any>(params: UpsertParams): Promise<T> =>
@@ -281,7 +302,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
         await adapter.upsert<T>({
           ...params,
           where:
-            transformWhereForStorage(schema, params.model, params.where) ??
+            storageWhere(params.model, params.where, true) ??
             params.where,
           create: transformRecordForStorage(
             schema,
@@ -298,7 +319,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
     count: (params: CountParams): Promise<number> =>
       adapter.count({
         ...params,
-        where: transformWhereForStorage(schema, params.model, params.where),
+        where: storageWhere(params.model, params.where),
       }),
   };
 }

@@ -109,6 +109,10 @@ export const JSON_ARRAY_MEMBERSHIP_QUERIES: ReadonlyArray<{
 export const JSON_ARRAY_MEMBERSHIP_INVALID_VALUES: ReadonlyArray<{ name: string; value: unknown }> = [
   { name: 'a non-string element', value: ['tag-a', 1] },
   { name: 'a null element', value: ['tag-a', null] },
+  // eslint-disable-next-line no-sparse-arrays
+  { name: 'an array with a hole', value: [, 'tag-a'] },
+  { name: 'a NUL character', value: ['tag-a', 'x\0'] },
+  { name: 'an unpaired surrogate', value: ['\ud800'] },
   { name: 'a string instead of an array', value: 'tag-a' },
   { name: 'null', value: null },
 ];
