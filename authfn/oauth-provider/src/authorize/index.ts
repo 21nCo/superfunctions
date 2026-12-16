@@ -19,7 +19,7 @@ import {
   OAuthUserDeletedError,
   readGeneration,
   recordConsent,
-  revokeGrant
+  revokeGrantWithBoundedRetirement
 } from '../store.js';
 import type { OAuthAuthorizationRequestParams, OAuthProviderClient, OAuthProviderUser } from '../types.js';
 
@@ -184,7 +184,7 @@ async function issueCodeFenced(
     consentCovers(await findConsentScopes(store, triple, generation), request.scopes)) {
     return { code, state: request.params.state };
   }
-  await revokeGrant(store, grantId, 'consent_withdrawn', runtime.now());
+  await revokeGrantWithBoundedRetirement(store, grantId, 'consent_withdrawn', runtime.now());
   if (consentId) {
     await deleteConsent(store, consentId);
   }
