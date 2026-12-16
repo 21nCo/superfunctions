@@ -105,6 +105,9 @@ function removeNamespaceWhere(
     if (clause.operator === 'eq_exact') {
       throw new TypeError('Use the namespace parameter to scope an exact text predicate');
     }
+    if (clause.operator === 'json_array_contains_any') {
+      throw new TypeError('The namespace column does not hold a JSON array; use the namespace parameter');
+    }
     return false;
   });
 }

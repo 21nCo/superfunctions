@@ -22,7 +22,7 @@ import type {
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
 import { OperationNotSupportedError } from "./errors.js";
-import { JSON_ARRAY_CONTAINS_ANY } from "./json-array-membership.js";
+import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY } from "./json-array-membership.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 // Tracks codec ownership so wrapping an already-configured adapter never encodes JSON twice.
@@ -214,6 +214,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
           adapter.id,
         );
       }
+      assertJsonArrayMembershipValue(clause.field, clause.value);
     }
     return transformWhereForStorage(schema, model, where);
   };
@@ -273,7 +274,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
           data: transformRecordForStorage(schema, params.model, params.data),
         }),
       ),
-    updateMany: (params: UpdateManyParams): Promise<number> =>
+    updateMany: async (params: UpdateManyParams): Promise<number> =>
       adapter.updateMany({
         ...params,
         where:
@@ -281,14 +282,14 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
           params.where,
         data: transformRecordForStorage(schema, params.model, params.data),
       }),
-    delete: (params: DeleteParams): Promise<void> =>
+    delete: async (params: DeleteParams): Promise<void> =>
       adapter.delete({
         ...params,
         where:
           storageWhere(params.model, params.where) ??
           params.where,
       }),
-    deleteMany: (params: DeleteManyParams): Promise<number> =>
+    deleteMany: async (params: DeleteManyParams): Promise<number> =>
       adapter.deleteMany({
         ...params,
         where:
@@ -316,7 +317,7 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
           ),
         }),
       ),
-    count: (params: CountParams): Promise<number> =>
+    count: async (params: CountParams): Promise<number> =>
       adapter.count({
         ...params,
         where: storageWhere(params.model, params.where),

@@ -8,6 +8,7 @@ import { sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { Kysely, PostgresDialect, SqliteDialect } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OperationNotSupportedError, SchemaValidationError } from '../adapter/errors.js';
+import { wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
 import { wrapWithSchema } from '../adapter/schema-codecs.js';
 import type { Adapter, TableSchemaMap, WhereClause } from '../adapter/types.js';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
@@ -25,7 +26,8 @@ import {
 } from './contract-tests.js';
 
 const model = 'json_array_members';
-const membership = (value: unknown): WhereClause => ({ field: 'tags', operator: 'json_array_contains_any', value });
+const membership = (value: unknown, connector?: 'AND' | 'OR', field = 'tags'): WhereClause =>
+  ({ field, operator: 'json_array_contains_any', value, ...(connector ? { connector } : {}) });
 
 interface Fixture {
   adapter: Adapter;
@@ -208,6 +210,20 @@ const jsonTextSchema: TableSchemaMap = {
   },
 };
 
+describe('json_array_contains_any through wrapWithRowLevelNamespace', () => {
+  it('rejects the operator on the managed namespace column instead of dropping it', async () => {
+    const adapter = wrapWithRowLevelNamespace(memoryAdapter(), { enabled: true });
+    await adapter.create({ model, data: { id: 'scoped', label: 'original', tags: ['tag-a'] }, namespace: 'alpha' });
+    await expect(adapter.updateMany({
+      model, where: [membership([], undefined, '__ns')], data: { label: 'changed' }, namespace: 'alpha',
+    })).rejects.toThrow('namespace column');
+    expect(await adapter.findOne({ model, where: [{ field: 'id', operator: 'eq', value: 'scoped' }], namespace: 'alpha' }))
+      .toMatchObject({ label: 'original' });
+    expect(await adapter.findMany({ model, where: [membership(['tag-a'])], namespace: 'alpha' }))
+      .toMatchObject([{ id: 'scoped' }]);
+  });
+});
+
 describe('json_array_contains_any through wrapWithSchema', () => {
   it('reports an unsupported adapter before checking the JSON text field', async () => {
     const fixture = sqliteFixture('Kysely');
@@ -228,6 +244,34 @@ describe('json_array_contains_any through wrapWithSchema', () => {
     await expect(adapter.upsert({
       model, where: [membership(['tag-a'])], create: { id: 'x', label: 'created' }, update: { label: 'updated' },
     })).rejects.toBeInstanceOf(OperationNotSupportedError);
+  });
+
+  it('rejects through a promise on every filtered operation', async () => {
+    const fixture = sqliteFixture('Drizzle');
+    try {
+      const adapter = wrapWithSchema(fixture.adapter, jsonTextSchema);
+      const where = [membership(['tag-a'])];
+      const calls = [
+        () => adapter.count({ model, where }),
+        () => adapter.updateMany({ model, where, data: { label: 'changed' } }),
+        () => adapter.delete({ model, where }),
+        () => adapter.deleteMany({ model, where }),
+      ];
+      for (const call of calls) {
+        let result: Promise<unknown> | undefined;
+        expect(() => { result = call(); }).not.toThrow();
+        await expect(result).rejects.toBeInstanceOf(OperationNotSupportedError);
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('validates the value before the JSON text check, as the factory does', async () => {
+    const adapter = wrapWithSchema(memoryAdapter(), jsonTextSchema);
+    await expect(adapter.findMany({ model, where: [membership([1])] })).rejects.toBeInstanceOf(SchemaValidationError);
+    const configured = memoryAdapter({ adapterSchema: jsonTextSchema });
+    await expect(configured.findMany({ model, where: [membership([1])] })).rejects.toBeInstanceOf(SchemaValidationError);
   });
 
   it('passes the value through unchanged for a native JSON field', async () => {
