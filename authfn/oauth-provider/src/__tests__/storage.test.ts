@@ -268,9 +268,7 @@ describe.each([['memory', false], ['SQL', true]])('token issuance commit point (
     const provider = await setupProvider({ sql });
     const issued = await provider.obtainTokens();
     const next = await (await provider.refresh(issued.refresh_token)).json() as Tokens;
-    // Reusing the spent refresh token revokes the grant; its read-back fails
-    // (the first injected failure is taken by the event's own grant read, which tolerates it).
-    provider.control.failNext('oauth_provider_grants', () => true, 'findOne');
+    // Reusing the spent refresh token revokes the grant; its read-back fails.
     provider.control.failNext('oauth_provider_grants', () => true, 'findOne');
     expect((await provider.refresh(issued.refresh_token)).status).toBe(500);
     expect((await provider.introspect(next.access_token)).body).toEqual({ active: false });

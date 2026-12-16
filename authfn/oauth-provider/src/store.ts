@@ -322,6 +322,21 @@ async function stageEventUnlessErased(store: OAuthStore, input: StagedEventInput
 }
 
 /**
+ * Stages a grant revocation's event. When staging fails on a grant that is
+ * already revoked, which this revocation cannot change (a retry that only
+ * retires entries), it goes on without an event; otherwise it fails before
+ * the revocation, as any failed staging does.
+ */
+async function stageGrantEvent(store: OAuthStore, grantId: string, input: StagedEventInput): Promise<StagedEvent | undefined> {
+  try {
+    return await stageEventUnlessErased(store, input);
+  } catch (error) {
+    if ((await findGrant(store, grantId).catch(() => null))?.revokedAt) return undefined;
+    throw error;
+  }
+}
+
+/**
  * Settles a `claim` or `generation` event once its transition's outcome is
  * known; best effort, since a read settles it from its witness otherwise.
  */
@@ -475,12 +490,8 @@ async function markGrantRevoked(
 ): Promise<boolean> {
   const data = { revokedAt: now, revokedReason: reason, updatedAt: now };
   const claimId = createIdentifier('ocl');
-  // A grant already revoked or gone (a retry that only retires entries) and a
-  // user already erased have nothing left to record. A failed read never
-  // holds the revocation back: the event is staged as before.
-  const current = event ? await findGrant(store, grantId).catch(() => 'unread' as const) : null;
-  const pending = current === 'unread' || (current !== null && !current.revokedAt);
-  const staged = event && pending && await stageEventUnlessErased(store, {
+  // A user already erased has nothing left to record.
+  const staged = event && await stageGrantEvent(store, grantId, {
     ...event,
     grantId,
     witness: { kind: 'claim', model: MODELS.grants, id: grantId },

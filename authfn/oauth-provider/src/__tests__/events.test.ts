@@ -274,12 +274,16 @@ describe.each([['memory', false], ['SQL', true]])('OAuth lifecycle events (%s)',
     expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.revoked']);
   });
 
-  it('lets a repeated revocation finish without recording or writing an event', async () => {
+  it('lets a repeated revocation answer 200 without an event when the events table fails', async () => {
     const provider = await setupProvider({ sql });
     const store = { database: provider.database };
     const issued = await provider.obtainTokens();
+    // A live grant: a failed event write fails the revocation before anything changes.
+    provider.control.failNext(EVENTS, () => true);
+    expect((await provider.revoke(issued.refresh_token)).status).toBe(500);
+    expect((await provider.introspect(issued.access_token)).body.active).toBe(true);
     expect((await provider.revoke(issued.refresh_token)).status).toBe(200);
-    // The grant is already revoked: a retry writes no event, so an events table failure cannot fail it.
+    // The grant is already revoked: a failed event write does not fail the retry, which records nothing.
     provider.control.failNext(EVENTS, () => true);
     expect((await provider.revoke(issued.refresh_token)).status).toBe(200);
     expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.granted', 'oauth.token.revoked']);
