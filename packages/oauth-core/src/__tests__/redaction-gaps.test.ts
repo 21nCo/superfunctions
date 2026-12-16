@@ -2049,7 +2049,7 @@ describe("keyless and escaped-key assignments", () => {
 
   it("redacts an unquoted value after an escaped credential key ending an embedded URL", () => {
     expect(redactOAuthValue(`note https://h.test/?x%2eauthorization= ${LINK}`)).toBe(
-      "note https://h.test/?x%2eauthorization=%5BREDACTED%5D [REDACTED]",
+      "note https://h.test/?x%2eauthorization=[REDACTED]",
     );
   });
 
@@ -2087,7 +2087,7 @@ describe("keyless and escaped-key assignments", () => {
 
   it("masks a whole authorization payload after an escaped key ending an embedded URL", () => {
     expect(redactOAuthValue(`note https://h.test/?%61uthorization= Digest response=${LINK}`)).toBe(
-      "note https://h.test/?%61uthorization=%5BREDACTED%5D [REDACTED]",
+      "note https://h.test/?%61uthorization=[REDACTED]",
     );
   });
 
@@ -2098,11 +2098,18 @@ describe("keyless and escaped-key assignments", () => {
       `note https://h.test/?a=1&proxy%2Dauthorization=Bearer ${LINK}`,
       `note https://h.test/?%61uthorization=Digest username=u, response=${LINK}`,
       `note /cb?next=https://h.test/?%61uthorization=Bearer ${LINK}`,
+      `note https://h.test/?x%2F%61uthorization=Digest https://b.test/?x=authorization=\n  Bearer ${LINK}`,
     ]) {
       expect(String(redactOAuthValue(value))).not.toContain(LINK);
     }
+    expect(redactOAuthValue(`note https://h.test/?%61uthorization=abc&a=1 public text`)).toBe(
+      "note https://h.test/?%61uthorization=[REDACTED]&a=1 public text",
+    );
+    expect(redactOAuthValue(`note https://h.test/?tag=%61uthorization=off statusCode=500`)).toBe(
+      "note https://h.test/?tag=authorization%3D%5BREDACTED%5D statusCode=500",
+    );
     expect(redactOAuthValue(`note https://h.test/?%61uthorization=Bearer ${LINK}\nnext line`)).toBe(
-      "note https://h.test/?%61uthorization=%5BREDACTED%5D [REDACTED]\nnext line",
+      "note https://h.test/?%61uthorization=[REDACTED]\nnext line",
     );
   });
 });

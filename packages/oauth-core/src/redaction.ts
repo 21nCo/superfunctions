@@ -434,7 +434,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number, c
     cursor = urlEnd;
     const trailing = laterEnd(
       findTrailingCredential(text, urlStart, urlEnd, redactionMarker, depth, false, decided),
-      findContinuedCredential(text, urlStart, urlEnd, redactionMarker, depth, decided),
+      findContinuedCredential(text, urlStart, urlEnd, redactionMarker, decided),
     );
     if (trailing !== undefined) {
       redacted += redactTrailingCredential(text, urlEnd, trailing, redactionMarker);
@@ -649,7 +649,6 @@ function findContinuedCredential(
   urlStart: number,
   urlEnd: number,
   redactionMarker: string,
-  depth: number,
   decided: ReadonlySet<number> = NO_DECIDED_QUOTES,
 ): TrailingCredential | undefined {
   // Keys are searched only in the URL's own text, so a URL without a
@@ -669,23 +668,8 @@ function findContinuedCredential(
     const keyStart = match.index + match[1].length;
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    let key = credentialKeyRun(urlText, keyStart, match[2], [redactionMarker]);
-    // An escaped authorization key (`%61uthorization`) is read decoded, as
-    // base's text pass read it: its payload runs to the end of its line, even
-    // when it is a URL parameter, since the authorization line pass cannot see
-    // the escaped spelling.
-    let escapedAuthorization = false;
-    if (key === undefined && depth < MAX_DECODE_LAYERS && keyStart > 0 && "%+".includes(urlText[keyStart - 1])) {
-      let parameterStart = keyStart;
-      while (parameterStart > 0 && !PARAMETER_KEY_DELIMITERS.includes(urlText[parameterStart - 1])) parameterStart -= 1;
-      const decodedKey = decodeFormComponent(urlText.slice(parameterStart, keyStart + match[2].length));
-      if (AUTHORIZATION_KEY.test(decodedKey)) {
-        key = decodedKey;
-        escapedAuthorization = true;
-      }
-    }
-    if (key === undefined ||
-      (!escapedAuthorization && isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)))) {
+    const key = credentialKeyRun(urlText, keyStart, match[2], [redactionMarker]);
+    if (isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) || key === undefined) {
       continue;
     }
     const originalValueStart = urlStart + valueStart;
@@ -693,13 +677,7 @@ function findContinuedCredential(
     if (credential === undefined) continue;
     // A marker-led key (`%22authorization`, after a rewritten quote) is read
     // as text: the URL redaction did not see it as a key.
-    const valueEnd = credentialExtent(
-      text,
-      key,
-      credential,
-      key === match[2] && !escapedAuthorization ? urlEnd : -1,
-      decided,
-    ).end;
+    const valueEnd = credentialExtent(text, key, credential, key === match[2] ? urlEnd : -1, decided).end;
     if (valueEnd > end) end = valueEnd;
     // A value that reaches the URL's end covers every later key in it.
     if (valueEnd >= urlEnd) break;
@@ -732,8 +710,26 @@ const UNFOLDED_LINE_BREAK = /\n(?![ \t])|\r(?![\n \t])/;
 const TOKEN68_SCHEME = /^(?:basic|bearer|dpop|negotiate|ntlm)$/i;
 // An authorization key glued inside another credential's value.
 const GLUED_AUTHORIZATION_KEY = /\b(?:proxy[-_])?authorization\b["']?\s*[=:]/gi;
-// An authorization key as the standalone line pass reads it.
-const AUTHORIZATION_ASSIGNMENT = /\b(?:proxy[-_])?authorization\b["']?\s*[=:]/gi;
+/**
+ * A key letter, raw or percent-encoded (`a`, `%61`, `%41`), so a key spelled
+ * with escapes (`%61uthorization`) reads as the key its decoded text is.
+ */
+function escapableKey(key: string): string {
+  return [...key].map((character) => {
+    const codes = new Set([character.toLowerCase(), character.toUpperCase()].map(
+      (letter) => `%${letter.charCodeAt(0).toString(16)}`,
+    ));
+    return `(?:${character}|${[...codes].join("|")})`;
+  }).join("");
+}
+// An authorization key as the standalone line pass reads it. A key kept in
+// its escaped spelling by the URL redaction (`?%61uthorization=…`,
+// `proxy%2Dauthorization`, `x%2F%61uthorization`) is one too, as base read
+// it after decoding, so its payload is masked to the end of its line.
+const AUTHORIZATION_ASSIGNMENT = new RegExp(
+  String.raw`(?:(?<![a-z0-9_%])|(?<=%[0-9a-f]{2}))(?:${escapableKey("proxy")}(?:[-_]|%2d|%5f))?${escapableKey("authorization")}\b["']?\s*[=:]`,
+  "gi",
+);
 const LEADING_WHITESPACE = /\s*/y;
 
 /**
