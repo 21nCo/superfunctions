@@ -19,6 +19,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation at each supported cost and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
 - An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
 - `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
+- On a cell with credential placement, `@authfn/oauth-provider` account deletion retires each of the user's OAuth token entries before it deletes the token row. A row whose retirement is not confirmed within a second stays, though the cell refuses its token, until a repeated `eraseOAuthUserData` or `backfillAuthFnCredentialPlacements` retires the entry and removes the row.
 
 ### Migration
 

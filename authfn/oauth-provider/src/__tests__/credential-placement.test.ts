@@ -30,6 +30,7 @@ import type { AuthFnIdentityPlacementDirectoryAdapter, AuthFnRoutingKeyring } fr
 import {
   authFnOAuthProviderPlugin,
   disconnectOAuthClient,
+  eraseOAuthUserData,
   OAUTH_DEVICE_CODE_GRANT_TYPE,
   revokeOAuthGrant,
   verifyOAuthAccessToken,
@@ -257,6 +258,23 @@ async function onTestClock<T>(now: Date, run: () => Promise<T>): Promise<T> {
   } finally {
     vi.useRealTimers();
   }
+}
+
+/** Deletes the cell's signed-in account over HTTP, so the OAuth provider's deletion hook runs. */
+function deleteAccountOverHttp(cell: Provider): Promise<Response> {
+  return onTestClock(cell.now(), () => cell.handle('/auth/account', {
+    method: 'DELETE',
+    headers: { cookie: cell.cookie, 'x-authfn-csrf': cell.session.csrfToken }
+  }));
+}
+
+/** The token rows that name the cell's signed-in user. */
+function tokenRowsOf(cell: Provider): Promise<unknown[]> {
+  return cell.database.findMany({
+    model: 'oauth_provider_tokens',
+    where: [{ field: 'userId', operator: 'eq', value: cell.user.id }],
+    namespace: 'authfn'
+  });
 }
 
 describe('OAuth provider credential placements', () => {
@@ -1190,22 +1208,26 @@ describe('OAuth provider credential placements', () => {
       if (state === 'healthy') {
         // The identity key was resolved before the user was deleted.
         expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBeUndefined();
+        // Nothing routes the deleted owner's tokens any more, so their rows (kept here, as no provider hook ran) go.
+        expect(await backfillAuthFnCredentialPlacements(config, { now: us.now })).toEqual({
+          indexed: 0,
+          unchanged: 0,
+          retired: 0,
+          conflicts: 0,
+          removed: 2,
+          skipped: { 'unresolved:oauth_access_token': 1, 'unresolved:oauth_refresh_token': 1 }
+        });
       } else {
         expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBe(2);
         expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
         retires.value = 'ok';
-        // The deleted owner cannot be keyed any more: each token is retired under the identity its entry names.
+        // The deleted owner cannot be keyed any more: each token is retired under the identity its entry names,
+        // then its row goes.
         expect(await backfillAuthFnCredentialPlacements(config, { now: us.now }))
-          .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 0, skipped: {} });
+          .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 2, skipped: {} });
       }
-      expect(await backfillAuthFnCredentialPlacements(config, { now: us.now })).toEqual({
-        indexed: 0,
-        unchanged: 0,
-        retired: 0,
-        conflicts: 0,
-        removed: 0,
-        skipped: { 'unresolved:oauth_access_token': 1, 'unresolved:oauth_refresh_token': 1 }
-      });
+      expect(await backfillAuthFnCredentialPlacements(config, { now: us.now }))
+        .toEqual({ indexed: 0, unchanged: 0, retired: 0, conflicts: 0, removed: 0, skipped: {} });
       expect(await call(tokens.access_token)).toEqual(challenged);
       for (const token of [tokens.access_token, tokens.refresh_token]) {
         expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
@@ -1335,13 +1357,95 @@ describe('OAuth provider credential placements', () => {
 
       failing.value = false;
       expect(await backfillAuthFnCredentialPlacements(config, { now: us.now }))
-        .toMatchObject({ indexed: 0, retired: 1, removed: operation === 'deletion' ? 1 : 0 });
+        // A deletion also removes the deleted owner's two token rows, kept here as no provider hook ran.
+        .toMatchObject({ indexed: 0, retired: 1, removed: operation === 'deletion' ? 3 : 0 });
       expect(await index.resolve(hashAuthFnCredential(key.secret))).toBeNull();
       if (operation === 'claim') {
         // A claimed account's revoked row is deleted by the next pass.
         await onTestClock(us.now(), () => removePreVerificationAccess(config, us.user.id, us.now()));
       }
       expect(await findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toEqual([]);
+    },
+    15_000
+  );
+
+  it('retires the OAuth tokens a deletion\'s own inventory missed when the provider erases the account', async () => {
+    const { index, us, call } = await createCells();
+    const tokens = await us.obtainTokens();
+    const findMany = us.database.findMany.bind(us.database);
+    us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+      if (args.model === 'oauth_provider_grants') throw new Error('inventory read failed');
+      return findMany(args);
+    }) as typeof us.database.findMany;
+
+    expect((await deleteAccountOverHttp(us)).status).toBe(200);
+    expect(await call(tokens.access_token)).toEqual(challenged);
+    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+    expect(await tokenRowsOf(us)).toEqual([]);
+  }, 15_000);
+
+  it.each(['backfill', 'repeated erasure'] as const)(
+    'keeps a deleted account\'s token rows until their entries retire, then a %s retires and removes them',
+    async (finish) => {
+      const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+      const { index, us, call, cellConfig } = await createCells({ retires });
+      const tokens = await us.obtainTokens();
+      retires.value = 'fail';
+
+      expect((await deleteAccountOverHttp(us)).status).toBe(200);
+      // The cell already refuses them (their user is gone); the rows stay only until their entries retire.
+      expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+      expect(await tokenRowsOf(us)).toHaveLength(2);
+      expect(await us.database.findMany({ model: 'oauth_provider_grants', where: [], namespace: 'authfn' })).toEqual([]);
+
+      retires.value = 'ok';
+      if (finish === 'backfill') {
+        expect(await backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now })).toMatchObject({ retired: 2, removed: 2 });
+      } else {
+        await onTestClock(us.now(), () => eraseOAuthUserData(cellConfig(us), us.user.id));
+      }
+      expect(await call(tokens.access_token)).toEqual(challenged);
+      expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+      expect(await tokenRowsOf(us)).toEqual([]);
+    },
+    15_000
+  );
+
+  it.each(['healthy', 'failing'] as const)(
+    'erases a deleted account\'s tokens under a resolver that loads the user (%s index during deletion)',
+    async (state) => {
+      const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+      const { index, clock } = createIndex({ retires });
+      const cell: { database?: Provider['database'] } = {};
+      const identityKeyForUserId = async (userId: string) => {
+        const user = await cell.database!.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: userId }], namespace: 'authfn' });
+        if (!user) throw new Error('unknown user');
+        return idOf(userId);
+      };
+      const credentialPlacement = { index, identityKeyForUserId, indexId: 'test-index-a' };
+      const provider = await setupProvider({ credentialPlacement });
+      cell.database = provider.database;
+      clock.now = provider.now;
+      const tokens = await provider.obtainTokens();
+      retires.value = state === 'failing' ? 'fail' : 'ok';
+
+      expect((await deleteAccountOverHttp(provider)).status).toBe(200);
+      if (state === 'failing') {
+        expect(await tokenRowsOf(provider)).toHaveLength(2);
+        retires.value = 'ok';
+        // The deleted owner cannot be keyed any more: each token is retired under the identity its entry names.
+        const config = {
+          database: provider.database,
+          namespace: 'authfn',
+          plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
+          environment: authFnMultiRegionEnvironment({ credentialPlacement })
+        } as unknown as AuthFnRuntimeConfig;
+        await onTestClock(provider.now(), () => eraseOAuthUserData(config, provider.user.id));
+      }
+      for (const token of [tokens.access_token, tokens.refresh_token]) {
+        expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+      }
+      expect(await tokenRowsOf(provider)).toEqual([]);
     },
     15_000
   );

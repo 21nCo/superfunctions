@@ -54,11 +54,12 @@ export {
 } from './store.js';
 export * from './types.js';
 
+/** The cell's AuthFn runtime config, so the erasure uses its credential placement too. */
 function hookStore(config: AuthFnRuntimeConfig | undefined): OAuthStore {
   if (!config) {
     throw new Error('Account deletion hook ran without the AuthFn config');
   }
-  return { database: config.database, namespace: config.namespace };
+  return config;
 }
 
 /**

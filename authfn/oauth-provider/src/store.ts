@@ -14,6 +14,7 @@ import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
+  retireAuthFnDeletedUserCredentials,
   selectAuthFnCredentialPlacement,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
@@ -867,6 +868,19 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
         after = page[page.length - 1].id;
       }
     },
+    // A deleted user's token row that account deletion kept until its entry stopped routing.
+    async removeOrphaned(credential) {
+      if (credential.userId === null) return false;
+      const removed = await store.database.deleteMany({
+        model: MODELS.tokens,
+        where: [
+          { field: 'tokenHash', operator: 'eq', value: credential.credentialHash },
+          { field: 'userId', operator: 'eq', value: credential.userId }
+        ],
+        namespace: namespace(store)
+      });
+      return Number.isFinite(removed) && removed > 0;
+    },
     // A rotated refresh token whose hash the backfill retired is recorded as a rotation would (`isRotationRetired`);
     // the backfill calls this only for the cell's configured index (or the one it will opt in with).
     async recordRetired(credential, indexId) {
@@ -1137,15 +1151,24 @@ export class OAuthUserDeletedError extends OAuthError {
  * stops every credential of the user at once. A failure leaves the rest for a
  * retry; repeating the call changes nothing more.
  *
- * It retires no credential placements: current dev writes no OAuth bearer
- * placements; the credential placement maintenance is where they are retired on account deletion.
+ * On a cell with credential placement (`store` is its AuthFn runtime config,
+ * or names the placement), a token row is deleted only once its entry no
+ * longer routes (`retireAuthFnDeletedUserCredentials`). A row whose
+ * retirement is not confirmed in time is kept, though the cell already
+ * refuses its token, so that repeating the call or a backfill retires the
+ * entry and removes the row.
  */
 export async function eraseOAuthUserData(store: OAuthStore, userId: string): Promise<void> {
   // Grants first: a grant is what makes a code or token valid. Built here, not
   // at load, because the device module imports this one.
   const models = [MODELS.grants, MODELS.tokens, MODELS.codes, MODELS.consents, MODELS.disconnects, DEVICE_CODE_MODEL];
+  const placement = placementOf(store);
   for (const model of models) {
     // Sequential by design: the order above is the fail-closed order.
+    if (model === MODELS.tokens && placement) {
+      await eraseTokensOnceUnroutable(store, placement, userId); // NOSONAR S9382
+      continue;
+    }
     await store.database.deleteMany({ // NOSONAR S9382
       model,
       where: [{ field: 'userId', operator: 'eq', value: userId }],
@@ -1153,6 +1176,34 @@ export async function eraseOAuthUserData(store: OAuthStore, userId: string): Pro
     });
   }
 }
+
+/** Deletes a deleted user's token rows whose entries no longer route; see `eraseOAuthUserData`. */
+async function eraseTokensOnceUnroutable(
+  store: OAuthStore,
+  placement: AuthFnResolvedCredentialPlacement,
+  userId: string
+): Promise<void> {
+  const tokens = await store.database.findMany<OAuthTokenRecord>({
+    model: MODELS.tokens,
+    where: [{ field: 'userId', operator: 'eq', value: userId }],
+    namespace: namespace(store)
+  });
+  const unroutable = await retireAuthFnDeletedUserCredentials(placement, userId, tokens.map(tokenCredential), new Date());
+  const ids = tokens.filter((token) => unroutable.has(token.tokenHash)).map((token) => token.id);
+  for (let start = 0; start < ids.length; start += ERASE_CHUNK_SIZE) {
+    await store.database.deleteMany({ // NOSONAR S9382: bounded chunks
+      model: MODELS.tokens,
+      where: [
+        { field: 'userId', operator: 'eq', value: userId },
+        { field: 'id', operator: 'in', value: ids.slice(start, start + ERASE_CHUNK_SIZE) }
+      ],
+      namespace: namespace(store)
+    });
+  }
+}
+
+/** Token rows deleted per statement, within every supported adapter's bind-parameter limit. */
+const ERASE_CHUNK_SIZE = 100;
 
 /**
  * Fences a write against account deletion. Validity checks already reject a
