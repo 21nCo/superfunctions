@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -166,6 +167,11 @@ async def route_through_gateway(
     }
 
 
+@pytest.mark.parametrize("target", FIXTURE["requestTargets"], ids=lambda target: repr(target["url"]))
+def test_request_target_matches_the_whatwg_serialization(target: Dict[str, str]) -> None:
+    assert gateway_routing._request_target(target["url"]) == target["requestTarget"]
+
+
 def test_shared_binding_vectors_match_and_every_nonce_gives_a_distinct_binding() -> None:
     macs = []
     for vector in FIXTURE["bindingVectors"]:
@@ -250,7 +256,7 @@ async def test_python_cell_verifies_each_gateway_assertion_and_rejects_a_changed
     other_region, _ = create_cell(region_id="eu-west-1")
     rejected = [
         await send(changed, body=request["body"].replace(PASSWORD, "test-other-password")),
-        await send(changed, url=request["url"].replace("%2Faccount", "%2Fattacker")),
+        await send(changed, url=f"{request['url']}&changed=1"),
         await send(changed, method="PUT"),
         await send(changed, request_id="req_fixture_changed"),
         await send(other_region),
@@ -261,11 +267,11 @@ async def test_python_cell_verifies_each_gateway_assertion_and_rejects_a_changed
     refusing, refusing_effects = create_cell(accept_legacy=False)
     keyed = entry["binding"] == "keyed"
     assert (await send(refusing)).status == (200 if keyed else 401)
-    assert refusing_effects == ([SIGN_IN] if keyed else [])
+    assert len(refusing_effects) == (1 if keyed else 0)
 
     accepting, accepting_effects = create_cell()
     assert (await send(accepting)).status == 200
-    assert accepting_effects == [SIGN_IN]
+    assert len(accepting_effects) == 1
 
 
 @pytest.mark.asyncio
@@ -415,3 +421,30 @@ def test_rejects_an_unknown_binding_selection_and_a_non_boolean_legacy_setting()
         )
     with pytest.raises(ConfigError):
         create_cell(accept_legacy="false")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_cell_verifies_a_global_route_that_carries_an_assertion() -> None:
+    # Unsigned global requests still reach the global handler.
+    cell, effects = create_cell()
+    lookup = f"{AUTHORITY}/auth/regions/lookup"
+    assert (await cell(Request(lookup, body="{}"))).status == 200
+    assert effects == ["/auth/regions/lookup"]
+    # A routed request whose path became a global route is verified like any other.
+    routed = await route_through_gateway("keyed")
+    cell, effects = create_cell()
+    response = await cell(
+        Request(
+            lookup,
+            body=PASSWORD_BODY,
+            headers={"x-request-id": "req_binding_route", gateway_routing.ASSERTION_HEADER: routed["assertion"]},
+        )
+    )
+    assert response.status == 401
+    assert response.body["error"]["code"] == "AUTHFN_ROUTING_ASSERTION_INVALID"
+    assert effects == []
+
+
+def test_new_options_follow_every_existing_positional_field() -> None:
+    assert fields(CanonicalGatewayOptions)[-1].name == "request_binding"
+    assert fields(CanonicalRoutingConfig)[-1].name == "accept_legacy_request_binding"

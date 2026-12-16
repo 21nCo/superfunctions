@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic AuthFn gateway request-binding fixture shared by the TypeScript and Python tests. Every key, password, and request here is a made-up test value. Each assertion's payload is the exact JSON a gateway of that origin signed; the tests sign it with the fixture key at run time.",
+  "description": "Synthetic AuthFn gateway request-binding fixture shared by the TypeScript and Python tests. Every key, password, and request here is a made-up test value. Each assertion's payload is the exact JSON a gateway of that origin signed; the tests sign it with the fixture key at run time. requestTargets give the path and query a WHATWG URL parser serializes for each URL, which the keyed binding covers.",
   "keyring": {
     "keyId": "routing-binding-fixture",
     "secret": "test-routing-secret-with-enough-entropy"
@@ -10,6 +10,56 @@
     "identityKey": "person:ada",
     "epoch": 1
   },
+  "requestTargets": [
+    {
+      "url": "https://account.example.com/auth/sign-in/password?next=/o'neil",
+      "requestTarget": "/auth/sign-in/password?next=/o%27neil"
+    },
+    {
+      "url": "https://account.example.com/auth/sign-in;role=a?q=1",
+      "requestTarget": "/auth/sign-in;role=a?q=1"
+    },
+    {
+      "url": "https://account.example.com/auth/a/../sign-in/./password?x=1",
+      "requestTarget": "/auth/sign-in/password?x=1"
+    },
+    {
+      "url": "https://account.example.com/auth/%2e%2E/café b/%41?q=é \"<>`{}%zz",
+      "requestTarget": "/caf%C3%A9%20b/%41?q=%C3%A9%20%22%3C%3E`{}%zz"
+    },
+    {
+      "url": "https://account.example.com/auth\\sign-in?a=\\b",
+      "requestTarget": "/auth/sign-in?a=\\b"
+    },
+    {
+      "url": "https://account.example.com/auth/sign-in?",
+      "requestTarget": "/auth/sign-in"
+    },
+    {
+      "url": "https://account.example.com",
+      "requestTarget": "/"
+    },
+    {
+      "url": "https://account.example.com/auth/end/..",
+      "requestTarget": "/auth/"
+    },
+    {
+      "url": "https://account.example.com/auth/end/.%2E/",
+      "requestTarget": "/auth/"
+    },
+    {
+      "url": "https://account.example.com/auth/{x}`?y={z}`",
+      "requestTarget": "/auth/%7Bx%7D%60?y={z}`"
+    },
+    {
+      "url": "https://account.example.com/auth/sign-in#fragment",
+      "requestTarget": "/auth/sign-in"
+    },
+    {
+      "url": "https://account.example.com/au\tth/si\ngn?q=a\tb",
+      "requestTarget": "/auth/sign?q=ab"
+    }
+  ],
   "bindingVectors": [
     {
       "name": "password sign-in",
@@ -55,7 +105,7 @@
         "requestId": "req_fixture_typescript_keyed",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"yZrT8ls-gGodsl3BocXRhQ\",\"bindingVersion\":2,\"requestMac\":\"DBPYD4Ux2pdHlcBIGeXavVUO3lItZYdguoyKFd7Gjvo\"}"
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"MWSibHvsedhpKfgDT-r4YA\",\"bindingVersion\":2,\"requestMac\":\"TKaQqvbGx_ZvX2OUz2J5cuCNttLWF7Slmhg2riE1N2c\"}"
     },
     {
       "origin": "typescript",
@@ -67,7 +117,19 @@
         "requestId": "req_fixture_typescript_legacy",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"n0ZwH4k4uiSYmY9NAXXU0w\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"ujF7tLNpSu6GRYaFnGh07g\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+    },
+    {
+      "origin": "typescript",
+      "binding": "keyed",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/./password;v=1?next=/o'neil&city=café",
+        "requestId": "req_fixture_typescript_keyed_awkward_url",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"tUkK2V5Gtx_0PLdbC2AbMw\",\"bindingVersion\":2,\"requestMac\":\"SA1lOPC9FTg3k7CtXKoE1H2YBkCxnq66iRCHPLStyqU\"}"
     },
     {
       "origin": "python",
@@ -79,7 +141,7 @@
         "requestId": "req_fixture_python_keyed",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"cTlyYT8iYww19MPL5TA2-8_U\",\"bindingVersion\":2,\"requestMac\":\"cL0pfowYjfydKhnMto9-xatD51mPyP_WAFcUsn0VWoU\"}"
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"w5MTbUtOkWDyNNUT5D7grxC4\",\"bindingVersion\":2,\"requestMac\":\"Arjp658RqiYwROXcmd3zAcSbBU4Mbb-3r4mIvX2Ds9I\"}"
     },
     {
       "origin": "python",
@@ -91,7 +153,19 @@
         "requestId": "req_fixture_python_legacy",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"ztcWNHd7dXfr080C-xFG_e1x\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"_WHnT5CKtxo3Gf3TCs1VlAtP\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+    },
+    {
+      "origin": "python",
+      "binding": "keyed",
+      "issuedAt": 1798761600,
+      "request": {
+        "method": "POST",
+        "url": "https://account.example.com/auth/sign-in/./password;v=1?next=/o'neil&city=café",
+        "requestId": "req_fixture_python_keyed_awkward_url",
+        "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
+      },
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"U3Vdyu4jh3iDMAScnhTz_1Aw\",\"bindingVersion\":2,\"requestMac\":\"u7uZv1zcXKCxtry4srjMFy-_yaz2ospx1au-YNQ6Jh4\"}"
     }
   ]
 }

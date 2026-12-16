@@ -986,7 +986,10 @@ export function createAuthFnCellPlacementMiddleware(
   if (!Number.isSafeInteger(skew) || skew < 0 || skew > 60) {
     throw new AuthFnConfigError('AuthFn cell clockSkewSeconds must be between 0 and 60');
   }
-  const acceptLegacyRequestBinding = cell.acceptLegacyRequestBinding ?? true;
+  // Only an omitted setting defaults to accepting; null or any other non-boolean is refused.
+  const acceptLegacyRequestBinding = cell.acceptLegacyRequestBinding === undefined
+    ? true
+    : cell.acceptLegacyRequestBinding;
   if (typeof acceptLegacyRequestBinding !== 'boolean') {
     throw new AuthFnConfigError('AuthFn cell acceptLegacyRequestBinding must be a boolean');
   }
@@ -1004,14 +1007,15 @@ export function createAuthFnCellPlacementMiddleware(
       const token = request.headers.get(ASSERTION_HEADER);
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
       let assertion: SignedRoutingPayload;
+      let signingKey: AuthFnRoutingKeyring['active'];
       try {
-        assertion = verifyPayload(token, cell.keyring, () => new Date(), skew);
+        ({ payload: assertion, key: signingKey } = verifyPayloadAndKey(token, cell.keyring, () => new Date(), skew));
       } catch (error) {
         unclaimed = error instanceof RoutingAssertionOutsideWindowError && error.kind === 'request';
         throw error;
       }
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
-      await validateRequestAssertion(assertion, request, cell.audience, cell.keyring, acceptLegacyRequestBinding);
+      await validateRequestAssertion(assertion, request, cell.audience, signingKey, acceptLegacyRequestBinding);
       unclaimed = true;
       // Retain the claim one second past the last second the cell accepts this assertion, so a
       // store that expires a claim at its expiry second still fences every accepted redelivery.
@@ -1419,7 +1423,7 @@ async function validateRequestAssertion(
   assertion: RoutingAssertion,
   request: Request,
   audience: string,
-  keyring: AuthFnRoutingKeyring,
+  signingKey: AuthFnRoutingKeyring['active'],
   acceptLegacyRequestBinding: boolean
 ): Promise<void> {
   if (!('bindingVersion' in assertion) && !acceptLegacyRequestBinding) {
@@ -1436,9 +1440,8 @@ async function validateRequestAssertion(
   const pathAndQuery = requestPathAndQuery(request);
   let matches: boolean;
   if ('bindingVersion' in assertion) {
-    // verifyPayload accepted the assertion, so its key is in the keyring.
-    const key = [keyring.active, ...(keyring.previous ?? [])].find((candidate) => candidate.keyId === assertion.keyId)!;
-    const expected = keyedRequestBinding(key.secret, {
+    // The key that verified the assertion's signature, so a keyring changed meanwhile cannot drop it.
+    const expected = keyedRequestBinding(signingKey.secret, {
       nonce: assertion.nonce,
       method: request.method,
       pathAndQuery,
@@ -1491,6 +1494,16 @@ function verifyPayload(
   now: () => Date,
   clockSkewSeconds = 0
 ): SignedRoutingPayload {
+  return verifyPayloadAndKey(token, keyring, now, clockSkewSeconds).payload;
+}
+
+/** Verifies a signed routing payload and returns it with the keyring entry that signed it. */
+function verifyPayloadAndKey(
+  token: string,
+  keyring: AuthFnRoutingKeyring,
+  now: () => Date,
+  clockSkewSeconds = 0
+): { payload: SignedRoutingPayload; key: AuthFnRoutingKeyring['active'] } {
   const [encoded, signature, extra] = token.split('.');
   if (!encoded || !signature || extra) throw new AuthFnRoutingAssertionInvalidError();
   let payload: SignedRoutingPayload;
@@ -1511,7 +1524,7 @@ function verifyPayload(
   if (payload.issuedAt > current + clockSkewSeconds || payload.expiresAt < current - clockSkewSeconds) {
     throw new RoutingAssertionOutsideWindowError(payload.kind);
   }
-  return payload;
+  return { payload, key };
 }
 
 /** An authentic routing payload used outside its validity window. */

@@ -12,7 +12,7 @@ import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, cast
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 from superfunctions.http import Response
 
@@ -192,14 +192,14 @@ class CanonicalGatewayOptions:
     handle_global: Optional[Callable[[Any, RouteClassification], Any]] = None
     base_path: str = "/auth"
     assertion_ttl_seconds: int = 20
-    # "keyed" (default) binds method, path, query, and body with a keyed MAC, so the assertion
-    # carries no path, query, or body digest. "legacy" sends the earlier clear path and query
-    # plus an unkeyed body digest, only for cells that cannot yet verify the keyed binding.
-    request_binding: str = "keyed"
     placement_cache_ttl_seconds: float = 5.0
     placement_cache_max_entries: int = 10_000
     clock_skew_seconds: int = 5
     clock: Callable[[], float] = time.time
+    # "keyed" (default) binds method, path, query, and body with a keyed MAC, so the assertion
+    # carries no path, query, or body digest. "legacy" sends the earlier clear path and query
+    # plus an unkeyed body digest, only for cells that cannot yet verify the keyed binding.
+    request_binding: str = "keyed"
 
 
 class CanonicalGateway:
@@ -339,9 +339,8 @@ class CanonicalGateway:
             "expiresAt": issued_at + self.options.assertion_ttl_seconds,
             "nonce": nonce,
         }
-        path_and_query = _path_and_query(urlparse(request.url))
         if self.options.request_binding == "legacy":
-            payload["path"] = path_and_query
+            payload["path"] = _path_and_query(urlparse(request.url))
             payload["bodySha256"] = _body_digest(request._body)
         else:
             payload["bindingVersion"] = KEYED_REQUEST_BINDING_VERSION
@@ -350,7 +349,7 @@ class CanonicalGateway:
                     self.options.keyring.active.secret,
                     nonce=nonce,
                     method=request.method,
-                    path_and_query=path_and_query,
+                    path_and_query=_request_target(request.url),
                     body_digest=hashlib.sha256(request._body).digest(),
                 )
             )
@@ -430,20 +429,22 @@ def create_cell_routing_middleware(
         buffered = await _buffer_request(
             request, context, fallback_authority=routing.public_authority
         )
-        if classify_route(buffered, base_path).scope == "global":
+        token = _header(buffered.headers, ASSERTION_HEADER)
+        # A global route skips the routing checks only without an assertion. A request that
+        # carries one was routed by a gateway and is always fully verified.
+        if token is None and classify_route(buffered, base_path).scope == "global":
             return cast(Response, await next_handler(buffered, context))
         try:
-            token = _header(buffered.headers, ASSERTION_HEADER)
             if not token:
                 raise RoutingAssertionInvalidError("Gateway routing assertion is required")
-            payload = _verify(token, keyring, time.time, routing.clock_skew_seconds)
+            payload, signing_key = _verify_with_key(token, keyring, time.time, routing.clock_skew_seconds)
             if payload.get("kind") != "request":
                 raise RoutingAssertionInvalidError()
             _validate_request_binding(
                 payload,
                 buffered,
                 cell_audience,
-                keyring,
+                signing_key,
                 accept_legacy=routing.accept_legacy_request_binding,
             )
             if not await replay_store.claim(
@@ -759,6 +760,16 @@ def _verify(
     clock: Callable[[], float],
     clock_skew_seconds: int = 0,
 ) -> Dict[str, Any]:
+    return _verify_with_key(token, keyring, clock, clock_skew_seconds)[0]
+
+
+def _verify_with_key(
+    token: str,
+    keyring: RoutingKeyring,
+    clock: Callable[[], float],
+    clock_skew_seconds: int = 0,
+) -> tuple[Dict[str, Any], RoutingSigningKey]:
+    """Verifies a signed routing payload and returns it with the keyring entry that signed it."""
     parts = token.split(".")
     if len(parts) != 2:
         raise RoutingAssertionInvalidError()
@@ -785,7 +796,7 @@ def _verify(
         raise RoutingAssertionInvalidError("Gateway routing assertion is expired")
     if payload.get("expiresAt", 0) < now - clock_skew_seconds:
         raise RoutingAssertionInvalidError("Gateway routing assertion is expired")
-    return payload
+    return payload, key
 
 
 def _error_response(request: Any, error: Any) -> Response:
@@ -828,7 +839,7 @@ def _validate_request_binding(
     payload: Dict[str, Any],
     request: _BufferedRequest,
     audience: str,
-    keyring: RoutingKeyring,
+    signing_key: RoutingSigningKey,
     *,
     accept_legacy: bool,
 ) -> None:
@@ -845,18 +856,14 @@ def _validate_request_binding(
         or payload.get("method") != request.method
     ):
         raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
-    path_and_query = _path_and_query(urlparse(request.url))
     body_digest = hashlib.sha256(request._body).digest()
     if keyed:
-        # _verify accepted the assertion, so its key is in the keyring.
-        key = next(
-            entry for entry in [keyring.active, *keyring.previous] if entry.key_id == payload["keyId"]
-        )
+        # The key that verified the assertion's signature, so a keyring changed meanwhile cannot drop it.
         expected = _keyed_request_binding(
-            key.secret,
+            signing_key.secret,
             nonce=payload["nonce"],
             method=request.method,
-            path_and_query=path_and_query,
+            path_and_query=_request_target(request.url),
             body_digest=body_digest,
         )
         try:
@@ -865,7 +872,10 @@ def _validate_request_binding(
             actual = b""
         matches = hmac.compare_digest(actual, expected)
     else:
-        matches = payload.get("path") == path_and_query and payload.get("bodySha256") == _b64(body_digest)
+        matches = (
+            payload.get("path") == _path_and_query(urlparse(request.url))
+            and payload.get("bodySha256") == _b64(body_digest)
+        )
     if not matches:
         raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
 
@@ -887,6 +897,55 @@ def _keyed_request_binding(
     for field_value in (nonce.encode("utf-8"), method.encode("utf-8"), path_and_query.encode("utf-8"), body_digest):
         mac.update(len(field_value).to_bytes(4, "big") + field_value)
     return mac.digest()
+
+
+# WHATWG percent-encode sets for special-scheme URLs, beyond C0 controls and non-ASCII.
+_WHATWG_QUERY_ENCODE = frozenset(' "#<>\'')
+_WHATWG_PATH_ENCODE = frozenset(' "#<>?`{}')
+_WHATWG_SINGLE_DOT = frozenset({".", "%2e"})
+_WHATWG_DOUBLE_DOT = frozenset({"..", ".%2e", "%2e.", "%2e%2e"})
+
+
+def _request_target(url: str) -> str:
+    """The path and query a WHATWG URL parser serializes for an http(s) URL.
+
+    The keyed binding covers this form in both packages, so a Python gateway and a TypeScript
+    cell (whose Fetch request already holds the WHATWG form), or the reverse, bind the same
+    path and query: backslashes become slashes, dot segments are resolved, ``;`` parameters
+    stay in the path, characters WHATWG percent-encodes are encoded as UTF-8, and an empty
+    query is dropped. Existing percent escapes are kept as they are.
+    """
+    parts = urlsplit(url)
+    path = parts.path.replace("\\", "/")
+    segments: List[str] = []
+    raw_segments = path[1:].split("/") if path.startswith("/") else path.split("/")
+    for index, segment in enumerate(raw_segments):
+        last = index == len(raw_segments) - 1
+        lowered = segment.lower()
+        if lowered in _WHATWG_DOUBLE_DOT:
+            if segments:
+                segments.pop()
+            if last:
+                segments.append("")
+        elif lowered in _WHATWG_SINGLE_DOT:
+            if last:
+                segments.append("")
+        else:
+            segments.append(_whatwg_percent_encode(segment, _WHATWG_PATH_ENCODE))
+    target = "/" + "/".join(segments)
+    if parts.query:
+        target += "?" + _whatwg_percent_encode(parts.query, _WHATWG_QUERY_ENCODE)
+    return target
+
+
+def _whatwg_percent_encode(value: str, extra: frozenset[str]) -> str:
+    encoded = []
+    for character in value:
+        if ord(character) < 0x20 or ord(character) > 0x7E or character in extra:
+            encoded.append("".join(f"%{byte:02X}" for byte in character.encode("utf-8", "surrogatepass")))
+        else:
+            encoded.append(character)
+    return "".join(encoded)
 
 
 def _path_and_query(parsed_url: Any) -> str:

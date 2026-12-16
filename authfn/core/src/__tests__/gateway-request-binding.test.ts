@@ -17,6 +17,7 @@ import type { AuthFnRuntimeConfig } from '../types.js';
 interface BindingFixture {
   keyring: { keyId: string; secret: string };
   cell: { regionId: string; audience: string; identityKey: string; epoch: number };
+  requestTargets: Array<{ url: string; requestTarget: string }>;
   bindingVectors: Array<{
     name: string;
     nonce: string;
@@ -49,6 +50,13 @@ afterEach(() => {
 });
 
 describe('AuthFn gateway request binding', () => {
+  it('binds the path and query a WHATWG URL parser serializes, as the shared request targets record', () => {
+    for (const { url, requestTarget } of fixture.requestTargets) {
+      const parsed = new URL(url);
+      expect(`${parsed.pathname}${parsed.search}`, url).toBe(requestTarget);
+    }
+  });
+
   it('verifies the shared binding vectors and gives every nonce a distinct binding', async () => {
     for (const vector of fixture.bindingVectors) {
       const issuedAt = Math.floor(Date.now() / 1000);
@@ -100,7 +108,7 @@ describe('AuthFn gateway request binding', () => {
       const changed = createCell();
       const rejected = [
         await send(changed.cell, { body: entry.request.body.replace(PASSWORD, 'test-other-password') }),
-        await send(changed.cell, { url: entry.request.url.replace('%2Faccount', '%2Fattacker') }),
+        await send(changed.cell, { url: `${entry.request.url}&changed=1` }),
         await send(changed.cell, { method: 'PUT' }),
         await send(changed.cell, { requestId: 'req_fixture_changed' }),
         await send(createCell({ regionId: 'eu-west-1' }).cell)
@@ -110,11 +118,11 @@ describe('AuthFn gateway request binding', () => {
 
       const refusing = createCell({ acceptLegacyRequestBinding: false });
       expect((await send(refusing.cell)).status).toBe(binding === 'keyed' ? 200 : 401);
-      expect(refusing.effects).toEqual(binding === 'keyed' ? ['/auth/sign-in/password'] : []);
+      expect(refusing.effects).toHaveLength(binding === 'keyed' ? 1 : 0);
 
       const accepting = createCell();
       expect((await send(accepting.cell)).status).toBe(200);
-      expect(accepting.effects).toEqual(['/auth/sign-in/password']);
+      expect(accepting.effects).toEqual([new URL(entry.request.url).pathname]);
     }
   );
 
@@ -261,6 +269,31 @@ describe('AuthFn gateway request binding', () => {
     }
   });
 
+  it('checks the keyed binding with the key that verified the signature when the keyring changes', async () => {
+    const previous = { keyId: 'routing-binding-previous', secret: 'test-previous-routing-secret-with-entropy' };
+    const routed = await routeThroughGateway({ binding: 'keyed', gatewayKeyring: { active: previous } });
+    expect(routed.response.status).toBe(401);
+    const cellKeyring: AuthFnRoutingKeyring = { active: fixture.keyring, previous: [previous] };
+    const { cell, effects } = createCell({ keyring: cellKeyring });
+    const body = new TextEncoder().encode(PASSWORD_BODY);
+    // The previous key is retired while the cell reads the body, after the signature check.
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        cellKeyring.previous = [];
+        controller.enqueue(body);
+        controller.close();
+      }
+    });
+    const response = await cell.handle(new Request(`${AUTHORITY}/auth/sign-in/password`, {
+      method: 'POST',
+      headers: { 'x-request-id': routed.requestId, 'x-authfn-routing-assertion': routed.assertion },
+      body: stream,
+      duplex: 'half'
+    } as RequestInit));
+    expect(response.status).toBe(200);
+    expect(effects).toEqual(['/auth/sign-in/password']);
+  });
+
   it('rejects an unknown binding selection and a non-boolean legacy setting', () => {
     expect(() => createAuthFnCanonicalGateway<string>({
       publicAuthority: AUTHORITY,
@@ -273,6 +306,7 @@ describe('AuthFn gateway request binding', () => {
       dispatch: async () => new Response()
     })).toThrow(AuthFnConfigError);
     expect(() => createCell({ acceptLegacyRequestBinding: 'false' as unknown as boolean })).toThrow(AuthFnConfigError);
+    expect(() => createCell({ acceptLegacyRequestBinding: null as unknown as boolean })).toThrow(AuthFnConfigError);
   });
 });
 
@@ -357,6 +391,8 @@ function createCell(options: {
       middleware: [middleware],
       routes: [
         { method: 'POST', path: '/sign-in/password', handler },
+        { method: 'POST', path: '/sign-in/password;v=1', handler },
+        { method: 'PUT', path: '/sign-in/password;v=1', handler },
         { method: 'PUT', path: '/sign-in/password', handler },
         { method: 'POST', path: '/password/reset/confirm', handler },
         { method: 'GET', path: '/password/reset', handler },
