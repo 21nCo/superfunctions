@@ -18,6 +18,8 @@ export interface AuthFnBundledPluginConfig {
 export interface PasswordPluginConfig extends AuthFnBundledPluginConfig {
   compromisedPasswordChecker?: AuthFnPasswordCompromiseChecker;
   requireEmailVerifiedForSignIn?: boolean;
+  /** Allow sign-in with existing passwords over 1024 UTF-8 bytes. Defaults to false. */
+  allowLegacyLongPasswords?: boolean;
   /**
    * Defaults to 'current'. During a rolling deployment, use 'legacy' to keep
    * writing hashes previous versions can verify and disable sign-in upgrades.
