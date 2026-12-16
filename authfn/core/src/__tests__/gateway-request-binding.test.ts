@@ -151,8 +151,12 @@ describe('AuthFn gateway request binding', () => {
     expect(routed.response.status).toBe(200);
     const header = routed.assertion;
     const decoded = Buffer.from(header.split('.')[0]!, 'base64url').toString('utf8');
-    const bodyDigest = createHash('sha256').update(PASSWORD_BODY).digest('base64url');
-    for (const material of [PASSWORD, RESET_TOKEN, 'password/reset', bodyDigest]) {
+    // The unkeyed body digest a v1 assertion would carry for PASSWORD_BODY. The legacy gateway
+    // computes it below, which keeps this precomputed value tied to the fixture body.
+    const legacyDigest = 'L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U';
+    const legacy = await routeThroughGateway({ binding: 'legacy', url });
+    expect(legacy.payload.bodySha256).toBe(legacyDigest);
+    for (const material of [PASSWORD, RESET_TOKEN, 'password/reset', legacyDigest]) {
       expect(decoded).not.toContain(material);
     }
     expect(routed.payload).not.toHaveProperty('path');
@@ -176,7 +180,7 @@ describe('AuthFn gateway request binding', () => {
       await refused.json(),
       [...refused.headers]
     ]);
-    for (const material of [PASSWORD, 'test-changed-password', RESET_TOKEN, bodyDigest, String(routed.payload.requestMac)]) {
+    for (const material of [PASSWORD, 'test-changed-password', RESET_TOKEN, legacyDigest, String(routed.payload.requestMac)]) {
       expect(observed).not.toContain(material);
     }
     expect(routed.gatewayEvents).toContainEqual(expect.objectContaining({
