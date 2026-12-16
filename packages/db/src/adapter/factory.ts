@@ -61,7 +61,7 @@ export function wrapDeleteManyReturning(
     for (const { operator, value } of params.where ?? []) {
       // An empty list would be invalid SQL or match every row, and a gap would bind no value.
       if ((operator === 'in' || operator === 'not_in') && Array.isArray(value)
-        && (value.length === 0 || Array.from(value.keys()).some((index) => !Object.hasOwn(value, index)))) {
+        && (value.length === 0 || Array.from(value.keys()).some((index) => !Object.prototype.hasOwnProperty.call(value, index)))) {
         throw new TypeError(`deleteManyReturning ${operator} requires a non-empty list without gaps`);
       }
     }
