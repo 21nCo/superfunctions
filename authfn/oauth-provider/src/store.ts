@@ -475,8 +475,12 @@ async function markGrantRevoked(
 ): Promise<boolean> {
   const data = { revokedAt: now, revokedReason: reason, updatedAt: now };
   const claimId = createIdentifier('ocl');
-  // A user already erased has nothing left to record.
-  const staged = event && await stageEventUnlessErased(store, {
+  // A grant already revoked or gone (a retry that only retires entries) and a
+  // user already erased have nothing left to record. A failed read never
+  // holds the revocation back: the event is staged as before.
+  const current = event ? await findGrant(store, grantId).catch(() => 'unread' as const) : null;
+  const pending = current === 'unread' || (current !== null && !current.revokedAt);
+  const staged = event && pending && await stageEventUnlessErased(store, {
     ...event,
     grantId,
     witness: { kind: 'claim', model: MODELS.grants, id: grantId },

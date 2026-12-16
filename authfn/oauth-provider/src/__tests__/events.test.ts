@@ -266,10 +266,23 @@ describe.each([['memory', false], ['SQL', true]])('OAuth lifecycle events (%s)',
     await provider.obtainTokens();
     await acknowledgeOAuthLifecycleEvents(store, (await readAll(store, provider)).map((event) => event.id));
     provider.control.failNext(EVENTS, ({ data }) => data?.committedAt !== undefined, 'updateManyRejected');
-    expect(await disconnectOAuthClient(store, triple)).toBe(1);
+    expect(await disconnectOAuthClient({ database: provider.control.database }, triple)).toBe(1);
+    const stored = await provider.database.findMany<{ kind: string; committedAt: Date | null }>({ model: EVENTS, namespace: 'authfn' });
+    expect(stored.map((row) => [row.kind, row.committedAt ?? null])).toEqual([['oauth.consent.revoked', null]]);
     // A retry finds nothing left to end.
     expect(await disconnectOAuthClient(store, triple)).toBe(0);
     expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.revoked']);
+  });
+
+  it('lets a repeated revocation finish without recording or writing an event', async () => {
+    const provider = await setupProvider({ sql });
+    const store = { database: provider.database };
+    const issued = await provider.obtainTokens();
+    expect((await provider.revoke(issued.refresh_token)).status).toBe(200);
+    // The grant is already revoked: a retry writes no event, so an events table failure cannot fail it.
+    provider.control.failNext(EVENTS, () => true);
+    expect((await provider.revoke(issued.refresh_token)).status).toBe(200);
+    expect(kinds(await readAll(store, provider))).toEqual(['oauth.consent.granted', 'oauth.token.revoked']);
   });
 
   it('records one transition for concurrent requests', async () => {
