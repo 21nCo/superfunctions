@@ -356,13 +356,13 @@ function wrapAdapterBaseWithSchema(
 }
 
 export function wrapWithSchema(
-  adapter: TransactionAdapter,
-  schemaInput: AdapterSchemaInput,
-): TransactionAdapter;
-export function wrapWithSchema(
   adapter: Adapter,
   schemaInput: AdapterSchemaInput,
 ): Adapter;
+export function wrapWithSchema(
+  adapter: TransactionAdapter,
+  schemaInput: AdapterSchemaInput,
+): TransactionAdapter;
 export function wrapWithSchema(
   adapter: Adapter | TransactionAdapter,
   schemaInput: AdapterSchemaInput,

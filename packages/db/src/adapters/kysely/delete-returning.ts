@@ -40,17 +40,21 @@ function parseTarget(table: unknown): Target {
 
 // Classify plugins by the exact stock method objects. Private-field brand checks in those
 // methods reject foreign receivers, so a lookalike with copied source cannot pass.
-function classifyPlugin(plugin: KyselyPlugin, modules: readonly KyselyModule[]) {
-  const naming = plugin as KyselyPlugin & { snakeCase?: unknown };
+// A CamelCase subclass binds its own mapper at construction, so names are mapped by a
+// fresh stock instance built from the plugin's options rather than by the plugin itself.
+function trustedQueryPlugin(plugin: KyselyPlugin, modules: readonly KyselyModule[]): KyselyPlugin & { naming?: boolean } {
+  const naming = plugin as KyselyPlugin & { snakeCase?: unknown; opt?: unknown };
   for (const { CamelCasePlugin, WithSchemaPlugin, ParseJSONResultsPlugin } of modules) {
     const camel = CamelCasePlugin.prototype as unknown as { transformQuery: unknown; snakeCase: unknown };
     if (plugin instanceof CamelCasePlugin && plugin.transformQuery === camel.transformQuery
-      && naming.snakeCase === camel.snakeCase) return 'naming';
+      && naming.snakeCase === camel.snakeCase && naming.opt !== null && typeof naming.opt === 'object') {
+      return Object.assign(new CamelCasePlugin({ ...naming.opt }), { naming: true });
+    }
     if (plugin instanceof WithSchemaPlugin && plugin.transformQuery === WithSchemaPlugin.prototype.transformQuery) {
-      return 'schema';
+      return plugin;
     }
     // The stock no-op ignores its receiver, so result-only plugins may reuse it.
-    if (plugin.transformQuery === ParseJSONResultsPlugin.prototype.transformQuery) return 'result';
+    if (plugin.transformQuery === ParseJSONResultsPlugin.prototype.transformQuery) return plugin;
   }
   throw new Error('Kysely DELETE RETURNING cannot verify a custom query plugin');
 }
@@ -145,7 +149,7 @@ export async function executeDeleteReturning(
   const nodes = await import('kysely');
   const modules = await loadStockModules();
   const plugins = db.getExecutor().plugins;
-  const kinds = plugins.map((plugin) => classifyPlugin(plugin, modules));
+  const queryPlugins = plugins.map((plugin) => trustedQueryPlugin(plugin, modules));
   let columns: string[];
   return returning.withPlugin({
     transformQuery({ node, queryId }) {
@@ -158,15 +162,15 @@ export async function executeDeleteReturning(
 
       let query = node;
       columns = scopes.map(({ columnName }) => columnName);
-      plugins.forEach((plugin, index) => {
+      for (const plugin of queryPlugins) {
         const transformed = plugin.transformQuery({ node: query, queryId });
         if (!nodes.DeleteQueryNode.is(transformed)) throw new Error('Expected a Kysely DELETE query');
-        if (kinds[index] === 'naming') {
+        if (plugin.naming) {
           const naming = plugin as unknown as { snakeCase(name: string): string };
           columns = columns.map((name) => naming.snakeCase(name));
         }
         query = transformed;
-      });
+      }
 
       const required = validateDelete(query, undefined, nodes);
       if (columns.some((name, index) => !verifiableNamespace(name)

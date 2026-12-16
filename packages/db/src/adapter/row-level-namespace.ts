@@ -369,13 +369,13 @@ function wrapTransactionAdapter(
  * - Internal CRUD (`adapter.internal`) is NOT affected.
  */
 export function wrapWithRowLevelNamespace(
-  adapter: TransactionAdapter,
-  config: RowLevelNamespaceConfig,
-): TransactionAdapter;
-export function wrapWithRowLevelNamespace(
   adapter: Adapter,
   config: RowLevelNamespaceConfig,
 ): Adapter;
+export function wrapWithRowLevelNamespace(
+  adapter: TransactionAdapter,
+  config: RowLevelNamespaceConfig,
+): TransactionAdapter;
 export function wrapWithRowLevelNamespace(
   adapter: Adapter | TransactionAdapter,
   config: RowLevelNamespaceConfig,

@@ -107,15 +107,19 @@ function buildWhere(
     const col = tbl[clause.field];
     const op = clause.operator;
     const val = clause.value as any;
-    const bind = (value: unknown) => requireBoundValues ? sql.param(value, {
-      mapToDriverValue(input) {
-        const mapped = col.mapToDriverValue(input);
-        if (drizzleOps.isSQLWrapper(mapped)) {
-          throw new Error('Drizzle DELETE RETURNING requires predicate codecs to produce bound values');
-        }
-        return mapped;
+    // Inherit from the column so Drizzle keeps its parameter type hints.
+    const encoder = requireBoundValues ? Object.create(col, {
+      mapToDriverValue: {
+        value(input: unknown) {
+          const mapped = col.mapToDriverValue(input);
+          if (drizzleOps.isSQLWrapper(mapped)) {
+            throw new Error('Drizzle DELETE RETURNING requires predicate codecs to produce bound values');
+          }
+          return mapped;
+        },
       },
-    }) : value;
+    }) : undefined;
+    const bind = (value: unknown) => encoder ? sql.param(value, encoder) : value;
 
     switch (op) {
       case 'eq_exact':
@@ -497,9 +501,16 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
                     || !isOrdinaryPostgresIdentifier(name)) || new Set(names.map(([, name]) => name)).size !== names.length) {
                   throw new Error('Drizzle DELETE RETURNING requires ordinary identifiers and distinct returned columns');
                 }
-                if (getDeleteReturningScopes(params).some(({ columnName }) => !Object.hasOwn(columns, columnName)
+                const scopes = getDeleteReturningScopes(params);
+                if (scopes.some(({ columnName }) => !Object.hasOwn(columns, columnName)
                   || isPostgresSystemColumn(trx.dialect.casing.getColumnCasing(columns[columnName])))) {
                   throw new Error('Drizzle DELETE RETURNING cannot verify the namespace column');
+                }
+                // Namespace values are never returned, so they are not selected or decoded.
+                const returned = Object.fromEntries(Object.entries(columns)
+                  .filter(([key]) => !scopes.some(({ columnName }) => columnName === key)));
+                if (!Object.keys(returned).length) {
+                  throw new Error('Drizzle DELETE RETURNING requires a returned column besides the namespace');
                 }
                 for (const { field, value } of params.where ?? []) {
                   const values = Array.isArray(value) ? value : [value];
@@ -508,7 +519,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
                   }
                 }
                 const condition = buildWhere(drizzleOps, table, params.where, dialect, true);
-                return trx.delete(table).where(condition).returning(columns).execute();
+                return trx.delete(table).where(condition).returning(returned).execute();
               }),
             }),
             transaction: async () => {

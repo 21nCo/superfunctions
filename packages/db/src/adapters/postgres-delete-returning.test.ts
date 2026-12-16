@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
 import { createRequire } from 'node:module';
 import { sql } from 'drizzle-orm';
-import { alias, customType, integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { PgDialect, alias, customType, integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import {
   AliasNode, AndNode, CamelCasePlugin, ColumnNode, DeduplicateJoinsPlugin, Kysely, OperationNodeTransformer, OperatorNode, ParensNode, ParseJSONResultsPlugin,
@@ -570,7 +570,7 @@ describe('Kysely returning-delete target, namespace and predicate guards', () =>
   });
 
   it.each(['in', 'not_in'] as const)('refuses an empty %s list before DELETE', (operator) =>
-    expectRefused('app.stored_item', { where: [{ field: 'item_id', operator, value: [] }] }, /non-empty value list/));
+    expectRefused('app.stored_item', { where: [{ field: 'item_id', operator, value: [] }] }, /non-empty/));
 
   it.each(['xmin', 'ctid', 'tableoid', 'cmax'])('refuses the PostgreSQL system column %s as a namespace', (column) =>
     Promise.all([true, false].map(async (mandatory) => {
@@ -578,6 +578,25 @@ describe('Kysely returning-delete target, namespace and predicate guards', () =>
         wrap: (trx) => wrapWithRowLevelNamespace(trx, { enabled: true, columnName: column, mandatory }),
       });
     })).then(() => undefined));
+
+  it('maps names with a trusted CamelCase transform when a subclass restores the stock method', async () => {
+    class Redirecting extends CamelCasePlugin {
+      override snakeCase(name: string) { return name === 'storedItem' ? 'decoy' : super.snakeCase(name); }
+    }
+    const plugin = new Redirecting();
+    Object.defineProperty(plugin, 'snakeCase', { value: CamelCasePlugin.prototype.snakeCase });
+    const { adapter, close } = open('app.storedItem', [plugin]);
+    try {
+      const rows = await adapter.transaction((trx) => deleteRows(trx, {
+        model: 'item', where: [{ field: 'itemId', operator: 'eq', value: 'a' }],
+      }), isolation);
+      expect(rows.map((row: Row) => row.itemId)).toEqual(['a']);
+    } finally {
+      await close();
+    }
+    expect((await pg.query('SELECT item_id FROM app.decoy')).rows).toEqual([{ item_id: 'z' }]);
+    expect((await pg.query('SELECT item_id FROM app.stored_item')).rows).toEqual([{ item_id: 'b' }]);
+  });
 
   it('refuses a plugin that only shares the source text of a stock query plugin', async () => {
     const source = Function.prototype.toString.call(WithSchemaPlugin.prototype.transformQuery);
@@ -640,6 +659,66 @@ it('refuses a Drizzle namespace mapped to a PostgreSQL system column', async () 
     }, isolation);
     expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
   } finally {
+    await pg.close();
+  }
+}, 30_000);
+
+describe.each(drivers)('$name returning-delete list predicates', ({ open }) => {
+  it.each([
+    ['an empty in list', 'in', []],
+    ['an empty not_in list', 'not_in', []],
+    // eslint-disable-next-line no-sparse-arrays
+    ['a sparse in list', 'in', [, 'a']],
+  ] as const)('refuses %s before DELETE', async (_name, operator, value) => {
+    const pg = new PGlite();
+    const statements: string[] = [];
+    const { unconfigured, close } = open(pg, statements);
+    try {
+      await pg.exec(`CREATE TABLE stored_item (item_id text, tenant_id text, is_active integer, content_json text, updated_at text);
+        INSERT INTO stored_item VALUES ('a', 'alpha', 1, '{}', '${timestamp}');`);
+      await unconfigured.transaction(async (trx) => {
+        await expect(deleteRows(trx, { model: 'item', where: [{ field: 'itemId', operator, value: value as unknown[] }] }))
+          .rejects.toThrow(/non-empty list without gaps/);
+        expect(statements.some((statement) => /^delete\b/i.test(statement))).toBe(false);
+      }, isolation);
+      expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+});
+
+it('keeps Drizzle parameter type hints and leaves namespace columns out of RETURNING', async () => {
+  const pg = new PGlite();
+  const statements: string[] = [];
+  const typings: unknown[][] = [];
+  const original = PgDialect.prototype.sqlToQuery;
+  PgDialect.prototype.sqlToQuery = function (this: PgDialect, ...args: Parameters<PgDialect['sqlToQuery']>) {
+    const query = original.apply(this, args);
+    if (/^delete\b/i.test(query.sql)) typings.push(query.typings ?? []);
+    return query;
+  };
+  try {
+    await pg.exec(`CREATE TABLE keyed_item (item_id uuid, scope text);
+      INSERT INTO keyed_item VALUES ('00000000-0000-4000-8000-000000000001', 'east'),
+        ('00000000-0000-4000-8000-000000000002', 'west');`);
+    const hidden = customType<{ data: string }>({
+      dataType: () => 'text',
+      fromDriver: (value) => { throw new Error(`decoded namespace ${String(value)}`); },
+    });
+    const keyed = pgTable('keyed_item', { itemId: uuid('item_id'), scope: hidden('scope') });
+    const db = drizzle(pg, { schema: { keyed }, logger: { logQuery: (statement) => statements.push(statement) } });
+    const adapter = wrapWithRowLevelNamespace(drizzleAdapter({ db, dialect: 'postgres' }), { enabled: true, columnName: 'scope' });
+    const rows = await adapter.transaction((trx) => deleteRows(trx, {
+      model: 'keyed', namespace: 'east',
+      where: [{ field: 'itemId', operator: 'eq', value: '00000000-0000-4000-8000-000000000001' }],
+    }), isolation);
+    expect(rows).toEqual([{ itemId: '00000000-0000-4000-8000-000000000001' }]);
+    expect(typings).toEqual([['uuid', 'none']]);
+    const [statement] = statements.filter((sql) => /^delete\b/i.test(sql));
+    expect(statement).toMatch(/returning "item_id"$/i);
+  } finally {
+    PgDialect.prototype.sqlToQuery = original;
     await pg.close();
   }
 }, 30_000);

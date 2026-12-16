@@ -58,6 +58,13 @@ export function wrapDeleteManyReturning(
   return async (params) => {
     context.log.debug('deleteManyReturning', params);
     validateExactTextWhere(params.where);
+    for (const { operator, value } of params.where ?? []) {
+      // An empty list would be invalid SQL or match every row, and a gap would bind no value.
+      if ((operator === 'in' || operator === 'not_in') && Array.isArray(value)
+        && (value.length === 0 || Object.keys(value).length !== value.length)) {
+        throw new TypeError(`deleteManyReturning ${operator} requires a non-empty list without gaps`);
+      }
+    }
     const rows = await execute(carryDeleteReturningScopes(params, {
       ...params,
       where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
