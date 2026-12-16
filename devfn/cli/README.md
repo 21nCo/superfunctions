@@ -12,12 +12,17 @@ npx @devfn/cli logs app
 npx @devfn/cli down
 npx @devfn/cli domains register dev.example.test --tls internal
 npx @devfn/cli domains list
+npx @devfn/cli forward-443 install
+npx @devfn/cli forward-443 check
+npx @devfn/cli forward-443 undo
 npx @devfn/cli oauth-relay start dev.example.test
 npx @devfn/cli oauth-relay status
 npx @devfn/cli oauth-relay stop
 npx @devfn/cli tunnel urls --profile share
 npx @devfn/cli up --profile share --allow-public
 ```
+
+`forward-443` (macOS only) redirects loopback port 443 to DevFn's HTTPS port so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--https-port`, `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](../docs/content/docs/ports-and-proxy.md).
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
 
