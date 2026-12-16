@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Add optional `TransactionAdapter.deleteManyReturning` for Kysely and Drizzle
+PostgreSQL. It returns the decoded rows deleted by a single statement and
+supports row-level namespace isolation.
+
 ## 0.4.3
 
 Add `findRelatedPage` to Memory and Drizzle on PostgreSQL for indexed,
