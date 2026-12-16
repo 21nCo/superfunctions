@@ -138,18 +138,23 @@ async def route_through_gateway(
 ) -> Dict[str, Any]:
     placements = directory()
     cell, effects = create_cell(accept_legacy=accept_legacy, keyring=cell_keyring, placement_directory=placements)
-    captured: Dict[str, str] = {}
+    captured: Dict[str, Any] = {}
 
     async def dispatch(_target: Any, request: Any) -> Response:
         captured["assertion"] = request.headers[gateway_routing.ASSERTION_HEADER]
+        captured["url"] = request.url
         return await cell(request)
+
+    def resolve_identity(_request: Any, classification: Any) -> GatewayIdentity:
+        captured["family"] = classification.family
+        return GatewayIdentity(CELL["identityKey"])
 
     gateway = CanonicalGateway(
         CanonicalGatewayOptions(
             public_authority=AUTHORITY,
             placement_directory=placements,
             keyring=gateway_keyring or KEYRING,
-            resolve_identity=lambda _request, _classification: GatewayIdentity(CELL["identityKey"]),
+            resolve_identity=resolve_identity,
             select_initial_region=lambda _identity, _request: CELL["regionId"],
             resolve_cell=lambda region: GatewayCell(region, f"cell:{region}", "cell"),
             dispatch=dispatch,
@@ -164,12 +169,16 @@ async def route_through_gateway(
         "assertion": captured["assertion"],
         "payload": decode(captured["assertion"]),
         "effects": effects,
+        "url": captured["url"],
+        "family": captured["family"],
     }
 
 
 @pytest.mark.parametrize("target", FIXTURE["requestTargets"], ids=lambda target: repr(target["url"]))
 def test_request_target_matches_the_whatwg_serialization(target: Dict[str, str]) -> None:
     assert gateway_routing._request_target(target["url"]) == target["requestTarget"]
+    # Forwarding the bound form changes nothing, so a cell binds what the gateway bound.
+    assert gateway_routing._request_target(f"{AUTHORITY}{target['requestTarget']}") == target["requestTarget"]
 
 
 def test_shared_binding_vectors_match_and_every_nonce_gives_a_distinct_binding() -> None:
@@ -241,7 +250,7 @@ async def test_python_cell_verifies_each_gateway_assertion_and_rejects_a_changed
     def send(cell: Any, *, url: Optional[str] = None, method: Optional[str] = None, body: Optional[str] = None, request_id: Optional[str] = None) -> Any:
         return cell(
             Request(
-                url or request["url"],
+                url or entry["forwardedUrl"],
                 method=method or request["method"],
                 body=request["body"] if body is None else body,
                 headers={
@@ -256,7 +265,7 @@ async def test_python_cell_verifies_each_gateway_assertion_and_rejects_a_changed
     other_region, _ = create_cell(region_id="eu-west-1")
     rejected = [
         await send(changed, body=request["body"].replace(PASSWORD, "test-other-password")),
-        await send(changed, url=f"{request['url']}&changed=1"),
+        await send(changed, url=f"{entry['forwardedUrl']}&changed=1"),
         await send(changed, method="PUT"),
         await send(changed, request_id="req_fixture_changed"),
         await send(other_region),
@@ -448,3 +457,48 @@ async def test_cell_verifies_a_global_route_that_carries_an_assertion() -> None:
 def test_new_options_follow_every_existing_positional_field() -> None:
     assert fields(CanonicalGatewayOptions)[-1].name == "request_binding"
     assert fields(CanonicalRoutingConfig)[-1].name == "accept_legacy_request_binding"
+
+
+@pytest.mark.asyncio
+async def test_keyed_gateway_classifies_binds_and_forwards_one_request_target() -> None:
+    routed = await route_through_gateway("keyed", url=f"{AUTHORITY}/auth/api-keys/k1/../../sign-in/./password")
+    assert routed["response"].status == 200
+    assert routed["family"] == "auth"
+    assert routed["url"] == f"{AUTHORITY}{SIGN_IN}"
+    assert routed["effects"] == [SIGN_IN]
+    # The legacy binding keeps forwarding the target as received.
+    legacy = await route_through_gateway("legacy", url=f"{AUTHORITY}/auth/api-keys/../sign-in/password")
+    assert legacy["family"] == "api-key"
+    assert legacy["url"] == f"{AUTHORITY}/auth/api-keys/../sign-in/password"
+
+
+@pytest.mark.asyncio
+async def test_cell_refuses_a_received_target_that_differs_from_the_bound_form() -> None:
+    url = f"{AUTHORITY}{SIGN_IN}?next=/o'neil"
+    routed = await route_through_gateway("keyed", url=url)
+    assert routed["url"] == f"{AUTHORITY}{SIGN_IN}?next=/o%27neil"
+
+    async def send(target: str) -> Tuple[int, List[str]]:
+        cell, effects = create_cell()
+        response = await cell(
+            Request(
+                f"{AUTHORITY}{target}",
+                body=PASSWORD_BODY,
+                headers={"x-request-id": "req_binding_route", gateway_routing.ASSERTION_HEADER: routed["assertion"]},
+            )
+        )
+        return response.status, effects
+
+    refused = [
+        "/auth/api-keys/k1/../../sign-in/password?next=/o%27neil",
+        "/auth/x/%2e%2e/sign-in/password?next=/o%27neil",
+        "/auth\\sign-in/password?next=/o%27neil",
+        "/auth/sign-in/password?next=/o%27neil%20",
+        "/auth/sign-in/password?next=/o%27neil ",
+        "/auth/sign-in/pass\tword?next=/o%27neil",
+    ]
+    for target in refused:
+        assert await send(target) == (401, []), target
+    # The same characters, encoded differently, are the bound request.
+    for target in ("/auth/sign-in/password?next=/o'neil", "/auth/sign-in/password?next=/o%27neil"):
+        assert await send(target) == (200, [SIGN_IN]), target

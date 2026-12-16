@@ -31,6 +31,8 @@ interface BindingFixture {
     binding: AuthFnRoutingRequestBinding;
     issuedAt: number;
     request: { method: string; url: string; requestId: string; body: string };
+    /** The URL the gateway forwarded to the cell. */
+    forwardedUrl: string;
     payload: string;
   }>;
 }
@@ -51,9 +53,14 @@ afterEach(() => {
 
 describe('AuthFn gateway request binding', () => {
   it('binds the path and query a WHATWG URL parser serializes, as the shared request targets record', () => {
-    for (const { url, requestTarget } of fixture.requestTargets) {
+    const keyedTarget = (url: string) => {
       const parsed = new URL(url);
-      expect(`${parsed.pathname}${parsed.search}`, url).toBe(requestTarget);
+      return `${parsed.pathname.replace(/\^/g, '%5E')}${parsed.search}`;
+    };
+    for (const { url, requestTarget } of fixture.requestTargets) {
+      expect(keyedTarget(url), url).toBe(requestTarget);
+      // Forwarding the bound form changes nothing, so a cell binds what the gateway bound.
+      expect(keyedTarget(`${AUTHORITY}${requestTarget}`), url).toBe(requestTarget);
     }
   });
 
@@ -95,7 +102,7 @@ describe('AuthFn gateway request binding', () => {
       const send = (
         cell: Router,
         change: { url?: string; method?: string; body?: string; requestId?: string } = {}
-      ) => cell.handle(new Request(change.url ?? entry.request.url, {
+      ) => cell.handle(new Request(change.url ?? entry.forwardedUrl, {
         method: change.method ?? entry.request.method,
         headers: {
           'content-type': 'application/json',
@@ -108,7 +115,7 @@ describe('AuthFn gateway request binding', () => {
       const changed = createCell();
       const rejected = [
         await send(changed.cell, { body: entry.request.body.replace(PASSWORD, 'test-other-password') }),
-        await send(changed.cell, { url: `${entry.request.url}&changed=1` }),
+        await send(changed.cell, { url: `${entry.forwardedUrl}&changed=1` }),
         await send(changed.cell, { method: 'PUT' }),
         await send(changed.cell, { requestId: 'req_fixture_changed' }),
         await send(createCell({ regionId: 'eu-west-1' }).cell)
@@ -122,7 +129,7 @@ describe('AuthFn gateway request binding', () => {
 
       const accepting = createCell();
       expect((await send(accepting.cell)).status).toBe(200);
-      expect(accepting.effects).toEqual([new URL(entry.request.url).pathname]);
+      expect(accepting.effects).toEqual([new URL(entry.forwardedUrl).pathname]);
     }
   );
 

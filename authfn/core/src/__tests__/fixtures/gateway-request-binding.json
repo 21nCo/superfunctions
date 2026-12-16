@@ -58,6 +58,22 @@
     {
       "url": "https://account.example.com/au\tth/si\ngn?q=a\tb",
       "requestTarget": "/auth/sign?q=ab"
+    },
+    {
+      "url": "https://account.example.com/auth/a^b",
+      "requestTarget": "/auth/a%5Eb"
+    },
+    {
+      "url": "https://account.example.com/auth/a^b é?c=^",
+      "requestTarget": "/auth/a%5Eb%20%C3%A9?c=^"
+    },
+    {
+      "url": "https://account.example.com/auth/sign-in?q=a ",
+      "requestTarget": "/auth/sign-in?q=a"
+    },
+    {
+      "url": " https://account.example.com/auth/sign-in?q=b\u0001",
+      "requestTarget": "/auth/sign-in?q=b"
     }
   ],
   "bindingVectors": [
@@ -105,7 +121,8 @@
         "requestId": "req_fixture_typescript_keyed",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"MWSibHvsedhpKfgDT-r4YA\",\"bindingVersion\":2,\"requestMac\":\"TKaQqvbGx_ZvX2OUz2J5cuCNttLWF7Slmhg2riE1N2c\"}"
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"PUsOoTObTlbQFQUpZ6AUDQ\",\"bindingVersion\":2,\"requestMac\":\"Kv220vxtYDYAriqaM_lFyi12F_uLVcUElDlQWrjhlcw\"}"
     },
     {
       "origin": "typescript",
@@ -117,7 +134,8 @@
         "requestId": "req_fixture_typescript_legacy",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"ujF7tLNpSu6GRYaFnGh07g\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"GYAPhiOtirBm55nGlI4c9A\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
     },
     {
       "origin": "typescript",
@@ -129,7 +147,8 @@
         "requestId": "req_fixture_typescript_keyed_awkward_url",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"tUkK2V5Gtx_0PLdbC2AbMw\",\"bindingVersion\":2,\"requestMac\":\"SA1lOPC9FTg3k7CtXKoE1H2YBkCxnq66iRCHPLStyqU\"}"
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password;v=1?next=/o%27neil&city=caf%C3%A9",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_typescript_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"udodnQvphppEfaGiRyHKAQ\",\"bindingVersion\":2,\"requestMac\":\"CADqcW1TEB3DcRi8JUPYY-8koiUBF-UbCowN6bOLd1M\"}"
     },
     {
       "origin": "python",
@@ -141,7 +160,8 @@
         "requestId": "req_fixture_python_keyed",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"w5MTbUtOkWDyNNUT5D7grxC4\",\"bindingVersion\":2,\"requestMac\":\"Arjp658RqiYwROXcmd3zAcSbBU4Mbb-3r4mIvX2Ds9I\"}"
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"74F-EATBCF120npne1j48kwg\",\"bindingVersion\":2,\"requestMac\":\"3Y_aVD_9pWZcYQTb3hvJeJmdIE6omF4l2M2SfMhiPgQ\"}"
     },
     {
       "origin": "python",
@@ -153,7 +173,8 @@
         "requestId": "req_fixture_python_legacy",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"_WHnT5CKtxo3Gf3TCs1VlAtP\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password?returnTo=%2Faccount",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_legacy\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"jqI3os4SBhW-yKirjOSenIdd\",\"path\":\"/auth/sign-in/password?returnTo=%2Faccount\",\"bodySha256\":\"L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U\"}"
     },
     {
       "origin": "python",
@@ -165,7 +186,8 @@
         "requestId": "req_fixture_python_keyed_awkward_url",
         "body": "{\"email\":\"ada@example.com\",\"password\":\"test-password\"}"
       },
-      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"U3Vdyu4jh3iDMAScnhTz_1Aw\",\"bindingVersion\":2,\"requestMac\":\"u7uZv1zcXKCxtry4srjMFy-_yaz2ospx1au-YNQ6Jh4\"}"
+      "forwardedUrl": "https://account.example.com/auth/sign-in/password;v=1?next=/o%27neil&city=caf%C3%A9",
+      "payload": "{\"kind\":\"request\",\"keyId\":\"routing-binding-fixture\",\"identityKey\":\"person:ada\",\"regionId\":\"us-east-1\",\"epoch\":1,\"requestId\":\"req_fixture_python_keyed_awkward_url\",\"method\":\"POST\",\"audience\":\"cell:us-east-1\",\"issuedAt\":1798761600,\"expiresAt\":1798761620,\"nonce\":\"B0Tt9HmeB0Ln5jIMyFtTD3Jx\",\"bindingVersion\":2,\"requestMac\":\"NTXgGGW6IPLeRFSsCMnjdshS1Zuw2UR76gxWu8B1F9M\"}"
     }
   ]
 }

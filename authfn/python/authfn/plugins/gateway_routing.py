@@ -12,7 +12,7 @@ import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, cast
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
+from urllib.parse import parse_qs, unquote_to_bytes, urlencode, urlparse, urlsplit
 
 from superfunctions.http import Response
 
@@ -241,6 +241,10 @@ class CanonicalGateway:
         )
         if _request_origin(buffered) != self.public_authority:
             return _error_response(buffered, ValidationError("AuthFn gateway accepts only its public authority"))
+        if self.options.request_binding == "keyed":
+            # Classification, identity resolution, the binding, and the forwarded URL all use the
+            # one request target a WHATWG URL parser (and so a TypeScript cell) would see.
+            buffered = _with_request_target(buffered)
         classification = classify_route(buffered, self.base_path)
         try:
             sanitized = _strip_routing_headers(buffered)
@@ -858,12 +862,19 @@ def _validate_request_binding(
         raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
     body_digest = hashlib.sha256(request._body).digest()
     if keyed:
+        request_target = _request_target(request.url)
+        # The handler runs the target the cell received, so it must denote exactly the characters
+        # of the bound form: a target that only differs in WHATWG percent-encoding is accepted,
+        # while dot segments, backslashes, whitespace, or anything else the serialization would
+        # change are refused.
+        if unquote_to_bytes(_raw_request_target(request.url)) != unquote_to_bytes(request_target):
+            raise RoutingAssertionInvalidError("Gateway routing assertion does not match request")
         # The key that verified the assertion's signature, so a keyring changed meanwhile cannot drop it.
         expected = _keyed_request_binding(
             signing_key.secret,
             nonce=payload["nonce"],
             method=request.method,
-            path_and_query=_request_target(request.url),
+            path_and_query=request_target,
             body_digest=body_digest,
         )
         try:
@@ -901,7 +912,10 @@ def _keyed_request_binding(
 
 # WHATWG percent-encode sets for special-scheme URLs, beyond C0 controls and non-ASCII.
 _WHATWG_QUERY_ENCODE = frozenset(' "#<>\'')
-_WHATWG_PATH_ENCODE = frozenset(' "#<>?`{}')
+# The path set includes ``^``, which the TypeScript binding also encodes, whatever its URL parser does.
+_WHATWG_PATH_ENCODE = frozenset(' "#<>?`{}^')
+# A WHATWG URL parser strips leading and trailing C0 controls and spaces.
+_WHATWG_URL_STRIP = "".join(chr(code) for code in range(0x21))
 _WHATWG_SINGLE_DOT = frozenset({".", "%2e"})
 _WHATWG_DOUBLE_DOT = frozenset({"..", ".%2e", "%2e.", "%2e%2e"})
 
@@ -913,9 +927,10 @@ def _request_target(url: str) -> str:
     cell (whose Fetch request already holds the WHATWG form), or the reverse, bind the same
     path and query: backslashes become slashes, dot segments are resolved, ``;`` parameters
     stay in the path, characters WHATWG percent-encodes are encoded as UTF-8, and an empty
-    query is dropped. Existing percent escapes are kept as they are.
+    query is dropped. Existing percent escapes are kept as they are, and ``^`` in the path is
+    always bound as ``%5E``.
     """
-    parts = urlsplit(url)
+    parts = urlsplit(url.strip(_WHATWG_URL_STRIP))
     path = parts.path.replace("\\", "/")
     segments: List[str] = []
     raw_segments = path[1:].split("/") if path.startswith("/") else path.split("/")
@@ -936,6 +951,23 @@ def _request_target(url: str) -> str:
     if parts.query:
         target += "?" + _whatwg_percent_encode(parts.query, _WHATWG_QUERY_ENCODE)
     return target
+
+
+def _raw_request_target(url: str) -> str:
+    """The path and query of ``url`` exactly as received, without a fragment or a bare ``?``."""
+    scheme_end = url.find("://")
+    start = scheme_end + 3 if scheme_end >= 0 else 0
+    target_start = next((index for index in range(start, len(url)) if url[index] in "/?#"), len(url))
+    target = url[target_start:].split("#", 1)[0]
+    if target.endswith("?") and target.count("?") == 1:
+        target = target[:-1]
+    return target if target.startswith("/") else f"/{target}"
+
+
+def _with_request_target(request: _BufferedRequest) -> _BufferedRequest:
+    parts = urlsplit(request.url.strip(_WHATWG_URL_STRIP))
+    url = f"{parts.scheme}://{parts.netloc}{_request_target(request.url)}"
+    return _BufferedRequest(request.method, url, dict(request.headers), request._body)
 
 
 def _whatwg_percent_encode(value: str, extra: frozenset[str]) -> str:

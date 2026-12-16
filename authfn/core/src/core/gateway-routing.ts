@@ -1395,9 +1395,12 @@ async function createRequestAssertion(
   binding: AuthFnRoutingRequestBinding
 ): Promise<RoutingAssertion> {
   const bodyDigest = await requestBodyDigest(request);
-  const pathAndQuery = requestPathAndQuery(request);
   if (binding === 'legacy') {
-    return { ...base, path: pathAndQuery, bodySha256: Buffer.from(bodyDigest).toString('base64url') };
+    return {
+      ...base,
+      path: requestPathAndQuery(request),
+      bodySha256: Buffer.from(bodyDigest).toString('base64url')
+    };
   }
   return {
     ...base,
@@ -1405,7 +1408,7 @@ async function createRequestAssertion(
     requestMac: keyedRequestBinding(secret, {
       nonce: base.nonce,
       method: base.method,
-      pathAndQuery,
+      pathAndQuery: keyedRequestTarget(request),
       bodyDigest
     }).toString('base64url')
   };
@@ -1436,21 +1439,22 @@ async function validateRequestAssertion(
   ) {
     throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion does not match the request');
   }
+  // The secret that verified the signature, copied before the body is read, so a keyring
+  // changed or rotated in place meanwhile cannot drop or replace it.
+  const secret = typeof signingKey.secret === 'string' ? signingKey.secret : Uint8Array.from(signingKey.secret);
   const bodyDigest = await requestBodyDigest(request);
-  const pathAndQuery = requestPathAndQuery(request);
   let matches: boolean;
   if ('bindingVersion' in assertion) {
-    // The key that verified the assertion's signature, so a keyring changed meanwhile cannot drop it.
-    const expected = keyedRequestBinding(signingKey.secret, {
+    const expected = keyedRequestBinding(secret, {
       nonce: assertion.nonce,
       method: request.method,
-      pathAndQuery,
+      pathAndQuery: keyedRequestTarget(request),
       bodyDigest
     });
     const actual = Buffer.from(assertion.requestMac, 'base64url');
     matches = actual.length === expected.length && timingSafeEqual(actual, expected);
   } else {
-    matches = assertion.path === pathAndQuery
+    matches = assertion.path === requestPathAndQuery(request)
       && assertion.bodySha256 === Buffer.from(bodyDigest).toString('base64url');
   }
   if (!matches) {
@@ -1581,6 +1585,16 @@ async function requestBodyDigest(request: Request): Promise<Buffer> {
     ? new Uint8Array()
     : new Uint8Array(await request.clone().arrayBuffer());
   return createHash('sha256').update(body).digest();
+}
+
+/**
+ * The path and query the keyed binding covers: the WHATWG serialization a Fetch request already
+ * holds, with `^` in the path always bound as `%5E` (URL parsers differ on encoding it). The
+ * Python package binds the same form.
+ */
+function keyedRequestTarget(request: Request): string {
+  const url = new URL(request.url);
+  return `${url.pathname.replace(/\^/g, '%5E')}${url.search}`;
 }
 
 function requestPathAndQuery(request: Request): string {
