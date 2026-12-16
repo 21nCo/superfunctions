@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 // Resolve the package's emitted .js specifiers to tracked .ts sources for this
-// dependency-free test. Restore standard resolution after loading the wrappers.
+// dependency-free test, transforming TypeScript-only syntax such as enums.
+// Restore standard loading after loading the wrappers.
 const sourceRoot = new URL('../', import.meta.url).href;
 const hooks = registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith(sourceRoot) && url.endsWith('.ts')) {
+      return { format: 'module', shortCircuit: true, source: stripTypeScriptTypes(
+        readFileSync(new URL(url), 'utf8'), { mode: 'transform' },
+      ) };
+    }
+    return nextLoad(url, context);
+  },
   resolve(specifier, context, nextResolve) {
     if (context.parentURL?.startsWith(sourceRoot) && specifier.startsWith('.') && specifier.endsWith('.js')) {
       const source = new URL(specifier, context.parentURL).href;

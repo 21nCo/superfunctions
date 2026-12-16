@@ -8,10 +8,10 @@ if (nodeModule.isBuiltin('node:sqlite')) {
 } else {
   console.log(`Skipping SQLite inspection acceptance tests: node:sqlite is unavailable on ${process.version}`);
 }
-if (typeof nodeModule.registerHooks === 'function') {
+if (nodeModule.registerHooks && nodeModule.stripTypeScriptTypes) {
   testFiles.push('postgres-delete-returning.acceptance.test.mjs');
 } else {
-  console.log(`Skipping PostgreSQL delete returning acceptance tests: module.registerHooks is unavailable on ${process.version}`);
+  console.log(`Skipping PostgreSQL delete returning acceptance tests: Node module hooks are unavailable on ${process.version}`);
 }
 if (nodeModule.registerHooks && nodeModule.stripTypeScriptTypes) {
   testFiles.push('related-page.acceptance.test.mjs');
