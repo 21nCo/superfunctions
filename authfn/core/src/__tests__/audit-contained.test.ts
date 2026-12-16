@@ -120,7 +120,7 @@ function oversizedStreamRequest(url: string): Request {
   return request;
 }
 
-function passwordConfig(
+function authFnTestConfig(
   database: AuthFnRuntimeConfig['database'],
   options?: { requireEmailVerifiedForSignIn?: boolean; rateLimit?: boolean }
 ): AuthFnRuntimeConfig {
@@ -178,7 +178,7 @@ describe('authfn contained audit fixes', () => {
 
   it('rejects an oversized stream with no Content-Length before the database or scrypt', async () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
-    const auth = createTestServer(passwordConfig(tracked.database));
+    const auth = createTestServer(authFnTestConfig(tracked.database));
     tracked.reset();
     scryptProbe.calls = 0;
 
@@ -200,7 +200,7 @@ describe('authfn contained audit fixes', () => {
 
   it('rejects an oversized stream from the rate limiter before counting or hashing', async () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
-    const auth = createTestServer(passwordConfig(tracked.database, { rateLimit: true }));
+    const auth = createTestServer(authFnTestConfig(tracked.database, { rateLimit: true }));
     tracked.reset();
     scryptProbe.calls = 0;
 
@@ -214,7 +214,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('bounds raw body readers and preserves the original request on accepted requests', async () => {
-    const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false })));
+    const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false })));
     const request = jsonRequest('/auth/test-body', { value: 'test-value' });
     const requestId = resolveRequestId(request);
     let calls = 0;
@@ -241,7 +241,7 @@ describe('authfn contained audit fixes', () => {
   it('finishes the body check when a stream stalls', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false })));
+      const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false })));
       const response = auth.router.handle(new Request('https://account.example.com/auth/sign-in/password', {
         method: 'POST',
         body: new ReadableStream({
@@ -257,7 +257,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('cancels the body source for a request that was aborted before handling', async () => {
-    const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false })));
+    const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false })));
     const cancellation = vi.fn();
     const controller = new AbortController();
     const request = new Request('https://account.example.com/auth/sign-in/password', {
@@ -275,7 +275,7 @@ describe('authfn contained audit fixes', () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
     const delivery = createDeliveryRecorder();
     const auth = createTestServer({
-      ...passwordConfig(tracked.database),
+      ...authFnTestConfig(tracked.database),
       plugins: [authFnPasswordPlugin(), authFnEmailOtpPlugin()],
       pluginRuntime: {
         password: { otp: { delivery: delivery.provider, codeGenerator: () => '731942' } },
@@ -368,7 +368,7 @@ describe('authfn contained audit fixes', () => {
   it.each(['beforeSessionIssue', 'afterSessionIssue'] as const)('discards a sign-in session if a reset finishes during %s', async (hook) => {
     const email = 'ada@example.com';
     const delivery = createDeliveryRecorder();
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const signedUp = await signUpWithPassword(config, {}, { email, password: PASSWORD });
     let sessionReady!: () => void;
     let allowSession!: () => void;
@@ -424,7 +424,7 @@ describe('authfn contained audit fixes', () => {
 
   it('returns invalid credentials when account cleanup already removed the stale session', async () => {
     const email = 'ada@example.com';
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpWithPassword(config, {}, { email, password: PASSWORD });
     const auth = createTestServer({
       ...config,
@@ -457,7 +457,7 @@ describe('authfn contained audit fixes', () => {
   it('leaves the reset code unspent when it expires during password preparation', async () => {
     const email = 'ada@example.com';
     const delivery = createDeliveryRecorder();
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     await signUpWithPassword(config, {}, { email, password: PASSWORD });
     let now = new Date('2026-01-01T00:00:00Z');
     const auth = createTestServer({
@@ -489,7 +489,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('runs both costs in the same order before rejecting a sign-in', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const legacy = await signUpLegacyUser(config);
     const currentEmail = 'current@example.com';
     const noPasswordEmail = 'no-password@example.com';
@@ -529,7 +529,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('lets concurrent valid legacy sign-ins use the same upgraded credential', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpLegacyUser(config);
     const input = { email: LEGACY_EMAIL, password: PASSWORD };
     const [first, second] = await Promise.all([
@@ -549,7 +549,7 @@ describe('authfn contained audit fixes', () => {
     ['a different password', OTHER_PASSWORD],
     ['the same password', PASSWORD]
   ])('keeps a concurrent reset to %s and rejects the stale legacy sign-in', async (_description, replacement) => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
     const read = config.database.findOne.bind(config.database);
     const spy = vi.spyOn(config.database, 'findOne');
@@ -569,7 +569,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('does not upgrade the hash of a sign-in cancelled after its password matched', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpLegacyUser(config);
     // Aborts once the queue slot and both derivations have passed their checks, before the upgrade write.
     let checks = 0;
@@ -601,7 +601,7 @@ describe('authfn contained audit fixes', () => {
   ] as const)('reports %s to observability', async (label, type) => {
     const events: Array<{ type: string; userId?: string; outcome?: string }> = [];
     const config: AuthFnRuntimeConfig = {
-      ...passwordConfig(memoryAdapter({ debug: false })),
+      ...authFnTestConfig(memoryAdapter({ debug: false })),
       observability: { events: { emit: async (event: { type: string }) => { events.push(event); } } } as never
     };
     const { user, credential } = await signUpLegacyUser(config);
@@ -663,7 +663,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('keeps a legacy-mode session when another server upgrades the hash during session issue', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
     const input = { email: LEGACY_EMAIL, password: PASSWORD };
     const upgrade = vi.fn(async () => { await signInWithPassword(config, input); });
@@ -684,7 +684,7 @@ describe('authfn contained audit fixes', () => {
     ['a missing hash', false, { code: 'AUTHFN_INVALID_CREDENTIALS' }],
     ['an aborted request', true, { name: 'AbortError' }]
   ] as const)('rejects %s at the credential recheck', async (_description, abort, error) => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     await signUpLegacyUser(config);
     const controller = new AbortController();
     const read = config.database.findOne.bind(config.database);
@@ -709,7 +709,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('returns the same public sign-in error for a missing account and a wrong password', async () => {
-    const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false }), {
+    const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false }), {
       requireEmailVerifiedForSignIn: true
     }));
     await auth.router.handle(jsonRequest('/auth/sign-up/password', {
@@ -779,7 +779,7 @@ describe('authfn contained audit fixes', () => {
 
   it('bounds over-limit sign-in before lookup and uses identical scrypt costs at the ceiling', async () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
-    const config = passwordConfig(tracked.database);
+    const config = authFnTestConfig(tracked.database);
     const user = await createUser(config, { primaryEmail: LEGACY_EMAIL });
     await createPasswordCredential(config, { userId: user.id, passwordHash: 'invalid-format' });
     const options = { allowLegacyLongPasswords: true };
@@ -802,7 +802,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('shares the scrypt queue and honors queued and active cancellation for over-limit sign-in', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const input = { email: 'missing@example.com', password: 'a'.repeat(AUTHFN_LEGACY_PASSWORD_MAX_BYTES) };
     const attempt = (request: Request) => signInWithPassword(config, input, {
       allowLegacyLongPasswords: true,
@@ -839,7 +839,7 @@ describe('authfn contained audit fixes', () => {
   it('keeps the normal byte limit and current hash format for password writes with compatibility enabled', async () => {
     const delivery = createDeliveryRecorder();
     const checker = vi.fn(() => false);
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const auth = createTestServer({
       ...config,
       plugins: [authFnPasswordPlugin({ allowLegacyLongPasswords: true, compromisedPasswordChecker: checker })],

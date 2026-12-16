@@ -80,12 +80,12 @@ export function describeAuthFnSqliteConformance(
       auth = createServer();
     });
 
-    function createServer(passwordConfig?: PasswordPluginConfig): AuthFnServer {
+    function createServer(pluginOptions?: PasswordPluginConfig): AuthFnServer {
       // Wired the way docs/recipes/self-hosting-sqlite-d1 shows, plus the scope
       // registry the API-key tests request scopes from.
       const authApp = authfn({
         scopes: { bookmarks: ['read', 'write'] },
-        plugins: authFnPlugins(authFnPasswordPlugin(passwordConfig), authFnApiKeyPlugin())
+        plugins: authFnPlugins(authFnPasswordPlugin(pluginOptions), authFnApiKeyPlugin())
       });
       return authApp.createServer({
         database: drizzleAdapter({ db: harness.db, dialect: 'sqlite' })

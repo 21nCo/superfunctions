@@ -1,7 +1,9 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, scryptSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRouter, type Router } from '@superfunctions/http';
+import { authFnPasswordPlugin } from '@authfn/password';
+import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import {
   createAuthFnCanonicalGateway,
   createAuthFnCellPlacementMiddleware,
@@ -10,8 +12,16 @@ import {
   type AuthFnRoutingRequestBinding
 } from '../core/gateway-routing.js';
 import { AuthFnConfigError } from '../core/errors.js';
+import {
+  AUTHFN_PASSWORD_MAX_BYTES,
+  createPasswordCredential,
+  getPasswordCredentialByUserId
+} from '../core/passwords.js';
+import { createUser } from '../core/users.js';
+import { AUTHFN_MAX_BODY_BYTES } from '../http/body-limit.js';
 import type { AuthFnIdentityPlacementDirectoryAdapter, AuthFnRoutingKeyring } from '../plugin-types.js';
 import type { AuthFnRuntimeConfig } from '../types.js';
+import { createTestServer } from './test-server.js';
 
 /** Synthetic vectors and gateway payloads shared with the Python package's tests. */
 interface BindingFixture {
@@ -192,6 +202,43 @@ describe('AuthFn gateway request binding', () => {
       outcome: 'validated',
       metadata: expect.objectContaining({ requestBinding: 'keyed' })
     }));
+  });
+
+  it('verifies an existing over-limit password routed with a keyed binding and leaves its hash intact', async () => {
+    const database = memoryAdapter({ debug: false });
+    const server = createTestServer({
+      database,
+      namespace: 'authfn',
+      plugins: [authFnPasswordPlugin({ allowLegacyLongPasswords: true })]
+    });
+    const email = 'legacy@example.com';
+    const user = await createUser({ database, namespace: 'authfn' }, { primaryEmail: email });
+    const framing = Buffer.byteLength(JSON.stringify({ email, password: '' }));
+    // The largest password one request body can carry, far over the normal byte limit.
+    const password = 'a'.repeat(AUTHFN_MAX_BODY_BYTES - framing);
+    expect(password.length).toBeGreaterThan(AUTHFN_PASSWORD_MAX_BYTES);
+    const salt = Buffer.from('test-salt-legacy').toString('base64url');
+    const legacyHash = `scrypt$16384$8$1$${salt}$${scryptSync(password, salt, 64).toString('base64url')}`;
+    await createPasswordCredential({ database, namespace: 'authfn' }, { userId: user.id, passwordHash: legacyHash });
+    const route = (body: string) => routeThroughGateway({
+      binding: 'keyed',
+      body,
+      cellHandler: (request) => server.router.handle(request)
+    });
+
+    const wrong = await route(JSON.stringify({ email, password: `${password.slice(1)}b` }));
+    expect(wrong.response.status).toBe(401);
+    const routed = await route(JSON.stringify({ email, password }));
+    expect(routed.response.status).toBe(200);
+    expect(routed.effects).toEqual(['/auth/sign-in/password']);
+    expect(routed.payload).toMatchObject({ bindingVersion: 2 });
+    expect(routed.payload).not.toHaveProperty('bodySha256');
+    await expect(getPasswordCredentialByUserId({ database, namespace: 'authfn' }, user.id))
+      .resolves.toMatchObject({ passwordHash: legacyHash });
+
+    const oversized = await route(JSON.stringify({ email, password: `${password}a` }));
+    expect(oversized.response.status).toBe(413);
+    expect(oversized.effects).toEqual([]);
   });
 
   it('keeps every stage of the rollout and its rollback safe', async () => {
@@ -385,6 +432,7 @@ function createCell(options: {
   keyring?: AuthFnRoutingKeyring;
   events?: unknown[];
   directory?: AuthFnIdentityPlacementDirectoryAdapter;
+  handler?: (request: Request) => Response | Promise<Response>;
 } = {}): { cell: Router; effects: string[] } {
   const regionId = options.regionId ?? fixture.cell.regionId;
   const effects: string[] = [];
@@ -418,7 +466,7 @@ function createCell(options: {
   if (!middleware) throw new Error('cell middleware missing');
   const handler = (request: Request) => {
     effects.push(new URL(request.url).pathname);
-    return Response.json({ ok: true });
+    return options.handler ? options.handler(request) : Response.json({ ok: true });
   };
   return {
     cell: createRouter({
@@ -446,6 +494,8 @@ async function routeThroughGateway(options: {
   url?: string;
   gatewayKeyring?: AuthFnRoutingKeyring;
   cellKeyring?: AuthFnRoutingKeyring;
+  body?: string;
+  cellHandler?: (request: Request) => Response | Promise<Response>;
 }) {
   const directory = placementDirectory();
   const cellEvents: unknown[] = [];
@@ -453,7 +503,8 @@ async function routeThroughGateway(options: {
     acceptLegacyRequestBinding: options.acceptLegacyRequestBinding,
     keyring: options.cellKeyring,
     events: cellEvents,
-    directory
+    directory,
+    handler: options.cellHandler
   });
   const gatewayEvents: unknown[] = [];
   let assertion = '';
@@ -475,8 +526,8 @@ async function routeThroughGateway(options: {
   const response = await gateway.handle(new Request(options.url ?? `${AUTHORITY}/auth/sign-in/password`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-request-id': requestId },
-    body: PASSWORD_BODY
+    body: options.body ?? PASSWORD_BODY
   }));
-  const payload = JSON.parse(Buffer.from(assertion.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const payload = assertion === '' ? {} : JSON.parse(Buffer.from(assertion.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
   return { response, payload, assertion, requestId, effects, gatewayEvents, cellEvents };
 }
