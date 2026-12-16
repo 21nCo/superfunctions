@@ -19,7 +19,8 @@ import {
   OAuthUserDeletedError,
   readGeneration,
   recordConsent,
-  revokeGrantWithBoundedRetirement
+  revokeGrantWithBoundedRetirement,
+  settleEvent
 } from '../store.js';
 import type { OAuthAuthorizationRequestParams, OAuthProviderClient, OAuthProviderUser } from '../types.js';
 
@@ -167,10 +168,11 @@ async function issueCodeFenced(
   const { store } = runtime;
   const triple = { clientId: request.client.clientId, userId: user.id, resource: request.params.resource };
   const generation = await readGeneration(store, triple);
-  const consentId = approved
+  const consent = approved
     ? await recordConsent(store, { ...triple, scopes: request.scopes, generation, now: runtime.now() })
     : undefined;
   if (!consentCovers(await findConsentScopes(store, triple, generation), request.scopes)) {
+    if (consent) await settleEvent(store, consent.event, false, runtime.now());
     return null;
   }
   const { grantId, code } = await createGrantWithCode(store, {
@@ -182,11 +184,15 @@ async function issueCodeFenced(
   });
   if (await readGeneration(store, triple) === generation &&
     consentCovers(await findConsentScopes(store, triple, generation), request.scopes)) {
+    // The approval stands: its `oauth.consent.granted` event commits.
+    if (consent) await settleEvent(store, consent.event, true, runtime.now());
     return { code, state: request.params.state };
   }
+  // A withdrawn approval records no grant of consent.
+  if (consent) await settleEvent(store, consent.event, false, runtime.now());
   await revokeGrantWithBoundedRetirement(store, grantId, 'consent_withdrawn', runtime.now());
-  if (consentId) {
-    await deleteConsent(store, consentId);
+  if (consent) {
+    await deleteConsent(store, consent.id);
   }
   return null;
 }
