@@ -28,11 +28,13 @@ dump netstat -an -p tcp
 echo; echo "## tcpdump -i lo0 (about 5s) while connecting directly to 127.0.0.1:$PORT"
 tcpdump -n -i lo0 -v "tcp port $PORT" 2>&1 &
 DUMP=$!
-trap 'kill "$DUMP" 2>/dev/null; wait "$DUMP" 2>/dev/null' EXIT INT TERM
+stop_dump() { [ -n "${DUMP:-}" ] && { kill "$DUMP" 2>/dev/null; wait "$DUMP" 2>/dev/null; DUMP=""; }; return 0; }
+trap 'stop_dump' EXIT
+trap 'stop_dump; exit 130' INT TERM
 sleep 1
 nc -z -G 3 127.0.0.1 "$PORT"; echo "direct connect exit status: $? (0 connected, 1 refused or timed out)"
 sleep 1
-kill "$DUMP" 2>/dev/null; wait "$DUMP" 2>/dev/null
+stop_dump
 echo; echo "## state entries touching port $PORT after the attempt"
 pfctl -s state -v 2>&1 | grep -B1 -A3 ":$PORT" || echo "(none)"
 echo; echo "## the same port through 443 (reference)"
