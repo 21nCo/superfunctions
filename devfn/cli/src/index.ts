@@ -604,16 +604,17 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     }
     if (args.command === "forward-443") {
       if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
-      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], httpsPort: args.httpsPort, ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, env: options.env ?? process.env });
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], httpsPort: args.httpsPort, ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
       if (args.json) output.json(result);
       else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
       else if (args.positionals[0] === "check") {
         const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
         for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
-        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener). Run sudo lsof -nP -iTCP:443 -sTCP:LISTEN for other users' processes.");
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
         for (const problem of check.problems) output.error(problem);
         if (check.ok) output.success(`Forward works; try: ${check.curl}`);
-      } else output.success(`forward-443 ${args.positionals[0]} ${(result as { ok?: boolean }).ok ? "completed" : "failed"}.`);
+      } else if ((result as { ok?: boolean }).ok) output.success(`forward-443 ${args.positionals[0]} completed.`);
+      else output.error(`forward-443 ${args.positionals[0]} failed.`);
       return exitCode;
     }
     const load = () => trustedConfig(args, cwd, stateDir);
