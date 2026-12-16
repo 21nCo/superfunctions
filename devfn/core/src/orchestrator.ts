@@ -8,7 +8,7 @@ import { ComposeController, composeProjectName, createComposeEnvironment, create
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
 import { FilePortRegistry, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
-import { CaddyProxyController, PUBLIC_ORIGIN_PORT, proxyListenerPorts, readRegisteredDomains, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
+import { CaddyProxyController, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
 import { compareNames, tunnelOwners } from "@devfn/proxy/tunnel";
 
@@ -286,9 +286,8 @@ export function hasRecordedProcessOwner(allocations: readonly PortAllocation[], 
   return allocations.some((allocation) => allocation.projectId === projectId && allocation.instanceId === instanceId && allocation.state === "active" && allocation.process !== undefined && allocation.protocol === protocol && localProcessPorts.get(allocation.service) === protocol);
 }
 
-export function resolveAllocationUrls(allocations: readonly PortAllocation[], routes: readonly ProxyRoute[], httpPorts: ReadonlySet<string>, directUrls: Readonly<Record<string, string>> = {}): Record<string, string> {
+export function resolveAllocationUrls(allocations: readonly PortAllocation[], routes: readonly ProxyRoute[], httpPorts: ReadonlySet<string>, directUrls: Readonly<Record<string, string>> = {}, listenerPorts: { httpPort: number; httpsPort: number } = proxyListenerPorts()): Record<string, string> {
   const urls: Record<string, string> = {};
-  const listenerPorts = proxyListenerPorts();
   for (const allocation of allocations) {
     // A service can have several aliases and paths. Prefer a root URL, then
     // choose by stable route ID instead of the persisted route order.
@@ -450,7 +449,7 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
       if (!publicUrls) return false;
       live.publicUrls = publicUrls;
     }
-    const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls);
+    const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls, await resolveProxySettings(receipt.stateDir ?? defaultStateDir()));
     if (Object.keys(currentUrls).length !== Object.keys(receipt.urls).length ||
       Object.entries(currentUrls).some(([name, url]) => receipt.urls[name] !== url)) return false;
     // Receipts without startup fingerprints (v0.1) still record the resource
@@ -753,7 +752,8 @@ export class DevFnOrchestrator {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     const plan = createPlan(options.config, options.profile);
     const profileHostnames = Object.entries(options.config.hostnames ?? {}).filter(([, spec]) => !spec.profiles || spec.profiles.includes(plan.profile));
-    const listenerPorts = plan.proxy && profileHostnames.length ? [...Object.values(proxyListenerPorts()), ...(profileTunnel(options.config, plan) ? [PUBLIC_ORIGIN_PORT] : [])] : [];
+    const proxyPorts = plan.proxy && profileHostnames.length ? await resolveProxySettings(stateDir) : undefined;
+    const listenerPorts = proxyPorts ? [proxyPorts.httpPort, proxyPorts.httpsPort, ...(profileTunnel(options.config, plan) ? [PUBLIC_ORIGIN_PORT] : [])] : [];
     const preflightPorts = Object.fromEntries(plan.portNames.map((name) => [name, 1]));
     const routes = await selectedProxyRoutes(options.config, plan, identity, preflightPorts,
       loadedPolicy?.policy.hostnameSuffix ?? ".localhost", stateDir);
@@ -937,7 +937,7 @@ export class DevFnOrchestrator {
           const routes = await selectedProxyRoutes(options.config, plan, identity, ports, suffix, stateDir);
           receipt.routes = await proxy.upsert(routes, identity.instanceId);
         } else if (activatedRoutes) receipt.routes = activatedRoutes;
-        receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls);
+        receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls, await resolveProxySettings(stateDir));
         // Public exposure starts last, once every node is ready and the
         // public origin routes are active; a profile without a tunnel
         // withdraws any this owner still publishes.
@@ -1299,6 +1299,7 @@ export class DevFnOrchestrator {
     }
     if (plan.nodes.some((node) => node.kind === "service") && !await new ComposeController().available()) diagnostics.push({ code: "DEVFN_DOCKER_UNAVAILABLE", severity: "error", message: "Docker Compose 2.24.4 or newer is required by this profile." });
     if (plan.proxy && !await new CaddyProxyController(stateDir).available()) diagnostics.push({ code: "DEVFN_CADDY_UNAVAILABLE", severity: "error", message: "Caddy is required by this profile but unavailable." });
+    if (plan.proxy) diagnostics.push(...await proxyPreflight(stateDir));
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     // What up refuses for this runtime before any mutation, doctor reports.
     try {

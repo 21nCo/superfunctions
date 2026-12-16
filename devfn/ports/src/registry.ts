@@ -13,6 +13,7 @@ import { withFileLock, withRoutingLock } from "./lock.js";
 import { PortRegistryError, type ComposeLaunchRecord, type LifecycleOwner, type PortAllocation, type RegistryInvocation, type RegistryState, type ReservationInput, type ReservationRequest } from "./types.js";
 import { parsePersistedProxyRoutes, type PersistedProxyRoute } from "./proxy-state.js";
 import { parseProxyOwner, proxyOwnerStatus } from "./proxy-owner.js";
+import { defaultProxySettings, requestedProxySettings } from "./proxy-settings.js";
 
 const EMPTY: RegistryState = { version: 1, revision: 0, allocations: [], invocations: [] };
 const execFileAsync = promisify(execFile);
@@ -61,9 +62,9 @@ function routedPortAction(instanceId: string): string {
 }
 
 // Caddy's admin origin check rejects fetch's browser-style request headers.
-async function readCaddyConfig(): Promise<{ config: unknown } | undefined> {
+async function readCaddyConfig(adminPort: number): Promise<{ config: unknown } | undefined> {
   return await new Promise((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: 2019, path: "/config/", timeout: 1000 }, (response) => {
+    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/config/", timeout: 1000 }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => { body += chunk; });
@@ -137,13 +138,15 @@ async function proxyClaimHasNoBoundListener(stateDir: string, ports: readonly nu
   // A verified Caddy may keep its admin listener after all sites are gone; its
   // own configuration must then show no listener on the claimed ports.
   if (status === "active") {
-    const live = await readCaddyConfig();
+    const live = await readCaddyConfig(owner?.ports?.adminPort ?? defaultProxySettings().adminPort);
     const configured = live && configuredListenerPorts(live.config);
     return configured !== undefined && !ports.some((port) => configured.has(port));
   }
   if (unproven) return false;
   // For an absent/dead/reused owner, an occupied admin port is ambiguous.
-  return await isPortAvailable(2019, "tcp", "127.0.0.1");
+  let adminPort: number;
+  try { adminPort = requestedProxySettings().adminPort; } catch { return false; }
+  return await isPortAvailable(adminPort, "tcp", "127.0.0.1");
 }
 
 /**
