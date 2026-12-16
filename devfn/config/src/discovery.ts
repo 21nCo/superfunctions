@@ -15,6 +15,32 @@ async function readPackage(root: string): Promise<Record<string, unknown> | null
   try { return JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as Record<string, unknown>; } catch { return null; }
 }
 
+/** Shell syntax, quoting and expansion: a script containing any of it is not a plain command line, so init does not rewrite it. */
+const SHELL_SYNTAX = /[&|;$`<>(){}"'\\*?!~#\n\r]/;
+
+type DevServer = { kind: "vite"; args: string[] } | { kind: "next" };
+
+/**
+ * Recognizes the closed set of dev-server scripts whose leased port init can pass: `vite [dev|serve] [flags]`
+ * without a port flag, and `next dev|start`. Anything else, including any shell syntax, returns undefined.
+ */
+function recognizeDevServer(script: string): DevServer | undefined {
+  const text = script.trim();
+  if (SHELL_SYNTAX.test(text)) return undefined;
+  const tokens = text.split(/\s+/);
+  if (tokens[0] === "next") {
+    const flags = tokens.slice(2);
+    const portFlag = flags.some((arg) => /^(?:-p|--port)(?:=|$)/.test(arg));
+    return (tokens[1] === "dev" || tokens[1] === "start") && !portFlag ? { kind: "next" } : undefined;
+  }
+  if (tokens[0] !== "vite") return undefined;
+  const args = tokens.slice(1);
+  if (args[0] === "dev" || args[0] === "serve") args.shift();
+  if (args.length && !args[0].startsWith("-")) return undefined;
+  if (args.some((arg) => /^(?:-p|--port)(?:=|$)/.test(arg) || arg === "--strictPort")) return undefined;
+  return { kind: "vite", args };
+}
+
 export async function discoverProject(root = process.cwd()): Promise<DiscoveryResult> {
   const resolvedRoot = path.resolve(root);
   const findings: DetectionFinding[] = [];
@@ -39,10 +65,19 @@ export async function discoverProject(root = process.cwd()): Promise<DiscoveryRe
   });
 
   const scripts = packageJson && packageJson.scripts && typeof packageJson.scripts === "object" ? packageJson.scripts as Record<string, unknown> : {};
+  let devServer: DevServer["kind"] | undefined;
   for (const candidate of ["dev", "start"] as const) {
     if (packageManager && typeof scripts[candidate] === "string") {
-      processes.app = { adapter: packageManager, script: candidate, ports: ["app"] };
-      findings.push({ kind: "process", confidence: "confirmed", source: `package.json#scripts.${candidate}`, detail: `${packageManager} run ${candidate}` });
+      const health = { type: "http", port: "app", path: "/", timeoutMs: 60_000 } as const;
+      const server = recognizeDevServer(scripts[candidate] as string);
+      if (server?.kind === "vite") {
+        const exec = packageManager === "pnpm" ? ["pnpm", "exec"] : ["npm", "exec", "--"];
+        processes.app = { adapter: "command", command: [...exec, "vite", ...server.args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health };
+      } else {
+        processes.app = { adapter: packageManager, script: candidate, ports: ["app"], health };
+      }
+      devServer = server?.kind;
+      findings.push({ kind: "process", confidence: "confirmed", source: `package.json#scripts.${candidate}`, detail: server?.kind === "vite" ? `${packageManager} exec vite on the leased port` : `${packageManager} run ${candidate}` });
       break;
     }
   }
@@ -63,7 +98,12 @@ export async function discoverProject(root = process.cwd()): Promise<DiscoveryRe
     findings.push({ kind: "process", confidence: "proposed", source: "no supported script detected", detail: "Add an explicit process command before running devfn up." });
   }
   if (Object.keys(processes).length > 0) {
-    findings.push({ kind: "process", confidence: "proposed", source: "framework default", detail: "The initial app port 3000 is a proposal and must be checked against the actual development server." });
+    if (devServer) {
+      findings.push({ kind: "process", confidence: "confirmed", source: `${devServer} dev server`, detail: `The leased app port is passed to ${devServer}.` });
+    } else {
+      findings.push({ kind: "process", confidence: "proposed", source: "framework default", detail: "The initial app port 3000 is a proposal and must be checked against the actual development server." });
+    }
+    findings.push({ kind: "process", confidence: "proposed", source: "health check", detail: "Ready means an HTTP 200 on / at the app port; the readiness path and expected status must match the app." });
   }
 
   const config: DevFnConfig = {

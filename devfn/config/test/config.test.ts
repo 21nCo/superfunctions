@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { classifyLegacyDarwinIdentity, classifyProcessIdentity, processBirthSignature, processIdentityStatus, discoverProject, isCredentialKey, loadTrustedDevFnConfig, trustProject, validateDevFnConfig, validateDevFnPolicy } from "../src/index.js";
+import { classifyLegacyDarwinIdentity, classifyProcessIdentity, processBirthSignature, processIdentityStatus, discoverProject, renderDevFnConfig, isCredentialKey, loadTrustedDevFnConfig, trustProject, validateDevFnConfig, validateDevFnPolicy } from "../src/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 // Removed after each test, whether it passes, fails or times out.
@@ -388,6 +388,46 @@ describe("DevFn configuration", () => {
     expect(result.config.processes).toEqual({});
     expect(result.config.prerequisites).toEqual([]);
     expect(result.findings).toContainEqual(expect.objectContaining({ kind: "package-manager", confidence: "proposed" }));
+  });
+
+  describe("dev-server scripts", () => {
+    const health = { type: "http", port: "app", path: "/", timeoutMs: 60_000 };
+    const discover = async (script: string, extra: Record<string, unknown> = {}, lock?: string) => {
+      const root = tempDir("devfn-dev-server-");
+      await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "sample", scripts: { dev: script }, ...extra }));
+      if (lock) await writeFile(path.join(root, lock), "");
+      return discoverProject(root);
+    };
+    const vite = (...args: string[]) => ({ adapter: "command", command: ["npm", "exec", "--", "vite", ...args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health });
+
+    it.each([["vite", []], ["vite dev", []], ["vite serve", []], ["vite --host", ["--host"]], ["vite dev --host 0.0.0.0 --mode=staging", ["--host", "0.0.0.0", "--mode=staging"]]])("passes the leased port to %s", async (script, args) => {
+      const result = await discover(script);
+      expect(result.config.processes.app).toEqual(vite(...args));
+      expect(result.config.ports.app).toEqual({ preferred: 3000, range: [3000, 3099], env: "PORT" });
+      expect(renderDevFnConfig(result.config, result.findings)).toContain("// REVIEW: Ready means an HTTP 200 on / at the app port");
+      expect(validateDevFnConfig(JSON.parse(JSON.stringify(result.config)))).toBeDefined();
+    });
+
+    it("uses the pnpm exec form", async () => {
+      expect((await discover("vite", {}, "pnpm-lock.yaml")).config.processes.app).toEqual({ ...vite(), command: ["pnpm", "exec", "vite", "--port", "{{env.PORT}}", "--strictPort"] });
+    });
+
+    it.each(["vite --port 5173", "vite -p 5173", "vite --port=5173", "vite && echo x", "vite || x", "vite | cat", "vite; x", "vite $X", "vite `x`", "vite > log", "vite build", "vite ./app", "FOO=1 vite", "vite --strictPort", "vite 'a b'"])("leaves %s unchanged", async (script) => {
+      expect((await discover(script)).config.processes.app).toEqual({ adapter: "npm", script: "dev", ports: ["app"], health });
+    });
+
+    it.each(["next dev", "next start", "next dev --turbo"])("keeps %s unchanged because Next reads PORT", async (script) => {
+      const result = await discover(script);
+      expect(result.config.processes.app).toEqual({ adapter: "npm", script: "dev", ports: ["app"], health });
+      expect(result.findings).not.toContainEqual(expect.objectContaining({ source: "framework default" }));
+    });
+
+    it("leaves other servers with PORT and the port proposal", async () => {
+      const result = await discover("node server.js");
+      expect(result.config.processes.app).toEqual({ adapter: "npm", script: "dev", ports: ["app"], health });
+      expect(result.findings).toContainEqual(expect.objectContaining({ source: "framework default", confidence: "proposed" }));
+      expect(renderDevFnConfig(result.config, result.findings)).toContain("REVIEW: The initial app port 3000");
+    });
   });
 
   it("honors unsupported package-manager declarations without lockfiles", async () => {
