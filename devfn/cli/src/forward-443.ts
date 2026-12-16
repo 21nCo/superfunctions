@@ -68,7 +68,7 @@ else
   token=$(printf '%s\n' "$out" | sed -n 's/^Token : *\([0-9][0-9]*\).*/\1/p' | head -n 1)
   [ -n "$token" ] || { echo "pfctl -E gave no token" >&2; exit 1; }
 fi
-if ! { printf '%s\n' "$token" > @@TOKEN_FILE@@.new && mv -f @@TOKEN_FILE@@.new @@TOKEN_FILE@@; }; then
+if [ "$reuse" -eq 0 ] && ! { printf '%s\n' "$token" > @@TOKEN_FILE@@.new && mv -f @@TOKEN_FILE@@.new @@TOKEN_FILE@@; }; then
   echo "could not record the pf token" >&2
   rm -f @@TOKEN_FILE@@.new
   pfctl -X "$token" >/dev/null 2>&1
@@ -169,7 +169,7 @@ armed=0
 # The lock is released last, after any rollback.
 cleanup() {
   status=$?
-  if [ -n "$work" ]; then rm -rf "$work"; fi
+  if [ -n "$work" ]; then rm -rf "$work" || echo "Note: could not remove $work." >&2; fi
   if [ "$armed" -eq 1 ]; then
     echo "Install did not finish; rolling back." >&2
     devfn_undo || echo "WARNING: rollback was incomplete. Run: devfn forward-443 undo" >&2
