@@ -13,7 +13,7 @@ import {
   resolveDevFnManifestPath,
   trustProject,
 } from "@devfn/config";
-import { DevFnError, DevFnOrchestrator } from "@devfn/core";
+import { DevFnError, DevFnOrchestrator, inspectRuntime, resolveInspectionEngine } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
 
@@ -29,6 +29,10 @@ interface ParsedArgs {
   output?: string;
   tail?: number;
   allowPublic: boolean;
+  stats: boolean;
+  dockerContext?: string;
+  dockerSocket?: string;
+  engineFingerprint?: string;
 }
 
 export interface CliOptions { cwd?: string; env?: NodeJS.ProcessEnv; stdout?: (text: string) => void; stderr?: (text: string) => void }
@@ -47,6 +51,7 @@ Commands:
   doctor               Diagnose runtimes, Docker, ports, leases, and proxy
   ports [gc|report]    Inspect, reconcile, collect, or report port state
   url [name]           Print resolved local URLs
+  inspect [engine]     Read-only runtime and container inspection (explicit local engine)
 
 Options:
   --profile <name>     Select a named profile
@@ -58,12 +63,16 @@ Options:
   --state-dir <path>   Override machine state (primarily for testing)
   --output <path>      Write a ports report
   --tail <count>       Limit log lines
+  --docker-context <n> Local Docker context for inspect (never inherited from the environment)
+  --docker-socket <p>  Local Docker socket path for inspect
+  --engine-fingerprint <hex>  Approved engine fingerprint (see devfn inspect engine)
+  --stats              Include bounded container statistics in inspect
 `;
 
 function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
-  const takesValue = new Set(["--profile", "--config", "--state-dir", "--output", "--tail"]);
+  const takesValue = new Set(["--profile", "--config", "--state-dir", "--output", "--tail", "--docker-context", "--docker-socket", "--engine-fingerprint"]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -71,7 +80,7 @@ function parse(argv: readonly string[]): ParsedArgs {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       values[token] = value; index += 1;
-    } else if (["--json", "--yes", "--trust", "--allow-public", "--help"].includes(token)) values[token] = true;
+    } else if (["--json", "--yes", "--trust", "--allow-public", "--stats", "--help"].includes(token)) values[token] = true;
     else throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown option ${token}.`);
   }
   const tailValue = values["--tail"];
@@ -84,6 +93,10 @@ function parse(argv: readonly string[]): ParsedArgs {
     yes: values["--yes"] === true,
     trust: values["--trust"] === true,
     allowPublic: values["--allow-public"] === true,
+    stats: values["--stats"] === true,
+    ...(typeof values["--docker-context"] === "string" ? { dockerContext: values["--docker-context"] } : {}),
+    ...(typeof values["--docker-socket"] === "string" ? { dockerSocket: values["--docker-socket"] } : {}),
+    ...(typeof values["--engine-fingerprint"] === "string" ? { engineFingerprint: values["--engine-fingerprint"] } : {}),
     ...(typeof values["--profile"] === "string" ? { profile: values["--profile"] } : {}),
     ...(typeof values["--config"] === "string" ? { configPath: values["--config"] } : {}),
     ...(typeof values["--state-dir"] === "string" ? { stateDir: values["--state-dir"] } : {}),
@@ -177,6 +190,12 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
     logs: async () => await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail }),
     ports: async () => await portsCommand(args, cwd, stateDir, loaded),
     url: async () => await urlCommand(args, orchestrator, loaded),
+    inspect: async () => {
+      const engine = args.dockerContext !== undefined || args.dockerSocket !== undefined ? { ...(args.dockerContext !== undefined ? { context: args.dockerContext } : {}), ...(args.dockerSocket !== undefined ? { socketPath: args.dockerSocket } : {}) } : undefined;
+      if (args.positionals[0] === "engine") return { ok: true, ...await resolveInspectionEngine(engine) };
+      if (args.positionals.length > 0) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown inspect target ${args.positionals[0]}. Expected engine or nothing.`);
+      return await inspectRuntime({ config: loaded.config, root: loaded.root, engine, approvedEngineFingerprint: args.engineFingerprint, statistics: args.stats });
+    },
   };
   const handler = Object.prototype.hasOwnProperty.call(handlers, args.command) ? handlers[args.command] : undefined;
   if (!handler) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown command ${args.command}.`);

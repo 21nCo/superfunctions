@@ -92,7 +92,7 @@ async function waitForOwnedLoopbackListeners(processName: string, expected: Arra
 }
 
 function envName(name: string): string { return `DEVFN_PORT_${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`; }
-function lifecycleEnvironment(config: DevFnConfig, profile: string, instanceId: string, allocations: readonly PortAllocation[]): Record<string, string> {
+export function lifecycleEnvironment(config: DevFnConfig, profile: string, instanceId: string, allocations: readonly PortAllocation[]): Record<string, string> {
   const environment: Record<string, string> = { ...(config.profiles[profile]?.environment ?? {}), DEVFN_PROJECT_ID: config.project.id, DEVFN_INSTANCE_ID: instanceId, DEVFN_PROFILE: profile };
   for (const allocation of allocations) {
     environment[envName(allocation.service)] = String(allocation.port);

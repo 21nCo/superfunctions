@@ -259,3 +259,5 @@ export class ComposeController {
     } catch { return "stopped"; }
   }
 }
+
+export * from "./inspect.js";

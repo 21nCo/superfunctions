@@ -116,6 +116,10 @@ describe("devfn CLI", () => {
       expect(up.value.state).toBe("ready");
       const status = await invoke(["status"]);
       expect(status.value.state).toBe("ready");
+      const inspected = await invoke(["inspect"]);
+      expect(inspected.code, JSON.stringify(inspected.value)).toBe(0);
+      expect((inspected.value.processes as Array<Record<string, unknown>>)[0]).toMatchObject({ name: "app", state: "ready", command: [path.basename(process.execPath), "server.mjs"] });
+      expect((await invoke(["inspect", "bogus"])).code).toBe(1);
       const url = await invoke(["url"]);
       expect((url.value.urls as Record<string, string>).app).toMatch(/^http:\/\/127\.0\.0\.1:/);
       expect((await invoke(["logs"])).value.app).toContain("ready");
