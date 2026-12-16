@@ -112,6 +112,10 @@ it("shows a route that degrades after startup as unhealthy while its process kee
   expect(degraded).toMatchObject({ ok: false, state: "degraded", processes: [{ name: "app", state: "running" }],
     routes: [{ name: "app", health: "unhealthy", state: "unexpected-status", status: 500 }] });
   expect(Object.keys((degraded as { urls: object }).urls)).toEqual(["app"]);
+  // A running lifecycle whose checked route fails is replaced by up, not reported as already running.
+  const recovered = setTimeout(() => { proxy.answer.value = 200; }, 1_000);
+  closers.push(async () => { clearTimeout(recovered); });
+  await expect(orchestrator.up({ config: checked, root, stateDir })).resolves.toMatchObject({ state: "ready" });
   proxy.answer.value = "hang";
   expect(await orchestrator.status({ config: checked, root })).toMatchObject({ routes: [{ health: "unhealthy", state: "timeout" }] });
 }, 90_000);

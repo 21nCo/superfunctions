@@ -4,9 +4,9 @@ import { lookup } from "node:dns/promises";
 import net from "node:net";
 import tls from "node:tls";
 
-import { bindProbe, effectiveProxySettings, scanListenerState, type ListenerScanResult } from "@devfn/ports";
+import { effectiveProxySettings, scanListenerState, type ListenerScanResult } from "@devfn/ports";
 
-import { ipv6LoopbackAvailable } from "./domains.js";
+import { ipv6LoopbackAvailable, loopback as isLoopbackAddress } from "./domains.js";
 
 /** What a probe through the proxy observed. Only "healthy" counts as ready. */
 export type RouteProbeState = "healthy" | "unexpected-status" | "redirect" | "connection-failed" | "timeout" | "tls-untrusted" | "tls-hostname";
@@ -25,8 +25,6 @@ export interface RouteProbeInput {
 }
 
 const LOOPBACK = "127.0.0.1";
-/** An attempt never waits longer than this, so one hanging endpoint cannot use the whole startup wait. */
-const ATTEMPT_CAP_MS = 5_000;
 
 const UNTRUSTED_CODES = new Set(["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
   "UNABLE_TO_GET_ISSUER_CERT", "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "CERT_UNTRUSTED", "CERT_REVOKED", "HOSTNAME_MISMATCH"]);
@@ -41,7 +39,7 @@ const fail = (state: Exclude<RouteProbeState, "healthy">, message: string, statu
  * healthy upstream behind a missing or failing route is not healthy.
  */
 export async function probeRoute(input: RouteProbeInput): Promise<RouteProbeResult> {
-  const timeoutMs = Math.max(1, Math.min(input.timeoutMs, ATTEMPT_CAP_MS));
+  const timeoutMs = Math.max(1, input.timeoutMs);
   const secure = input.tls !== "off";
   const port = secure ? input.httpsPort : input.httpPort;
   const defaultPort = secure ? 443 : 80;
@@ -85,8 +83,6 @@ export async function waitForRouteHealth(input: RouteProbeInput, options: { sign
 }
 
 export interface RouteDnsDiagnostic { state: "loopback" | "unresolved" | "mixed" | "non-loopback" | "unavailable"; addresses: string[]; message: string }
-
-const isLoopbackAddress = (address: string): boolean => net.isIP(address) === 4 ? address.startsWith("127.") : address === "::1";
 
 /** Read-only name resolution of a route host: all-loopback, unresolved, a mix of loopback and other addresses, or none loopback. */
 export async function inspectRouteDns(hostname: string, resolve: typeof lookup = lookup, timeoutMs = 3_000): Promise<RouteDnsDiagnostic> {
@@ -148,7 +144,6 @@ export async function proxyHttpsListenerState(stateDir: string, scan?: ListenerS
     const foreign = holders.find((listener) => !running || listener.pid !== owner?.pid);
     return foreign ? { port, state: "foreign", ...(foreign.pid === undefined ? {} : { pid: foreign.pid }) } : { port, state: "owned", ...(owner ? { pid: owner.pid } : {}) };
   }
-  const bound = await bindProbe(port, "tcp", LOOPBACK);
-  if (bound === "available") return { port, state: "free" };
-  return { port, state: "unverifiable" };
+  // Passive evidence only: binding the port to test it could take it from a concurrent activation.
+  return { port, state: result.inspection.tcp ? "free" : "unverifiable" };
 }

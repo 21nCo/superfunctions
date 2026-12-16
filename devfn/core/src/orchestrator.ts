@@ -535,9 +535,16 @@ async function routeDiagnostics(config: DevFnConfig, root: string, plan: Lifecyc
     if (route.tls === "off") continue;
     const certificate = await inspectRouteCertificate(route.hostname, settings.httpsPort);
     diagnostics.push({ code: certificate.state === "valid" ? "DEVFN_ROUTE_CERTIFICATE_OK" : certificate.state === "unavailable" ? "DEVFN_ROUTE_CERTIFICATE_UNAVAILABLE" : "DEVFN_ROUTE_CERTIFICATE_INVALID",
-      severity: certificate.state === "valid" ? "info" : certificate.state === "unavailable" ? "warning" : "error", message: certificate.message, details: { hostname: route.hostname, state: certificate.state } });
+      severity: certificate.state === "valid" ? "info" : certificate.state === "unavailable" || certificate.state === "untrusted" ? "warning" : "error", message: certificate.message, details: { hostname: route.hostname, state: certificate.state } });
   }
   return diagnostics;
+}
+
+/** Whether every checked route of a recorded lifecycle still answers as configured, so a running one with a failing route is replaced, not reported as already running. */
+async function routesAnswer(config: DevFnConfig, receipt: LifecycleReceipt): Promise<boolean> {
+  if (!receipt.routes.length) return true;
+  const reports = await reportRouteHealth(config, receipt.profile, receipt.instanceId, receipt.routes, await resolveProxySettings(receipt.stateDir ?? defaultStateDir())).catch(() => []);
+  return reports.every((report) => report.health !== "unhealthy");
 }
 
 /** Hold an instance's lifecycle lock in a state directory; one without hard links for its owner record is refused as for the runtime identity. */
@@ -981,7 +988,7 @@ export class DevFnOrchestrator {
         } else if (activatedRoutes) receipt.routes = activatedRoutes;
         receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(stateDir) : undefined);
         // Service readiness came first; a configured route check then has to pass through the proxy itself, so a healthy upstream behind a broken route is not ready.
-        const routeChecks = routeCheckTargets(options.config, plan.profile, identity.instanceId, receipt.routes, await resolveProxySettings(stateDir));
+        const routeChecks = receipt.routes.length ? routeCheckTargets(options.config, plan.profile, identity.instanceId, receipt.routes, await resolveProxySettings(stateDir)) : [];
         if (routeChecks.length) {
           const unhealthy = await waitForRouteChecks(routeChecks, options.signal);
           if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
@@ -1014,6 +1021,7 @@ export class DevFnOrchestrator {
           cleanup,
           causeCode,
           ...(error instanceof PortRegistryError && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT" ? { causeDetails: error.details } : {}),
+          ...(error instanceof DevFnError && error.code === "DEVFN_ROUTE_UNHEALTHY" ? { causeDetails: error.details } : {}),
         };
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
@@ -1059,7 +1067,7 @@ export class DevFnOrchestrator {
       const allRunning = (managedCount > 0 || (existing.tasks?.length ?? 0) > 0) && processStates.every((state) => state === "running") && serviceStates.every((state) => state === "running");
       const live: { publicUrls?: Record<string, string> } = {};
       const allReady = allRunning && existing.profile === (options.profile ?? options.config.defaultProfile ?? "default") &&
-        await receiptIsReady(options.config, options.root, existing, processStates, serviceStates, live);
+        await receiptIsReady(options.config, options.root, existing, processStates, serviceStates, live) && await routesAnswer(options.config, existing);
       if (existing.state === "ready" && allReady && !options.replace) {
         // Public URLs a shared connector restart reassigned are recorded; the lifecycle and every connector are kept.
         if (live.publicUrls && !sameUrls(live.publicUrls, existing.publicUrls)) {

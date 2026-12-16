@@ -19,8 +19,7 @@ export interface RouteHealthReport {
 function checkPath(route: Pick<ProxyRoute, "path" | "match">, healthPath: string | undefined): string {
   const routePath = route.path ?? "/";
   if (route.match === "exact") return routePath;
-  const base = routePath.replace(/\/$/, "");
-  return !healthPath || healthPath === "/" ? base || "/" : `${base}${healthPath}`;
+  return !healthPath || healthPath === "/" ? routePath : `${routePath.replace(/\/$/, "")}${healthPath}`;
 }
 
 /** The proxy routes of one configured route: its own id for a local hostname, one per alias for a registered domain. */
