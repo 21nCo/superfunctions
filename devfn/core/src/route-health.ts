@@ -1,8 +1,6 @@
 import { ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, type DevFnConfig } from "@devfn/config";
 import { probeRoute, waitForRouteHealth, type ProxyRoute, type RouteProbeInput, type RouteProbeResult } from "@devfn/proxy";
 
-const ONE_SHOT_CAP_MS = 5_000;
-
 /** One configured route check and the proxy route it is made through. */
 export interface RouteCheckTarget { name: string; routeId: string; probe: RouteProbeInput }
 
@@ -67,7 +65,7 @@ export async function reportRouteHealth(config: DevFnConfig, profile: string, in
 }
 
 async function probeReport(target: RouteCheckTarget): Promise<Pick<RouteHealthReport, "health" | "state" | "message" | "status">> {
-  // A one-shot observation is short, so status and a repeated up never wait out a long startup budget per route.
-  const result = await probeRoute(target.probe, { attemptCapMs: ONE_SHOT_CAP_MS });
+  // One attempt gets the route's whole configured budget, so a route that answers within it is never reported unhealthy; routes are probed in parallel.
+  const result = await probeRoute(target.probe);
   return { health: result.ok ? "healthy" : "unhealthy", state: result.state, message: result.message, ...(result.status === undefined ? {} : { status: result.status }) };
 }

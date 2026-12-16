@@ -69,9 +69,9 @@ it("waits for the route check through the proxy before ready, even though the up
   const orchestrator = new DevFnOrchestrator();
   const checked = config({ path: "/ready", timeoutMs: 15_000 });
   closers.push(async () => { await orchestrator.down({ config: checked, root, stateDir }).catch(() => undefined); });
+  // The route is installed once the first probe was answered with a failure.
   proxy.answer.value = 503;
-  const installed = setTimeout(() => { proxy.answer.value = 200; }, 1_500);
-  closers.push(async () => { clearTimeout(installed); });
+  proxy.afterAnswer.run = () => { proxy.answer.value = 200; proxy.afterAnswer.run = undefined; };
   const receipt = await orchestrator.up({ config: checked, root, stateDir });
   // The process answered its own health check at once; only the proxy's answer ended the wait.
   expect(proxy.answer.value).toBe(200);

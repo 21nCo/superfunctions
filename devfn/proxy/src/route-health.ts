@@ -38,8 +38,8 @@ const fail = (state: Exclude<RouteProbeState, "healthy">, message: string, statu
  * redirect, and reads no body. The upstream is never contacted directly, so a
  * healthy upstream behind a missing or failing route is not healthy.
  */
-export async function probeRoute(input: RouteProbeInput, options: { signal?: AbortSignal; attemptCapMs?: number } = {}): Promise<RouteProbeResult> {
-  const timeoutMs = Math.max(1, Math.min(input.timeoutMs, options.attemptCapMs ?? input.timeoutMs));
+export async function probeRoute(input: RouteProbeInput, options: { signal?: AbortSignal } = {}): Promise<RouteProbeResult> {
+  const timeoutMs = Math.max(1, input.timeoutMs);
   const deadline = Date.now() + timeoutMs;
   const secure = input.tls !== "off";
   const port = secure ? input.httpsPort : input.httpPort;
