@@ -12,7 +12,7 @@ import { CaddyProxyController, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPref
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
 import { compareNames, tunnelOwners } from "@devfn/proxy/tunnel";
 
-import { DEFAULT_RUNTIME, domainAliases, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
+import { DEFAULT_RUNTIME, isNamedRuntime, registeredRouteHostnames, resolveInstanceIdentity } from "./identity.js";
 import { resolveEndpointTemplates, resolveLocalHostname, type EndpointResolution, type EndpointResolutionInput } from "./endpoints.js";
 import { createPlan } from "./planner.js";
 import { planResources, resourcePlanFingerprint, resourcesNeedComposeNetworks } from "./resources.js";
@@ -324,7 +324,7 @@ async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, ide
     const registration = registrations.find((item) => item.domain === spec.domain && item.projectId === config.project.id && item.repositoryIdentity === identity.repositoryIdentity);
     if (!registration) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Domain ${spec.domain} is not registered to this repository and project.`);
     let aliases: string[];
-    try { aliases = domainAliases(spec.host ?? name, spec.domain, identity); }
+    try { aliases = registeredRouteHostnames({ ...spec, domain: spec.domain }, name, identity); }
     catch (error) { throw new DevFnError("DEVFN_RUNTIME_INVALID", `Route ${name}: ${error instanceof Error ? error.message : String(error)}`); }
     for (const [index, hostname] of aliases.entries()) {
       if (verifyActivation) {

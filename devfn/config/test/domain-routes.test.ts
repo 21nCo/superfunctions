@@ -21,6 +21,18 @@ it("keeps arbitrary domains out of manifest hostnames and restricts domain refer
   expect(() => validateDevFnConfig(config({ domain: oversized }))).toThrow(/concrete registered domain/);
 });
 
+it("accepts an exact registered hostname only for a domain route without a host label", () => {
+  const exact = validateDevFnConfig(config({ domain: "local.example.test", exact: true }));
+  expect(exact.hostnames?.app).toMatchObject({ domain: "local.example.test", exact: true });
+  expect(() => validateDevFnConfig(exact)).not.toThrow();
+  expect(() => validateDevFnConfig(config({ exact: true }))).toThrow(/requires a registered domain/);
+  expect(() => validateDevFnConfig(config({ hostname: "app.localhost", exact: true }))).toThrow(/requires a registered domain/);
+  expect(() => validateDevFnConfig(config({ domain: "local.example.test", host: "app", exact: true }))).toThrow(/excludes host/);
+  expect(() => validateDevFnConfig(config({ domain: "*.example.test", exact: true }))).toThrow(/concrete registered domain/);
+  expect(() => validateDevFnConfig(config({ domain: "Local.Example.test", exact: true }))).toThrow(/concrete registered domain/);
+  expect(() => validateDevFnConfig(config({ domain: "local.example.test", exact: "yes" }))).toThrow(/exact/);
+});
+
 it("rejects ambiguous URL paths and deceptive localhost policy suffixes", () => {
   expect(() => validateDevFnConfig(config({ path: "/api%2fadmin" }))).toThrow(/unambiguous/);
   expect(() => validateDevFnConfig(config({ path: "/api", match: "exact", stripPrefix: true }))).toThrow(/prefix/);
