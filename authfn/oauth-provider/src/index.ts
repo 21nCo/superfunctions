@@ -63,6 +63,12 @@ function hookStore(config: AuthFnRuntimeConfig | undefined): OAuthStore {
   return config;
 }
 
+/** The identity key account deletion resolved before it deleted the user, if any. */
+function deletedUserIdentity(ctx: { operationState?: Map<symbol, unknown> }): { identityKey?: string } {
+  const identityKey = ctx.operationState?.get(AUTHFN_DELETED_USER_IDENTITY_KEY);
+  return typeof identityKey === 'string' ? { identityKey } : {};
+}
+
 /**
  * OAuth 2.1 authorization server for AuthFn: RFC 8414 metadata, the
  * authorization endpoint (authorization code with PKCE S256 only), the token
@@ -97,17 +103,14 @@ export function authFnOAuthProviderPlugin(
     // and calling `eraseOAuthUserData` again finishes it.
     hooks: {
       afterAccountDelete: async (ctx, result) => {
-        const identityKey = ctx.operationState?.get(AUTHFN_DELETED_USER_IDENTITY_KEY);
-        await eraseOAuthUserData(hookStore(ctx.config), result.userId, {
-          identityKey: typeof identityKey === 'string' ? identityKey : undefined
-        });
+        await eraseOAuthUserData(hookStore(ctx.config), result.userId, deletedUserIdentity(ctx));
       },
       // A delete whose acknowledgement was lost reports a failure although
       // the user row is gone; erase only when it really is.
       afterAccountDeleteFailure: async (ctx, failure) => {
         const store = hookStore(ctx.config);
         if (!(await findUserById(store, failure.userId))) {
-          await eraseOAuthUserData(store, failure.userId);
+          await eraseOAuthUserData(store, failure.userId, deletedUserIdentity(ctx));
         }
       }
     },

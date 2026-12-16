@@ -182,16 +182,20 @@ export async function indexAuthFnCredentialPlacement(
   credential: AuthFnStoredCredential
 ): Promise<void> {
   if (credential.userId === null) return;
-  const { userId } = credential;
-  // Bounded like a revocation, so a stalled index answers the retryable error instead of hanging the issuer.
-  await awaitAuthFnPlacementDeadline((async () => {
-    const identityKey = await placement.identityKeyForUserId(userId);
-    await placement.index.put({
-      credentialHash: credential.credentialHash,
-      identityKey,
-      expiresAt: placementExpiry(credential.expiresAt)
-    });
-  })());
+  const { userId, credentialHash } = credential;
+  let identityKey: string | undefined;
+  const write = (async () => {
+    identityKey = await placement.identityKeyForUserId(userId);
+    await placement.index.put({ credentialHash, identityKey, expiresAt: placementExpiry(credential.expiresAt) });
+  })();
+  try {
+    // Bounded like a revocation, so a stalled index answers the retryable error instead of hanging the issuer.
+    await awaitAuthFnPlacementDeadline(write);
+  } catch (error) {
+    // The issuer returns nothing; a write that lands late is retired, so it routes a credential nobody holds briefly at most.
+    write.then(() => placement.index.retire({ credentialHash, identityKey: identityKey! })).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -653,6 +657,8 @@ export const AUTHFN_DELETED_USER_IDENTITY_KEY = Symbol.for('authfn.accountDeleti
 
 /** Entry reads `retireAuthFnDeletedUserCredentials` keeps in flight at once when it must read identities. */
 const DELETED_USER_ENTRY_READERS = 4;
+/** Longest one of those reads is awaited before its reader moves on. */
+const DELETED_USER_ENTRY_READ_MS = 250;
 
 /**
  * Retires the stored credentials of a user an account deletion has removed,
@@ -690,15 +696,18 @@ export async function retireAuthFnDeletedUserCredentials(
     settled.add(credential.credentialHash);
     return false;
   });
-  // A few readers share the queue, so a stalled read holds up one of them;
-  // what was read when the wait ends counts, the rest is kept.
+  // A few readers share the queue, each read bounded on its own, so stalled
+  // reads hold up little; what was read when the wait ends counts, the rest
+  // is kept. A random start lets a repeat reach rows a stall held back.
+  const start = Math.floor(Math.random() * unexpired.length);
   let next = 0;
   let open = true;
   const reader = async () => {
     while (open && next < unexpired.length) {
-      const credential = unexpired[next++];
-      const entry = await placement.index.resolve(credential.credentialHash).catch(() => undefined); // NOSONAR S9382: one read per reader at a time
-      if (!open || entry === undefined) continue;
+      const credential = unexpired[(start + next++) % unexpired.length];
+      const read = await settleWithin(placement.index.resolve(credential.credentialHash), DELETED_USER_ENTRY_READ_MS); // NOSONAR S9382: one read per reader at a time
+      if (!open || !read) continue;
+      const entry = read.value;
       if (entry === null) settled.add(credential.credentialHash);
       else byIdentity.set(entry.identityKey, [...(byIdentity.get(entry.identityKey) ?? []), credential]);
     }

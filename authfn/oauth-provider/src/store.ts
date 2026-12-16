@@ -895,6 +895,10 @@ function cached<T>(cache: Map<string, Promise<T>>, key: string, read: () => Prom
   if (!pending) {
     pending = read();
     cache.set(key, pending);
+    // A failed read is not kept, so the next row reads again.
+    pending.catch(() => {
+      if (cache.get(key) === pending) cache.delete(key);
+    });
   }
   return pending;
 }

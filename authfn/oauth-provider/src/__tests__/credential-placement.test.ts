@@ -360,6 +360,27 @@ describe('OAuth provider credential placements', () => {
     expect((await us.exchange(code)).status).toBe(200);
   }, 15_000);
 
+  it('retires an exchange\'s index write that lands after the exchange gave up', async () => {
+    const beforePut = { value: null as ((credentialHash: string) => Promise<void>) | null };
+    const { index, us } = await createCells({ beforePut });
+    const code = (await us.authorize()).searchParams.get('code')!;
+    const late: string[] = [];
+    let landed!: () => void;
+    const landing = new Promise<void>((resolve) => { landed = resolve; });
+    beforePut.value = async (credentialHash) => {
+      late.push(credentialHash);
+      await new Promise((resolve) => setTimeout(resolve, AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS + 200));
+      landed();
+    };
+
+    expect((await us.exchange(code)).status).toBe(503);
+    await landing;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The staged token was never returned; its late entry does not route.
+    expect(late).toHaveLength(1);
+    expect(await index.resolve(late[0])).toBeNull();
+  }, 15_000);
+
   it('answers a refresh without waiting on a hanging retirement of the spent token', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const { index, us, call } = await createCells({ retires });
@@ -1382,7 +1403,9 @@ describe('OAuth provider credential placements', () => {
     15_000
   );
 
-  it('fences a token the deletion\'s inventory missed under the identity key it resolved before deleting the user', async () => {
+  it.each(['acknowledged', 'lost acknowledgement'] as const)(
+    'fences a token the deletion\'s inventory missed under the identity key it resolved before deleting the user (%s)',
+    async (ack) => {
     const { index, clock } = createIndex();
     const cell: { database?: Provider['database'] } = {};
     const identityKeyForUserId = async (userId: string) => {
@@ -1402,8 +1425,18 @@ describe('OAuth provider credential placements', () => {
       if (args.model === 'oauth_provider_grants') throw new Error('inventory read failed');
       return findMany(args);
     }) as typeof provider.database.findMany;
+    if (ack === 'lost acknowledgement') {
+      // The user row is deleted, but the delete reports a failure: the failure hook erases.
+      const deleteMany = provider.database.deleteMany.bind(provider.database);
+      provider.database.deleteMany = (async (args: Parameters<typeof deleteMany>[0]) => {
+        const removed = await deleteMany(args);
+        if (args.model === 'users') throw new Error('acknowledgement lost');
+        return removed;
+      }) as typeof provider.database.deleteMany;
+    }
 
-    expect((await deleteAccountOverHttp(provider)).status).toBe(200);
+    const response = await deleteAccountOverHttp(provider);
+    if (ack === 'acknowledged') expect(response.status).toBe(200);
     expect(await tokenRowsOf(provider)).toEqual([]);
     // The exchange's late index write is refused: the erasure fenced the hash under the user's identity.
     await expect(index.put({
