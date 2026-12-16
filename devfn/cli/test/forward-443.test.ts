@@ -123,6 +123,14 @@ describe("forward-443 install safety", () => {
     expect(install.indexOf("armed=1")).toBeLessThan(install.indexOf("install -m 0644"));
     expect(install.lastIndexOf("armed=0")).toBeGreaterThan(install.indexOf('[ "$before" != "$after" ]'));
     expect(install).toContain("devfn_undo || echo");
+    expect(install.indexOf('rmdir "$lock"')).toBeGreaterThan(install.indexOf("devfn_undo || echo"));
+    expect(install.indexOf("trap cleanup EXIT")).toBeLessThan(install.indexOf("mktemp -d"));
+  });
+
+  it("keeps the recorded pf token unless its release is confirmed", () => {
+    const loader = renderLoaderScript();
+    expect(loader).toContain("cannot list pf references");
+    expect(loader).toContain('if [ "$reuse" -eq 0 ] && pfctl -X "$token"');
   });
 
   it("makes undo fail, keeping the token and files, while the job or rules remain", () => {

@@ -56,7 +56,12 @@ PATH=/sbin:/usr/sbin:/bin:/usr/bin
 umask 022
 old=$(head -n 1 @@TOKEN_FILE@@ 2>/dev/null || true)
 case "$old" in ''|*[!0-9]*) old="" ;; esac
-if [ -n "$old" ] && pfctl -s References 2>/dev/null | grep -qF -- "$old"; then
+reuse=0
+if [ -n "$old" ]; then
+  refs=$(pfctl -s References 2>/dev/null) || { echo "cannot list pf references; left the recorded token in place" >&2; exit 1; }
+  if printf '%s\n' "$refs" | grep -qF -- "$old"; then reuse=1; fi
+fi
+if [ "$reuse" -eq 1 ]; then
   token="$old"
 else
   out=$(pfctl -E 2>&1) || { echo "pfctl -E failed: $out" >&2; exit 1; }
@@ -70,8 +75,10 @@ if ! { printf '%s\n' "$token" > @@TOKEN_FILE@@.new && mv -f @@TOKEN_FILE@@.new @
   exit 1
 fi
 if ! pfctl -a @@ANCHOR@@ -f @@ANCHOR_FILE@@; then
-  pfctl -X "$token" >/dev/null 2>&1
-  rm -f @@TOKEN_FILE@@
+  # Keep the recorded token unless its reference was just released, so undo can still release it.
+  if [ "$reuse" -eq 0 ] && pfctl -X "$token" >/dev/null 2>&1; then
+    rm -f @@TOKEN_FILE@@
+  fi
   exit 1
 fi
 `);
@@ -157,19 +164,22 @@ fi
 before=$(snapshot) || { echo "Cannot read the pf ruleset; nothing was changed." >&2; exit 1; }
 lock=/var/run/devfn-forward-443.lock
 mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
-work=$(mktemp -d /var/run/devfn-forward-443.XXXXXX)
+work=""
 armed=0
+# The lock is released last, after any rollback.
 cleanup() {
   status=$?
-  rm -rf "$work" "$lock"
+  if [ -n "$work" ]; then rm -rf "$work"; fi
   if [ "$armed" -eq 1 ]; then
     echo "Install did not finish; rolling back." >&2
     devfn_undo || echo "WARNING: rollback was incomplete. Run: devfn forward-443 undo" >&2
   fi
+  rmdir "$lock" 2>/dev/null || true
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+work=$(mktemp -d /var/run/devfn-forward-443.XXXXXX)
 cat > "$work/anchor" <<'DEVFN_ANCHOR_EOF'
 @@ANCHOR_RULES@@DEVFN_ANCHOR_EOF
 cat > "$work/loader" <<'DEVFN_LOADER_EOF'
