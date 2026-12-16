@@ -20,13 +20,13 @@ x-idempotency-key: f9f1e51a-9a76-4c0a-9f96-3a5e1cdd2a8b
 
 The server:
 
-1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + fileId + metadata`, sorted keys).
+1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + fileId + metadata`, plus the caller's owner and tenant).
 2. Looks up `uploadSessions` by `(idempotencyKey, ownerId, tenantId)`.
 3. If a row exists with the **same** payload hash → return the existing session.
 4. If a row exists with a **different** payload hash → fail with `FILEFN_IDEMPOTENCY_CONFLICT`.
 5. Otherwise → create a new session and store the key + hash.
 
-A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId`, and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it; `expired` (past its TTL) and `aborted` are final: a direct `uploadFile` rejects with `FILEFN_UPLOAD_SESSION_ENDED` (`details.status`), so start again with a new key, while the offline queue moves to a new key on its own.
+A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId` (a session completed by a server before 0.8 may carry neither; such a replay confirms nothing), and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it; `expired` (past its TTL) and `aborted` are final: a direct `uploadFile` rejects with `FILEFN_UPLOAD_SESSION_ENDED` (`details.status`), so start again with a new key, while the offline queue moves to a new key on its own.
 
 An `in_progress` replay whose completion was already decided adds `completionStarted: true` (so does the session status): send no part, finish it with the completion call.
 
@@ -49,7 +49,7 @@ Unauthenticated (anonymous) callers get no idempotency: they all share one scope
 }
 ```
 
-`metadata` keys are sorted before hashing. `metadata: undefined` and `metadata: {}` hash identically.
+`metadata` is hashed as `JSON.stringify` writes it, property order included, and an omitted `metadata` hashes differently from `{}`. Send the same metadata, in the same order, on every retry.
 
 ## Why this matters
 

@@ -50,7 +50,7 @@ flowchart TD
   B -- offline --> D[Stage to OPFS queue]
   D --> F[Wait for connectivity]
   F -- online --> G[Replay under the generation's key]
-  G --> H[Verify, publish, then remove the entry]
+  G --> H[Verify, publish, then remove the staged bytes]
 ```
 
 With `offline.enabled`, `uploadFile` stages to the OPFS queue only while the browser reports itself offline (`navigator.onLine` is `false`); online, it uploads directly and nothing is staged, so an online upload interrupted by a reload does not resume. A staged upload stays in the queue until its generation is published.

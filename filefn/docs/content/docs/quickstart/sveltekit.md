@@ -77,7 +77,7 @@ export const fileFn = createFileFn({
       // Your shapes go here. Offline replays send the bearer access token your
       // server issued at sign-in and never cookies, so accept both.
       const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
-      const session = bearer ? verifyAccessToken(bearer) : parseSessionCookie(request.headers.get("cookie"));
+      const session = bearer ? await verifyAccessToken(bearer) : await parseSessionCookie(request.headers.get("cookie"));
       if (!session) return null;
       return { principalId: session.userId, tenantId: session.tenantId };
     },
@@ -103,6 +103,11 @@ type LocalSession = { userId: string; tenantId?: string; accessToken: string };
 export function createFilefnClient(signedIn: LocalSession, readSession: () => LocalSession | null) {
   const client = createFileFnClient({
     baseUrl: "/filefn",
+    // Online uploads authenticate the same way (the session cookie also works).
+    getAuthHeaders: (): Record<string, string> => {
+      const session = readSession();
+      return session ? { Authorization: `Bearer ${session.accessToken}` } : {};
+    },
     offline: {
       enabled: true,
       // Replays are pinned to this user and tenant, as the server resolves them.

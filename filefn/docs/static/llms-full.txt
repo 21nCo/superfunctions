@@ -1820,13 +1820,13 @@ x-idempotency-key: f9f1e51a-9a76-4c0a-9f96-3a5e1cdd2a8b
 
 The server:
 
-1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + fileId + metadata`, sorted keys).
+1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + fileId + metadata`, plus the caller's owner and tenant).
 2. Looks up `uploadSessions` by `(idempotencyKey, ownerId, tenantId)`.
 3. If a row exists with the **same** payload hash → return the existing session.
 4. If a row exists with a **different** payload hash → fail with `FILEFN_IDEMPOTENCY_CONFLICT`.
 5. Otherwise → create a new session and store the key + hash.
 
-A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId`, and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it; `expired` (past its TTL) and `aborted` are final: a direct `uploadFile` rejects with `FILEFN_UPLOAD_SESSION_ENDED` (`details.status`), so start again with a new key, while the offline queue moves to a new key on its own.
+A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId` (a session completed by a server before 0.8 may carry neither; such a replay confirms nothing), and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it; `expired` (past its TTL) and `aborted` are final: a direct `uploadFile` rejects with `FILEFN_UPLOAD_SESSION_ENDED` (`details.status`), so start again with a new key, while the offline queue moves to a new key on its own.
 
 An `in_progress` replay whose completion was already decided adds `completionStarted: true` (so does the session status): send no part, finish it with the completion call.
 
@@ -1849,7 +1849,7 @@ Unauthenticated (anonymous) callers get no idempotency: they all share one scope
 }
 ```
 
-`metadata` keys are sorted before hashing. `metadata: undefined` and `metadata: {}` hash identically.
+`metadata` is hashed as `JSON.stringify` writes it, property order included, and an omitted `metadata` hashes differently from `{}`. Send the same metadata, in the same order, on every retry.
 
 ## Why this matters
 
@@ -2207,7 +2207,7 @@ flowchart TD
   B -- offline --> D[Stage to OPFS queue]
   D --> F[Wait for connectivity]
   F -- online --> G[Replay under the generation's key]
-  G --> H[Verify, publish, then remove the entry]
+  G --> H[Verify, publish, then remove the staged bytes]
 ```
 
 With `offline.enabled`, `uploadFile` stages to the OPFS queue only while the browser reports itself offline (`navigator.onLine` is `false`); online, it uploads directly and nothing is staged, so an online upload interrupted by a reload does not resume. A staged upload stays in the queue until its generation is published.
@@ -3996,7 +3996,7 @@ Reclamation (on demand with `queue.reclaim()`, and before a capacity refusal) re
 
 ## Pre-0.5 uploads
 
-Uploads staged by 0.4 and earlier (in `offline.opfsDir`, default `filefn-pending-uploads`) have no owner. They are never listed or replayed automatically: the 0.4 `new OfflineSync({ store, client })` form throws `FILEFN_QUEUE_LEGACY_UNSCOPED` and reads, sends and removes nothing. `queue.listLegacyUploads()` shows them, and `queue.migrateLegacyUpload(uploadSessionId, { ownershipVerified: true })` moves one into the current partition as a new entry (refused with `generation-conflict` if an entry with that ID exists; pass `entryId` to choose another: a migration refused before anything was admitted, for a conflict, a pending publication or capacity, drops its claim, so the retry may choose a free ID); call it only when you have your own evidence that the upload belongs to this principal. A legacy upload is admitted once, whatever `entryId` and however many tabs, partitions (other services included) or queue roots (`queue.rootDir`) migrate it: the migration runs under one lock of the legacy directory and records the destination that admitted it (partition, queue root and entry ID) before writing the entry. A repeat at that destination recovers that admission, under the recorded entry ID whatever `entryId` it passes, and returns the entry it became, or `{ status: "refused", reason: "already-migrated" }` once that entry is gone or replaced by a newer generation (a later generation is never returned as the migrated one); any other partition or queue root gets `already-migrated`. A migrated upload keeps its replay key, so a session it already completed under that key is reconciled rather than uploaded again (only if the server recorded the key: a server that ignored a 0.4 body-only key may answer with a fresh session, and the file is uploaded again), only when no other legacy upload shares that key and no generation of the partition has used it; otherwise it gets a fresh key, so it is never confirmed with another upload's stored version. The migration removes only the legacy record it admitted: its claim records that incarnation (the metadata, apart from the retry count, and the bytes), and the removal reads the record and the entry again in one transaction, removing it only while it is that incarnation and the entry it became is still that admission's (or is gone). A record rewritten under the same upload ID since (after an interrupted cleanup, say) is never admitted under that claim or removed: the call returns `already-migrated` and the record stays. Only a confirmed absence counts as no record: a legacy upload whose own record cannot be read (a transient read error, metadata that does not parse) fails the migration retryably and keeps its claim and data, and a sibling record that cannot be read counts as sharing the key. A staging that fails takes nothing over, so a retry keeps the key.
+Uploads staged by 0.4 and earlier (in `offline.opfsDir`, default `filefn-pending-uploads`) have no owner. They are never listed or replayed automatically: the 0.4 `new OfflineSync({ store, client })` form throws `FILEFN_QUEUE_LEGACY_UNSCOPED` and reads, sends and removes nothing. `queue.listLegacyUploads()` shows them, and `queue.migrateLegacyUpload(uploadSessionId, { ownershipVerified: true })` moves one into the current partition as a new entry, by default under the legacy record's `fileId` (a generated file ID when it has none; refused with `generation-conflict` if an entry with that ID exists; pass `entryId` to choose another: a migration refused before anything was admitted, for a conflict, a pending publication or capacity, drops its claim, so the retry may choose a free ID); call it only when you have your own evidence that the upload belongs to this principal. A legacy upload is admitted once, whatever `entryId` and however many tabs, partitions (other services included) or queue roots (`queue.rootDir`) migrate it: the migration runs under one lock of the legacy directory and records the destination that admitted it (partition, queue root and entry ID) before writing the entry. A repeat at that destination recovers that admission, under the recorded entry ID whatever `entryId` it passes, and returns the entry it became, or `{ status: "refused", reason: "already-migrated" }` once that entry is gone or replaced by a newer generation (a later generation is never returned as the migrated one); any other partition or queue root gets `already-migrated`. A migrated upload keeps its replay key, so a session it already completed under that key is reconciled rather than uploaded again (only if the server recorded the key: a server that ignored a 0.4 body-only key may answer with a fresh session, and the file is uploaded again), only when no other legacy upload shares that key and no generation of the partition has used it; otherwise it gets a fresh key, so it is never confirmed with another upload's stored version. The migration removes only the legacy record it admitted: its claim records that incarnation (the metadata, apart from the retry count, and the bytes), and the removal reads the record and the entry again in one transaction, removing it only while it is that incarnation and the entry it became is still that admission's (or is gone). A record rewritten under the same upload ID since (after an interrupted cleanup, say) is never admitted under that claim or removed: the call returns `already-migrated` and the record stays. Only a confirmed absence counts as no record: a legacy upload whose own record cannot be read (a transient read error, metadata that does not parse) fails the migration retryably and keeps its claim and data, and a sibling record that cannot be read counts as sharing the key. A staging that fails takes nothing over, so a retry keeps the key.
 
 ## Pending-local previews
 
@@ -5545,19 +5545,21 @@ export function getFilefnClient(): FileFnClient | null {
   let { fileId } = $props<{ fileId: string }>();
   let descriptor = $state<RenderDescriptor | null>(null);
 
-  $effect(async () => {
+  $effect(() => {
+    let current = true;
+    descriptor = null; // nothing from a previous file or account
     const filefnClient = getFilefnClient();
-    if (!filefnClient) return;
-    descriptor = await filefnClient.resolveRenderable({ fileId, intent: "preview", preferLocal: true });
+    filefnClient?.resolveRenderable({ fileId, intent: "preview", preferLocal: true }).then((next) => {
+      if (current) descriptor = next;
+    });
+    return () => { current = false; };
   });
 </script>
 
-{#if descriptor?.state === "ready" && descriptor.source.mode === "url"}
+{#if (descriptor?.state === "ready" || descriptor?.state === "pending-local") && descriptor.source.mode !== "placeholder"}
   <img src={descriptor.source.url} alt="" />
-{:else if descriptor?.state === "processing"}
+{:else if descriptor?.state === "processing" || (descriptor?.state === "pending-local" && descriptor.source.mode === "placeholder")}
   <p>Processing...</p>
-{:else if descriptor?.state === "pending-local" && descriptor.source.mode === "url"}
-  <img src={descriptor.source.url} alt="" />
 {:else if descriptor?.state === "unsupported"}
   <p>Preview not available</p>
 {/if}
@@ -6527,7 +6529,7 @@ export const fileFn = createFileFn({
       // Your shapes go here. Offline replays send the bearer access token your
       // server issued at sign-in and never cookies, so accept both.
       const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
-      const session = bearer ? verifyAccessToken(bearer) : parseSessionCookie(request.headers.get("cookie"));
+      const session = bearer ? await verifyAccessToken(bearer) : await parseSessionCookie(request.headers.get("cookie"));
       if (!session) return null;
       return { principalId: session.userId, tenantId: session.tenantId };
     },
@@ -6553,6 +6555,11 @@ type LocalSession = { userId: string; tenantId?: string; accessToken: string };
 export function createFilefnClient(signedIn: LocalSession, readSession: () => LocalSession | null) {
   const client = createFileFnClient({
     baseUrl: "/filefn",
+    // Online uploads authenticate the same way (the session cookie also works).
+    getAuthHeaders: (): Record<string, string> => {
+      const session = readSession();
+      return session ? { Authorization: `Bearer ${session.accessToken}` } : {};
+    },
     offline: {
       enabled: true,
       // Replays are pinned to this user and tenant, as the server resolves them.
@@ -7426,8 +7433,8 @@ const renderable = await client.resolveRenderable({
   preferLocal: true,
 });
 
-if (renderable.state === "pending-local") {
-  imgElement.src = (renderable.source as { url: string }).url; // blob: URL
+if (renderable.state === "pending-local" && renderable.source.mode !== "placeholder") {
+  imgElement.src = renderable.source.url; // blob: URL of the staged bytes
 }
 ```
 

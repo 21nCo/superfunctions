@@ -39,8 +39,8 @@ const renderable = await client.resolveRenderable({
   preferLocal: true,
 });
 
-if (renderable.state === "pending-local") {
-  imgElement.src = (renderable.source as { url: string }).url; // blob: URL
+if (renderable.state === "pending-local" && renderable.source.mode !== "placeholder") {
+  imgElement.src = renderable.source.url; // blob: URL of the staged bytes
 }
 ```
 

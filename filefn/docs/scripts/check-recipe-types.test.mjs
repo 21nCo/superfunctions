@@ -332,6 +332,8 @@ test("the SvelteKit quickstart's offline client follows the live session, sends 
   assert.deepEqual(offline.partition, { serviceId: "app", principal: userA });
   assert.deepEqual(offline.currentPrincipal(), userA);
   assert.deepEqual(offline.getAuthHeaders(userA), { Authorization: "Bearer test-token-a" });
+  // Online uploads send the same bearer token the server resolves.
+  assert.deepEqual(options.getAuthHeaders(), { Authorization: "Bearer test-token-a" });
 
   // Same user in another tenant: not this partition's principal, so no token.
   session = { userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-a2" };

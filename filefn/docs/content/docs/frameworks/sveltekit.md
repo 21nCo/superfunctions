@@ -133,19 +133,21 @@ export function getFilefnClient(): FileFnClient | null {
   let { fileId } = $props<{ fileId: string }>();
   let descriptor = $state<RenderDescriptor | null>(null);
 
-  $effect(async () => {
+  $effect(() => {
+    let current = true;
+    descriptor = null; // nothing from a previous file or account
     const filefnClient = getFilefnClient();
-    if (!filefnClient) return;
-    descriptor = await filefnClient.resolveRenderable({ fileId, intent: "preview", preferLocal: true });
+    filefnClient?.resolveRenderable({ fileId, intent: "preview", preferLocal: true }).then((next) => {
+      if (current) descriptor = next;
+    });
+    return () => { current = false; };
   });
 </script>
 
-{#if descriptor?.state === "ready" && descriptor.source.mode === "url"}
+{#if (descriptor?.state === "ready" || descriptor?.state === "pending-local") && descriptor.source.mode !== "placeholder"}
   <img src={descriptor.source.url} alt="" />
-{:else if descriptor?.state === "processing"}
+{:else if descriptor?.state === "processing" || (descriptor?.state === "pending-local" && descriptor.source.mode === "placeholder")}
   <p>Processing...</p>
-{:else if descriptor?.state === "pending-local" && descriptor.source.mode === "url"}
-  <img src={descriptor.source.url} alt="" />
 {:else if descriptor?.state === "unsupported"}
   <p>Preview not available</p>
 {/if}
