@@ -62,3 +62,17 @@ it("validates inferred registered-domain labels while loading the manifest", () 
   expect(() => validateDevFnConfig(withKey("api_v2"))).toThrow(expect.objectContaining({ path: "hostnames.api_v2" }));
   expect(() => validateDevFnConfig(withKey("api_v2", "api"))).not.toThrow();
 });
+
+it("validates route health checks: a path below the route, a non-redirect status and a finite wait within the startup deadline", () => {
+  const health = (value: unknown, route: Record<string, unknown> = {}) => validateDevFnConfig(config({ health: value, ...route }));
+  expect(health({}).hostnames?.app.health).toEqual({});
+  expect(health({ path: "/ready", expectedStatus: 204, timeoutMs: 120_000 }, { path: "/api" }).hostnames?.app.health).toEqual({ path: "/ready", expectedStatus: 204, timeoutMs: 120_000 });
+  expect(validateDevFnConfig(config({})).hostnames?.app.health).toBeUndefined();
+  for (const path of ["ready", "/a/../b", "/a/./b", "//host", "/a%2fb", "http://other.test/"]) expect(() => health({ path })).toThrow(/path below the route/);
+  expect(() => health({ path: "/ready" }, { path: "/api", match: "exact" })).toThrow(/exact route/);
+  expect(health({ path: "/" }, { path: "/api", match: "exact" }).hostnames?.app.health).toEqual({ path: "/" });
+  for (const expectedStatus of [99, 103, 600, 302, 1.5, "200"]) expect(() => health({ expectedStatus })).toThrow();
+  for (const timeoutMs of [0, -1, 120_001, Infinity, "5"]) expect(() => health({ timeoutMs })).toThrow();
+  expect(() => health({ url: "http://127.0.0.1:1/" })).toThrow(/not a route health field/);
+  expect(() => health("/ready")).toThrow();
+});
