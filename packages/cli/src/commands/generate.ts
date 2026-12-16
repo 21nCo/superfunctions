@@ -51,7 +51,7 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
-import { resolveSQLiteAuthFnTarget, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
+import { resolveSQLiteAuthFnTarget, sqliteQuery, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
 import { assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
@@ -286,7 +286,8 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    return introspectSQLite(rawConn);
+    // better-sqlite3 and Prisma clients have no all(); read through the shared SQLite query helper.
+    return introspectSQLite({ all: sqliteQuery(rawConn) });
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -478,7 +479,7 @@ export async function generateMigrations(
         try {
           schema = libraryPackage.getSchema(init.config);
         } catch (e: any) {
-          if (connection.dialect !== 'postgres' || !init.unresolvedPlugins?.length) throw e;
+          if (connection.dialect === 'mysql' || !init.unresolvedPlugins?.length) throw e;
           // Read the AuthFn target version even when unresolved plugin values
           // prevent discovery. This fallback schema must never be emitted.
           schema = libraryPackage.getSchema({ ...init.config, plugins: [] });
@@ -730,7 +731,7 @@ export async function generateMigrations(
       pendingMigrations.push({ plan, library: lib, tables: lib.tables, adapterType });
     }
 
-    assertSQLiteVerifiedSiblings(pendingMigrations.map(({ plan }) => plan));
+    assertSQLiteVerifiedSiblings(pendingMigrations);
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     const isBatchRetry = batch !== undefined;

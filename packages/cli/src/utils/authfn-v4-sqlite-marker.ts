@@ -47,10 +47,21 @@ const sqliteString = (text: string) => "'" + text.replaceAll("'", "''") + "'";
  * planned index names, every view and trigger, tables with a foreign key to an affected table, and any object
  * that could shadow a catalog pragma function.
  */
+/**
+ * No virtual table in the database names an affected table in its module arguments, compared with quote characters
+ * removed and ASCII case folded as the planner does. The planner refuses one; this keeps one added later out.
+ */
+function noVirtualDependent(schema: string, tables: string[]): string {
+  const unquoted = `lower(replace(replace(replace(replace(replace(substr(sql, instr(upper(sql), 'USING')), '"', ''), '''', ''), '\`', ''), '[', ''), ']', ''))`;
+  const names = tables.map((name) => `instr(${unquoted}, ${sqliteString(foldSQLite(name.replace(/['"`\[\]]/g, '')))}) > 0`).join(' OR ');
+  return `NOT EXISTS (SELECT 1 FROM ${sqliteCatalog(schema)} WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%' AND (${names}))`;
+}
+
 function catalogQuery(schema: string, tables: string[], indexes: string[]): string {
   const list = (names: string[]) => (names.length ? names.map(sqliteString).join(', ') : 'NULL');
+  // TEMP keeps every entry but the guard tables themselves: a view, trigger or index named like a guard still counts.
   const scope = schema === 'temp'
-    ? `name NOT GLOB '${SQLITE_GUARD_PREFIX}*'`
+    ? `NOT (type = 'table' AND name GLOB '${SQLITE_GUARD_PREFIX}*')`
     : `(tbl_name COLLATE NOCASE IN (${list(tables)}) OR name COLLATE NOCASE IN (${list(indexes)}) OR type IN ('view', 'trigger')` +
       ` OR name LIKE 'pragma\\_%' ESCAPE '\\' OR (type = 'table' AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(o.name, ${sqliteString(schema)})` +
       ` WHERE "table" COLLATE NOCASE IN (${list(tables)}))))`;
@@ -413,7 +424,8 @@ export async function planSQLiteAuthFnUpgrade(
 
     // Unqualified names resolve in TEMP, then main, then attachments in order: an object of the same name created in an
     // earlier database, or an attachment reordered or detached, would make the runtime read another table.
-    const lookups: string[] = [];
+    const affectedNames = [token.name, tracker.name, ...changedNames];
+    const lookups = [...scoped.map(({ schema }) => schema), 'temp'].map((schema) => noVirtualDependent(schema, affectedNames));
     for (const { schema } of scoped.filter(({ schema }) => schema !== 'main')) {
       const seq = Number(databases.find(({ name }) => name === schema)?.seq);
       const earlier = databases.filter((database) => Number(database.seq) !== 1 && Number(database.seq) < seq)
@@ -437,6 +449,11 @@ export async function planSQLiteAuthFnUpgrade(
       tracker: { schema: tracker.schema, table: tracker.name, namespace: tracker.namespace, version: tracker.version,
         ...(tracker.timestamp ? { timestamp: tracker.timestamp } : {}) },
       affectedTables: [...new Set(affected)],
+      indexes: [...claims.keys()],
+      children: [...new Set(catalogOf(scratch, [...new Set([token.schema, tracker.schema])]).filter(({ type }) => type === 'table')
+        .filter((child) => scratch.prepare('SELECT 1 FROM pragma_foreign_key_list(?, ?) WHERE "table" COLLATE NOCASE IN (SELECT value FROM json_each(?))')
+          .get(child.name, child.schema, JSON.stringify(affectedNames)))
+        .map(({ name }) => foldSQLite(name)))],
     };
     // The check the migration starts with must hold now, or the migration could never apply.
     if (Number(value((await query(`SELECT (${verification.before}) AS ok`))[0])) !== 1) { // NOSONAR S9382: Read the shared connection in order.
@@ -452,25 +469,44 @@ export async function planSQLiteAuthFnUpgrade(
   }
 }
 
+/** The planned diff runs DDL: a create, or an alter that adds columns or indexes. Other changes are rendered as comments. */
+const executable = ({ action, missingColumns, missingIndexes, changedIndexes }: TableDiff) =>
+  action === 'create' || (action === 'alter' && Boolean(missingColumns?.length || missingIndexes?.length || changedIndexes?.length));
+
+/** Every index name a pending migration creates or replaces, folded; a created table brings its schema's indexes. */
+function plannedIndexes({ plan, tables }: { plan: MigrationPlan; tables: TableSchema[] }): string[] {
+  return plan.changes.filter(executable).flatMap((diff) => {
+    if (diff.action === 'alter') return [...diff.missingIndexes ?? [], ...diff.changedIndexes ?? []].map(({ name }) => name);
+    const schema = diff.requiredTable ?? tables.find(({ modelName }) =>
+      modelName === diff.tableName || resolvePhysicalTableName(plan.namespace, modelName) === diff.tableName);
+    return (schema?.indexes ?? []).map(({ name }) => name);
+  }).map(foldSQLite);
+}
+
 /**
- * Refuse a batch in which another pending migration writes the tracker row of a verified SQLite AuthFn upgrade
- * or creates or alters one of its tables. A drop is only rendered as a comment, so it changes nothing.
+ * Refuse a batch in which another pending migration writes the tracker row of a verified SQLite AuthFn upgrade,
+ * creates or alters one of its tables or a table with a foreign key to one, or creates an index with a name the
+ * upgrade creates (SQLite index names are unique per database). DDL left as comments changes nothing.
  */
-export function assertSQLiteVerifiedSiblings(plans: MigrationPlan[]): void {
-  for (const plan of plans) {
+export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: MigrationPlan; tables: TableSchema[] }>): void {
+  // SQLite's NOCASE folds ASCII letters and RTRIM ignores trailing spaces; refuse whatever either would match.
+  const key = (namespace: string) => foldSQLite(namespace).trimEnd();
+  for (const { plan } of migrations) {
     const verification = plan.sqliteVerification;
     if (!verification) continue;
-    for (const sibling of plans) {
+    const refuse = (sibling: MigrationPlan, reason: string): never => {
+      throw new Error(`Cannot verify the SQLite AuthFn upgrade of ${plan.namespace}: the pending migration of ${sibling.namespace} ${reason}. ` +
+        'Generate the libraries separately.');
+    };
+    for (const migration of migrations) {
+      const sibling = migration.plan;
       if (sibling === plan) continue;
-      if (foldSQLite(sibling.namespace) === foldSQLite(plan.namespace)) {
-        throw new Error(`Cannot verify the SQLite AuthFn upgrade of ${plan.namespace}: the pending migration of ${sibling.namespace} ` +
-          'writes the same tracker row. Use distinct namespaces and regenerate.');
-      }
-      const overlap = sibling.changes.find(({ action, tableName }) => action !== 'drop' && verification.affectedTables.includes(foldSQLite(tableName)));
-      if (overlap) {
-        throw new Error(`Cannot verify the SQLite AuthFn upgrade of ${plan.namespace}: the pending migration of ${sibling.namespace} ` +
-          `also changes ${overlap.tableName}. Generate the libraries separately.`);
-      }
+      if (key(sibling.namespace) === key(plan.namespace)) refuse(sibling, 'writes the same tracker row');
+      const tables = new Set([...verification.affectedTables, ...verification.children]);
+      const overlap = sibling.changes.find((diff) => executable(diff) && tables.has(foldSQLite(diff.tableName)));
+      if (overlap) refuse(sibling, `also changes ${overlap.tableName}`);
+      const index = plannedIndexes(migration).find((name) => verification.indexes.includes(name));
+      if (index) refuse(sibling, `also creates index ${index}`);
     }
   }
 }

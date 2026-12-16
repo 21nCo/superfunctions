@@ -8,7 +8,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { Kysely, Migrator, SqliteDialect } from 'kysely';
 import { markerColumn, tokenIndex, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
-import { assertConstraintsHold, auth, drizzleAdapter, indexId, namespace, plannerFixture, tracker } from './helpers/sqlite-planner-fixture.mjs';
+import {
+  addVirtualTable, assertConstraintsHold, auth, drizzleAdapter, indexId, namespace, plannerFixture, removeVirtualTable, tracker,
+} from './helpers/sqlite-planner-fixture.mjs';
 
 // The fixture helper registers the loader that maps the CLI's .js imports to its TypeScript sources.
 const { resolveSQLiteAuthFnTarget } = await import('../src/utils/authfn-v4-sqlite-target.ts');
@@ -51,7 +53,7 @@ async function kyselyRunner(t, f, migration) {
     const { error } = await step();
     if (error) throw error;
   };
-  return { up: () => run(() => migrator.migrateToLatest()), down: () => run(() => migrator.migrateDown()) };
+  return { up: () => run(() => migrator.migrateToLatest()), down: () => run(() => migrator.migrateDown()), module, db };
 }
 
 /** drizzle-orm's SQLite migrator, reading the file from a migrations folder with its journal. */
@@ -81,9 +83,24 @@ function drizzleRunner(t, f, migration) {
   return { up: async () => migrate(drizzle({ client }), { migrationsFolder: folder }) };
 }
 
-/** prisma migrate deploy runs migration.sql as one script that stops at the first error, with no transaction of its own. */
+/**
+ * prisma migrate deploy runs migration.sql as one script that stops at the first error, then closes its connection,
+ * which rolls back a transaction the script left open.
+ */
+function runScript(f, content) {
+  try {
+    f.db.exec(content);
+  } catch (error) {
+    try {
+      f.db.exec('ROLLBACK');
+    } catch {
+      // The script's own ROLLBACK already ended the transaction.
+    }
+    throw error;
+  }
+}
 function prismaRunner(_t, f, migration) {
-  return { up: async () => f.db.exec(migration.content) };
+  return { up: async () => runScript(f, migration.content) };
 }
 
 const runners = { kysely: kyselyRunner, drizzle: drizzleRunner, prisma: prismaRunner };
@@ -124,7 +141,7 @@ for (const runner of Object.keys(runners)) {
       const after = f.catalog();
       assert.equal(await generate(f, runner), null);
       // Prisma records the applied migration and does not run it again; rerunning the script by hand is rolled back.
-      if (runner === 'prisma') assert.throws(() => f.db.exec(migration.content), verificationFailed);
+      if (runner === 'prisma') assert.throws(() => runScript(f, migration.content), verificationFailed);
       else await apply.up();
       assert.equal(f.version(), 4);
       assert.equal(f.catalog(), after);
@@ -183,6 +200,21 @@ test('2. the Kysely down step restores the replaced partial unique index, and th
   assert.equal(f.db.prepare(`SELECT "${markerColumn}" AS m FROM ${f.target} WHERE id = 'test-first'`).get().m, indexId);
 });
 
+test('2. a Kysely retry after the migration committed but its history write failed completes the history', async (t) => {
+  const f = plannerFixture(t);
+  const { migration } = await generate(f, 'kysely');
+  const kysely = await kyselyRunner(t, f, migration);
+  // The migration commits, then the Migrator fails before recording it.
+  await kysely.module.up(kysely.db);
+  assert.equal(f.version(), 4);
+  const after = catalogOf(f);
+  await kysely.up();
+  assert.equal(f.version(), 4);
+  assert.equal(catalogOf(f), after);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM kysely_migration').get().n, 1);
+  assertMarkerWrites(f);
+});
+
 // Acceptance 3 (AUTH-71 amendment case 2): SQL after the verified marker step that drops, renames or recreates the marker.
 for (const runner of ['prisma', 'drizzle', 'kysely']) {
   test(`3. ${runner}: SQL that drops, renames or recreates the marker after the verified step is rolled back with v3 intact`, async (t) => {
@@ -233,13 +265,21 @@ test('4. sibling mutations of the token table or tracker row are refused; disjoi
   const sibling = (name, changes) => createMigrationPlan(name, 0, 1, changes);
   const disjoint = sibling('test_other', diffTables([other], [], 'test_other'));
   const commentedDrops = sibling('test_drops', [{ tableName: tokenTable, action: 'drop' }, { tableName: tracker.toUpperCase(), action: 'drop' }]);
-  assertSQLiteVerifiedSiblings([plan, disjoint, commentedDrops]);
+  const commentOnly = sibling('test_comments', [{ tableName: tokenTable, action: 'alter', extraColumns: ['test_extra'], missingColumns: [] }]);
+  const batch = (...plans) => plans.map((entry) => ({ plan: entry, tables: entry === disjoint ? [other] : auth.tables }));
+  assertSQLiteVerifiedSiblings(batch(plan, disjoint, commentedDrops, commentOnly));
+  const indexed = { modelName: 'test_indexed', fields: { id: { type: 'string', required: true } }, indexes: [{ name: tokenIndex.toUpperCase(), fields: ['id'] }] };
+  const sharedIndex = sibling('test_indexed', diffTables([indexed], [], 'test_indexed'));
+  assert.throws(() => assertSQLiteVerifiedSiblings([{ plan, tables: auth.tables }, { plan: sharedIndex, tables: [indexed] }]),
+    new RegExp(`also creates index ${tokenIndex}`));
   for (const [overlap, diagnostic] of [
     [sibling('test_alter', [{ tableName: tokenTable.toUpperCase(), action: 'alter', missingColumns: ['test_extra'] }]), /also changes/],
     [sibling('test_tracker', [{ tableName: tracker, action: 'create' }]), /also changes/],
+    [sibling('test_child', [{ tableName: 'TEST_CHILD', action: 'alter', missingColumns: ['test_extra'] }]), /also changes TEST_CHILD/],
     [sibling(namespace.toUpperCase(), []), /writes the same tracker row/],
+    [sibling(`${namespace}  `, []), /writes the same tracker row/],
   ]) {
-    assert.throws(() => assertSQLiteVerifiedSiblings([disjoint, plan, overlap]), diagnostic);
+    assert.throws(() => assertSQLiteVerifiedSiblings(batch(disjoint, plan, overlap)), diagnostic);
   }
 
   // The disjoint library's migration may run first; the verified upgrade still applies.
@@ -265,6 +305,11 @@ for (const [label, attachment, drift, repair] of [
     (f) => `ALTER TABLE ${f.target} ADD COLUMN "${markerColumn}" INTEGER`, (f) => `ALTER TABLE ${f.target} DROP COLUMN "${markerColumn}"`],
   ['an index with the planned name is created', undefined,
     () => `CREATE INDEX ${tokenIndex} ON parent (id)`, () => `DROP INDEX ${tokenIndex}`],
+  ['a virtual table names the token table', undefined,
+    (f) => { addVirtualTable(f, 'test_search', `fts4(content="${tokenTable}")`); return ''; }, (f) => { removeVirtualTable(f, 'test_search'); return ''; }],
+  ['a TEMP trigger named like the migration guard writes the token table', undefined,
+    () => `CREATE TEMP TRIGGER _superfunctions_authfn_v4_guard_test AFTER INSERT ON parent BEGIN UPDATE ${tokenTable} SET legacy_id = NULL; END`,
+    () => 'DROP TRIGGER temp._superfunctions_authfn_v4_guard_test'],
   ['the tracker already records another version', undefined,
     (f) => `UPDATE "${f.schema}".${tracker} SET version = 2`, (f) => `UPDATE "${f.schema}".${tracker} SET version = 3`],
 ]) {
@@ -272,13 +317,15 @@ for (const [label, attachment, drift, repair] of [
     test(`5. ${runner}: rolls back with v3 intact when ${label}`, async (t) => {
       const f = plannerFixture(t, { attachment });
       const { migration } = await generate(f, runner);
-      f.db.exec(drift(f));
+      const driftSql = drift(f);
+      if (driftSql) f.db.exec(driftSql);
       const before = catalogOf(f);
       const version = f.version();
       await assert.rejects((await runners[runner](t, f, migration)).up(), failedVerification);
       assert.equal(catalogOf(f), before);
       assert.equal(f.version(), version);
-      f.db.exec(repair(f));
+      const repairSql = repair(f);
+      if (repairSql) f.db.exec(repairSql);
       assert.equal(f.version(), 3);
       assertConstraintsHold(f);
       // The unchanged migration applies once the catalog is back as generated.
@@ -295,7 +342,7 @@ test('5. an attachment that is detached or reordered after generation rolls back
   const file = f.db.prepare("SELECT file FROM pragma_database_list WHERE name = 'data'").get().file;
   f.db.exec("DETACH DATABASE data; ATTACH DATABASE ':memory:' AS test_first");
   f.db.prepare('ATTACH DATABASE ? AS data').run(file);
-  assert.throws(() => f.db.exec(migration.content), verificationFailed);
+  assert.throws(() => runScript(f, migration.content), verificationFailed);
   assert.equal(f.version(), 3);
   assert.ok(!hasMarker(f));
   f.db.exec('DETACH DATABASE test_first; DETACH DATABASE data');
@@ -370,13 +417,13 @@ for (const [label, drift] of [
         }
       }
       assert.ok(errors.length > 0);
-      // ROLLBACK leaves nothing of the script behind; Drizzle's migrator itself always stops at the first error.
-      if (runner === 'prisma' && drift) assert.equal(f.catalog(), before);
-      if (!drift) {
+      // The last check rolls the whole file back, DDL included.
+      if (drift) assert.equal(f.catalog(), before);
+      else {
         f.db.prepare('ATTACH DATABASE ? AS data').run(file);
-        if (runner === 'prisma') assert.equal(f.catalog(), original);
+        assert.equal(f.catalog(), original);
       }
-      else if (label === 'a missing tracker') f.db.exec(`ALTER TABLE test_tracker_moved RENAME TO ${tracker}`);
+      if (label === 'a missing tracker') f.db.exec(`ALTER TABLE test_tracker_moved RENAME TO ${tracker}`);
       assert.equal(f.version(), 3);
       assert.equal(f.db.prepare(`SELECT count(*) AS n FROM temp.sqlite_schema`).get().n, 0);
     }

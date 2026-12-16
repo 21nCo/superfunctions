@@ -217,6 +217,10 @@ export interface SQLiteApplyVerification {
   tracker: { schema: string; table: string; namespace: string; version: string; timestamp?: string };
   /** Folded names of the tables the upgrade changes or writes: the token table, the tracker and every planned table. */
   affectedTables: string[];
+  /** Folded names of the indexes the upgrade creates or replaces. */
+  indexes: string[];
+  /** Folded names of the tables with a foreign key to an affected table. */
+  children: string[];
 }
 
 /**

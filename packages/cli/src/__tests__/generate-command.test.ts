@@ -356,7 +356,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     const sqliteToken = sqliteTable(tokenTable, { id: sqliteText('id').primaryKey() });
     const sqliteTracker = sqliteTable(trackerName, { namespace: sqliteText('namespace').primaryKey(), version: sqliteInteger('version') });
 
-    function sqliteFixture({ version = 3, adapterSeesTracker = true } = {}) {
+    function sqliteFixture({ version = 3, adapterSeesTracker = true, withAll = true } = {}) {
       const db = new sqlite!.DatabaseSync(':memory:');
       if (version > 0) {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
@@ -374,7 +374,10 @@ describe('generate-migration AuthFn v4 preflight', () => {
       connect.mockResolvedValue({
         dialect: 'sqlite',
         adapter: { initialize, getSchemaVersion: async (namespace: string) => namespace === authNamespace && adapterSeesTracker ? read() : 0 },
-        rawConnection: { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) },
+        // better-sqlite3's Database has prepare() but no all().
+        rawConnection: withAll
+          ? { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) }
+          : { prepare: (sql: string) => db.prepare(sql) },
         close,
       });
       return { db, read, catalog: () => JSON.stringify(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()) };
@@ -406,7 +409,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it('generates the verified v3-to-v4 upgrade, previews it in a dry run, and the file applies once', async () => {
-      const { db, read } = sqliteFixture();
+      const { db, read } = sqliteFixture({ withAll: false });
       try {
         const preview = await runCli({ mixed: false, args: ['--dry-run'] });
         expect(preview.stderr).toBe('');
@@ -440,14 +443,20 @@ describe('generate-migration AuthFn v4 preflight', () => {
         diagnostic: /pending migration of tenant_auth_oauth also changes tenant_auth_oauth_provider_tokens/ },
       { scenario: 'a sibling library that writes the same tracker row', plugNamespace: 'TENANT_AUTH',
         diagnostic: /pending migration of TENANT_AUTH writes the same tracker row/ },
-    ])('refuses the verified upgrade with $scenario before any file or dry-run content', async ({ setup, plugNamespace, diagnostic }) => {
+      { scenario: 'unresolved AuthFn plugins beside another library', plugNamespace: 'test_other',
+        extraAuthConfig: ['plugins: authFnPlugins(authFnPasswordPlugin())'], diagnostic: /plugin declarations \(authFnPasswordPlugin\).*AUTH-68/ },
+      { scenario: 'a plugin list the schema generator cannot read beside another library', plugNamespace: 'test_other',
+        setup: 'const plugins = []; export { plugins };', extraAuthConfig: ['plugins'], diagnostic: /plugin declarations \(plugins\).*AUTH-68/ },
+    ])('refuses the verified upgrade with $scenario before any file or dry-run content', async ({ setup, plugNamespace, extraAuthConfig, diagnostic }) => {
       const { db, read, catalog } = sqliteFixture();
       try {
-        if (setup) db.exec(setup);
-        if (plugNamespace) plugFnCliTables = [{ modelName: 'provider_tokens', fields: { id: { type: 'string', required: true } } }];
+        const librarySetup = setup?.startsWith('CREATE') ? undefined : setup;
+        if (setup && !librarySetup) db.exec(setup);
+        // On the token table's name, this sibling adds a column: executable DDL on an affected table.
+        if (plugNamespace) plugFnCliTables = [{ modelName: 'provider_tokens', fields: { id: { type: 'string', required: true }, test_extra: { type: 'string' } } }];
         const before = catalog();
         for (const args of [[], ['--dry-run']]) {
-          const { stdout, stderr } = await runCli({ mixed: Boolean(plugNamespace), plugNamespace, args });
+          const { stdout, stderr } = await runCli({ mixed: Boolean(plugNamespace), plugNamespace, args, extraAuthConfig, setup: librarySetup });
           expect(process.exitCode).toBe(1);
           expect(stderr).toMatch(diagnostic);
           expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|SAVEPOINT/);
@@ -484,16 +493,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
       const { db, read } = sqliteFixture({ version: 0 });
       try {
         const connection = await connect.getMockImplementation()!();
-        const all = connection.rawConnection.all;
+        const prepare = connection.rawConnection.prepare;
         let installed = false;
-        connection.rawConnection.all = (sql: string, params?: unknown[]) => {
-          if (!installed) {
+        // Commit the install when introspection lists the tables, after the first version read.
+        connection.rawConnection.prepare = (sql: string) => {
+          if (!installed && /SELECT name as table_name/.test(sql)) {
             installed = true;
             db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
               INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', 3);
               CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY);`);
           }
-          return all(sql, params);
+          return prepare(sql);
         };
         connect.mockResolvedValue(connection);
         const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });

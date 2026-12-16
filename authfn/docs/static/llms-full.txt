@@ -394,11 +394,12 @@ v3 if the schema changed after generation: an object that shadows the token
 table or tracker, a reordered or detached attachment, or SQL that drops,
 renames or recreates the marker. Apply the file with the runner for your
 adapter (Drizzle's `migrate()` with the file and its `meta/_journal.json`
-entry, `prisma migrate deploy`, or the Kysely `Migrator`) and stop on the first
-error. A runner that continues after an error still cannot record v4. After a
-rollback, correct the schema and regenerate. A Kysely down migration restores
-replaced indexes, including their uniqueness and partial predicates, and the
-tracker version. Updating the tracker timestamp keeps its storage type.
+entry, or `prisma migrate deploy`) and stop on the first error. A runner that
+continues after an error rolls the whole file back and cannot record v4. After
+a rollback, correct the schema and regenerate. Updating the tracker timestamp
+keeps its storage type. Kysely configurations are not supported for this
+upgrade yet: the CLI cannot read the token table mapping from a Kysely config
+and refuses before generating.
 
 ### Generating migrations with Drizzle Kit
 
