@@ -139,11 +139,14 @@ CLI/MCP subprocesses. Node 22 emits an experimental SQLite warning on stderr.
 
 ## Published package
 
-`probefn` (`probefn/bare`) is the one package published to npm: the CLI and the MCP server, with the private runtime
-packages bundled into `dist/bin.js` by `npm run build --workspace=probefn/bare`. Its release entry is `probefn` in
-`release-packages.json`, so the tag `probefn-v<version>` releases it through `publish-tag.yml`. Playwright is a
-dependency but browsers are not downloaded on install; the package README and `probefn --help` say to run
-`npx probefn browsers install`. `npm run verify:install --workspace=probefn/bare` packs it, installs the tarball in a clean
+`@probefn/cli` (`probefn/bare`) is the one package published to npm: the CLI and the MCP server, with the private
+runtime packages bundled into `dist/bin.js` by `npm run build --workspace=probefn/bare`. npm refused the unscoped name
+`probefn` as too similar to an existing package, so ProbeFn has no bare package and publishes under its scope only. The
+private workspace the CLI is built from (`apps/cli`) is `@probefn/cli-app`. The release entry is `probefn-cli` in
+`release-packages.json`, so the tag `probefn-cli-v<version>` releases it through `publish-tag.yml`. Its command is
+`probefn`: `npx @probefn/cli` runs it without installing, and `npx probefn` runs it in a project that installed the
+package. Playwright is a dependency but browsers are not downloaded on install; the package README says to run
+`npx @probefn/cli browsers install`. `npm run verify:install --workspace=probefn/bare` packs it, installs the tarball in a clean
 project, runs `probefn --help`, lists the MCP tools and checks the tarball and the production audit.
 
 ## Private installed distribution
@@ -151,7 +154,7 @@ project, runs `probefn --help`, lists the MCP tools and checks the tarball and t
 Build the CLI closure from the root monorepo on Node >=22.13:
 
 ```sh
-npx turbo run build --filter=@probefn/cli
+npx turbo run build --filter=@probefn/cli-app
 node probefn/scripts/verify-distribution.mjs
 ```
 

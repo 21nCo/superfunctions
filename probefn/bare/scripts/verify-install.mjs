@@ -1,7 +1,8 @@
 // Acceptance check for the packed package: packs it, installs the tarball in a clean temporary project with normal
-// npm resolution, runs `npx probefn --help`, lists the MCP tools over stdio, and checks that the tarball holds no
-// source or test trees and that the production audit reports no high or critical advisories. It publishes nothing and
-// downloads no browser. Build first: `npm run build`, and stage the macOS helpers with `probefn/macos-helper/scripts/build.sh`.
+// npm resolution, runs `npx probefn --help` (the bin of @probefn/cli), lists the MCP tools over stdio from the installed
+// package's folder, and checks that the tarball holds no source or test trees and that the production audit reports no
+// high or critical advisories. It publishes nothing and downloads no browser.
+// Build first: `npm run build`, and stage the macOS helpers with `probefn/macos-helper/scripts/build.sh`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -33,7 +34,7 @@ try {
   const listing = `
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-const transport = new StdioClientTransport({ command: process.execPath, args: ['node_modules/probefn/dist/bin.js', 'mcp', 'serve', '--stdio'], stderr: 'ignore' });
+const transport = new StdioClientTransport({ command: process.execPath, args: [${JSON.stringify(`node_modules/${packed.name}/dist/bin.js`)}, 'mcp', 'serve', '--stdio'], stderr: 'ignore' });
 const client = new Client({ name: 'install-check', version: '0.0.0' });
 await client.connect(transport);
 const { tools } = await client.listTools();

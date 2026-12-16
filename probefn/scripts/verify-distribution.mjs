@@ -20,7 +20,7 @@ async function visit(name) {
   const manifest = JSON.parse(await readFile(join(root, directory, 'package.json'), 'utf8'));
   for (const dependency of Object.keys(manifest.dependencies ?? {})) await visit(dependency);
 }
-await visit('@probefn/cli');
+await visit('@probefn/cli-app');
 const directory = await mkdtemp(join(tmpdir(), 'probefn-distribution-'));
 const run = (command, args, cwd = directory) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 180000, env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } });
 const npm = (args, cwd) => process.env.PROBEFN_NPM_CLI ? run(process.execPath, [process.env.PROBEFN_NPM_CLI, ...args], cwd) : run('npm', args, cwd);
@@ -93,7 +93,7 @@ try{
  assert.equal(result.structuredContent.data.reportPath,cli.data.reportPath);
 }finally{await client.close();await transport.close();}
 assert(stderr.includes('stdio ready'));
-for(const misplaced of ['node_modules/.artifacts','node_modules/@probefn/.artifacts','node_modules/@probefn/cli/.artifacts']) await assert.rejects(access(join(process.cwd(),misplaced)));
+for(const misplaced of ['node_modules/.artifacts','node_modules/@probefn/.artifacts','node_modules/@probefn/cli-app/.artifacts']) await assert.rejects(access(join(process.cwd(),misplaced)));
 console.log('Installed CLI bin, MCP stdio, config loader and persisted-report consumer passed');
 `;
   await writeFile(join(directory, 'consumer.mjs'), fixture);
@@ -106,7 +106,7 @@ console.log('Installed CLI bin, MCP stdio, config loader and persisted-report co
     await writeFile(join(directory, 'browser-consumer.mjs'), await readFile(join(root, 'probefn/scripts/installed-browser-consumer.mjs')));
     process.stdout.write(run(process.execPath, ['browser-consumer.mjs']));
   }
-  await writeFile(join(directory, 'consumer.mts'), `import {executeCli} from '@probefn/cli'; import {runMcpCli} from '@probefn/mcp-server'; import {loadConfig} from '@probefn/contracts/config'; import {ArtifactStore} from '@probefn/storage'; const health: Promise<{failed:boolean}> = new ArtifactStore({repoRoot:'.'}).recoverEventWrites('run'); const store = new ArtifactStore({repoRoot:'.'}); const scratch = store.recoverTraceScratch('run'); const reconcile: Promise<string> = store.reconcileTraceScratch('run','id'); const ack: Promise<void> = store.acknowledgeTraceScratch('run','.artifacts/runs/run/trace.zip'); void [executeCli,runMcpCli,loadConfig,health,scratch,reconcile,ack];`);
+  await writeFile(join(directory, 'consumer.mts'), `import {executeCli} from '@probefn/cli-app'; import {runMcpCli} from '@probefn/mcp-server'; import {loadConfig} from '@probefn/contracts/config'; import {ArtifactStore} from '@probefn/storage'; const health: Promise<{failed:boolean}> = new ArtifactStore({repoRoot:'.'}).recoverEventWrites('run'); const store = new ArtifactStore({repoRoot:'.'}); const scratch = store.recoverTraceScratch('run'); const reconcile: Promise<string> = store.reconcileTraceScratch('run','id'); const ack: Promise<void> = store.acknowledgeTraceScratch('run','.artifacts/runs/run/trace.zip'); void [executeCli,runMcpCli,loadConfig,health,scratch,reconcile,ack];`);
   process.stdout.write(run(process.execPath, ['node_modules/typescript/bin/tsc','--strict','--noEmit','--module','NodeNext','--moduleResolution','NodeNext','--target','ES2023','consumer.mts']));
   let audit;
   try { audit = npm(['audit','--omit=dev','--json']); } catch (error) { audit = String(error.stdout); }

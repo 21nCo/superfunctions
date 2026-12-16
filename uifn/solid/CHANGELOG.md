@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.32
+
+- DOM events are translated with the shared `toUIFnPartEvent` from @uifn/adapter-kit; the events handlers receive are unchanged.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+- Part events pass the key's `keyCode` on to core, so the Enter that confirms a WebKit IME composition (key code 229) is left to the IME.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
 ## 0.0.29
 
 - Align exact UIfn dependencies with the composed Svelte components release.

@@ -27,9 +27,10 @@ The image is `node:22-trixie-slim` with:
 
 and runs `node dist/main.js` as the unprivileged `node` user on port 8080.
 
-Processors it runs (`FILEFN_PROCESSORS`): `thumbnail`, `pdf-preview` and
-`ocr`. OCR calls the native `tesseract` command, so recognition needs no
-network access. Audio and video processors are not offered yet.
+The container runs `thumbnail`, `svg-raster`, `pdf-preview` and `ocr` by
+default. Selecting `thumbnail` in `FILEFN_PROCESSORS` also enables
+`svg-raster`. OCR calls the native `tesseract` command, so recognition needs
+no network access. Audio and video processors are not offered yet.
 
 `pdf-preview` rasterizes the first page of a PDF
 (`metadata.renderMode: "page-rasterized"`). A PDF libvips cannot read still
@@ -145,7 +146,7 @@ the process with `FILEFN_CONTAINER_CONFIG_INVALID: …`.
 | `FILEFN_R2_REGION` | `auto` | SigV4 signing region. |
 | `FILEFN_DATABASE` | required | `memory`, or the ES module that creates the database adapter (below). |
 | `FILEFN_NAMESPACE` | FileFn's default | FileFn table namespace; must match the producer. |
-| `FILEFN_PROCESSORS` | `thumbnail,pdf-preview,ocr` | Comma-separated processors to run. |
+| `FILEFN_PROCESSORS` | `thumbnail,svg-raster,pdf-preview,ocr` | Comma-separated processors to run. |
 | `FILEFN_OCR_LANGUAGE` | `eng` | Tesseract languages, e.g. `eng+deu`; each needs its language data in the image. |
 | `FILEFN_PROCESSING_MAX_RETRIES` | `3` | The queue consumer's `max_retries`. |
 | `FILEFN_CONTAINER_TOKEN` | required | Bearer token `POST /jobs` requires. The container refuses to start without it. |

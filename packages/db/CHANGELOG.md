@@ -6,6 +6,14 @@ Add optional `TransactionAdapter.deleteManyReturning` for Kysely and Drizzle
 PostgreSQL. It returns the decoded rows deleted by a single statement and
 supports row-level namespace isolation.
 
+## 0.4.3
+
+Add `findRelatedPage` to Memory and Drizzle on PostgreSQL for indexed,
+namespace-scoped keyset reads with direct predicates or related-row existence.
+Sparse matches can return a short page with an exclusive continuation marking
+the last examined key. Other built-in row adapters reject the operation before
+reading.
+
 ## 0.4.2
 
 Add optional `inspectSqliteModel` support for Drizzle SQLite and D1 and Kysely

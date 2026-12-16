@@ -1,6 +1,6 @@
 {
   "name": "@billfn/svelte",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Svelte wrappers for billfn client",
   "type": "module",
   "main": "./dist/index.js",
@@ -33,12 +33,12 @@
   },
   "peerDependencies": {
     "@billfn/client": "^0.9.0",
-    "@billfn/core": "^0.9.0",
+    "@billfn/core": "^0.9.0 || ^0.10.0",
     "svelte": "^5.0.0"
   },
   "devDependencies": {
     "@billfn/client": "^0.9.0",
-    "@billfn/core": "^0.9.0",
+    "@billfn/core": "^0.9.0 || ^0.10.0",
     "@types/node": "^22.0.0",
     "svelte": "^5.0.0",
     "typescript": "^5.6.0",

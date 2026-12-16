@@ -22,6 +22,8 @@ import type {
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
 import { carryDeleteReturningScopes } from "./delete-returning-scope.js";
+import { OperationNotSupportedError } from "./errors.js";
+import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 export function validateExactText(value: unknown): void {
   // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
@@ -175,6 +177,38 @@ export function transformWhereForStorage(
   });
 }
 
+type RelatedPageMethods = Pick<Adapter, 'findRelatedPage' | 'findRelatedPageInNamespace'>;
+
+function relatedPageCodec(adapter: RelatedPageMethods, schema: TableSchemaMap): RelatedPageMethods {
+  function checkFilter(model: string, filter: RelatedPageFilter | undefined) {
+    const fields = Object.prototype.hasOwnProperty.call(schema, model) ? schema[model].fields : undefined;
+    if (filter?.some(group => group.some(({ field, value }) =>
+      typeof value === 'boolean' && fields?.[field]?.booleanStorageType === 'integer'))) {
+      throw new OperationNotSupportedError('findRelatedPage requires the integer boolean codec at adapter construction', model);
+    }
+  }
+  function checkCodecs(params: FindRelatedPageParams) {
+    checkFilter(params.model, params.primary);
+    if (params.related) checkFilter(params.related.model, params.related.where);
+  }
+  return {
+    ...(adapter.findRelatedPage && {
+      async findRelatedPage<T>(params: Parameters<NonNullable<Adapter['findRelatedPage']>>[0]) {
+        checkCodecs(params);
+        const result = await adapter.findRelatedPage!<T>(params);
+        return { ...result, rows: result.rows.map(row => transformRecordForRuntime(schema, params.model, row)) };
+      },
+    }),
+    ...(adapter.findRelatedPageInNamespace && {
+      async findRelatedPageInNamespace<T>(...args: Parameters<NonNullable<Adapter['findRelatedPageInNamespace']>>) {
+        checkCodecs(args[0]);
+        const result = await adapter.findRelatedPageInNamespace!<T>(...args);
+        return { ...result, rows: result.rows.map(row => transformRecordForRuntime(schema, args[0].model, row)) };
+      },
+    }),
+  };
+}
+
 function wrapAdapterBaseWithSchema(
   adapter: (Adapter | TransactionAdapter) & Pick<TransactionAdapter, "deleteManyReturning">,
   schema: TableSchemaMap,
@@ -221,6 +255,7 @@ function wrapAdapterBaseWithSchema(
         ? transformRecordForRuntime(schema, params.model, result)
         : null;
     },
+    ...relatedPageCodec(adapter, schema),
     findMany: async <T = any>(params: FindManyParams): Promise<T[]> =>
       (
         await adapter.findMany<T>({

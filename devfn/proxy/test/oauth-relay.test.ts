@@ -195,6 +195,9 @@ describe("OAuth relay ticket contract", () => {
   it("binds registration to the owner's own live route and refuses forged or arbitrary targets", async () => {
     const m = await setup();
     await expect(registerA(m, state("own"))).resolves.toMatchObject({ expiresAt: expect.any(String) });
+    const credentialCallback = new URL(CALLBACK_PATH, origin("app-a"));
+    credentialCallback.username = "test-user";
+    credentialCallback.password = "test-password";
     for (const [callbackUrl, reason] of [
       [`${origin("app-b")}${CALLBACK_PATH}`, "target-invalid"], // another owner's route
       [`https://evil.example${CALLBACK_PATH}`, "target-invalid"], // not a DevFn route
@@ -202,7 +205,7 @@ describe("OAuth relay ticket contract", () => {
       [`${RELAY_ORIGIN}${CALLBACK_PATH}`, "target-invalid"], // the relay itself
       [`${origin("app-a")}/a/../oauth/callback`, "malformed"],
       [`${origin("app-a")}${CALLBACK_PATH}?next=https://evil.example`, "malformed"],
-      [`https://user:pw@app-a.${DOMAIN}${portSuffix}${CALLBACK_PATH}`, "malformed"],
+      [credentialCallback.href, "malformed"],
       [`${origin("app-a")}/%2e%2e/x`, "malformed"],
     ]) {
       await expect(registerA(m, state(callbackUrl.length.toString() + reason), { callbackUrl }), callbackUrl)

@@ -246,6 +246,7 @@ function createPasswordRoutes(
           password: body.password ?? ''
         }, {
           requireEmailVerifiedForSignIn: config.requireEmailVerifiedForSignIn,
+          allowLegacyLongPasswords: config.allowLegacyLongPasswords,
           passwordHashCost,
           request
         });

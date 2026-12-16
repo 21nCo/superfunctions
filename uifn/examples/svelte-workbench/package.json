@@ -18,6 +18,7 @@
     "@uifn/sf": "*",
     "@uifn/shell-svelte": "*",
     "@uifn/svelte": "*",
+    "@uifn/theme": "*",
     "svelte": "^5.46.1"
   },
   "devDependencies": {

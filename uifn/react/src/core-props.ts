@@ -58,6 +58,7 @@ function toCoreEvent(type: string, event: React.SyntheticEvent<HTMLElement>): UI
     data?: unknown;
     inputType?: unknown;
     isComposing?: unknown;
+    keyCode?: unknown;
     clipboardData?: { getData(type: string): string } | null;
   };
   const currentTarget = event.currentTarget as HTMLElement & {
@@ -89,6 +90,7 @@ function toCoreEvent(type: string, event: React.SyntheticEvent<HTMLElement>): UI
     relatedTarget: 'relatedTarget' in event ? (event as React.FocusEvent<HTMLElement>).relatedTarget : undefined,
     currentTarget,
     isComposing: typeof nativeEvent.isComposing === 'boolean' ? nativeEvent.isComposing : undefined,
+    keyCode: typeof nativeEvent.keyCode === 'number' ? nativeEvent.keyCode : undefined,
     data: clipboardData ?? (typeof nativeEvent.data === 'string' || nativeEvent.data === null ? nativeEvent.data : undefined),
     inputType: typeof nativeEvent.inputType === 'string' ? nativeEvent.inputType : undefined,
     value: typeof currentTarget.value === 'string' ? currentTarget.value : undefined,

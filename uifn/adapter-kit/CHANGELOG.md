@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.32
+
+- `toUIFnPartEvent(type, event)` translates a DOM event into the core part event, typed `UIFnNativePartEvent` (it keeps the DOM event as `nativeEvent`). The Svelte and Solid adapters share it.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
 ## 0.0.29
 
 - Align exact UIfn dependencies with the composed Svelte components release.

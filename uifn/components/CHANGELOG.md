@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.23
+
+- The Command input draws its focus ring inside the input, with corners matching the root, so the root no longer clips it to a sliver on its left edge.
+
 ## 0.0.22
 
 - Use inherited portal size and density as styling defaults for selection and menu popups.

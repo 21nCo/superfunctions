@@ -143,6 +143,40 @@ await client.email({
 });
 ```
 
+### Sending email from a Cloudflare Worker
+
+`sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs):
+
+```jsonc
+{
+  "send_email": [{ "name": "EMAIL" }]
+}
+```
+
+```typescript
+import { cloudflareEmailAdapter, createSendFn, type CloudflareSendEmailBinding } from 'sendfn/edge';
+
+export default {
+  async fetch(request: Request, env: { EMAIL: CloudflareSendEmailBinding; SEND_TOKEN: string }): Promise<Response> {
+    if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
+    // Authorize the caller before sending: this Worker spends your sending quota.
+    // Set the secret with `wrangler secret put SEND_TOKEN`; without it every request is refused.
+    const token = /^Bearer +(\S+)$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
+    if (!env.SEND_TOKEN || token !== env.SEND_TOKEN) {
+      return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } });
+    }
+    const sendfn = createSendFn({
+      emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
+      email: { from: 'Acme <no-reply@example.com>' },
+    });
+    await sendfn.email({ userId: 'user-1', to: 'ada@example.com', subject: 'Welcome', text: 'Hello Ada' });
+    return new Response('sent');
+  },
+};
+```
+
+The same factory is available as `sendfn/adapters/cloudflare-email`. Supported fields are `from`, `to`, `cc`, `bcc`, `replyTo`, `subject`, `html`, `text` and custom `headers`. Attachments, templates, scheduling and idempotency keys are not supported: a request with attachments fails with the non-retryable `ATTACHMENTS_UNSUPPORTED` error before the binding is called. `tags` and `metadata` are not sent to Cloudflare. The binding's documented `E_*` error codes become `SendEmailResponse.error.code` unchanged (any other failure is reported as the non-retryable `CLOUDFLARE_EMAIL_ERROR`); `E_RATE_LIMIT_EXCEEDED`, `E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY` are retryable, and every other code is not. `isHealthy()` reports whether a binding is configured and never sends mail.
+
 ### Sending SMS
 
 ```typescript

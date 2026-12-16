@@ -538,6 +538,15 @@ describe('styled presentation contract', () => {
       .toContain('background: var(--uifn-component-accent);');
   });
 
+  it('draws the command input focus ring inside the input, which the root does not clip', () => {
+    const ring = declarationsFor('[data-uifn-component="command"][data-uifn-part="input"]:focus-visible');
+    expect(ring).toContain('box-shadow: inset 0 0 0 var(--uifn-border-width-strong, 2px)');
+    expect(ring).toContain('outline: 0;');
+    const input = declarationBlocksFor('[data-uifn-component="command"][data-uifn-part="input"])').join('\n');
+    expect(input).toContain('border-start-start-radius: max(0px, calc(var(--uifn-component-panel-radius');
+    expect(input).toContain('border-start-end-radius: max(0px, calc(var(--uifn-component-panel-radius');
+  });
+
   it('keeps placeholder pseudo-elements outside :where() so they match', () => {
     expect(sourceStyles).toContain(':where([data-uifn-component="combobox"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]))::placeholder');
     expect(sourceStyles).toContain(':where([data-uifn-component="command"][data-uifn-part="input"]:not([data-uifn-unstyled="true"]))::placeholder');

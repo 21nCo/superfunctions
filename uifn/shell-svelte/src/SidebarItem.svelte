@@ -23,6 +23,7 @@
 
 <script lang="ts">
   import { Badge } from '@uifn/components-svelte/badge';
+  import { styledDefaults } from './styled-defaults.js';
   import { getShellContext } from './context.js';
 
   let {
@@ -35,6 +36,9 @@
     badgeLabel,
     class: className,
     onclick,
+    // The computed name and tooltip apply only with a badge or on the collapsed rail; otherwise the caller's stay.
+    'aria-label': ariaLabel,
+    title,
     ...rest
   }: SidebarItemProps = $props();
 
@@ -63,7 +67,7 @@
   {/if}
   <span data-uifn-shell-part="sidebar-item-label" data-visually-hidden={collapsed ? '' : undefined}>{label}</span>
   {#if hasBadge && !collapsed}
-    <Badge data-uifn-shell-part="sidebar-item-badge" variant="secondary" aria-hidden="true">{badge}</Badge>
+    <Badge {...styledDefaults} data-uifn-shell-part="sidebar-item-badge" variant="secondary" aria-hidden="true">{badge}</Badge>
   {/if}
 {/snippet}
 
@@ -74,8 +78,8 @@
       {href}
       class={className}
       aria-current={current ? 'page' : undefined}
-      aria-label={hasBadge ? accessibleName : undefined}
-      title={collapsed ? accessibleName : undefined}
+      aria-label={hasBadge ? accessibleName : ariaLabel as string | undefined}
+      title={collapsed ? accessibleName : title as string | undefined}
       data-uifn-shell-part="sidebar-item"
       data-current={current ? '' : undefined}
       data-badge={hasBadge ? '' : undefined}
@@ -88,8 +92,8 @@
       class={className}
       {disabled}
       aria-current={current ? 'page' : undefined}
-      aria-label={hasBadge ? accessibleName : undefined}
-      title={collapsed ? accessibleName : undefined}
+      aria-label={hasBadge ? accessibleName : ariaLabel as string | undefined}
+      title={collapsed ? accessibleName : title as string | undefined}
       data-uifn-shell-part="sidebar-item"
       data-current={current ? '' : undefined}
       data-badge={hasBadge ? '' : undefined}

@@ -30,6 +30,7 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
+import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createKyselyInternalCrud, createKyselyRawSql, getKyselySql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
@@ -218,6 +219,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
     };
 
     return {
+      ...unsupportedRelatedPage('kysely'),
       inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
         const modelTable = resolveTable(model);
         const query = db.selectFrom(modelTable);
