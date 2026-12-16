@@ -1,5 +1,7 @@
 import { expect, expectTypeOf, it } from 'vitest';
 import * as client from '../index.js';
+import { OfflineQueue } from '../offline/queue.js';
+import type { QueueContext, QueueContextMismatches, QueueState } from '../offline/queue-context.js';
 import {
   DEFAULT_MAX_UPLOAD_ATTEMPTS,
   DEFAULT_OBSERVE_INTERVAL_MS,
@@ -71,11 +73,35 @@ it('defines capacity, attempt cap, observation interval, and terminal retention'
   expect(DEFAULT_OBSERVE_INTERVAL_MS).toBe(1000);
 });
 
-it('keeps the queue contract internal to the 0.4 client', () => {
-  expectTypeOf<client.FileFnClientConfig['offline']>().toEqualTypeOf<{
-    enabled: boolean;
-    opfsDir?: string;
-  } | undefined>();
-  expect(client).not.toHaveProperty('OfflineQueueError');
-  expect(client).not.toHaveProperty('DEFAULT_OFFLINE_QUEUE_LIMITS');
+declare class QueueWithRequiredRevisionMark {
+  private bumpRevision(markWhenFull: boolean): Promise<void>;
+}
+
+declare class NarrowTimerState {
+  get observeTimer(): QueueState['observeTimer'];
+  set observeTimer(timer: undefined);
+}
+
+declare class QueueWithNarrowTimerState {
+  private readonly state: Omit<QueueState, 'observeTimer'> & NarrowTimerState;
+}
+
+it('checks the forwarding class for missing and incompatible members', () => {
+  type QueueWithoutRevisionMark = Omit<QueueContext, 'bumpRevision'>;
+  type QueueWithWrongSignature = QueueWithoutRevisionMark & QueueWithRequiredRevisionMark;
+  type QueueWithWrongState = Omit<QueueContext, 'state'> & QueueWithNarrowTimerState;
+
+  expectTypeOf<QueueContextMismatches<OfflineQueue>>().toBeNever();
+  expectTypeOf<QueueContextMismatches<QueueWithoutRevisionMark>>().toEqualTypeOf<'bumpRevision'>();
+  expectTypeOf<QueueContextMismatches<QueueWithWrongSignature>>().toEqualTypeOf<'bumpRevision'>();
+  expectTypeOf<QueueContextMismatches<QueueWithWrongState>>().toEqualTypeOf<'state'>();
+});
+
+it('exports the queue contract through the client entry point', () => {
+  expectTypeOf<NonNullable<client.FileFnClientConfig['offline']>['partition']>().toEqualTypeOf<
+    client.OfflineQueuePartition | undefined
+  >();
+  expect(client.OfflineQueue).toBe(OfflineQueue);
+  expect(client.OfflineQueueError).toBeDefined();
+  expect(client.DEFAULT_OFFLINE_QUEUE_LIMITS).toBeDefined();
 });

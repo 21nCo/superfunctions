@@ -1334,11 +1334,14 @@ interface FileArtifactRecord {
 }
 ```
 
-`kind` is whatever the processor declares. Bundled processors use a stable taxonomy:
+A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<id>-<kind><extension>`, where `<kind>` has any character other than letters, digits, `_` and `-` replaced by `_`, `<extension>` is the processor key's final extension when it is a dot and up to 10 letters or digits (otherwise omitted), and `<id>` is an opaque ID derived from the namespace, file, version and kind (it is not the row's `artifactId`). Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a new import of a key in that prefix (repeated separators, backslashes and case included) so an imported object is never overwritten; a retry of an import made earlier still resolves. The extension is the one the processor's key ends with.
+
+`kind` is whatever the processor declares, up to 64 characters, except the three kinds FileFn reserves for its own records (`filefn.processing-run`, `filefn.displaced-object` and `filefn.upload-intent`); a result with one is refused. A result may hold one artifact per kind. The image kinds (`thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, `render-full`) must be an image type FileFn serves inline (PNG, JPEG, WebP, GIF, AVIF or BMP; case, parameters and aliases such as `image/jpg` aside), so SVG or HTML is never stored as an image; a result with any other type for them is refused whole. Every artifact's `mimeType` must be a valid MIME type declaration, as an upload's is, and FileFn stores it as declared. Bundled processors use a stable taxonomy:
 
 | Processor | Kinds emitted |
 | --- | --- |
 | `createThumbnailProcessor` | `thumbnail-<name>` (one per `sizes[].name`) |
+| `createSvgRasterProcessor` | `thumbnail-small` (150 px), `thumbnail-medium` (300 px), `thumbnail-large` (600 px), `render-full` (2048 px) |
 | `createPdfPreviewProcessor` | `pdf-preview-<name>` |
 | `createOCRProcessor` | `ocr-text`, `ocr-hocr`, `ocr-json` |
 | `createImageTransformProcessor` | `image-transform-<suffix>` |
@@ -1347,6 +1350,8 @@ interface FileArtifactRecord {
 | `createCompressionProcessor` | `compressed-<algorithm>` |
 
 Custom processors can declare any string as long as it's stable.
+
+The SVG artifact sizes are maximum long edges. Each artifact is a PNG that preserves transparency and records its actual pixel `width` and `height`, `format: "png"`, and `sourceFormat: "svg"` in metadata.
 
 ## Lifecycle
 
@@ -2690,8 +2695,9 @@ auth: {
 
 Every unauthenticated caller is the same principal, `anonymous`, so FileFn treats an anonymous upload as owned by nobody:
 
-- an unauthenticated caller can upload, but owns nothing: it has no owner's access to what was uploaded (a `public` upload stays readable and listable by anyone; under the default authorizer, a private one needs a read grant made to the principal `anonymous`), it cannot replace or delete it (the default authorizer decides writes and deletes by ownership; only a configured `authorizer` can allow more), and it can never create, list or revoke share links or grants, even with a `canShare` grant;
-- the file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
+- An unauthenticated caller can upload. A public upload is readable by URL and appears in built-in lists for its tenant scope. A private upload can be read by ID through a grant to `anonymous` and is excluded from built-in guest lists.
+- Ownership controls replacement and deletion under the default authorizer. A configured `authorizer` can allow those operations. Unauthenticated callers cannot create, list or revoke share links or grants, even with a `canShare` grant.
+- The file is readable only through its policy's visibility (`public`), a grant, or a share link that an authenticated user created.
 
 Use anonymous mode for public drop-offs. For uploads people should manage afterwards, configure `auth.resolveSession`.
 
@@ -3082,33 +3088,57 @@ Visibility is a per-policy flag that controls who can fetch a file's bytes:
 
 - `public` — anyone with the file URL can download.
 - `private` — only the owner (or a principal with a matching grant) can download.
-- `shared` — same enforcement as `private`, with a UI hint that explicit sharing is expected.
-
-It does **not** control listing — `GET /` always lists files visible to the current principal, regardless of visibility.
+- `shared` — the same access as `private`, with additional read access in the file's tenant under the built-in rules.
 
 ## Public
 
-Public files have download URLs that don't require authentication. The actual transport depends on the storage adapter:
+The storage adapter determines how it serves public files and whether the download URL requires a FileFn session.
 
-- S3 / GCS / Azure / R2 with public buckets — the download URL is the bucket URL (or a CDN URL on top).
-- Adapters with private buckets — the URL is a long-lived signed URL.
-- Local / proxy — the URL hits filefn's `/proxy/files/:fileId/download`, which streams from storage.
+- S3, GCS, Azure or R2 with public buckets use a bucket or CDN URL, which needs no FileFn session.
+- Adapters with private buckets use a signed URL, which needs no FileFn session.
+- Local and proxy adapters stream the bytes from storage through `/proxy/files/:fileId/download`. This route requires a FileFn session cookie or bearer token unless the host sets `auth.required` to `false`.
 
-`public` does not skip the policy check on upload. A 5 GB file uploaded under `public-image` still has to fit `maxSizeBytes`.
+Upload policy checks still apply to public files. A 5 GB file uploaded under `public-image` must still fit `maxSizeBytes`.
 
 ## Private
 
-Private files require:
+Under the built-in rules, any of these allows access to a private file.
 
-- a session cookie / bearer token that resolves to the file's `ownerId`
-- or a matching grant (when grants are enabled)
-- or a valid share-link token
+- A session cookie or bearer token whose authenticated principal ID matches the file's owner ID. This ownership check applies across tenants.
+- A matching read grant.
+- A valid share-link token presented to the share-link download endpoint.
 
-`/:fileId/download` returns `FILEFN_FORBIDDEN` for any other caller.
+`/:fileId/download` returns `FILEFN_FORBIDDEN` when a caller fails the file read check.
 
 ## Shared
 
-`shared` enforces the same rules as `private`. The label exists for clients that want to surface "this file is shareable" in their UI without re-deriving it from grants. The kernel does not branch on `shared` differently from `private`.
+Shared files allow the same access as private files. The built-in read rules also allow a caller in the file's tenant to download a shared file. Clients can use the label to show that a file is shareable.
+
+## Listing
+
+When the host omits the `authorizer` option, `GET /` uses the built-in read rules. It sorts by descending `updatedAt` and then ascending file ID, using the database's collation. SQLite, D1, the memory adapter and a Postgres `C` collation put `file_B` before `file_a`. A Postgres locale collation such as `en_US` puts `file_a` first. The built-in rules include the following files.
+
+- public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
+- the caller's own files in their tenant (a guest owns nothing);
+- files named by the caller's unexpired read grants, including tenant grants.
+
+A caller without a tenant matches files without one. A guest (no principal or the shared `anonymous` principal) lists only public files in that tenant scope. Shared files and files granted to a guest remain readable by ID under the read rules. A public file in another tenant remains downloadable by its URL. The proxy download route requires a FileFn session cookie or bearer token unless the host sets `auth.required` to `false`.
+
+When the database adapter serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later: the memory adapter, or Drizzle on PostgreSQL) and the schema declares related paging, FileFn asks the store for one page of the files the rules allow, grants included, in one bounded read. One read does a bounded amount of work however many grants the caller holds. The store walks the files in list order and tests each against the rules, up to ten positions per file asked for, so a caller whose files lie behind many newer rows of others costs several reads before the portable reads take over. To declare it, pass `getSchemaMap({ relatedPaging: true })` as the adapter's `adapterSchema`, run `superfunctions generate-migration filefn` with the same option (it adds the two grant indexes; the generated SQL does not add the foreign key from `filePermissions.fileId` to `files.fileId` that the declaration names, and reads do not need it), and create the files list index by hand. PostgreSQL needs `CREATE UNIQUE INDEX <namespace>_files_page_idx ON <files table> (<updatedAt column> DESC, <fileId column> ASC)`, with the same collation as the columns. The store may end a read short with a position to resume from, so FileFn reads on until the page is full or `listScanLimit` positions have been looked at. At that limit the portable reads serve the request instead, because they seek the caller's own rows, so rows of other users never leave a page short or empty. A full page can be followed by an empty one, because the store reports further positions without knowing whether the caller can list them. FileFn reads the grants of the granted files it returns once more, so an ended or revoked grant cannot by itself put a file in the page.
+
+Without that declaration, or on another adapter (SQLite, D1, MySQL, Kysely, Prisma), FileFn uses portable reads instead. It queries about one page of rows per built-in rule and grant candidates in chunks of up to 90 file IDs, loading more rows as needed. It checks grants again after reading the file rows. It merges rows in database order, asking the database to order tied heads or heads with different timestamp forms when needed. A caller with many grants costs more queries per page there, in proportion to the number of grants.
+
+If the store matches a row that FileFn's exact rules reject, or a grant is revoked, FileFn skips the row. At `listScanLimit` rejected rows (default 500; with related paging, positions looked at), the page ends early. With a `listCursorKey`, FileFn returns a cursor that resumes after the rejected row even if that row has since been deleted. Without a key, a short page can continue from its last listed file. An empty page without a key ends pagination because it has no authorized position to return.
+
+Set `listCursorKey` to a secret of at least 32 bytes on each instance serving the same list. A sealed cursor starts with `lc1.` and uses AES-256-GCM to protect the position and bind it to the caller's principal and tenant. A modified cursor, a different caller, or a rotated key causes listing to start over. Follow `nextCursor` even after a short or empty page.
+
+`getSchema()` version 2 adds indexes for these reads (`<namespace>_files_tenant_list_idx` and `<namespace>_files_owner_list_idx`). To add the indexes to an existing database, run `superfunctions generate-migration filefn` and apply the migration. The SQLite, D1 and Postgres indexes serve the keyset order. MySQL's generated text-prefix indexes can require a sort of matching rows.
+
+Four-digit UTC ISO timestamps such as `2026-03-20T12:00:00.123Z` sort chronologically. The database collation determines the relative order of other stored timestamp forms, including Python's `2026-03-20T12:00:00.123456+00:00` and `2026-03-20T12:00:00+00:00`. A continuation uses the stored values, so it advances in the same order as the query.
+
+Built-in listing accepts the existing tuple cursor and a bare file ID the caller can list. A cursor with control characters, an oversized file ID or timestamp, or a bare ID that does not exactly match a listable file starts the list over. A cursor issued mid-tie by an earlier version may skip a file once if its file-ID order differs from the database collation.
+
+Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. That path evaluates the files and the caller's grants before sorting and paging.
 
 ## How visibility resolves at request time
 
@@ -3116,20 +3146,20 @@ Private files require:
 flowchart TD
   A[Request: GET /:fileId/download] --> B{visibility}
   B -- public --> R[200 + storage URL]
-  B -- private/shared --> C{principalId matches ownerId?}
+  B -- private/shared --> C{authenticated principal ID matches the file owner ID?}
   C -- yes --> R
-  C -- no --> D{grants enabled?}
-  D -- no --> Forbidden[403 FORBIDDEN]
-  D -- yes --> E{matching grant with canRead?}
+  C -- no --> D{shared file in the caller's tenant?}
+  D -- yes --> R
+  D -- no --> E{matching grant with canRead?}
   E -- yes --> R
-  E -- no --> Forbidden
+  E -- no --> Forbidden[403 FILEFN_FORBIDDEN]
 ```
 
 Share-link downloads bypass the principal/grant check by carrying their own token.
 
 ## Implementation note
 
-Visibility flows through the `Authorizer` interface. The default authorizer (`createDefaultAuthorizer`) implements the table above. Replace it (`composeAuthorizers`, custom `AuthorizerStrategy`) when you want richer rules — e.g. tenant-wide read for org admins.
+The diagram shows the built-in download rules. Supply an `Authorizer` to add rules such as tenant-wide reads for org admins. Use `createDefaultAuthorizer` for role-aware authorization, or compose your own strategies with `composeAuthorizers`.
 
 ## Picking the right visibility
 
@@ -3620,7 +3650,9 @@ See [Core Concepts › Grants](../core-concepts/grants) for the conceptual overv
 
 ## Enabling
 
-Grants are wired through the `Authorizer`. The default authorizer (`createDefaultAuthorizer`) reads from `filePermissions` automatically when grants exist on a file. To explicitly opt in, configure:
+Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and read grants that name the caller's user or tenant, with bounded file listing. Role grants are not matched by the built-in rules; use `createDefaultAuthorizer` (below) for them. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing).
+
+To use the grants-aware default authorizer explicitly (for example, for role grants or to compose it with your own rules), pass it in:
 
 ```ts
 import { createDefaultAuthorizer } from "@filefn/server";
@@ -4038,7 +4070,7 @@ filefn ships an opt-in processing pipeline backed by `@filefn/processing`. Proce
 
 ```ts
 import { createFileFn } from "@filefn/server";
-import { createThumbnailProcessor, createPdfPreviewProcessor } from "@filefn/processing";
+import { createThumbnailProcessor, createSvgRasterProcessor, createPdfPreviewProcessor } from "@filefn/processing";
 
 const fileFn = createFileFn({
   database: db, storage,
@@ -4053,6 +4085,7 @@ const fileFn = createFileFn({
         format: "jpeg",
         quality: 80,
       }),
+      createSvgRasterProcessor(),
       createPdfPreviewProcessor({
         sizes: [{ name: "preview", width: 1024, height: 1024 }],
       }),
@@ -4063,11 +4096,14 @@ const fileFn = createFileFn({
 
 `enabled: false` (default) means the routes and events still exist, but uploads don't trigger processors.
 
+`createSvgRasterProcessor` requires `@filefn/processing` 0.4.3 or later.
+
 ## Bundled processors
 
 | Function | What it produces | Notes |
 | --- | --- | --- |
 | `createThumbnailProcessor` | One artifact per size in `sizes` (`thumbnail-<name>`) | Uses the runtime's image library; `sharp` on Node, native primitives on Bun. |
+| `createSvgRasterProcessor` | `thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, and `render-full` | Accepts `image/svg+xml` and emits transparent PNGs. |
 | `createPdfPreviewProcessor` | One raster artifact per size (`pdf-preview-<name>`) | Renders the first page. |
 | `createCompressionProcessor` | A `gzip` or `deflate` artifact (`compressed-<algorithm>`) | For text-heavy files. |
 | `createOCRProcessor` | `ocr-text` (and optionally `ocr-hocr`, `ocr-json`) | Pluggable provider via `OCRProcessorProvider`. Bundled `createTesseractJsOCRProvider` works in Node. |
@@ -4076,6 +4112,10 @@ const fileFn = createFileFn({
 | `createAudioProcessor` | `audio-waveform`, `audio-transcoded-<codec>`, `audio-metadata` | Pluggable provider via `AudioProcessorProvider`. Bundled `createCommandAudioProvider` shells out to `ffmpeg`. |
 
 Each processor declares `supportedMimeTypes` — the kernel only invokes processors that match the upload's MIME.
+
+The processing container also enables `svg-raster` whenever `FILEFN_PROCESSORS` includes `thumbnail`. SVG rendering fits the image inside each output size, preserving aspect ratio. It lowers the render density when needed to keep the decoded canvas within 4096 × 4096 pixels and fails if the canvas still exceeds that limit.
+
+The SVG renderer uses in-memory input, ignores script and event handlers, and has no base URL for loading resources outside the file. In an image-specific upload policy, add `image/svg+xml` explicitly because `image/*` excludes SVG. A policy that includes `*/*` or omits `contentTypes` allows SVG. The original SVG remains an attachment download.
 
 ## Anatomy of a processor
 
@@ -4092,6 +4132,8 @@ interface ProcessorResult {
   error?: string;
 }
 ```
+
+`supportedMimeTypes` entries match a version's declared type exactly, except the `*/*` wildcard, which matches every type, and `image/svg+xml`, which also matches it ignoring case and parameters, so an upload declared `IMAGE/SVG+XML` reaches an SVG processor. A processor matched that way receives the lowercase type without parameters; `createSvgRasterProcessor` ignores case and parameters itself.
 
 `getData()` lazily loads the file bytes. Processors that only need metadata can skip the call.
 
@@ -6736,7 +6778,7 @@ async queue(batch: MessageBatch, env: Env, ctx: ExecutionContext) {
 `createProcessingJobHandler(fileFn)` runs the configured processors for each message and records artifacts through that FileFn instance. Artifacts and run rows are written once per job idempotency key. Each processor that finishes writes a run row (kind `filefn.processing-run`) after its artifacts, and a redelivered job skips processors that have one. `processing.completed` is at least once: once every processor has a run row, the job emits it and then records that it did in another run row. A delivery that fails or is evicted before that record emits it again on the next delivery, with `artifactsCreated` counting the job's artifacts across its deliveries. Overlapping deliveries of one job can each emit it, and a delivery that finds the completion recorded emits nothing. Processors that share a name are told apart by their position among the processors with that name. Run rows have no stored object, and the artifact list, lookup and download operations never return them. A `processing.started`, `processing.completed` or `processing.failed` listener that throws, or whose promise rejects, is logged: the job's outcome does not change and the other listeners still receive the event.
 
 - A job whose file version is gone, before or after its writes, is acknowledged and dropped once it has removed the rows left for that version and the objects they name. The rows are removed last, so a cleanup that fails (a reference scan or object delete error) keeps them and is retried, and the next delivery resumes it. A job dropped this way emits `processing.completed` only when the delete lands after the job emitted it and before the job's re-check of the version once the completion is recorded; otherwise it emits neither `processing.completed` nor `processing.failed`. A cleanup that fails on the last delivery is not retried: the job is still dropped without `processing.failed`, the handler logs an error naming the kept rows, and those rows and their objects stay. An object this delivery uploaded before it wrote the object's row is removed best effort. A delete removes the file's version objects and releases their quota before it lists the file's artifacts, so a delete that fails later can be retried, and artifacts a job finished writing earlier are removed by the delete, even if the job already reported `processing.completed`. Neither removes an object that another file's version or artifact references with the same key in the same storage target.
-- A processor failure calls `message.retry()`. A processor that throws, returns `success: false`, returns something other than an object, returns a `success` that is not a boolean, returns `success: true` without an `artifacts` array, or returns an artifact that lacks a non-empty `kind` and `storageKey`, a string `mimeType` or `Uint8Array` `data`, or that has the reserved kind `filefn.processing-run`, has failed, and nothing it returned is stored; `artifacts: []` is a successful run with no output. Set `maxRetries` to the consumer's `max_retries` (Cloudflare's default is 3): on the delivery whose `attempts` exceeds it, the handler emits `processing.failed` and acknowledges the message.
+- A processor failure calls `message.retry()`. A processor that throws, returns `success: false`, returns something other than an object, returns a `success` that is not a boolean, returns `success: true` without an `artifacts` array, or returns an artifact that lacks a non-empty `kind` and `storageKey`, a string `mimeType` or `Uint8Array` `data`, that has the reserved kind `filefn.processing-run`, that repeats a kind, that has a kind over 64 characters, whose `mimeType` is not a valid MIME type declaration, or whose `thumbnail-small`, `thumbnail-medium`, `thumbnail-large` or `render-full` artifact is not an image type FileFn serves inline (see [Artifacts](../core-concepts/artifacts)), has failed, and nothing it returned is stored; `artifacts: []` is a successful run with no output. Set `maxRetries` to the consumer's `max_retries` (Cloudflare's default is 3): on the delivery whose `attempts` exceeds it, the handler emits `processing.failed` and acknowledges the message.
 - `retryDelaySeconds` (handler) and `delaySeconds` (producer) accept at most 86400, the 24-hour limit Cloudflare Queues sets on message delays; a larger value throws when the handler or producer is created.
 - A message body that is not a processing job is acknowledged and dropped. Optional fields over 512 characters (`requestId`, `jobId`, `idempotencyKey`) are ignored rather than rejected.
 - Each artifact's `metadata.processing` holds `{ processor, durationMs, idempotencyKey, storageTarget }`. FileFn reserves that key and overwrites a processor's own `processing` metadata.
@@ -6877,7 +6919,7 @@ And register a render profile that maps `"preview"` to the `watermarked` artifac
 
 - Processors run sequentially within a single `complete` call (or in a single queue worker). For parallel execution, split into multiple processors with disjoint output `kind`s.
 - Processor failures are isolated — one processor's exception doesn't block the others. The `processing.failed` event fires per processor.
-- Outputs are content-addressable when [Dedup](../features/dedup) is on. Reuse `storageKey` patterns that allow reuse across files where appropriate.
+- With [Dedup](../features/dedup) on, versions can share a source object, but FileFn does not use a processor's `storageKey` as the object key: it keeps only the key's extension as a suggestion and stores each artifact under a key of its own per version and kind (see [Artifacts](../core-concepts/artifacts)).
 
 ## See also
 
@@ -7316,7 +7358,7 @@ Run FileFn processing jobs in a container image with sharp, ffmpeg and tesseract
 docker build --platform linux/amd64 -f filefn/processing/container/Dockerfile -t filefn-processing .
 ```
 
-The image (`node:22-trixie-slim`) has `ffmpeg`, `tesseract` with English language data, and `sharp` compiled against Debian's libvips, which reads PDFs through poppler. It runs the `thumbnail`, `pdf-preview` and `ocr` processors (`FILEFN_PROCESSORS`); OCR calls the native `tesseract` command, and PDF previews are the rasterized first page (`metadata.renderMode: "page-rasterized"`). Audio and video processors are not offered yet.
+The image (`node:22-trixie-slim`) has `ffmpeg`, `tesseract` with English language data, and `sharp` compiled against Debian's libvips, which reads PDFs through poppler. It runs `thumbnail`, `svg-raster`, `pdf-preview` and `ocr` by default. Selecting `thumbnail` in `FILEFN_PROCESSORS` also enables `svg-raster`. OCR calls the native `tesseract` command. PDF previews contain the rasterized first page (`metadata.renderMode: "page-rasterized"`). Audio and video processors are not offered yet.
 
 ## Routes
 
@@ -7912,7 +7954,7 @@ In a `remote` environment, `ProcessingContainer` (below) starts the region's pro
 | `FILEFN_R2_ACCESS_KEY_ID`, `FILEFN_R2_SECRET_ACCESS_KEY` | A token that can read and write this bucket. |
 | `FILEFN_DATABASE`, `DATABASE_URL` | `./db.mjs` in the image, and the Worker's `CONTAINER_DATABASE_URL`: the same regional Postgres. |
 | `FILEFN_NAMESPACE` | The FileFn namespace of `createFiles` below (FileFn's default here, so leave both unset). |
-| `FILEFN_PROCESSORS` | The names in `containerProcessors` below (`thumbnail,pdf-preview,ocr`). |
+| `FILEFN_PROCESSORS` | Use the names in `containerProcessors` below (`thumbnail,svg-raster,pdf-preview,ocr`). The container automatically adds `svg-raster` whenever this list includes `thumbnail`. |
 | `FILEFN_PROCESSING_MAX_RETRIES` | The consumer's `max_retries` (3). |
 | `FILEFN_CONTAINER_MAX_CONCURRENT_JOBS` | At least the consumer's `max_concurrency` (2); otherwise extra deliveries wait, get 503 and use up their attempts. |
 | `FILEFN_CONTAINER_TOKEN` | The Worker's `FILEFN_CONTAINER_TOKEN` secret. |
@@ -8013,9 +8055,9 @@ import type { AuthFnServer } from "authfn";
 import { resolveFileFnPrincipal } from "./auth";
 import type { Env } from "./env";
 
-// The processors the container runs (its FILEFN_PROCESSORS). The Worker only enqueues jobs
-// for them; the container decides which apply to a file and runs them.
-const containerProcessors: Processor[] = ["thumbnail", "pdf-preview", "ocr"].map((name) => ({
+// Worker stubs accept any MIME type (*/*) to enqueue a job. The container selects processors
+// for the file from FILEFN_PROCESSORS, which automatically includes svg-raster with thumbnail.
+const containerProcessors: Processor[] = ["thumbnail", "svg-raster", "pdf-preview", "ocr"].map((name) => ({
   name,
   supportedMimeTypes: ["*/*"],
   async process() {
@@ -8057,7 +8099,7 @@ export function createFiles(env: Env, ctx: ExecutionContext, database: Adapter, 
 
 FileFn is created per request so that `runtime.defer` uses that request's `ctx.waitUntil`; see [Cloudflare Workers](./cloudflare-workers) for the base path, background work and rate-limit rules that come with that.
 
-With `FILEFN_PROCESSING: "remote"`, every completed upload enqueues one `filefn.processing` job. Keep the processor names equal to the container's `FILEFN_PROCESSORS` and its `FILEFN_NAMESPACE` equal to this FileFn's namespace (the table above lists every container variable that must match). With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
+With `FILEFN_PROCESSING: "remote"`, the Worker stubs accept any MIME type (`*/*`) and enqueue one `filefn.processing` job per completed upload. The container decides which processors run for each file using its own `FILEFN_PROCESSORS`. It adds `svg-raster` whenever `thumbnail` is listed, even with `FILEFN_PROCESSORS=thumbnail`. List `svg-raster` explicitly on both sides for clarity, as shown above. Leave the container's `FILEFN_NAMESPACE` unset unless it must match a non-default namespace of this FileFn. With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
 
 ## Processing container
 
@@ -8102,7 +8144,7 @@ function containerEnv(env: Env): Record<string, string> {
     FILEFN_R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
     FILEFN_DATABASE: "./db.mjs",
     DATABASE_URL: env.CONTAINER_DATABASE_URL,
-    FILEFN_PROCESSORS: "thumbnail,pdf-preview,ocr",
+    FILEFN_PROCESSORS: "thumbnail,svg-raster,pdf-preview,ocr",
     FILEFN_PROCESSING_MAX_RETRIES: "3",
     FILEFN_CONTAINER_MAX_CONCURRENT_JOBS: "2",
     FILEFN_CONTAINER_TOKEN: env.FILEFN_CONTAINER_TOKEN,
@@ -8279,6 +8321,10 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. With `getSchemaMap({ relatedPaging: true })` declared on an adapter that serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later; the memory adapter or Drizzle on PostgreSQL), the store selects the page in one bounded read, grants included, however many grants the caller holds; other adapters use portable reads. Schema version 2 adds two list indexes, and `relatedPaging` declares the relation from `filePermissions.fileId` to `files.fileId` and adds two grant indexes, and you create a files list index by hand (see the visibility page). Run `superfunctions generate-migration filefn` and apply the migration.
+- FileFn server 0.8.0 requires the [schema version 2 upgrade](./schema) before serving traffic. Concurrent keyed inits share one session, and retries see `409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` while admission is undecided. Marked inits verify the authenticated replay scope before allocation, and replays report the stored session state and version when available.
+- **Breaking (`@filefn/server` 0.7.6, for processors and `importObject` callers):** a processor result is now refused when it emits SVG, HTML or any non-inline image type for `thumbnail-small`, `thumbnail-medium`, `thumbnail-large` or `render-full`, repeats a kind, emits a kind over 64 characters or an invalid `mimeType`; and `importObject` refuses a new import of a key under `filefn/generated-artifacts/` (a retry of an earlier import still resolves). `@filefn/server` 0.7.6 stores every artifact a processor generates under a key of its own, `filefn/generated-artifacts/<id>-<kind>.<extension>` (`<id>` is an opaque ID derived from the namespace, file, version and kind), unique to the namespace, file, version and kind. Before, it used the processor's key, which the bundled processors derive from the source key alone: deduplicated versions shared artifact objects, a long source key could produce a key too long to store, and a key could name an object imported earlier, which processing overwrote. `importObject` now refuses a key in that prefix. An artifact row written before this change keeps its key until the version is processed again, which records the new key and leaves the old object for cleanup. Processing also refuses a result whose artifact kind is over 64 characters, that repeats a kind, whose `mimeType` is not a valid MIME type declaration, or whose `thumbnail-small`, `thumbnail-medium`, `thumbnail-large` or `render-full` artifact is not an image type FileFn serves inline (PNG, JPEG, WebP, GIF, AVIF or BMP, case, parameters and aliases such as `image/jpg` aside), so SVG or HTML is never stored as an image. Types are stored as declared. A `supportedMimeTypes` entry of `image/svg+xml` now also matches a version declared with other case or parameters; other entries still match exactly.
+- `@filefn/processing` 0.4.3 adds `createSvgRasterProcessor`. It produces three PNG thumbnails and a `render-full` PNG from SVG uploads. The processing container enables it alongside `thumbnail`. The original SVG remains an attachment download.
 - **Breaking (Python `filefn` 0.3.0):** the Python package needs Python 3.11 or later and Pillow 13.0.0 or later, the first Pillow release without known image decoder advisories. Python processing refuses a source over `max_file_bytes` (50 MiB by default) while reading it, an image over 100,000,000 pixels from its header, and a PDF over `PdfPreviewConfig.maxPages` (100 by default), or one whose page count needs more work than the bounded preflight allows, before rasterizing it. An encrypted PDF reaches that opener only when FileFn has checked that it uses the `/Standard` security handler with supported crypt filters for both its streams and its strings and opens with an empty user password (revisions 2 to 5 with the standard library; revision 6, AES-256, only with the optional `filefn[pdf]` extra, which installs `cryptography` and also checks a revision 5 or 6 file's `/Perms`). Every other encrypted PDF gets a placeholder preview and is never opened. The opener's own work to count such a PDF's pages is bounded by the opener, not by FileFn; the source size cap, the page ceiling before any page loads and the pixel ceiling still apply. A job's artifacts are held in memory until every processor has run; together their data may hold at most `max_artifact_bytes` (alias `maxArtifactBytes`, 200 MiB by default), and a job over it is refused the same way. A refusal reports `FILEFN_PROCESSING_INPUT_TOO_LARGE`, stores no artifact from any processor of the job, and is terminal: `run_processing` lists it under `rejections` with `retryable` false and emits `processing.failed`. Artifact `metadata` a processor returns must now be plain JSON (a `dict` with string keys, `list` or `tuple`, `str`, `int`, finite `float`, `bool` or `None`), nested at most 32 levels, with at most 10,000 values, 1,048,576 characters and `int`s of at most 4,300 digits; before, it was stored as given. Other metadata, such as a `datetime`, `Decimal`, `set` or `bytes` value, fails that processor alone: it is listed under `errors` and none of its artifacts is stored. Like any other processor failure it leaves the job retryable only when nothing refused the input: a refusal by any processor or by the source read still makes the job terminal. Convert such values in the processor (for example a `datetime` to an ISO 8601 string).
 - Upload init and complete that cannot verify a stored size return `500 FILEFN_STORAGE_STAT_UNAVAILABLE` with the message `Upload size cannot be verified`. A complete whose proxy parts are missing returns `409 FILEFN_UPLOAD_INCOMPLETE` with the message `Upload incomplete`. Neither response names the storage adapter or the upload session.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
@@ -8392,9 +8438,11 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `authorizer` | `Authorizer` | `createDefaultAuthorizer({ db, namespace })` | Custom permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path. |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
-Default authorizer reads `filefn_file_permissions` and respects ownership.
+Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](/docs/core-concepts/visibility#listing).
 
 ## Quota
 
@@ -8955,8 +9003,9 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `storageUploadId` | string? | Adapter-specific multipart id. |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
-| `idempotencyKey` | string? | Per (owner, tenant). |
+| `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
 | `idempotencyPayloadHash` | string? | |
+| `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
@@ -8965,8 +9014,173 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 Indexes:
 
 - PK on `uploadSessionId`.
-- Unique partial: `(ownerId, COALESCE(tenantId, ''), idempotencyKey)` where `idempotencyKey IS NOT NULL`.
+- Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
+
+Pause writes to the upload sessions table during reconciliation and the upgrade to schema version 2. Make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails.
+
+The statements below are for the default namespace. FileFn compares owners, tenants and keys exactly. The first pair is for PostgreSQL and SQLite 3.15 or later, whose default collations (the ones FileFn's schema generators and the supported ORMs use) compare text exactly. On MySQL 8 or later use the second pair. It detects collisions using the key column's collation and compares identities as bytes, including trailing spaces. Run it after `SET SESSION sql_mode = CONCAT(@@sql_mode, ',ANSI_QUOTES');`. Replace `2026-11-29T12:00:00.000Z` with the current UTC time in the same form: `expiresAt` holds ISO timestamps written that way, so comparing them as text compares the times.
+
+First list the sessions whose key the unique index would treat as equal to a session of another identity: another owner or tenant (a null tenant matches only a null tenant), or a byte-distinct key that the MySQL column's collation treats as equal. Such a key is not a retry of one upload: for example, a raw client key that a pre-0.8 server stored without its owner and tenant, chosen alike by two callers, and each session holds its own owner's replay identity. The reconciliation leaves every row in such a group alone. The index cannot be created while any collisions remain. Resolve each by hand: clearing a key on one session costs only that owner's replay (a later retry with that key starts a new session), never the other owner's.
+
+```sql
+SELECT s."idempotencyKey", s."uploadSessionId", s."ownerId", s."tenantId"
+FROM filefn_upload_sessions s
+WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
+  SELECT 1 FROM filefn_upload_sessions o
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
+    AND NOT (o."idempotencyKey" = s."idempotencyKey" AND o."ownerId" = s."ownerId"
+      AND COALESCE(o."tenantId" = s."tenantId", o."tenantId" IS NULL AND s."tenantId" IS NULL))
+)
+ORDER BY s."idempotencyKey", s."createdAt";
+```
+
+Then, among the sessions of one exact key, owner and tenant, keep the key on the one a retry must reach and clear it on the others: completed, then publishing or completing (expired or not, since such a completion can still finish), then an unexpired in-progress session, then an unexpired pending one, then everything else (an expired pending or in-progress session, or an ended one: expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish or still take parts, and the key never stays on an expired session while a live one exists. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session.
+
+```sql
+UPDATE filefn_upload_sessions
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+WHERE "uploadSessionId" IN (
+  SELECT "uploadSessionId" FROM (
+    SELECT DISTINCT s."uploadSessionId"
+    FROM filefn_upload_sessions s
+    JOIN filefn_upload_sessions o
+      ON o."idempotencyKey" = s."idempotencyKey"
+      AND o."uploadSessionId" <> s."uploadSessionId"
+      AND o."ownerId" = s."ownerId"
+      AND COALESCE(o."tenantId" = s."tenantId", o."tenantId" IS NULL AND s."tenantId" IS NULL)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM filefn_upload_sessions m
+      WHERE m."idempotencyKey" = s."idempotencyKey"
+        AND NOT (m."ownerId" = s."ownerId"
+          AND COALESCE(m."tenantId" = s."tenantId", m."tenantId" IS NULL AND s."tenantId" IS NULL))
+    ) AND (
+        CASE
+          WHEN o.status = 'completed' THEN 0
+          WHEN o.status IN ('publishing', 'completing') THEN 1
+          WHEN o.status = 'in_progress' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN o.status = 'pending' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        o."createdAt", o."uploadSessionId"
+      ) < (
+        CASE
+          WHEN s.status = 'completed' THEN 0
+          WHEN s.status IN ('publishing', 'completing') THEN 1
+          WHEN s.status = 'in_progress' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN s.status = 'pending' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        s."createdAt", s."uploadSessionId"
+      )
+  ) losers
+);
+```
+
+On MySQL:
+
+```sql
+SELECT s."idempotencyKey", s."uploadSessionId", s."ownerId", s."tenantId"
+FROM filefn_upload_sessions s
+WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
+  SELECT 1 FROM filefn_upload_sessions o
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
+    AND NOT (CAST(o."idempotencyKey" AS BINARY) = CAST(s."idempotencyKey" AS BINARY) AND CAST(o."ownerId" AS BINARY) = CAST(s."ownerId" AS BINARY)
+      AND CAST(o."tenantId" AS BINARY) <=> CAST(s."tenantId" AS BINARY))
+)
+ORDER BY s."idempotencyKey", s."createdAt";
+```
+
+```sql
+UPDATE filefn_upload_sessions
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+WHERE "uploadSessionId" IN (
+  SELECT "uploadSessionId" FROM (
+    SELECT DISTINCT s."uploadSessionId"
+    FROM filefn_upload_sessions s
+    JOIN filefn_upload_sessions o
+      ON CAST(o."idempotencyKey" AS BINARY) = CAST(s."idempotencyKey" AS BINARY)
+      AND o."uploadSessionId" <> s."uploadSessionId"
+      AND CAST(o."ownerId" AS BINARY) = CAST(s."ownerId" AS BINARY)
+      AND CAST(o."tenantId" AS BINARY) <=> CAST(s."tenantId" AS BINARY)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM filefn_upload_sessions m
+      WHERE m."idempotencyKey" = s."idempotencyKey"
+        AND NOT (CAST(m."idempotencyKey" AS BINARY) = CAST(s."idempotencyKey" AS BINARY)
+          AND CAST(m."ownerId" AS BINARY) = CAST(s."ownerId" AS BINARY)
+          AND CAST(m."tenantId" AS BINARY) <=> CAST(s."tenantId" AS BINARY))
+    ) AND (
+        CASE
+          WHEN o.status = 'completed' THEN 0
+          WHEN o.status IN ('publishing', 'completing') THEN 1
+          WHEN o.status = 'in_progress' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN o.status = 'pending' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        o."createdAt", o."uploadSessionId"
+      ) < (
+        CASE
+          WHEN s.status = 'completed' THEN 0
+          WHEN s.status IN ('publishing', 'completing') THEN 1
+          WHEN s.status = 'in_progress' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN s.status = 'pending' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        s."createdAt", s."uploadSessionId"
+      )
+  ) losers
+);
+```
+
+Generate the PostgreSQL upgrade with `@superfunctions/cli` 0.2.4 or later. Earlier versions name the camelCase `idempotencyKey` column unquoted in `CREATE INDEX`, so PostgreSQL folds it to `idempotencykey` and the statement fails on a table the ORM created. With an earlier CLI, apply the upgrade to schema version 2 by hand instead (PostgreSQL, default namespace):
+
+```sql
+BEGIN;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS admission TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_idem_idx ON filefn_upload_sessions ("idempotencyKey");
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_index i
+    WHERE i.indexrelid = to_regclass('filefn_sessions_idem_idx')
+      AND i.indrelid = 'filefn_upload_sessions'::regclass
+      AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
+      AND i.indnkeyatts = 1 AND i.indpred IS NULL AND pg_get_indexdef(i.indexrelid, 1, true) = '"idempotencyKey"'
+      AND NOT COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean, false)
+  ) THEN
+    RAISE EXCEPTION 'filefn_sessions_idem_idx must uniquely index idempotencyKey';
+  END IF;
+END
+$$;
+CREATE INDEX IF NOT EXISTS filefn_sessions_expires_idx ON filefn_upload_sessions ("expiresAt");
+COMMIT;
+```
+
+If the same name identifies an incompatible index, the upgrade aborts. Correct the index, then rerun the transaction. After it commits successfully, record schema version 2 for the `filefn` namespace in the host's schema-version tracker, if it keeps one. For the CLI's default tracker:
+
+```sql
+UPDATE _superfunctions_schema_versions SET version = 2, updated_at = CURRENT_TIMESTAMP WHERE namespace = 'filefn';
+INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at)
+  SELECT 'filefn', 2, CURRENT_TIMESTAMP
+  WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = 'filefn');
+```
+
+### List indexes
+
+Schema version 2 also adds the indexes that bounded listing reads (see [Listing](/docs/core-concepts/visibility#listing)). Add them to an existing PostgreSQL database with the same transaction style, before the version record above:
+
+```sql
+CREATE INDEX IF NOT EXISTS filefn_files_tenant_list_idx ON filefn_files ("tenantId", visibility, "updatedAt", "fileId");
+CREATE INDEX IF NOT EXISTS filefn_files_owner_list_idx ON filefn_files ("ownerId", "tenantId", "updatedAt", "fileId");
+```
+
+A host that declares related paging (`getSchemaMap({ relatedPaging: true })`) also needs these, with the same collation as the columns:
+
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_files_page_idx ON filefn_files ("updatedAt" DESC, "fileId" ASC);
+CREATE INDEX IF NOT EXISTS filefn_perms_user_read_idx ON filefn_file_permissions ("userId", "canRead", "fileId", "expiresAt");
+CREATE INDEX IF NOT EXISTS filefn_perms_tenant_read_idx ON filefn_file_permissions ("tenantId", "canRead", "fileId", "expiresAt");
+```
 
 ## `filefn_upload_parts`
 
@@ -9559,7 +9773,9 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | default | Permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |

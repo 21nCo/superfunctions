@@ -55,20 +55,39 @@ for (const [composition, host] of [['render', 'SECTION'], ['asChild', 'UL']] as 
   });
 }
 
-test('a portalled styled Select keeps its root size and its ancestor density', async ({ page }) => {
-  await page.goto('/browser/index.html');
-  await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
-  await page.evaluate(() => window.__UIFN_PHASE11_REACT__.setupSizedSelect());
-  const list = page.getByRole('listbox', { name: 'Sized options' });
-  await expect(list).toBeVisible();
-  expect(await list.evaluate((node) => node.parentElement === document.body)).toBe(true);
-  await expect(list).toHaveAttribute('data-uifn-size', 'lg');
-  await expect(list).toHaveAttribute('data-uifn-density', 'compact');
-  // The lg size wins over the compact density for the rows, as it does on the trigger.
-  const rowSize = await page.getByRole('option', { name: 'Alpha' }).evaluate((node) => getComputedStyle(node).minBlockSize);
-  const triggerSize = await page.getByRole('combobox', { name: 'Sized select' }).evaluate((node) => getComputedStyle(node).minBlockSize);
-  expect(rowSize).toBe('48px');
-  expect(triggerSize).toBe('48px');
-  expect(await list.evaluate((node) => getComputedStyle(node).getPropertyValue('--uifn-styled-controls-size').trim())).toBe('2rem');
-  expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
-});
+for (const [component, role, row] of [
+  ['select', 'listbox', 'option'],
+  ['combobox', 'listbox', 'option'],
+  ['combobox-inline', 'listbox', 'option'],
+  ['menu', 'menu', 'menuitem'],
+  ['context-menu', 'menu', 'menuitem'],
+] as const) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`a styled ${component} popup keeps its root size and ancestor density in ${colorScheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.goto('/browser/index.html');
+      await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+      await page.evaluate(({ component, colorScheme }) => {
+        document.documentElement.style.colorScheme = colorScheme;
+        window.__UIFN_PHASE11_REACT__.setupSizedPopup(component);
+      }, { component, colorScheme });
+      const popup = page.getByRole(role);
+      await expect(popup).toBeVisible();
+      if (component === 'combobox-inline') {
+        expect(await popup.evaluate((node) => Boolean(node.closest('[data-uifn-density="compact"]')))).toBe(true);
+      } else {
+        expect(await popup.evaluate((node) => node.parentElement === document.body)).toBe(true);
+        await expect(popup).toHaveAttribute('data-uifn-portal-size', 'lg');
+        await expect(popup).toHaveAttribute('data-uifn-portal-density', 'compact');
+      }
+      const option = popup.getByRole(row, { name: 'Alpha' });
+      await expect(option).toHaveCSS('min-block-size', '48px');
+      if (component === 'select') {
+        await expect(page.getByRole('combobox', { name: 'Sized select' })).toHaveCSS('min-block-size', '48px');
+      }
+      if (component === 'context-menu') await expect(option).toHaveCSS('column-gap', '12px');
+      expect(await popup.evaluate((node) => getComputedStyle(node).getPropertyValue('--uifn-styled-controls-size').trim())).toBe('2rem');
+      expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
+    });
+  }
+}

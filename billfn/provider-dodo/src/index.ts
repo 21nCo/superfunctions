@@ -14,6 +14,7 @@ import type {
   BillFnRefundChargeInput,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
+  BillFnLinkedSubscriptionInput,
   BillFnSyncSubscriptionInput,
   BillFnVerifiedBillingState,
   BillFnVerifyCheckoutInput
@@ -279,6 +280,38 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     };
   }
 
+  // One catalog-free implementation serves both reads; the sync read's input is a subtype.
+  const readSubscription = async (input: (BillFnSyncSubscriptionInput & { priceKind?: undefined }) | BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null> => {
+    const providerSubscriptionId = input.subscription.providerSubscriptionId;
+    if (!providerSubscriptionId) {
+      if (!input.price && input.subscription.providerChargeId) {
+        const payment = await getPayment(input.subscription.providerChargeId);
+        const kind = classifyDodoPayment(payment);
+        if (kind === 'subscription' || (kind === 'unknown' && input.priceKind !== 'one_time')) {
+          throw unusableDodoRead(`payment ${input.subscription.providerChargeId}`);
+        }
+        const state = mapDodoPaymentState(payment, 'one_time');
+        if (state.subscriptionStatus === 'pending') {
+          throw unusableDodoRead(`payment ${input.subscription.providerChargeId}`);
+        }
+        return state;
+      }
+      throw createBillFnError({
+        code: 'BILLFN_VALIDATION_ERROR',
+        message: 'Dodo subscription sync requires providerSubscriptionId'
+      });
+    }
+    const record = await get('subscriptions', providerSubscriptionId);
+    if (!input.price && (
+      readString(record, ['subscription_id']) !== providerSubscriptionId ||
+      !DODO_SUBSCRIPTION_STATUSES.has(readString(record, ['status']) ?? '')
+    )) {
+      throw unusableDodoRead(`subscription ${providerSubscriptionId}`);
+    }
+    return mapDodoSubscriptionState(record);
+
+  };
+
   return {
     provider: 'dodo',
     capabilities: {
@@ -286,6 +319,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       verifyCheckout: true,
       cancelSubscription: true,
       syncSubscription: true,
+      syncLinkedSubscription: true,
       restorePurchases: true,
       webhookIngestion: true,
       changeSubscription: true,
@@ -443,16 +477,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       const state = mapDodoSubscriptionState(response);
       return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
     },
-    async fetchSubscription(input: BillFnSyncSubscriptionInput) {
-      const providerSubscriptionId = input.subscription.providerSubscriptionId;
-      if (!providerSubscriptionId) {
-        throw createBillFnError({
-          code: 'BILLFN_VALIDATION_ERROR',
-          message: 'Dodo subscription sync requires providerSubscriptionId'
-        });
-      }
-      return mapDodoSubscriptionState(await get('subscriptions', providerSubscriptionId));
-    },
+    fetchLinkedSubscription: readSubscription,
+    fetchSubscription: readSubscription,
     async cancelSubscription(input: BillFnCancelSubscriptionInput) {
       const providerSubscriptionId = input.subscription.providerSubscriptionId;
       if (!providerSubscriptionId) {
@@ -1291,7 +1317,7 @@ function dodoWebhookRecordKind(type: string, data: Record<string, unknown>): Dod
  */
 function mapDodoWebhookState(kind: DodoRecordKind, data: Record<string, unknown>): BillFnVerifiedBillingState | undefined {
   if (kind === 'subscription') {
-    return mapDodoSubscriptionState(data);
+    return readString(data, ['subscription_id']) ? mapDodoSubscriptionState(data) : undefined;
   }
   if (kind === 'other') {
     return undefined;

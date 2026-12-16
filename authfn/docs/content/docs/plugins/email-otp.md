@@ -98,6 +98,8 @@ For `purpose: 'sign-in' | 'sign-up'`, a successful verify also issues a session 
 | --- | --- |
 | `authfn_otp_challenges` | One row per active challenge: `{ id, purpose, email, codeHash, attemptCount, expiresAt, consumedAt, deliveryMetadata, createdAt, updatedAt }`. The index `idx_authfn_otp_challenges_email_created_at` (`email, createdAt, id`) serves the per-email budget; generate a migration to add it to an existing database. |
 
+Your app removes expired challenges by calling `auth.pruneExpiredAuthRecords()` while this plugin is enabled. Only challenges past the retention rules are deleted; see [Sessions → Cleaning up expired sessions](../core-concepts/sessions#cleaning-up-expired-sessions).
+
 The plaintext code is never stored. Verification compares `codeHash` against the supplied code.
 
 ## Lifecycle

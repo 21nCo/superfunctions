@@ -227,8 +227,10 @@ export const uploadSchemas = {
     (data.status === undefined || data.status === "completed") &&
     (data.versionConfirmed === undefined || data.versionConfirmed === true) &&
     (data.completionStarted === undefined || data.completionStarted === false),
-  part: (data: unknown): data is { etag: string; recorded?: boolean } =>
+  part: (data: unknown): data is { etag?: string; recorded?: boolean } =>
     isObject(data) && optional(data.etag, isString) && optional(data.recorded, isBoolean),
+  proxyPart: (data: unknown): data is { etag: string; recorded: true } =>
+    isObject(data) && typeof data.etag === "string" && data.etag.trim().length > 0 && data.recorded === true,
 } as const;
 
 export interface HttpClient {
@@ -417,7 +419,7 @@ function pageBaseUrl(): string | undefined {
   return typeof href === "string" ? href : undefined;
 }
 
-function resolveUrl(url: string, base: string): URL | undefined {
+function resolveUrl(url: string, base?: string): URL | undefined {
   try {
     return new URL(url, base);
   } catch {
@@ -444,9 +446,10 @@ const PART_ROUTE = /^\/upload\/[^/]+\/parts\/\d+$/;
 
 function createPartUrlResolver(
   baseUrl: string,
+  boundPageBase?: string,
 ): (url: string) => { url: string; toFileFn: boolean; toPartRoute: boolean; routePath: string | null } {
   return (url) => {
-    const pageBase = pageBaseUrl();
+    const pageBase = boundPageBase ?? pageBaseUrl();
     const base = resolveUrl(baseUrl || "/", pageBase ?? NO_LOCATION_ORIGIN);
     const target = resolveUrl(url, pageBase ?? NO_LOCATION_ORIGIN);
     if (!base || !target) return { url, toFileFn: false, toPartRoute: false, routePath: null };
@@ -494,10 +497,33 @@ const keyedAnswers = new WeakSet<object>();
 export const initWasKeyed = (response: object): boolean => keyedAnswers.has(response); // its request sent a non-empty x-idempotency-key (the caller's or an auth header's) once Fetch strips tab, LF, CR and space
 
 export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpClientOptions = {}): HttpClient {
+  return buildHttpClient(config, httpOptions);
+}
+
+/** Capture the service when the client is configured, before individual replay passes start. */
+export function createReplayHttpClientFactory(config: FileFnClientConfig): (options: HttpClientOptions) => HttpClient {
+  const location = pageBaseUrl();
+  const pageBase = location === undefined ? undefined : resolveUrl(location)?.href;
+  const service = resolveUrl(config.baseUrl || "/", pageBase);
+  return (options) => {
+    // API routes append a path to a service URL without credentials, a query, or a fragment.
+    if (!service || (service.protocol !== "http:" && service.protocol !== "https:") ||
+        service.href !== service.origin + service.pathname) {
+      throw new TypeError("Offline replay requires a resolvable HTTP(S) service base URL");
+    }
+    return buildHttpClient(config, options, { baseUrl: service.href, pageBase: pageBase ?? service.href });
+  };
+}
+
+function buildHttpClient(
+  config: FileFnClientConfig,
+  httpOptions: HttpClientOptions,
+  replay?: { baseUrl: string; pageBase: string },
+): HttpClient {
   const retryOptions = resolveRetryOptions(config.retryOptions);
-  const baseUrl = config.baseUrl.replace(/\/$/, "");
+  const baseUrl = (replay?.baseUrl ?? config.baseUrl).replace(/\/$/, "");
   const transport = resolveTransport(config);
-  const resolvePartUrl = createPartUrlResolver(baseUrl);
+  const resolvePartUrl = createPartUrlResolver(baseUrl, replay?.pageBase);
 
   async function readResponseBody(response: Response): Promise<{
     rawBody: string;
@@ -612,6 +638,7 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
           headers,
           body: raw ? body.data : body ? JSON.stringify(body) : undefined,
           credentials: transport.credentials,
+          ...(replay ? { redirect: "error" as const } : {}),
           signal,
         });
 
@@ -955,10 +982,9 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
             headers: requestHeaders,
             body,
             credentials: toFileFn ? transport.credentials : "omit",
-            // FileFn's verified part route is never followed elsewhere: a
-            // redirect fails the request (a network error, retried), so no
-            // other host's answer is read as FileFn's.
-            ...(partRequest ? { redirect: "error" as const } : {}),
+            // Verified part requests and authenticated FileFn replay PUTs fail
+            // on redirects before their headers can go to another service.
+            ...(partRequest || (replay && toFileFn) ? { redirect: "error" as const } : {}),
             signal,
           });
 
@@ -968,11 +994,10 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
           // answer stay an uncoded HTTP error: never a FileFn code.
           const contentType =
             typeof response.headers?.get === "function" ? response.headers.get("content-type") : null;
-          // A failure or a JSON answer is decoded. A successful non-JSON
-          // answer, an empty-body FileFn proxy-part success included, still
-          // reads its ETag header as before (0.4 behavior).
-          if (!response.ok || (contentType && contentType.includes("application/json"))) {
-            const decoded = await decodeFileFnResult(response, uploadSchemas.part, partRequest);
+          // FileFn's verified part route always answers with a body to decode.
+          if (!response.ok || partRequest || (contentType && contentType.includes("application/json"))) {
+            const schema = partRequest ? uploadSchemas.proxyPart : uploadSchemas.part;
+            const decoded = await decodeFileFnResult(response, schema, partRequest);
             if (decoded.kind !== "ok") throw decoded.error;
             return { etag: decoded.data.etag || "", recorded: decoded.data.recorded };
           }

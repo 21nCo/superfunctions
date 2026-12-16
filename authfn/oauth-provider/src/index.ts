@@ -1,4 +1,5 @@
-import type { AuthFnPlugin } from 'authfn';
+import { findUserById } from 'authfn/core/users';
+import type { AuthFnPlugin, AuthFnRuntimeConfig } from 'authfn';
 import { createAuthorizeRoutes } from './authorize/index.js';
 import { createDeviceRoutes, createDeviceSchema, validateDeviceConfig } from './device/index.js';
 import { createIntrospectionRoute } from './introspection/index.js';
@@ -15,7 +16,7 @@ import {
   OAUTH_PROVIDER_PLUGIN_NAME,
   readOAuthProviderRuntimeConfig
 } from './runtime.js';
-import { createOAuthProviderSchema } from './store.js';
+import { createOAuthProviderSchema, eraseOAuthUserData, type OAuthStore } from './store.js';
 import { createTokenRoute } from './token/index.js';
 import type { OAuthProviderPluginConfig, OAuthProviderPluginRuntimeConfig } from './types.js';
 
@@ -37,8 +38,22 @@ export { OAUTH_METADATA_PATH } from './metadata/index.js';
 export { OAUTH_REGISTRATION_PATH } from './registration/index.js';
 export { OAUTH_REVOCATION_PATH } from './revocation/index.js';
 export { OAUTH_TOKEN_PATH } from './token/index.js';
-export { disconnectOAuthClient, revokeOAuthGrant, verifyOAuthAccessToken, type OAuthStore } from './store.js';
+export {
+  disconnectOAuthClient,
+  eraseOAuthUserData,
+  OAuthUserDeletedError,
+  revokeOAuthGrant,
+  verifyOAuthAccessToken,
+  type OAuthStore
+} from './store.js';
 export * from './types.js';
+
+function hookStore(config: AuthFnRuntimeConfig | undefined): OAuthStore {
+  if (!config) {
+    throw new Error('Account deletion hook ran without the AuthFn config');
+  }
+  return { database: config.database, namespace: config.namespace };
+}
 
 /**
  * OAuth 2.1 authorization server for AuthFn: RFC 8414 metadata, the
@@ -64,6 +79,27 @@ export function authFnOAuthProviderPlugin(
       ...[...createRegistrationSchema(), ...createDeviceSchema()]
         .filter((table) => !config.schema!.some((own) => own.modelName === table.modelName))
     ] : createOAuthProviderSchema(),
+    // Account deletion erases the user's provider data once the user row is
+    // gone, so a hook that vetoes the deletion (the app's own, or another
+    // plugin's) never costs the user their connected apps. By then the
+    // user's credentials are already dead (validity reads the user), and a
+    // request still running undoes its own writes (`fenceDeletedUser`). The
+    // default `observe` policy keeps a failed sweep from stopping other
+    // plugins' after-deletion hooks; it is reported as `authfn.plugin.failed`,
+    // and calling `eraseOAuthUserData` again finishes it.
+    hooks: {
+      afterAccountDelete: async (ctx, result) => {
+        await eraseOAuthUserData(hookStore(ctx.config), result.userId);
+      },
+      // A delete whose acknowledgement was lost reports a failure although
+      // the user row is gone; erase only when it really is.
+      afterAccountDeleteFailure: async (ctx, failure) => {
+        const store = hookStore(ctx.config);
+        if (!(await findUserById(store, failure.userId))) {
+          await eraseOAuthUserData(store, failure.userId);
+        }
+      }
+    },
     validateConfig: (runtimeConfig) => {
       const runtime = readOAuthProviderRuntimeConfig(runtimeConfig);
       validateRegistrationConfig(runtime.registration);

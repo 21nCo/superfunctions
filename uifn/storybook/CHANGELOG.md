@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.34
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.0.29
+
+- Align exact UIfn dependencies with the styled data display release.
+
+## 0.0.28
+
+- Align exact UIfn dependencies with the Combobox filter fix.
+
 ## 0.0.27
 
 - Align exact UIfn dependencies with the styled selection follow-ups.

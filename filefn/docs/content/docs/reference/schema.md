@@ -25,8 +25,9 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `storageUploadId` | string? | Adapter-specific multipart id. |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
-| `idempotencyKey` | string? | Per (owner, tenant). |
+| `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
 | `idempotencyPayloadHash` | string? | |
+| `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
@@ -35,8 +36,173 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 Indexes:
 
 - PK on `uploadSessionId`.
-- Unique partial: `(ownerId, COALESCE(tenantId, ''), idempotencyKey)` where `idempotencyKey IS NOT NULL`.
+- Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
+
+Pause writes to the upload sessions table during reconciliation and the upgrade to schema version 2. Make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails.
+
+The statements below are for the default namespace. FileFn compares owners, tenants and keys exactly. The first pair is for PostgreSQL and SQLite 3.15 or later, whose default collations (the ones FileFn's schema generators and the supported ORMs use) compare text exactly. On MySQL 8 or later use the second pair. It detects collisions using the key column's collation and compares identities as bytes, including trailing spaces. Run it after `SET SESSION sql_mode = CONCAT(@@sql_mode, ',ANSI_QUOTES');`. Replace `2026-11-29T12:00:00.000Z` with the current UTC time in the same form: `expiresAt` holds ISO timestamps written that way, so comparing them as text compares the times.
+
+First list the sessions whose key the unique index would treat as equal to a session of another identity: another owner or tenant (a null tenant matches only a null tenant), or a byte-distinct key that the MySQL column's collation treats as equal. Such a key is not a retry of one upload: for example, a raw client key that a pre-0.8 server stored without its owner and tenant, chosen alike by two callers, and each session holds its own owner's replay identity. The reconciliation leaves every row in such a group alone. The index cannot be created while any collisions remain. Resolve each by hand: clearing a key on one session costs only that owner's replay (a later retry with that key starts a new session), never the other owner's.
+
+```sql
+SELECT s."idempotencyKey", s."uploadSessionId", s."ownerId", s."tenantId"
+FROM filefn_upload_sessions s
+WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
+  SELECT 1 FROM filefn_upload_sessions o
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
+    AND NOT (o."idempotencyKey" = s."idempotencyKey" AND o."ownerId" = s."ownerId"
+      AND COALESCE(o."tenantId" = s."tenantId", o."tenantId" IS NULL AND s."tenantId" IS NULL))
+)
+ORDER BY s."idempotencyKey", s."createdAt";
+```
+
+Then, among the sessions of one exact key, owner and tenant, keep the key on the one a retry must reach and clear it on the others: completed, then publishing or completing (expired or not, since such a completion can still finish), then an unexpired in-progress session, then an unexpired pending one, then everything else (an expired pending or in-progress session, or an ended one: expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish or still take parts, and the key never stays on an expired session while a live one exists. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session.
+
+```sql
+UPDATE filefn_upload_sessions
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+WHERE "uploadSessionId" IN (
+  SELECT "uploadSessionId" FROM (
+    SELECT DISTINCT s."uploadSessionId"
+    FROM filefn_upload_sessions s
+    JOIN filefn_upload_sessions o
+      ON o."idempotencyKey" = s."idempotencyKey"
+      AND o."uploadSessionId" <> s."uploadSessionId"
+      AND o."ownerId" = s."ownerId"
+      AND COALESCE(o."tenantId" = s."tenantId", o."tenantId" IS NULL AND s."tenantId" IS NULL)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM filefn_upload_sessions m
+      WHERE m."idempotencyKey" = s."idempotencyKey"
+        AND NOT (m."ownerId" = s."ownerId"
+          AND COALESCE(m."tenantId" = s."tenantId", m."tenantId" IS NULL AND s."tenantId" IS NULL))
+    ) AND (
+        CASE
+          WHEN o.status = 'completed' THEN 0
+          WHEN o.status IN ('publishing', 'completing') THEN 1
+          WHEN o.status = 'in_progress' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN o.status = 'pending' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        o."createdAt", o."uploadSessionId"
+      ) < (
+        CASE
+          WHEN s.status = 'completed' THEN 0
+          WHEN s.status IN ('publishing', 'completing') THEN 1
+          WHEN s.status = 'in_progress' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN s.status = 'pending' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        s."createdAt", s."uploadSessionId"
+      )
+  ) losers
+);
+```
+
+On MySQL:
+
+```sql
+SELECT s."idempotencyKey", s."uploadSessionId", s."ownerId", s."tenantId"
+FROM filefn_upload_sessions s
+WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
+  SELECT 1 FROM filefn_upload_sessions o
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
+    AND NOT (CAST(o."idempotencyKey" AS BINARY) = CAST(s."idempotencyKey" AS BINARY) AND CAST(o."ownerId" AS BINARY) = CAST(s."ownerId" AS BINARY)
+      AND CAST(o."tenantId" AS BINARY) <=> CAST(s."tenantId" AS BINARY))
+)
+ORDER BY s."idempotencyKey", s."createdAt";
+```
+
+```sql
+UPDATE filefn_upload_sessions
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+WHERE "uploadSessionId" IN (
+  SELECT "uploadSessionId" FROM (
+    SELECT DISTINCT s."uploadSessionId"
+    FROM filefn_upload_sessions s
+    JOIN filefn_upload_sessions o
+      ON CAST(o."idempotencyKey" AS BINARY) = CAST(s."idempotencyKey" AS BINARY)
+      AND o."uploadSessionId" <> s."uploadSessionId"
+      AND CAST(o."ownerId" AS BINARY) = CAST(s."ownerId" AS BINARY)
+      AND CAST(o."tenantId" AS BINARY) <=> CAST(s."tenantId" AS BINARY)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM filefn_upload_sessions m
+      WHERE m."idempotencyKey" = s."idempotencyKey"
+        AND NOT (CAST(m."idempotencyKey" AS BINARY) = CAST(s."idempotencyKey" AS BINARY)
+          AND CAST(m."ownerId" AS BINARY) = CAST(s."ownerId" AS BINARY)
+          AND CAST(m."tenantId" AS BINARY) <=> CAST(s."tenantId" AS BINARY))
+    ) AND (
+        CASE
+          WHEN o.status = 'completed' THEN 0
+          WHEN o.status IN ('publishing', 'completing') THEN 1
+          WHEN o.status = 'in_progress' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN o.status = 'pending' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        o."createdAt", o."uploadSessionId"
+      ) < (
+        CASE
+          WHEN s.status = 'completed' THEN 0
+          WHEN s.status IN ('publishing', 'completing') THEN 1
+          WHEN s.status = 'in_progress' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN s.status = 'pending' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        s."createdAt", s."uploadSessionId"
+      )
+  ) losers
+);
+```
+
+Generate the PostgreSQL upgrade with `@superfunctions/cli` 0.2.4 or later. Earlier versions name the camelCase `idempotencyKey` column unquoted in `CREATE INDEX`, so PostgreSQL folds it to `idempotencykey` and the statement fails on a table the ORM created. With an earlier CLI, apply the upgrade to schema version 2 by hand instead (PostgreSQL, default namespace):
+
+```sql
+BEGIN;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS admission TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_idem_idx ON filefn_upload_sessions ("idempotencyKey");
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_index i
+    WHERE i.indexrelid = to_regclass('filefn_sessions_idem_idx')
+      AND i.indrelid = 'filefn_upload_sessions'::regclass
+      AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
+      AND i.indnkeyatts = 1 AND i.indpred IS NULL AND pg_get_indexdef(i.indexrelid, 1, true) = '"idempotencyKey"'
+      AND NOT COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean, false)
+  ) THEN
+    RAISE EXCEPTION 'filefn_sessions_idem_idx must uniquely index idempotencyKey';
+  END IF;
+END
+$$;
+CREATE INDEX IF NOT EXISTS filefn_sessions_expires_idx ON filefn_upload_sessions ("expiresAt");
+COMMIT;
+```
+
+If the same name identifies an incompatible index, the upgrade aborts. Correct the index, then rerun the transaction. After it commits successfully, record schema version 2 for the `filefn` namespace in the host's schema-version tracker, if it keeps one. For the CLI's default tracker:
+
+```sql
+UPDATE _superfunctions_schema_versions SET version = 2, updated_at = CURRENT_TIMESTAMP WHERE namespace = 'filefn';
+INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at)
+  SELECT 'filefn', 2, CURRENT_TIMESTAMP
+  WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = 'filefn');
+```
+
+### List indexes
+
+Schema version 2 also adds the indexes that bounded listing reads (see [Listing](/docs/core-concepts/visibility#listing)). Add them to an existing PostgreSQL database with the same transaction style, before the version record above:
+
+```sql
+CREATE INDEX IF NOT EXISTS filefn_files_tenant_list_idx ON filefn_files ("tenantId", visibility, "updatedAt", "fileId");
+CREATE INDEX IF NOT EXISTS filefn_files_owner_list_idx ON filefn_files ("ownerId", "tenantId", "updatedAt", "fileId");
+```
+
+A host that declares related paging (`getSchemaMap({ relatedPaging: true })`) also needs these, with the same collation as the columns:
+
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_files_page_idx ON filefn_files ("updatedAt" DESC, "fileId" ASC);
+CREATE INDEX IF NOT EXISTS filefn_perms_user_read_idx ON filefn_file_permissions ("userId", "canRead", "fileId", "expiresAt");
+CREATE INDEX IF NOT EXISTS filefn_perms_tenant_read_idx ON filefn_file_permissions ("tenantId", "canRead", "fileId", "expiresAt");
+```
 
 ## `filefn_upload_parts`
 

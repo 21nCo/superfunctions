@@ -10,6 +10,7 @@ const packagePaths = new Map([
   ['@uifn/patterns', 'patterns'],
   ['@uifn/sf', 'sf'],
   ['@uifn/shell', 'shell'],
+  ['@uifn/shell-svelte', 'shell-svelte'],
 ]);
 
 function lanePolicyCheck() {
@@ -57,6 +58,7 @@ export function runExperimentalVerification(options = {}) {
     run(process.execPath, ['scripts/verify-uifn-patterns.mjs']),
     run(process.execPath, ['scripts/verify-uifn-sf.mjs']),
     run('npm', ['run', 'verify:uifn-shell']),
+    run('npm', ['run', 'verify:uifn-shell-svelte']),
   ];
   if (fixture) checks.push({ command: `experimental-fixture:${fixture}`, ok: false, status: 1, stdout: '', stderr: 'Synthetic experimental lane failure.' });
   return {

@@ -367,6 +367,40 @@ Before replacing attached partition indexes, replica identity indexes, unique in
 `NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
 changes with the owning application. Apply in a transaction without concurrent schema changes.
 
+### AuthFn v4 token-table upgrades on SQLite
+
+Run `superfunctions generate-migration` against the v3 database, with the same
+adapter mappings and persistent attachments the migration will run with, on
+Node.js 22.13 or later (the CLI proves the plan with `node:sqlite`). For
+Drizzle, pass the token table in `adapter.drizzle.schema` and the tracker as
+`adapter.drizzle.schemaVersionsTable`, with explicit column names. For Prisma,
+map the token delegate in `adapter.prisma.modelMap` and expose the marker field
+in the generated client. An existing marker must be nullable, writable, have
+TEXT affinity and default to NULL. The tracker must store the version as an
+INTEGER.
+
+The CLI stops before previewing or writing any file, naming the object, when it
+finds a TEMP shadow, a trigger on an affected table, an incompatible or
+dependent marker, an unresolved plugin, an occupied index name, an index
+replacement that would leave an incoming foreign key without a parent key, or
+another library in the same run that changes the token table or the tracker
+or writes the same tracker row. Correct the reported schema or mapping, or
+generate the other library separately, and regenerate from v3.
+
+The generated migration checks the catalog and the tracker row, runs the
+planned DDL, checks the catalog again and advances the tracker only when every
+check holds, all in one transaction. It rolls back with the tracker still at
+v3 if the schema changed after generation: an object that shadows the token
+table or tracker, a reordered or detached attachment, or SQL that drops,
+renames or recreates the marker. Apply the file with the runner for your
+adapter (Drizzle's `migrate()` with the file and its `meta/_journal.json`
+entry, or `prisma migrate deploy`) and stop on the first error. A runner that
+continues after an error rolls the whole file back and cannot record v4. After
+a rollback, correct the schema and regenerate. Updating the tracker timestamp
+keeps its storage type. Kysely configurations are not supported for this
+upgrade yet: the CLI cannot read the token table mapping from a Kysely config
+and refuses before generating.
+
 ### Generating migrations with Drizzle Kit
 
 For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and
@@ -3935,6 +3969,24 @@ The `authfn_sessions` table has the following canonical columns (the exact colum
 
 Index on `userId`, `tokenHash`, `expiresAt`. Your migrations from `auth.getSchema()` will set this up — see [Adapters → Database](../adapters/database).
 
+## Cleaning up expired sessions
+
+Expired sessions stay in `authfn_sessions` until your app deletes them. Run `auth.pruneExpiredAuthRecords()` from a job you own (a cron trigger, a queue consumer or an admin route) to apply a retention window:
+
+```ts
+const result = await auth.pruneExpiredAuthRecords({
+  createdBefore: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000), // keep 30 days
+  limit: 500 // per kind of record; defaults to 100, at most 1000
+});
+// { deleted, hasMore, sessions: { deleted, hasMore }, plugins: { emailOtp: { deleted, hasMore } } }
+```
+
+- A record is deleted only when it was created **before** `createdBefore` and has also **expired** at or before `now` (defaults to the current time and is never later than the server clock). Active, revoked-but-unexpired and recent rows are kept. Choose a retention window that fits your own policy; AuthFn does not pick one.
+- The call works through AuthFn's configured adapter, namespace and enabled plugins. It needs no product tables and no extra secrets. With the Email OTP plugin it also removes expired `authfn_otp_challenges`; challenges still counted by the per-email limits (younger than `emailAttemptWindowSeconds`) are kept whatever `createdBefore` says, as are challenges younger than a day (or than the longest challenge lifetime or per-email window, if longer) and any challenge created after the oldest challenge that has not yet expired (so a newer expired code never brings back an older live one). This guard is namespace-wide: while one long-lived challenge is still live (for example a direct `sendOtpChallenge` call with a long `challengeTtlSeconds`), challenges created after it are kept until every live challenge created at or before their creation time has expired, so a run can report `deleted: 0` for challenges even though expired rows remain. Later runs delete a row once every live challenge created at or before its creation time has expired and the other retention checks pass. If your code calls `sendOtpChallenge` directly with a longer `emailAttemptWindowSeconds`, pick a `createdBefore` older than that window. OAuth Provider artifacts are not covered.
+- `limit` bounds the work per kind of record. `hasMore: true` means more eligible rows were found than `limit`; call again until it is `false`. Repeating a call never deletes a row that is not eligible, so it is safe to retry after a storage error, including on D1 where a worker invocation may stop part-way: nothing is lost, the next run picks up the remaining rows.
+- Each batch selects row ids, then deletes them in chunks with the same two checks, so a row whose expiry was extended in between is kept.
+- Invalid `createdBefore`, `now` or `limit` fail with `AUTHFN_VALIDATION_ERROR` before anything is deleted.
+
 ## API key sessions
 
 When a request authenticates via `Authorization: Bearer ak_…` (with the API keys plugin enabled), authfn issues a synthetic session: `type: 'api-key'`, `methods: ['api-key']`. In the TypeScript `authfn` package (0.5.0 and later), the session also carries `credential: { type: 'api-key', id }`, a user-owned key acts as its owner (`actorType: 'user'`, `actorId` = owner's user ID), and a key whose owner was deleted or is disabled fails authentication (401) and no session is issued. In `authfn` 0.7.0 and later, `AuthFnSession` is the union `AuthFnUserSession | AuthFnApiKeySession`, so checking `session.type === 'api-key'` narrows `session.credential` to a required value and `session.type === 'session'` narrows it to `undefined`. An unowned service key keeps `actorType: 'api-key'` with the key ID as `actorId`. The Python SDK (0.2.0 and later) applies the same actor, `credential` and owner rules, without typed scopes; see [SDKs → Python](../sdk/python#api-key-sessions). In the TypeScript `authfn` package (0.6.0 and later), every session carries `scopes`: interactive cookie and bearer sessions get `['*']` and API-key sessions get the key's stored scopes that the registry can grant; call `requireScopes(session, needed)` to enforce them (see [Plugins → API keys → Scopes](../plugins/api-keys#scopes)). API key sessions are not persisted in `authfn_sessions`; the API key record itself is the source of truth. Revoking the key invalidates all of its sessions immediately.
@@ -5132,7 +5184,7 @@ Client methods return the canonical success/error envelope instead of throwing f
 
 **AuthFn** is a self-hosted authentication kernel you mount on the stack you already have. Compose a server runtime from a small set of plugins, drop it into your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs.
 
-**Status:** pre-1.0. `authfn` is 0.11.0 on npm and every `@authfn/*` package is 0.x, so minor releases can change the API; the HTTP envelope and error codes are kept stable across 0.x (see the [changelog](./reference/changelog)). The Python package (`authfn` 0.3.0 on PyPI) is alpha. The Swift client has no tagged release yet: you install it from the repository's `dev` branch. `@authfn/oidc-issuer` is not published yet.
+**Status:** pre-1.0. `authfn` is on [npm](https://www.npmjs.com/package/authfn) (see the package page for the current version) and every `@authfn/*` package is 0.x, so minor releases can change the API; the HTTP envelope and error codes are kept stable across 0.x (see the [changelog](./reference/changelog)). The Python package (`authfn` 0.3.0 on PyPI) is alpha. The Swift client has no tagged release yet: you install it from the repository's `dev` branch. `@authfn/oidc-issuer` is not published yet.
 
 It is intentionally _unopinionated_ where it matters and _opinionated_ where it pays off:
 
@@ -5870,6 +5922,8 @@ For `purpose: 'sign-in' | 'sign-up'`, a successful verify also issues a session 
 | Table | Purpose |
 | --- | --- |
 | `authfn_otp_challenges` | One row per active challenge: `{ id, purpose, email, codeHash, attemptCount, expiresAt, consumedAt, deliveryMetadata, createdAt, updatedAt }`. The index `idx_authfn_otp_challenges_email_created_at` (`email, createdAt, id`) serves the per-email budget; generate a migration to add it to an existing database. |
+
+Your app removes expired challenges by calling `auth.pruneExpiredAuthRecords()` while this plugin is enabled. Only challenges past the retention rules are deleted; see [Sessions → Cleaning up expired sessions](../core-concepts/sessions#cleaning-up-expired-sessions).
 
 The plaintext code is never stored. Verification compares `codeHash` against the supplied code.
 
@@ -8523,7 +8577,7 @@ The gateway:
 1. Classifies the route and derives a stable identity key from trusted request material. Email/password and OTP flows may use a normalized, keyed email digest; session, refresh, revoke, API-key, OAuth-callback, handoff, deletion, and email-change flows should use a verified opaque routing handle.
 2. Reads or atomically claims `{ identityKey, regionId, epoch, state }` in the placement directory.
 3. Resolves the region through a private cell registry. The registry owns the destination handle; placement never contains a URL or service binding.
-4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, path and query, audience, nonce, and request-body digest.
+4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
 5. Dispatches internally. A cell verifies the assertion, atomically claims its nonce, and rereads placement before rate limiting, authentication hooks, database reads/writes, OTP delivery, token issuance, or any other auth side effect.
 
 The cell returns a signed mismatch only when it can prove `executionStarted: false`. The gateway refreshes placement and retries exactly once. Other failures, an unsigned mismatch, a second mismatch, or any response after execution began are returned without retry.
@@ -8606,6 +8660,27 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## Request binding
+
+The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
+
+Earlier releases bound the request with the clear path and query plus an unkeyed body digest (the legacy binding). Two settings cover a mixed-version deployment:
+
+| Setting | TypeScript | Python | Default |
+| --- | --- | --- | --- |
+| Gateway: binding to send | `requestBinding: 'keyed' \| 'legacy'` | `CanonicalGatewayOptions(request_binding="keyed" \| "legacy")` | `keyed` |
+| Cell: accept the legacy binding | `routing.cell.acceptLegacyRequestBinding` | `CanonicalRoutingConfig(accept_legacy_request_binding=...)` | `true` |
+
+A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. The binding never changes routing, placement, retry, or mismatch behavior.
+
+Change bindings in this order, finishing each step everywhere before the next:
+
+1. Upgrade every cell. Cells keep accepting the legacy binding, so gateways not yet upgraded keep working. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
+2. Switch every gateway to the keyed binding (the default). In TypeScript, the cell's `authfn.routing.placement_lookup` event (`outcome: 'validated'`) and the gateway's `authfn.routing.forwarded` event carry `requestBinding`, so you can confirm that no legacy assertions remain. The Python gateway and cell emit no routing events: confirm that every Python gateway instance runs a release with the keyed binding and does not set `request_binding="legacy"` (an earlier release sends the legacy binding whatever its configuration), and for TypeScript cells that receive Python gateway traffic, check the cell events as well.
+3. Set `acceptLegacyRequestBinding: false` on every cell.
+
+Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
+
 ## Route ownership matrix
 
 | Route family | Gateway action | Identity source | Cell behavior |
@@ -8664,10 +8739,12 @@ Run these drills before rollout and quarterly afterward:
 - deny directory reads and confirm no regional handler or delivery provider runs;
 - remove a cell binding and confirm the error contains no internal target;
 - replay and body-modify a captured assertion and confirm rejection;
+- confirm that a captured assertion contains no path, query string, password, or body digest;
 - move an identity during OTP, session refresh, OAuth callback, and handoff flows;
 - fail each migration callback before activation and verify placement stays fenced unless source recovery succeeds;
 - fail target resume and source resume independently, and verify neither region is published active before it is ready;
 - rotate the signing key with mixed-version gateway/cell deployments;
+- step through the request-binding sequence and its rollback with mixed-version gateway/cell deployments;
 - verify discovery issuer, OAuth redirect URI, cookie names/domain, browser origins, and native return paths remain canonical before and after a move.
 
 ## Rollout
@@ -11344,6 +11421,11 @@ interface AuthFnServerConfig {
 interface AuthFnServer {
   router: Router;
   provider: AuthProvider<AuthFnSession>;
+  pruneExpiredAuthRecords(input: {
+    createdBefore: Date;
+    now?: Date;
+    limit?: number;
+  }): Promise<AuthFnPruneExpiredAuthRecordsResult>;
   getSchema(): AuthFnSchemaDefinition;
   openApi?(): Record<string, unknown>;
 }
@@ -11355,6 +11437,7 @@ The server wraps the incoming database with authfn's combined schema before any 
 | --- | --- |
 | `router` | Framework-neutral router mounted through an `@superfunctions/http-*` adapter. |
 | `provider` | Auth provider for authenticating requests inside other Superfunctions or application routes. |
+| `pruneExpiredAuthRecords()` | Deletes one bounded batch of expired sessions and plugin records past a retention cutoff; see [Sessions → Cleaning up expired sessions](../core-concepts/sessions#cleaning-up-expired-sessions). |
 | `getSchema()` | Combined core and plugin schema. |
 | `openApi()` | OpenAPI document for the enabled plugin set; present only when `openApi` is enabled on the app. |
 

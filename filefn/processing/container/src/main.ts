@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import {
   createOCRProcessor,
   createPdfPreviewProcessor,
+  createSvgRasterProcessor,
   createThumbnailProcessor,
   type Processor,
 } from '@filefn/processing';
@@ -67,6 +68,8 @@ function buildProcessors(config: ContainerConfig): Processor[] {
     switch (name) {
       case 'thumbnail':
         return createThumbnailProcessor();
+      case 'svg-raster':
+        return createSvgRasterProcessor();
       case 'pdf-preview':
         return createPdfPreviewProcessor();
       case 'ocr':

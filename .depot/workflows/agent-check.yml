@@ -6,18 +6,19 @@ name: Agent check (Depot CI trial)
 #   depot ci run --workflow .depot/workflows/agent-check.yml
 #
 # `depot ci run` uploads the checkout's uncommitted changes as a patch, which Depot CI applies after actions/checkout.
-# As tried (depot CLI 2.103), the patch carries changes to tracked files and untracked files under .depot/, but not
-# other untracked files (a new test file, say) or ignored ones: run `git add -N <file>` (intent to add; nothing is
-# staged) on new files first so they travel. The job commits the patch, then selects packages the way a pull request
-# run of ci.yml does (scripts/ci-plan.mjs in affected mode, against the merge base with dev): the changed packages and
-# their dependents.
+# Run `git add -N <file>` (intent to add; nothing is staged) on new files first so they travel. Without an exact
+# command the job commits the patch, then selects packages the way a pull request run of ci.yml does
+# (scripts/ci-plan.mjs in affected mode, against the merge base with dev): the changed packages and their dependents.
 #
 # To check given packages instead, write their Turbo filters, one per line, to .depot/agent-check.filters (for example
 # `--filter=@datafn/core`). The file must stay untracked and not ignored, so the patch carries it; the job leaves it
 # out of its commit. Delete it afterwards and never commit it.
 #
-# It runs only when started by hand, never on pushes or pull requests, and the job guard skips every pull_request run
-# whose head is another repository, so a fork's pull request can never start it.
+# remote-check (dot-agents) also sends automatic checks here, as an exact command in .depot/agent-check.command. The
+# shared script .depot/shared/85e8a598b24b654639dd668c705f028aff648b59/depot-agent-check.sh (dot-agents, pinned by commit and
+# SHA-256 below) validates it and runs it as an isolated user that can reach none of the job's credentials. Update the
+# pin as dot-agents docs/remote-check.md describes. The next line is the opt-in remote-check looks for.
+# remote-check: command-file job=check isolation=user
 
 on:
   workflow_dispatch:
@@ -42,6 +43,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -49,15 +51,40 @@ jobs:
           node-version: "22"
 
       # setup-node's own npm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
-      - name: Cache npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # An exact command gets a copy of what is restored here, but its install, as the isolated user, is never saved.
+      - name: Restore npm downloads
+        id: npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
           key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
           restore-keys: depot-npm-node22-
 
+      - name: Verify the shared script and read the command
+        id: exact
+        shell: bash
+        run: |
+          # No command file: a manual run (package selection), which needs no isolation. This also lets a branch that adds
+          # the script run manually before it is merged, because the pinned blob is read from the checked-out commit.
+          if [ ! -e .depot/agent-check.command ] && [ ! -L .depot/agent-check.command ]; then
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          script_commit='85e8a598b24b654639dd668c705f028aff648b59'
+          script_sha256='fcaff1eb2ed06af30b60e63c2ef48c7ef7fe8f5b27fade26c49ea7bc7b0301b6'
+          script=$(mktemp "$RUNNER_TEMP/depot-agent-check.XXXXXXXX")
+          git cat-file blob "HEAD:.depot/shared/$script_commit/depot-agent-check.sh" > "$script" ||
+            { echo "::error::.depot/shared/$script_commit/depot-agent-check.sh is missing from the checked-out commit"; exit 1; }
+          actual=$(sha256sum < "$script")
+          test "${actual%% *}" = "$script_sha256" ||
+            { echo "::error::shared script digest ${actual%% *} is not the pinned $script_sha256"; exit 1; }
+          printf 'script=%s\n' "$script" >> "$GITHUB_OUTPUT"
+          exec bash "$script" read
+
       # The plan diffs commits only, so the uploaded changes become one local commit first.
+      # An exact command runs on the uploaded working tree as it arrived, so nothing is committed for it.
       - name: Commit the uploaded changes
+        if: steps.exact.outputs.present == 'false'
         run: |
           git add -A -- . ':(exclude).depot/agent-check.filters'
           if ! git diff --cached --quiet; then
@@ -67,6 +94,7 @@ jobs:
 
       - name: Read the filters file
         id: filters
+        if: steps.exact.outputs.present == 'false'
         run: |
           if [ ! -s .depot/agent-check.filters ]; then
             echo "from_file=false" >> "$GITHUB_OUTPUT"
@@ -89,7 +117,7 @@ jobs:
       # ci.yml, a change to McpFn alone also runs the JavaScript selection here (ci.yml checks it in its McpFn jobs).
       - name: Plan the affected packages
         id: plan
-        if: steps.filters.outputs.from_file != 'true'
+        if: steps.exact.outputs.present == 'false' && steps.filters.outputs.from_file != 'true'
         env:
           CI_PLAN_MODE: affected
         # The planner's summary describes ci.yml's jobs; the Select step writes this job's own.
@@ -97,6 +125,7 @@ jobs:
 
       - name: Select packages
         id: select
+        if: steps.exact.outputs.present == 'false'
         env:
           FROM_FILE: ${{ steps.filters.outputs.from_file }}
           FILE_FILTERS: ${{ steps.filters.outputs.filters }}
@@ -144,17 +173,35 @@ jobs:
             echo "| DevFn tests | $RUN_DEVFN | \`$DEVFN_FILTERS\` |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # An exact command installs and builds these as the isolated user instead (the run step below): with an uploaded
+      # lockfile or script they run code from the checkout, which must never see the job's credentials.
       - name: Install dependencies
+        if: steps.exact.outputs.present == 'false'
         run: npm ci --ignore-scripts
 
       - name: Build trusted native bindings
+        if: steps.exact.outputs.present == 'false'
         run: |
           npm rebuild esbuild
           npm rebuild better-sqlite3
           node scripts/ci-install-rollup-native.mjs
 
+      # From outside the checkout, so an uploaded rust-toolchain.toml can't pick the toolchain this step installs into.
       - name: Install Rust WASM target
-        run: rustup target add wasm32-unknown-unknown
+        run: |
+          cd "$RUNNER_TEMP"
+          rustup target add wasm32-unknown-unknown
+
+      - name: Run the exact command as an isolated user
+        if: steps.exact.outputs.present == 'true'
+        env:
+          SHARED_SCRIPT: ${{ steps.exact.outputs.script }}
+          DIGEST: ${{ steps.exact.outputs.digest }}
+          AGENT_CHECK_USER: agent-check
+          # The dependency setup the steps above run for the package selection, run here as the isolated user.
+          AGENT_CHECK_SETUP: '[["npm","ci","--ignore-scripts"],["npm","rebuild","esbuild"],["npm","rebuild","better-sqlite3"],["node","scripts/ci-install-rollup-native.mjs"]]'
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: exec bash "$SHARED_SCRIPT" run
 
       # Turbo runs nothing, and passes, for a filter that matches no package or only packages without a build, typecheck
       # or test script: require at least one of those tasks, with a command, in a selected package itself.
@@ -230,3 +277,13 @@ jobs:
         uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
         with:
           path: test-results/vitest-junit/
+
+      # Last, and only when the whole job passed, as the cache action's own post step did: a run that failed may have
+      # left the download cache half written.
+      - name: Save npm downloads
+        continue-on-error: true
+        if: success() && steps.exact.outputs.present == 'false' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
