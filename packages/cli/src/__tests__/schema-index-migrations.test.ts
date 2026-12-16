@@ -307,7 +307,8 @@ describe("schema index migrations", () => {
         if (query.includes("FROM sqlite_master") && query.includes("type = 'table'")) {
           return [{ table_name: "plugfn_sync_jobs" }];
         }
-        if (query.includes("PRAGMA table_info")) {
+        if (query.includes("pragma_table_info")) {
+          expect(params).toEqual(["plugfn_sync_jobs"]);
           return [
             { name: "id", type: "TEXT", notnull: 1, dflt_value: null, pk: 1 },
             { name: "claim_token", type: "TEXT", notnull: 0, dflt_value: null, pk: 0 },
