@@ -288,7 +288,7 @@ async function listenerAccepts(port: number, host: string): Promise<boolean> {
 /** Whether anything answers HTTP on the admin port. A plain request, because fetch refuses some ports (for example 6000) before connecting. */
 async function adminAnswers(adminPort: number): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/config/", timeout: 1000, signal: AbortSignal.timeout(1000) }, (response) => { response.resume(); resolve(true); });
+    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/config/", timeout: 1000, signal: AbortSignal.timeout(1000) }, (response) => { response.resume(); resolve(true); });
     request.once("timeout", () => { request.destroy(); resolve(false); });
     request.once("error", () => resolve(false));
   });
@@ -298,7 +298,7 @@ async function adminAnswers(adminPort: number): Promise<boolean> {
 // so read its live configuration with a plain HTTP request.
 async function readAdminConfig(adminPort: number): Promise<unknown> {
   return await new Promise<unknown>((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/config/", timeout: 1000 }, (response) => {
+    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/config/", timeout: 1000 }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => { body += chunk; });

@@ -64,7 +64,7 @@ function routedPortAction(instanceId: string): string {
 // Caddy's admin origin check rejects fetch's browser-style request headers.
 async function readCaddyConfig(adminPort: number): Promise<{ config: unknown } | undefined> {
   return await new Promise((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/config/", timeout: 1000 }, (response) => {
+    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/config/", timeout: 1000 }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => { body += chunk; });

@@ -102,7 +102,7 @@ const isPem = (text: string | undefined): text is string => /-----BEGIN CERTIFIC
 /** The DevFn Caddy's internal root certificate, read from its loopback admin API (the requested admin port by default). */
 export async function caddyInternalRoot(adminPort: number = effectiveAdminPortFromEnvironment()): Promise<string> {
   const body = await new Promise<string | undefined>((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, path: "/pki/ca/local", timeout: 2_000 }, (response) => {
+    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/pki/ca/local", timeout: 2_000 }, (response) => {
       let text = "";
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => { text += chunk; });
