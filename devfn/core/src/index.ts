@@ -1,4 +1,4 @@
-export { DEFAULT_RUNTIME, domainAliases, isNamedRuntime, resolveInstanceIdentity, selectRuntime } from "./identity.js";
+export { DEFAULT_RUNTIME, domainAliases, isNamedRuntime, registeredRouteHostnames, resolveInstanceIdentity, selectRuntime } from "./identity.js";
 export { registerDomain, unregisterDomain, readRegisteredDomains, verifyLocalDns, type RegisteredDomain } from "@devfn/proxy";
 export { oauthRelayStatus, startOAuthRelay, stopOAuthRelay, type OAuthRelayStatus } from "@devfn/proxy/oauth-relay";
 export { DevFnOrchestrator, hasRecordedProcessOwner, recoverOrphanedProxyRoutes, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners } from "./orchestrator.js";

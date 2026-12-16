@@ -339,6 +339,8 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
   const hostname = optionalString(input.hostname, `${field}.hostname`);
   const domain = optionalString(input.domain, `${field}.domain`);
   const host = optionalString(input.host, `${field}.host`);
+  const exact = optionalBoolean(input.exact, `${field}.exact`);
+  if (exact && (!domain || host)) fail(`${field}.exact requires a registered domain and excludes host.`, `${field}.exact`);
   // The generated alias adds a separator and a 22-character minimum
   // worktree suffix; a longer host cannot fit in one DNS label.
   if (host && (!domain || host.length > 40 || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host))) fail(`${field}.host requires a registered domain and one DNS label of at most 40 characters.`, `${field}.host`);
@@ -364,6 +366,7 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
     ...(hostname ? { hostname } : {}),
     ...(domain ? { domain } : {}),
     ...(host ? { host } : {}),
+    ...(exact ? { exact } : {}),
     ...(routePath ? { path: routePath } : {}),
     ...(match ? { match: match as "exact" | "prefix" } : {}),
     ...(stripPrefix === undefined ? {} : { stripPrefix }),

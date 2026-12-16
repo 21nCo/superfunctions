@@ -151,6 +151,12 @@ export interface HostnameSpec {
   domain?: string;
   /** Registered-domain host label; defaults to the route key. Requires domain. */
   host?: string;
+  /**
+   * Serve the registered domain itself as the one literal route hostname,
+   * with no host label or worktree alias. Requires domain; excludes host.
+   * Only the default runtime of the primary worktree may serve it.
+   */
+  exact?: boolean;
   /** Absolute URL path; defaults to "/". */
   path?: string;
   /** Defaults to "prefix". */
