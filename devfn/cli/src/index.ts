@@ -96,7 +96,7 @@ Options:
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
                        ngrok binding credential variable names; values are never stored
-  --https-port <port>  forward-443: the DevFn HTTPS listener port (default DEVFN_PROXY_HTTPS_PORT or 8443)
+  --https-port <port>  forward-443: the DevFn HTTPS listener port (default: the running Caddy's, else DEVFN_PROXY_HTTPS_PORT, else 8443)
   --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
   --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
   --dry-run            forward-443: print the privileged script instead of running it

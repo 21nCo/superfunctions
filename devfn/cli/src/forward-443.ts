@@ -54,9 +54,15 @@ export function renderLoaderScript(): string {
 # Managed by devfn forward-443. Loads one pf anchor; changes no other rule.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 umask 022
-out=$(pfctl -E 2>&1) || { echo "pfctl -E failed: $out" >&2; exit 1; }
-token=$(printf '%s\n' "$out" | sed -n 's/^Token : *\([0-9][0-9]*\).*/\1/p' | head -n 1)
-[ -n "$token" ] || { echo "pfctl -E gave no token" >&2; exit 1; }
+old=$(head -n 1 @@TOKEN_FILE@@ 2>/dev/null || true)
+case "$old" in ''|*[!0-9]*) old="" ;; esac
+if [ -n "$old" ] && pfctl -s References 2>/dev/null | grep -qF -- "$old"; then
+  token="$old"
+else
+  out=$(pfctl -E 2>&1) || { echo "pfctl -E failed: $out" >&2; exit 1; }
+  token=$(printf '%s\n' "$out" | sed -n 's/^Token : *\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ -n "$token" ] || { echo "pfctl -E gave no token" >&2; exit 1; }
+fi
 if ! { printf '%s\n' "$token" > @@TOKEN_FILE@@.new && mv -f @@TOKEN_FILE@@.new @@TOKEN_FILE@@; }; then
   echo "could not record the pf token" >&2
   rm -f @@TOKEN_FILE@@.new
@@ -106,15 +112,22 @@ const UNDO_FUNCTION = String.raw`devfn_undo() {
   fi
   pfctl -a @@ANCHOR@@ -F nat >/dev/null 2>&1 || true
   pfctl -a @@ANCHOR@@ -F rules >/dev/null 2>&1 || true
-  if [ -n "$(pfctl -a @@ANCHOR@@ -sn 2>/dev/null)" ]; then
-    echo "Anchor @@ANCHOR@@ still holds rules; the token and files were kept. Run undo again." >&2
+  if ! anchor_nat=$(pfctl -a @@ANCHOR@@ -sn 2>/dev/null) || ! anchor_rules=$(pfctl -a @@ANCHOR@@ -sr 2>/dev/null) || [ -n "$anchor_nat$anchor_rules" ]; then
+    echo "Anchor @@ANCHOR@@ could not be confirmed empty; the token and files were kept. Run undo again." >&2
     return 1
   fi
   if [ -f @@TOKEN_FILE@@ ]; then
     token=$(head -n 1 @@TOKEN_FILE@@)
     case "$token" in
       ''|*[!0-9]*) ;;
-      *) pfctl -X "$token" >/dev/null 2>&1 || echo "Note: pf did not accept the recorded token (already released, for example after a restart)." >&2 ;;
+      *)
+        if ! pfctl -X "$token" >/dev/null 2>&1; then
+          if ! refs=$(pfctl -s References 2>/dev/null) || printf '%s\n' "$refs" | grep -qF -- "$token"; then
+            echo "Could not release the pf reference; the token and files were kept. Run undo again." >&2
+            return 1
+          fi
+        fi
+        ;;
     esac
   fi
   rm -f @@PLIST_FILE@@ @@LOADER_FILE@@ @@ANCHOR_FILE@@ @@TOKEN_FILE@@ @@TOKEN_FILE@@.new @@LOG_FILE@@
@@ -142,11 +155,13 @@ if pfctl -sI -v -i lo0 2>/dev/null | grep -q '^lo0.*skip'; then
   exit 1
 fi
 before=$(snapshot) || { echo "Cannot read the pf ruleset; nothing was changed." >&2; exit 1; }
+lock=/var/run/devfn-forward-443.lock
+mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
 work=$(mktemp -d /var/run/devfn-forward-443.XXXXXX)
 armed=0
 cleanup() {
   status=$?
-  rm -rf "$work"
+  rm -rf "$work" "$lock"
   if [ "$armed" -eq 1 ]; then
     echo "Install did not finish; rolling back." >&2
     devfn_undo || echo "WARNING: rollback was incomplete. Run: devfn forward-443 undo" >&2
@@ -154,6 +169,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 cat > "$work/anchor" <<'DEVFN_ANCHOR_EOF'
 @@ANCHOR_RULES@@DEVFN_ANCHOR_EOF
 cat > "$work/loader" <<'DEVFN_LOADER_EOF'
@@ -199,6 +215,10 @@ export function renderUndoScript(): string {
   return fill(String.raw`set -eu
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 @@UNDO_FUNCTION@@
+lock=/var/run/devfn-forward-443.lock
+mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
+trap 'rmdir "$lock" 2>/dev/null' EXIT
+trap 'exit 1' INT TERM HUP
 devfn_undo || exit 1
 echo "Removed LaunchDaemon @@LABEL@@ and flushed only anchor @@ANCHOR@@."
 `, { UNDO_FUNCTION: fill(UNDO_FUNCTION).trimEnd() });
@@ -237,7 +257,8 @@ export async function resolveForwardPort(input: Pick<ForwardCommandInput, "https
   const effective = await effectiveProxySettings(input.stateDir, input.env, "darwin");
   if (input.httpsPort === undefined) return validateForwardPort(effective.settings.httpsPort);
   const port = validateForwardPort(input.httpsPort);
-  if (port === FIXED_PUBLIC_ORIGIN_PORT) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Port ${port} is DevFn's public origin listener; choose DevFn's HTTPS port.`);
+  const taken = [FIXED_PUBLIC_ORIGIN_PORT, effective.settings.httpPort, effective.settings.adminPort];
+  if (taken.includes(port)) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Port ${port} is another DevFn listener (HTTP, admin or public origin); choose DevFn's HTTPS port.`);
   if (effective.running && effective.settings.httpsPort !== port) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", `DevFn's running Caddy listens for HTTPS on ${effective.settings.httpsPort}, not ${port}. Stop it first, or omit --https-port to use ${effective.settings.httpsPort}.`);
   }
@@ -292,7 +313,9 @@ const execFileAsync = promisify(execFile);
 async function listeners443(): Promise<{ listeners: Listener[]; error?: string }> {
   let listeners: Listener[];
   try {
-    listeners = parseNetstat443((await execFileAsync("netstat", ["-an", "-p", "tcp"], { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 })).stdout);
+    const { stdout, stderr } = await execFileAsync("netstat", ["-an", "-p", "tcp"], { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
+    if (stderr.trim() !== "" || !/^Proto\s/m.test(stdout)) return { listeners: [], error: `The netstat socket inventory is incomplete${stderr.trim() ? `: ${stderr.trim().split("\n")[0]}` : ""}.` };
+    listeners = parseNetstat443(stdout);
   } catch (error) {
     return { listeners: [], error: `Could not list listeners with netstat: ${(error as Error).message}` };
   }

@@ -128,9 +128,17 @@ describe("forward-443 install safety", () => {
   it("makes undo fail, keeping the token and files, while the job or rules remain", () => {
     const undo = renderUndoScript();
     expect(undo).toContain("launchctl print system/com.superfunctions.devfn.pf");
-    expect(undo).toContain('[ -n "$(pfctl -a com.apple/com.superfunctions.devfn -sn 2>/dev/null)" ]');
+    expect(undo).toContain("pfctl -a com.apple/com.superfunctions.devfn -sn 2>/dev/null) || ! anchor_rules=$(pfctl -a com.apple/com.superfunctions.devfn -sr");
+    expect(undo).toContain("pfctl -s References");
     expect(undo).toContain("devfn_undo || exit 1");
     expect(undo.indexOf("return 1")).toBeLessThan(undo.indexOf("rm -f"));
+  });
+});
+
+describe("forward-443 serialization and signals", () => {
+  it.each([["install", renderInstallScript({ httpsPort: 8443, ipv6: false })], ["undo", renderUndoScript()]])("%s takes a lock and rolls back on signals", (_name, script) => {
+    expect(script).toContain('mkdir "$lock"');
+    expect(script).toContain("trap 'exit 1' INT TERM HUP");
   });
 });
 
