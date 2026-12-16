@@ -2038,6 +2038,41 @@ describe("a raw parameter key with an inner key", () => {
   });
 });
 
+describe("keyless and escaped-key assignments", () => {
+  it("redacts an encoded assignment in a relative query parameter with no raw =", () => {
+    expect(redactOAuthValue(`/cb?token=one&code%3D${CODE}`)).toBe(
+      "/cb?token=[REDACTED]&code%3D%5BREDACTED%5D",
+    );
+    expect(redactOAuthValue(`/cb?code%3D${CODE}`)).toBe("/cb?code%3D%5BREDACTED%5D");
+    expect(redactOAuthValue("/cb?statusCode%3D200&plain")).toBe("/cb?statusCode%3D200&plain");
+  });
+
+  it("redacts an unquoted value after an escaped credential key ending an embedded URL", () => {
+    expect(redactOAuthValue(`note https://h.test/?x%2eauthorization= ${LINK}`)).toBe(
+      "note https://h.test/?x%2eauthorization=%5BREDACTED%5D [REDACTED]",
+    );
+  });
+
+  it("masks a value that starts with a separator, even before a key look-alike", () => {
+    expect(redactOAuthValue("password=;abc=def")).toBe("password=[REDACTED]");
+    expect(redactOAuthValue("user=bob password=,Xy:9z!")).toBe("user=bob password=[REDACTED]");
+    expect(redactOAuthValue("login failed password: ;Xk:9z!")).toBe("login failed password: [REDACTED]");
+    expect(redactOAuthValue("/p;token=,abc=def?x=1")).toBe("/p;token=[REDACTED]?x=1");
+    expect(redactOAuthValue("token=  ;view=ok")).toBe("token=  [REDACTED]");
+    expect(redactOAuthValue("token=\t x;view=ok")).toBe("token=\t [REDACTED];view=ok");
+  });
+
+  it("reads an embedded URL after a digit-led prefix that holds no scheme", () => {
+    expect(redactOAuthValue(`42:/cb?next=https://h.test/x#${LINK}`)).toBe("42:/cb?next=https://h.test/x");
+    expect(redactOAuthValue(`42:/cb?next=https://h.test/x?%74oken=${LINK}`)).toBe(
+      "42:/cb?next=https://h.test/x?%74oken=%5BREDACTED%5D",
+    );
+    expect(redactOAuthValue(`404:/cb?next=https://h.test/x?redirect=%2Fshare%23token%3D${LINK}`)).toBe(
+      "404:/cb?next=https://h.test/x?redirect=%2Fshare%23token%3D%5BREDACTED%5D",
+    );
+  });
+});
+
 describe("malformed input", () => {
   const loneSurrogate = String.fromCharCode(0xd800);
 
@@ -2129,6 +2164,12 @@ describe("linear-time redaction", () => {
       "see https://h.test/?token: x ".repeat(Math.floor(ONE_MB / 29)),
       `see https://h.test/?${"a".repeat(ONE_MB)} = x`,
       `https://h.test/?${"a;state=b&".repeat(ONE_MB / 10)}`,
+      `token=${" ".repeat(ONE_MB)};view=ok`,
+      `x https://h.test/?a=${"\nauthorization='".repeat(Math.floor(ONE_MB / 16))}`,
+      `https://h.test/?${'authorization="x\n-'.repeat(Math.floor(ONE_MB / 19))}`,
+      ",https://h.test/authorization=".repeat(Math.floor(ONE_MB / 30)),
+      "authorization=,x:/S:".repeat(Math.floor(ONE_MB / 20)),
+      `${"1:/".repeat(Math.floor(ONE_MB / 3))}https://h.test/`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

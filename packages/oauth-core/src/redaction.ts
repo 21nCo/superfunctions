@@ -60,8 +60,11 @@ const ASSIGNMENT_KEY = /(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
 // is consumed whole and tested once.
 const UNQUOTED_VALUE =
   String.raw`(?:[^\r\n \t,;]|[ \t,;]+(?![ \t,;])(?![a-z][a-z0-9_-]*\b["']?\s*[=:]))+?(?=[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:]|[\r\n]|$)`;
+// The leading whitespace is taken whole (an atomic group), so a value is never
+// retried from inside its padding. A value that starts with `,` or `;` owns
+// that run and the text after it, even a `key=` look-alike (`password=;a=b`).
 const CREDENTIAL_VALUE = new RegExp(
-  String.raw`(\s*)(?:("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|"(?:\\.|[^"\\])*(?=[\r\n]|$)|'(?:\\.|[^'\\])*(?=[\r\n]|$)|${UNQUOTED_VALUE})`,
+  String.raw`(?=(\s*))\1(?:("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|"(?:\\.|[^"\\])*(?=[\r\n]|$)|'(?:\\.|[^'\\])*(?=[\r\n]|$)|(?:[,;][ \t,;]*)?${UNQUOTED_VALUE})`,
   "iy",
 );
 // Scans text glued to a closing quote: a line break, or the next key.
@@ -376,6 +379,24 @@ function findSchemeStart(candidate: string): number {
   return match.index + match[0].length - 1;
 }
 
+/**
+ * Where the first URL in an embedded URL candidate starts: its first scheme
+ * run, or, when that run holds no scheme (`42:/cb?next=https://…`), the next
+ * scheme run inside the candidate that does. The candidate is walked forward
+ * once, so the search stays linear.
+ */
+function findEmbeddedSchemeStart(candidate: string): number {
+  const first = findSchemeStart(candidate);
+  if (first !== -1) return first;
+  const schemeRun = new RegExp(SCHEME_RUN.source, SCHEME_RUN.flags);
+  schemeRun.lastIndex = candidate.indexOf(":") + 1;
+  for (let match = schemeRun.exec(candidate); match !== null; match = schemeRun.exec(candidate)) {
+    const offset = findSchemeStart(`${match[2]}:`);
+    if (offset !== -1) return match.index + match[1].length + offset;
+  }
+  return -1;
+}
+
 function redactFreeText(value: string, redactionMarker: string, depth: number, closeMode: CloseMode = "text"): string {
   if (!value.includes(":/")) {
     const lines = redactAuthorizationLines(value, redactionMarker, closeMode);
@@ -398,7 +419,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number, c
   for (const match of text.matchAll(EMBEDDED_URL)) {
     const lead = match[1];
     const candidate = match[2];
-    const schemeStart = findSchemeStart(candidate);
+    const schemeStart = findEmbeddedSchemeStart(candidate);
     if (schemeStart === -1) continue;
     const urlStart = (match.index ?? 0) + lead.length + schemeStart;
     if (urlStart < cursor) continue;
@@ -538,9 +559,6 @@ function findTrailingCredential(
     const breakIndex = Math.max(padding.lastIndexOf("\r"), padding.lastIndexOf("\n"));
     if (opening === undefined || (breakIndex !== -1 && !/[ \t]/.test(padding.charAt(breakIndex + 1)))) return undefined;
   }
-  // The encoded key belongs to the quoted parameter reader. An empty or
-  // unquoted continuation keeps its prior text boundaries.
-  if (opening === undefined && assignmentKey === undefined) return undefined;
   if (opening !== undefined) {
     const quotedEnd = quotedCredentialEnd(text, opening, depth, "text", false);
     if (quotedEnd !== undefined) credential.end = Math.max(credential.end, quotedEnd);
@@ -1639,6 +1657,8 @@ class EmbeddedUrlParts {
   // as `EMBEDDED_URL` consumes the whole run from there).
   private schemeCharsStart = 0;
   private runDecided = false;
+  /** A span `readUrlPartValue` read to its URL's end without a separator. */
+  unseparated: { from: number; end: number; separators: string } | undefined;
 
   constructor(private readonly text: string) {}
 
@@ -1652,7 +1672,10 @@ class EmbeddedUrlParts {
       if (character === "?" || character === "#") {
         this.queryAt = this.scanned;
       } else if (character === ":" && this.text[this.scanned + 1] === "/" && !this.runDecided && this.schemeCharsStart < this.scanned &&
-        /[a-z0-9+.-]/i.test(this.text[this.scanned - 1])) {
+        /[a-z0-9+.-]/i.test(this.text[this.scanned - 1]) &&
+        // A run with no scheme (`42:/`) leaves the run open for a later
+        // scheme, as the free-text URL pass reads it.
+        findSchemeStart(`${this.text.slice(this.schemeCharsStart, this.scanned)}:`) !== -1) {
         this.runDecided = true;
         if (this.startsUrl(this.schemeCharsStart)) this.schemeAt = this.scanned;
       } else if (/[\s<>"']/.test(character)) {
@@ -1753,10 +1776,19 @@ function readUrlPartValue(text: string, parts: EmbeddedUrlParts | undefined, val
   const part = parts.partAt(valueStart);
   if (part === undefined) return undefined;
   const separators = partSeparators(part);
-  const end = parameterValueEnd(text, valueStart, `${separators}<>"'`, true);
-  if (end === valueStart || !separators.includes(text[end]) || isAuthorizationScheme(text.slice(valueStart, end))) {
+  // A value inside a span already read to the URL's end with no separator
+  // ends there too, so that span is not read again for every later key.
+  const unseparated = parts.unseparated;
+  if (unseparated !== undefined && unseparated.separators === separators &&
+    unseparated.from <= valueStart && valueStart <= unseparated.end) {
     return undefined;
   }
+  const end = parameterValueEnd(text, valueStart, `${separators}<>"'`, true);
+  if (!separators.includes(text[end])) {
+    parts.unseparated = { from: valueStart, end, separators };
+    return undefined;
+  }
+  if (end === valueStart || isAuthorizationScheme(text.slice(valueStart, end))) return undefined;
   return { end, whitespace: "", quote: "", quoteIndex: valueStart, close: -1 };
 }
 
@@ -1790,6 +1822,8 @@ class QuotedCredentials {
   // so a key inside an embedded URL reads its value as that URL part does.
   private readonly parts: EmbeddedUrlParts;
   private hashScanned = 0;
+  // Where each later step of a quote chain ends (`quotedCredentialEnd`).
+  private readonly chains = new Map<string, number | undefined>();
 
   constructor(
     private readonly value: string,
@@ -1817,7 +1851,7 @@ class QuotedCredentials {
       if (quoteIndex >= limit) return undefined;
       this.pending = undefined;
       this.scanHashes(quoteIndex);
-      let end = quotedCredentialEnd(this.value, { quoteIndex, quote }, this.depth, this.mode, this.inFragment);
+      let end = quotedCredentialEnd(this.value, { quoteIndex, quote }, this.depth, this.mode, this.inFragment, this.chains);
       if (end === undefined) continue;
       let replacementQuote = quote;
       // The payload's extent is read here, before the replacement erases its
@@ -1954,9 +1988,33 @@ function quotedCredentialEnd(
   depth: number,
   mode: "text" | "reference" | "url",
   inFragment: boolean,
+  chains?: Map<string, number | undefined>,
+): number | undefined {
+  // Later steps already followed by an earlier chain (whose payload an
+  // authorization key then cut back) give the same end again, so the chain
+  // is read once however many keys start inside it.
+  const visited: string[] = [];
+  const end = followQuoteChain(value, opening, depth, mode, inFragment, chains, visited);
+  if (chains !== undefined) for (const step of visited) chains.set(step, end);
+  return end;
+}
+
+function followQuoteChain(
+  value: string,
+  opening: { quoteIndex: number; quote: string },
+  depth: number,
+  mode: "text" | "reference" | "url",
+  inFragment: boolean,
+  chains: Map<string, number | undefined> | undefined,
+  visited: string[],
 ): number | undefined {
   let { quoteIndex, quote } = opening;
   for (let later = false; ; later = true) {
+    if (later && chains !== undefined) {
+      const step = `${quoteIndex}:${quote}:${inFragment}`;
+      if (chains.has(step)) return chains.get(step);
+      visited.push(step);
+    }
     const contentStart = quoteIndex + quote.length;
     const encodedClose = quote.length === 3 ? findEncodedQuoteClose(value, contentStart, quote, mode === "url") : 0;
     const close = quote.length === 3 ? encodedClose : matchCredentialValue(value, quoteIndex, false)?.close ?? -1;
@@ -2202,7 +2260,15 @@ function redactFormParameter(
 ): string {
   const text = redactFreeText(parameter, redactionMarker, depth, "query");
   const valueStart = text.indexOf("=") + 1;
-  if (valueStart === 0) return text;
+  if (valueStart === 0) {
+    // A parameter with no raw `=` can still encode an assignment
+    // (`code%3D…`): it is form-decoded and redacted like a value.
+    if (depth >= MAX_DECODE_LAYERS) return text;
+    const decoded = decodeFormComponent(text);
+    if (decoded === text) return text;
+    const redacted = redactParameterValue(decoded, redactionMarker, depth + 1);
+    return redacted === decoded ? text : encodeUriComponent(redacted);
+  }
   const rawKey = text.slice(0, valueStart - 1);
   if (ownsCredentialValue(rawKey, depth, text.slice(valueStart), redactionMarker)) {
     return `${rawKey}=${redactionMarker}`;
