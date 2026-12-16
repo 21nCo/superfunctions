@@ -103,10 +103,16 @@ type LocalSession = { userId: string; tenantId?: string; accessToken: string };
 export function createFilefnClient(signedIn: LocalSession, readSession: () => LocalSession | null) {
   const client = createFileFnClient({
     baseUrl: "/filefn",
-    // Online uploads authenticate the same way (the session cookie also works).
+    // Online requests authenticate only as this client's user, with no cookies
+    // (another tab may switch the cookie); after a switch they fail instead of
+    // acting for the new account.
+    credentials: "omit",
     getAuthHeaders: (): Record<string, string> => {
       const session = readSession();
-      return session ? { Authorization: `Bearer ${session.accessToken}` } : {};
+      if (session?.userId !== signedIn.userId || session.tenantId !== signedIn.tenantId) {
+        throw new Error("Signed-in account changed: create a new FileFn client");
+      }
+      return { Authorization: `Bearer ${session.accessToken}` };
     },
     offline: {
       enabled: true,

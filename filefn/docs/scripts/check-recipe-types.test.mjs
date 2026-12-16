@@ -332,13 +332,15 @@ test("the SvelteKit quickstart's offline client follows the live session, sends 
   assert.deepEqual(offline.partition, { serviceId: "app", principal: userA });
   assert.deepEqual(offline.currentPrincipal(), userA);
   assert.deepEqual(offline.getAuthHeaders(userA), { Authorization: "Bearer test-token-a" });
-  // Online uploads send the same bearer token the server resolves.
+  // Online requests send this user's bearer token and no cookies.
+  assert.equal(options.credentials, "omit");
   assert.deepEqual(options.getAuthHeaders(), { Authorization: "Bearer test-token-a" });
 
   // Same user in another tenant: not this partition's principal, so no token.
   session = { userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-a2" };
   assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-a", tenantId: "tenant-2" });
   assert.equal(offline.getAuthHeaders(userA), null);
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
 
   // Another tab switched accounts: the queue sees the switch and user A's work gets no token.
   session = { userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" };
@@ -346,8 +348,11 @@ test("the SvelteKit quickstart's offline client follows the live session, sends 
   assert.equal(offline.getAuthHeaders(userA), null);
   assert.equal(offline.getAuthHeaders({ kind: "guest", namespace: "guest-test" }), null);
 
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
+
   session = null;
   assert.equal(offline.currentPrincipal(), null);
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
   assert.equal(offline.getAuthHeaders(userA), null);
 });
 
