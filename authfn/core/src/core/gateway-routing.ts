@@ -1588,13 +1588,11 @@ async function requestBodyDigest(request: Request): Promise<Buffer> {
 }
 
 /**
- * The path and query the keyed binding covers: the WHATWG serialization a Fetch request already
- * holds, with `^` in the path always bound as `%5E` (URL parsers differ on encoding it). The
- * Python package binds the same form.
+ * The path and query the keyed binding covers: exactly the WHATWG serialization a Fetch request
+ * holds and the router matches. A Python gateway forwards the same form.
  */
 function keyedRequestTarget(request: Request): string {
-  const url = new URL(request.url);
-  return `${url.pathname.replace(/\^/g, '%5E')}${url.search}`;
+  return requestPathAndQuery(request);
 }
 
 function requestPathAndQuery(request: Request): string {

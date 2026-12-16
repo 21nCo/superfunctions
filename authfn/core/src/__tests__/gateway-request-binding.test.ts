@@ -17,7 +17,7 @@ import type { AuthFnRuntimeConfig } from '../types.js';
 interface BindingFixture {
   keyring: { keyId: string; secret: string };
   cell: { regionId: string; audience: string; identityKey: string; epoch: number };
-  requestTargets: Array<{ url: string; requestTarget: string }>;
+  requestTargets: Array<{ url: string; requestTarget: string; pythonRequestTarget?: string }>;
   bindingVectors: Array<{
     name: string;
     nonce: string;
@@ -55,12 +55,14 @@ describe('AuthFn gateway request binding', () => {
   it('binds the path and query a WHATWG URL parser serializes, as the shared request targets record', () => {
     const keyedTarget = (url: string) => {
       const parsed = new URL(url);
-      return `${parsed.pathname.replace(/\^/g, '%5E')}${parsed.search}`;
+      return `${parsed.pathname}${parsed.search}`;
     };
-    for (const { url, requestTarget } of fixture.requestTargets) {
+    for (const { url, requestTarget, pythonRequestTarget } of fixture.requestTargets) {
       expect(keyedTarget(url), url).toBe(requestTarget);
-      // Forwarding the bound form changes nothing, so a cell binds what the gateway bound.
-      expect(keyedTarget(`${AUTHORITY}${requestTarget}`), url).toBe(requestTarget);
+      // Forwarding either gateway's bound form changes nothing, so a cell binds what the gateway bound.
+      for (const forwarded of [requestTarget, pythonRequestTarget ?? requestTarget]) {
+        expect(keyedTarget(`${AUTHORITY}${forwarded}`), url).toBe(forwarded);
+      }
     }
   });
 
@@ -301,6 +303,26 @@ describe('AuthFn gateway request binding', () => {
     expect(effects).toEqual(['/auth/sign-in/password']);
   });
 
+  it('refuses a keyed assertion for a path the router matches differently', async () => {
+    for (const [signed, received] of [
+      ['/auth/a^b', '/auth/a%5Eb'],
+      ['/auth/a%5Eb', '/auth/a^b']
+    ]) {
+      const routed = await routeThroughGateway({ binding: 'keyed', url: `${AUTHORITY}${signed}` });
+      const send = async (path: string) => {
+        const { cell, effects } = createCell();
+        const response = await cell.handle(new Request(`${AUTHORITY}${path}`, {
+          method: 'POST',
+          headers: { 'x-request-id': routed.requestId, 'x-authfn-routing-assertion': routed.assertion },
+          body: PASSWORD_BODY
+        }));
+        return { status: response.status, effects };
+      };
+      expect(await send(received), received).toEqual({ status: 401, effects: [] });
+      expect(await send(signed), signed).toEqual({ status: 200, effects: [new URL(`${AUTHORITY}${signed}`).pathname] });
+    }
+  });
+
   it('rejects an unknown binding selection and a non-boolean legacy setting', () => {
     expect(() => createAuthFnCanonicalGateway<string>({
       publicAuthority: AUTHORITY,
@@ -400,6 +422,8 @@ function createCell(options: {
         { method: 'POST', path: '/sign-in/password', handler },
         { method: 'POST', path: '/sign-in/password;v=1', handler },
         { method: 'PUT', path: '/sign-in/password;v=1', handler },
+        { method: 'POST', path: '/a^b', handler },
+        { method: 'POST', path: '/a%5Eb', handler },
         { method: 'PUT', path: '/sign-in/password', handler },
         { method: 'POST', path: '/password/reset/confirm', handler },
         { method: 'GET', path: '/password/reset', handler },

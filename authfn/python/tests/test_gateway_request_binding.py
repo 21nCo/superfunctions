@@ -176,9 +176,11 @@ async def route_through_gateway(
 
 @pytest.mark.parametrize("target", FIXTURE["requestTargets"], ids=lambda target: repr(target["url"]))
 def test_request_target_matches_the_whatwg_serialization(target: Dict[str, str]) -> None:
-    assert gateway_routing._request_target(target["url"]) == target["requestTarget"]
-    # Forwarding the bound form changes nothing, so a cell binds what the gateway bound.
-    assert gateway_routing._request_target(f"{AUTHORITY}{target['requestTarget']}") == target["requestTarget"]
+    python_form = target.get("pythonRequestTarget", target["requestTarget"])
+    assert gateway_routing._request_target(target["url"]) == python_form
+    # Forwarding either gateway's bound form changes nothing, so a cell binds what the gateway bound.
+    for forwarded in (target["requestTarget"], python_form):
+        assert gateway_routing._request_target(f"{AUTHORITY}{forwarded}") == forwarded
 
 
 def test_shared_binding_vectors_match_and_every_nonce_gives_a_distinct_binding() -> None:

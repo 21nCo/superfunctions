@@ -912,8 +912,9 @@ def _keyed_request_binding(
 
 # WHATWG percent-encode sets for special-scheme URLs, beyond C0 controls and non-ASCII.
 _WHATWG_QUERY_ENCODE = frozenset(' "#<>\'')
-# The path set includes ``^``, which the TypeScript binding also encodes, whatever its URL parser does.
-_WHATWG_PATH_ENCODE = frozenset(' "#<>?`{}^')
+# ``^`` is left as it is, as a WHATWG parser leaves it in an ASCII path, so the bound form of a
+# forwarded (all-ASCII) target is the same in both packages.
+_WHATWG_PATH_ENCODE = frozenset(' "#<>?`{}')
 # A WHATWG URL parser strips leading and trailing C0 controls and spaces.
 _WHATWG_URL_STRIP = "".join(chr(code) for code in range(0x21))
 _WHATWG_SINGLE_DOT = frozenset({".", "%2e"})
@@ -927,8 +928,7 @@ def _request_target(url: str) -> str:
     cell (whose Fetch request already holds the WHATWG form), or the reverse, bind the same
     path and query: backslashes become slashes, dot segments are resolved, ``;`` parameters
     stay in the path, characters WHATWG percent-encodes are encoded as UTF-8, and an empty
-    query is dropped. Existing percent escapes are kept as they are, and ``^`` in the path is
-    always bound as ``%5E``.
+    query is dropped. Existing percent escapes are kept as they are.
     """
     parts = urlsplit(url.strip(_WHATWG_URL_STRIP))
     path = parts.path.replace("\\", "/")
