@@ -38,31 +38,36 @@ const fail = (state: Exclude<RouteProbeState, "healthy">, message: string, statu
  * redirect, and reads no body. The upstream is never contacted directly, so a
  * healthy upstream behind a missing or failing route is not healthy.
  */
-export async function probeRoute(input: RouteProbeInput): Promise<RouteProbeResult> {
-  const timeoutMs = Math.max(1, input.timeoutMs);
+export async function probeRoute(input: RouteProbeInput, options: { signal?: AbortSignal; attemptCapMs?: number } = {}): Promise<RouteProbeResult> {
+  const timeoutMs = Math.max(1, Math.min(input.timeoutMs, options.attemptCapMs ?? input.timeoutMs));
+  const deadline = Date.now() + timeoutMs;
   const secure = input.tls !== "off";
   const port = secure ? input.httpsPort : input.httpPort;
   const defaultPort = secure ? 443 : 80;
   return await new Promise<RouteProbeResult>((resolve) => {
     let settled = false;
-    const finish = (result: RouteProbeResult) => { if (settled) return; settled = true; clearTimeout(timer); request.destroy(); resolve(result); };
+    const finish = (result: RouteProbeResult) => { if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener("abort", onAbort); request.destroy(); resolve(result); };
+    const onAbort = () => finish(fail("timeout", "The check was cancelled."));
     const timer = setTimeout(() => finish(fail("timeout", `No response within ${timeoutMs} ms.`)), timeoutMs);
-    const options = { host: LOOPBACK, port, method: "GET", path: input.path, agent: false as const,
+    const requestOptions = { host: LOOPBACK, port, method: "GET", path: input.path, agent: false as const,
       headers: { Host: port === defaultPort ? input.hostname : `${input.hostname}:${port}`, Accept: "*/*", Connection: "close" } };
     const onResponse = (response: http.IncomingMessage) => {
       const status = response.statusCode ?? 0;
+      // An answer that arrives after the deadline, ahead of the timer callback, is not in time.
+      if (Date.now() > deadline) { finish(fail("timeout", `No response within ${timeoutMs} ms.`)); return; }
       if (status >= 300 && status <= 399) finish(fail("redirect", `The route answered with redirect ${status}; redirects are not followed.`, status));
       else if (status === input.expectedStatus) finish({ ok: true, state: "healthy", message: `HTTP ${status}`, status });
       else finish(fail("unexpected-status", `Expected HTTP ${input.expectedStatus} but the route answered ${status}.`, status));
     };
     const request = secure
-      ? https.request({ ...options, servername: input.hostname, rejectUnauthorized: true }, onResponse)
-      : http.request(options, onResponse);
+      ? https.request({ ...requestOptions, servername: input.hostname, rejectUnauthorized: true }, onResponse)
+      : http.request(requestOptions, onResponse);
     request.once("error", (error: NodeJS.ErrnoException) => {
       if (error.code === "ERR_TLS_CERT_ALTNAME_INVALID") finish(fail("tls-hostname", `The certificate does not name ${input.hostname}.`));
       else if (error.code && UNTRUSTED_CODES.has(error.code)) finish(fail("tls-untrusted", `The certificate is not trusted by this client (${error.code}).`));
       else finish(fail("connection-failed", `Could not reach the proxy listener on ${LOOPBACK}:${port} (${error.code ?? error.message}).`));
     });
+    if (options.signal?.aborted) onAbort(); else options.signal?.addEventListener("abort", onAbort, { once: true });
     request.end();
   });
 }
@@ -76,7 +81,7 @@ export async function waitForRouteHealth(input: RouteProbeInput, options: { sign
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || options.signal?.aborted) return last;
-    last = await probeRoute({ ...input, timeoutMs: remaining });
+    last = await probeRoute({ ...input, timeoutMs: remaining }, { signal: options.signal });
     if (last.ok) return last;
     await delay(Math.min(options.intervalMs ?? 250, Math.max(0, deadline - Date.now())));
   }

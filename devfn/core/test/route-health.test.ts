@@ -28,17 +28,19 @@ afterEach(async () => { while (closers.length) await closers.pop()!(); });
 
 type Seen = { host?: string; url?: string };
 /** DevFn's proxy listener as the test controls it: `answer` is the status each request gets, or "hang". */
-async function fakeProxy(): Promise<{ port: number; seen: Seen[]; answer: { value: number | "hang" } }> {
+async function fakeProxy(): Promise<{ port: number; seen: Seen[]; answer: { value: number | "hang" }; afterAnswer: { run?: () => void } }> {
   const seen: Seen[] = [];
   const answer: { value: number | "hang" } = { value: 404 };
+  const afterAnswer: { run?: () => void } = {};
   const server = http.createServer((request, response) => {
     seen.push({ host: request.headers.host, url: request.url });
     if (answer.value === "hang") return;
     response.writeHead(answer.value); response.end();
+    afterAnswer.run?.();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   closers.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
-  return { port: (server.address() as net.AddressInfo).port, seen, answer };
+  return { port: (server.address() as net.AddressInfo).port, seen, answer, afterAnswer };
 }
 
 const config = (health?: Record<string, unknown>) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
@@ -113,9 +115,12 @@ it("shows a route that degrades after startup as unhealthy while its process kee
     routes: [{ name: "app", health: "unhealthy", state: "unexpected-status", status: 500 }] });
   expect(Object.keys((degraded as { urls: object }).urls)).toEqual(["app"]);
   // A running lifecycle whose checked route fails is replaced by up, not reported as already running.
-  const recovered = setTimeout(() => { proxy.answer.value = 200; }, 1_000);
-  closers.push(async () => { clearTimeout(recovered); });
-  await expect(orchestrator.up({ config: checked, root, stateDir })).resolves.toMatchObject({ state: "ready" });
+  // The route recovers once the failing probe was answered, so the replacement is what becomes ready.
+  const before = (await orchestrator.status({ config: checked, root, probeRoutes: false }) as { instanceId: string }).instanceId;
+  proxy.afterAnswer.run = () => { proxy.answer.value = 200; proxy.afterAnswer.run = undefined; };
+  const replacement = await orchestrator.up({ config: checked, root, stateDir });
+  expect(replacement).toMatchObject({ state: "ready", instanceId: before });
+  expect(proxy.answer.value).toBe(200);
   proxy.answer.value = "hang";
   expect(await orchestrator.status({ config: checked, root })).toMatchObject({ routes: [{ health: "unhealthy", state: "timeout" }] });
 }, 90_000);

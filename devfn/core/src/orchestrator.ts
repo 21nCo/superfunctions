@@ -1067,7 +1067,7 @@ export class DevFnOrchestrator {
       const allRunning = (managedCount > 0 || (existing.tasks?.length ?? 0) > 0) && processStates.every((state) => state === "running") && serviceStates.every((state) => state === "running");
       const live: { publicUrls?: Record<string, string> } = {};
       const allReady = allRunning && existing.profile === (options.profile ?? options.config.defaultProfile ?? "default") &&
-        await receiptIsReady(options.config, options.root, existing, processStates, serviceStates, live) && await routesAnswer(options.config, existing);
+        await receiptIsReady(options.config, options.root, existing, processStates, serviceStates, live) && (options.replace || await routesAnswer(options.config, existing));
       if (existing.state === "ready" && allReady && !options.replace) {
         // Public URLs a shared connector restart reassigned are recorded; the lifecycle and every connector are kept.
         if (live.publicUrls && !sameUrls(live.publicUrls, existing.publicUrls)) {
@@ -1296,7 +1296,7 @@ export class DevFnOrchestrator {
     return receipt;
   }
 
-  public async status(options: { config: DevFnConfig; root: string; runtime?: string }): Promise<Record<string, unknown>> {
+  public async status(options: { config: DevFnConfig; root: string; runtime?: string; probeRoutes?: boolean }): Promise<Record<string, unknown>> {
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
     if (!receipt) return { ok: true, state: "stopped", instanceId: identity.instanceId, runtime: runtimeOf(identity), processes: [], services: [], urls: {} };
@@ -1308,7 +1308,7 @@ export class DevFnOrchestrator {
     const runtimeReady = receipt.state === "ready" && await receiptIsReady(options.config, options.root, receipt, processes.map((item) => item.state), services.map((item) => item.state), live);
     const degraded = receipt.state === "ready" && !runtimeReady;
     // A configured route check is observed through the proxy now; a running process can sit behind an unhealthy route.
-    const routes = receipt.state === "ready" && receipt.routes.length && !degraded
+    const routes = options.probeRoutes !== false && receipt.state === "ready" && receipt.routes.length && !degraded
       ? await reportRouteHealth(options.config, receipt.profile, receipt.instanceId, receipt.routes, await resolveProxySettings(receipt.stateDir ?? defaultStateDir())).catch(() => undefined) : undefined;
     const routeDegraded = routes?.some((route) => route.health === "unhealthy") === true;
     const state = degraded || routeDegraded ? "degraded" : receipt.state;

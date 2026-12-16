@@ -381,7 +381,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
 }
 
 async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];

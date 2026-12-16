@@ -1,6 +1,8 @@
 import { ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, type DevFnConfig } from "@devfn/config";
 import { probeRoute, waitForRouteHealth, type ProxyRoute, type RouteProbeInput, type RouteProbeResult } from "@devfn/proxy";
 
+const ONE_SHOT_CAP_MS = 5_000;
+
 /** One configured route check and the proxy route it is made through. */
 export interface RouteCheckTarget { name: string; routeId: string; probe: RouteProbeInput }
 
@@ -51,20 +53,21 @@ export async function waitForRouteChecks(targets: readonly RouteCheckTarget[], s
 /** One report per selected route: the observed check result, or that none is configured. */
 export async function reportRouteHealth(config: DevFnConfig, profile: string, instanceId: string, routes: readonly Omit<ProxyRoute, "updatedAt">[],
   ports: { httpPort: number; httpsPort: number }): Promise<RouteHealthReport[]> {
-  const reports: RouteHealthReport[] = [];
   const checked = new Map(routeCheckTargets(config, profile, instanceId, routes, ports).map((target) => [target.routeId, target]));
+  const pending: Array<Promise<RouteHealthReport>> = [];
   for (const [name, spec] of Object.entries(config.hostnames ?? {})) {
     if (spec.profiles && !spec.profiles.includes(profile)) continue;
     for (const route of routesOf(name, spec.domain, instanceId, routes)) {
       const target = checked.get(route.id);
-      if (!target) { reports.push({ name, hostname: route.hostname, health: "not-configured", message: "No route check is configured." }); continue; }
-      reports.push({ name, hostname: route.hostname, ...await probeReport(target) });
+      pending.push(target ? probeReport(target).then((report) => ({ name, hostname: route.hostname, ...report }))
+        : Promise.resolve({ name, hostname: route.hostname, health: "not-configured" as const, message: "No route check is configured." }));
     }
   }
-  return reports;
+  return await Promise.all(pending);
 }
 
 async function probeReport(target: RouteCheckTarget): Promise<Pick<RouteHealthReport, "health" | "state" | "message" | "status">> {
-  const result = await probeRoute(target.probe);
+  // A one-shot observation is short, so status and a repeated up never wait out a long startup budget per route.
+  const result = await probeRoute(target.probe, { attemptCapMs: ONE_SHOT_CAP_MS });
   return { health: result.ok ? "healthy" : "unhealthy", state: result.state, message: result.message, ...(result.status === undefined ? {} : { status: result.status }) };
 }
