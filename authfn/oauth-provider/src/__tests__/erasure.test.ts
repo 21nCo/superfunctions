@@ -197,7 +197,8 @@ describe.each([{ sql: false }, { sql: true }])('account deletion erases OAuth pr
     expect((await exchange).status).toBe(400);
     expect(total(await rowsFor(provider, provider.user.id))).toBe(0);
 
-    const consentReached = provider.control.arm('oauth_provider_consents');
+    // An approval's first write is its lifecycle event, staged before the consent row.
+    const consentReached = provider.control.arm('oauth_provider_events', 'create', ({ data }) => data?.kind === 'oauth.consent.granted');
     const consent = recordConsent(store, {
       userId: provider.user.id,
       clientId: RFC6749_CLIENT.clientId,
