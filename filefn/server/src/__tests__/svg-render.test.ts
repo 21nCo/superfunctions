@@ -406,6 +406,67 @@ describe('SVG render descriptors and backfill (FILE-117)', () => {
     expect(await app.services.processing.backfillMissingRenders()).toEqual({ triggered: 1, skipped: 0, failed: 0, next: null });
   });
 
+  it('throws instead of finishing when the database ignores the cursor', async () => {
+    const before = makeFileFn({ processing: false });
+    await upload(before);
+    await upload(before);
+    const inner = database;
+    database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== 'findMany') return Reflect.get(target, property, receiver);
+        return (params: Parameters<Adapter['findMany']>[0]) =>
+          target.findMany(params.model === 'files' ? { ...params, where: [] } : params);
+      },
+    });
+    const app = makeFileFn();
+    const first = await app.services.processing.backfillMissingRenders({ limit: 1 });
+    expect(first.triggered).toBe(1);
+    await expect(app.services.processing.backfillMissingRenders({ limit: 1, after: first.next! })).rejects.toThrow(/cursor/);
+  });
+
+  it('re-renders a version whose render-full artifact is not an inline-safe raster', async () => {
+    const before = makeFileFn({ processing: false });
+    const file = await upload(before);
+    await database.create({
+      model: 'fileArtifacts',
+      data: {
+        artifactId: 'art_legacy_render', fileId: file.fileId, versionId: file.versionId, kind: 'render-full',
+        storageKey: 'legacy/render.svg', mimeType: 'image/svg+xml', size: 1, metadata: {}, createdAt: new Date().toISOString(),
+      },
+      namespace: NAMESPACE,
+    });
+    const seen: ProcessorInput[] = [];
+    const app = makeFileFn({ processors: [fakeSvgProcessor(seen)] });
+    expect((await descriptors(app, file.fileId)).full.source).toMatchObject({ mode: 'original' });
+    expect(await app.services.processing.backfillMissingRenders()).toEqual({ triggered: 1, skipped: 0, failed: 0, next: null });
+    expect(seen).toHaveLength(1);
+    expect((await descriptors(app, file.fileId)).full.source).toMatchObject({ mode: 'artifact', artifactKind: 'render-full' });
+    expect(await app.services.processing.backfillMissingRenders()).toEqual({ triggered: 0, skipped: 1, failed: 0, next: null });
+  });
+
+  it('ends a started inline run with processing.failed when it throws', async () => {
+    const before = makeFileFn({ processing: false });
+    const file = await upload(before);
+    const events: string[] = [];
+    const inner = database;
+    database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== 'findOne') return Reflect.get(target, property, receiver);
+        return (params: Parameters<Adapter['findOne']>[0]) => {
+          if (params.model === 'files' && params.where.length === 1) return Promise.reject(new Error('database unavailable'));
+          return target.findOne(params);
+        };
+      },
+    });
+    const broken = makeFileFn();
+    for (const name of ['processing.started', 'processing.failed', 'processing.completed'] as const) {
+      broken.events.on(name, () => events.push(name.slice('processing.'.length)));
+    }
+    expect(await broken.services.processing.backfillMissingRenders()).toEqual({ triggered: 0, skipped: 0, failed: 1, next: null });
+    expect(events).toEqual(['started', 'failed']);
+    expect(await artifactRows(file.fileId)).toEqual([]);
+  });
+
   it('enqueues backfill jobs with the usual idempotency key when a queue is configured', async () => {
     const before = makeFileFn({ processing: false });
     const file = await upload(before, { mimeType: 'Image/Svg+Xml' });
