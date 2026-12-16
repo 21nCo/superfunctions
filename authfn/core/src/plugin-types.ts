@@ -268,6 +268,12 @@ export interface AuthFnGatewayRoutingConfig extends AuthFnCanonicalRoutingBase {
     keyring: AuthFnRoutingKeyring;
     replayStore: AuthFnRoutingReplayStore;
     clockSkewSeconds?: number;
+    /**
+     * Accepts assertions from gateways that still send the legacy request binding (clear path
+     * and query plus an unkeyed body digest). Defaults to true; set false once every gateway
+     * sends the keyed binding.
+     */
+    acceptLegacyRequestBinding?: boolean;
   };
 }
 
