@@ -112,11 +112,17 @@ export function assertForwardAndInverse(f, { forward, inverse }, column = marker
   assert.equal(f.version(), 3);
 }
 
+const hasFts5 = (f) => Boolean(f.db.prepare("SELECT 1 FROM pragma_module_list WHERE name = 'fts5'").get());
+
 /**
- * Record an FTS5 virtual table and one of its shadow tables in the catalog, as a SQLite build with FTS5 writes them.
- * node:sqlite may lack the module, so the entry is written directly and the planner sees it as such a database would.
+ * Add an FTS5 virtual table. Where this node:sqlite build lacks FTS5, record it and one of its shadow tables
+ * in the catalog directly, as a SQLite build with FTS5 writes them, so the planner sees what such a database holds.
  */
 export function addVirtualTable(f, name, using) {
+  if (hasFts5(f)) {
+    f.db.exec(`CREATE VIRTUAL TABLE ${name} USING ${using}`);
+    return;
+  }
   f.db.exec(`CREATE TABLE ${name}_data (id INTEGER PRIMARY KEY, block BLOB);
     PRAGMA writable_schema = ON;
     INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql) VALUES ('table', '${name}', '${name}', 0, 'CREATE VIRTUAL TABLE ${name} USING ${using.replaceAll("'", "''")}');
@@ -124,5 +130,6 @@ export function addVirtualTable(f, name, using) {
 }
 
 export function removeVirtualTable(f, name) {
-  f.db.exec(`PRAGMA writable_schema = ON; DELETE FROM sqlite_schema WHERE name = '${name}'; PRAGMA writable_schema = OFF; DROP TABLE ${name}_data;`);
+  if (hasFts5(f)) f.db.exec(`DROP TABLE ${name}`);
+  else f.db.exec(`PRAGMA writable_schema = ON; DELETE FROM sqlite_schema WHERE name = '${name}'; PRAGMA writable_schema = OFF; DROP TABLE ${name}_data;`)
 }
