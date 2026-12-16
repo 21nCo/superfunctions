@@ -1,6 +1,6 @@
 {
   "name": "filefn",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "FileFn: import \"filefn\" for @filefn/server",
   "type": "module",
   "exports": {
