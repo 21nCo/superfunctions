@@ -12,7 +12,8 @@ it("uses actual consumer-owned provider-fs and Vitest subpath exports through re
     ? resolve(process.env.DOCS_SITE_DIR, "package.json")
     : resolve(process.env.npm_package_json ?? resolve(process.cwd(), "package.json"));
   const consumerRequire = createRequire(consumerPackage);
-  const providerFsVersion = JSON.parse(readFileSync(consumerPackage, "utf8")).dependencies?.["@docsfn/provider-fs"];
+  const { dependencies, devDependencies } = JSON.parse(readFileSync(consumerPackage, "utf8"));
+  const providerFsVersion = devDependencies?.["@docsfn/provider-fs"] ?? dependencies?.["@docsfn/provider-fs"];
   expect(providerFsVersion).toBeTypeOf("string");
   // Native public-subpath resolution is independent of the Vite plugin under test.
   // ^3.2.4 legitimately selects newer3.x patches in a genuine standalone install.
