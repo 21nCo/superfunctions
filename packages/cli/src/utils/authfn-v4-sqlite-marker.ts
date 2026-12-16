@@ -9,7 +9,7 @@ import { introspectSQLite, quotePostgresIdentifier as quote, sqliteCatalog } fro
 import { createMigrationPlan, diffTables, resolvePhysicalTableName, type MigrationPlan, type TableDiff } from './schema-diff.js';
 
 type Scratch = import('node:sqlite').DatabaseSync;
-type CatalogObject = { schema: string; type: string; name: string; tbl_name: string; sql: string | null };
+type CatalogObject = { schema: string; type: string; name: string; tbl_name: string; sql: string | null; repeated?: boolean };
 type Location = { schema: string; name: string };
 
 export interface SQLiteUpgradeLibrary {
@@ -76,9 +76,8 @@ function dependents(db: Scratch, schemas: string[], rename: string, owner: Locat
   const fresh = 'authfn_probe_' + randomUUID().replaceAll('-', '');
   return probe(db, () => {
     db.exec(`ALTER TABLE ${qualified(owner)} ${rename} TO ${quote(fresh)}`);
-    return catalogOf(db, schemas).filter(({ sql }) => sql?.includes(fresh)).map((object) => ({
-      ...object, sql: object.sql!.split(fresh).length - 1 > 1 ? 'repeated' : object.sql,
-    }));
+    return catalogOf(db, schemas).filter(({ sql }) => sql?.includes(fresh))
+      .map((object) => ({ ...object, repeated: object.sql!.split(fresh).length > 2 }));
   });
 }
 
@@ -120,7 +119,7 @@ function assertMarker(
   // SQLite rewrites every reference to a renamed column: CHECKs, generated columns, indexes, views, triggers, foreign keys.
   for (const object of dependents(db, schemas, `RENAME COLUMN ${quote(String(column.name))}`, token)) {
     const own = object.type === 'table' && object.schema === token.schema && object.name === token.name;
-    if (!own || object.sql === 'repeated') {
+    if (!own || object.repeated) {
       refuse(own ? `a CHECK constraint or generated column of table ${token.schema}.${token.name} depends on the marker`
         : `${describe(object)} depends on the marker`);
     }
@@ -174,6 +173,9 @@ export async function planSQLiteAuthFnUpgrade(
       return refuse((error as Error).message.replace(/\.?\s*$/, ''));
     }
     if (adapter.type === 'prisma' && !model) refuse(`the Prisma client has no delegate mapped for ${table.modelName}`);
+    // Drizzle's runtime casing option can rename a column whose name it infers from the key.
+    const inferred = Object.entries(table.fields).find(([key, field]) => model?.inferred?.has(key) || model?.inferred?.has(field.fieldName ?? key));
+    if (inferred) refuse(`the Drizzle column ${inferred[0]} of ${table.modelName} infers its name from the key; give it an explicit column name`);
     const name = table === declared ? token.name : model?.table ?? resolvePhysicalTableName(library.namespace, table.modelName);
     const fields = Object.fromEntries(Object.entries(table.fields).map(([key, field]) => {
       const physical = field.fieldName ?? key;
@@ -242,13 +244,16 @@ export async function planSQLiteAuthFnUpgrade(
       diff.tableSchema = schema;
       diffs.push(diff);
       // SQLite renders only additive column changes; anything else would be left behind as a comment.
-      // The marker is checked from the catalog below.
-      const change = diff.columnChanges?.find(({ column }) => table !== tokenTable || foldSQLite(column) !== foldSQLite(marker));
-      if (change) refuse(`column ${schema}.${name}.${change.column} differs from the library schema (${change.change})`);
+      // SQLite renders no column change, so a nullability mismatch would be left behind as a comment. Type names are only
+      // affinity spellings in SQLite (Prisma writes DATETIME and BOOLEAN), so they are not compared. The marker is checked below.
+      const change = diff.columnChanges?.find(({ column, change }) => (table !== tokenTable || foldSQLite(column) !== foldSQLite(marker)) &&
+        (/changed to NULLABLE/.test(change) || (/changed to NOT NULL/.test(change) &&
+          !existing!.columns.find(({ columnName }) => columnName === column)?.isPrimaryKey)));
+      if (change) refuse(`column ${schema}.${name}.${change.column} differs from the library schema in nullability (${change.change})`);
       // The copy holds no rows, so refuse what only fails against existing data, or check the live rows.
       for (const column of diff.action === 'alter' ? diff.missingColumns ?? [] : []) {
         const field = Object.values(table.fields).find(({ fieldName }) => fieldName === column);
-        if (field?.required || field?.defaultValue !== undefined) {
+        if (field?.required || field?.defaultValue != null) {
           refuse(`planned column ${schema}.${name}.${column} is required or has a default, which SQLite cannot add to existing rows here`);
         }
       }
@@ -290,10 +295,10 @@ export async function planSQLiteAuthFnUpgrade(
     const trigger = live.find(({ type, tbl_name }) => type === 'trigger' && affected.includes(foldSQLite(tbl_name)));
     if (trigger) refuse(`${describe(trigger)} is on the affected table ${trigger.tbl_name}`);
     // A virtual table names its source tables only in module arguments, which SQLite does not rewrite.
-    // Module arguments may quote a name with doubled quotes; compare against the unescaped text, conservatively.
-    const moduleArguments = (sql: string) => foldSQLite(sql.slice(sql.search(/\busing\b/i)).replaceAll("''", "'").replaceAll('""', '"'));
-    const virtual = live.find((object) => isVirtual(object) && changedNames.concat(token.name)
-      .some((name) => moduleArguments(object.sql!).includes(foldSQLite(name))));
+    // Module arguments quote names in several ways; compare with every quote character removed from both sides, conservatively.
+    const unquoted = (text: string) => foldSQLite(text.replace(/['"`\[\]]/g, ''));
+    const virtual = live.find((object) => isVirtual(object) && [...changedNames, token.name, target.tracker.name]
+      .some((name) => unquoted(object.sql!.slice(object.sql!.search(/\busing\b/i))).includes(unquoted(name))));
     if (virtual) refuse(`virtual table ${virtual.schema}.${virtual.name} depends on an affected table`);
 
     const viewColumns = () => new Map(catalogOf(scratch, schemas).filter(({ type }) => type === 'view').map((view) => {
@@ -346,6 +351,17 @@ export async function planSQLiteAuthFnUpgrade(
       for (const object of dependents(scratch, schemas, 'RENAME', location)) {
         const natural = object.type === 'view' && widened.includes(location.name) && /\bNATURAL\b/i.test(object.sql ?? '');
         if (object.type === 'trigger' || natural) refuse(`${describe(object)} depends on the affected table ${location.schema}.${location.name}`);
+      }
+    }
+    // An added column can capture an unqualified name in a view or trigger (a correlated subquery, for example).
+    for (const diff of diffs.filter(({ action }) => action === 'alter')) {
+      for (const column of diff.missingColumns ?? []) {
+        const owner = { schema: token.schema, name: diff.tableName };
+        for (const object of dependents(scratch, schemas, `RENAME COLUMN ${quote(column)}`, owner)) {
+          const own = object.type === 'table' && object.schema === owner.schema && object.name === owner.name && !object.repeated;
+          const planned = object.type === 'index' && object.schema === owner.schema && claims.has(foldSQLite(object.name));
+          if (!own && !planned) refuse(`${describe(object)} binds the added column ${owner.schema}.${owner.name}.${column}`);
+        }
       }
     }
     // An index replacement must leave every incoming foreign key a unique parent key.

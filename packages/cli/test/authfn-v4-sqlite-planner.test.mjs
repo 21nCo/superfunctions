@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { markerColumn, tokenIndex, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 import {
-  addVirtualTable, assertForwardAndInverse, assertRefused, auth, indexId, plannerFixture, removeVirtualTable, tracker,
+  addVirtualTable, assertForwardAndInverse, assertRefused, auth, drizzleAdapter, indexId, plannerFixture, removeVirtualTable, tracker,
 } from './helpers/sqlite-planner-fixture.mjs';
+import { text } from 'drizzle-orm/sqlite-core';
 
 /** The library with a changed token schema. */
 const withToken = ({ fields = {}, indexes = tokenSchema.indexes }) =>
@@ -39,6 +40,15 @@ for (const definition of [
     assertForwardAndInverse(f, result, definition.match(/^"?([^"\s]+)/)[1]);
   });
 }
+
+test('accepts SQLite type spellings of existing columns and an explicit NULL marker default', async (t) => {
+  const f = plannerFixture(t, { strict: '' });
+  f.db.exec(`ALTER TABLE ${tokenTable} ADD COLUMN expires_at DATETIME; ALTER TABLE ${tokenTable} ADD COLUMN revoked BOOLEAN;`);
+  const library = withToken({ fields: {
+    expires_at: { type: 'date' }, revoked: { type: 'boolean' }, [markerColumn]: { type: 'string', defaultValue: null },
+  } });
+  assertForwardAndInverse(f, await f.plan(library));
+});
 
 test('accepts views and triggers that name their columns, and an unrelated virtual table', async (t) => {
   const f = plannerFixture(t);
@@ -93,10 +103,10 @@ const refusals = [
   ['a TEMP trigger on the tracker', {}, `CREATE TEMP TRIGGER test_tracker_trigger AFTER UPDATE ON main.${tracker} BEGIN SELECT 1; END`,
     /trigger temp\.test_tracker_trigger is on the affected table/, 'DROP TRIGGER temp.test_tracker_trigger'],
   ['a NATURAL JOIN view over a table gaining columns', {},
-    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE VIEW test_natural AS SELECT t.id FROM ${tokenTable} AS t NATURAL JOIN test_other`,
+    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE VIEW test_natural AS SELECT ${tokenTable}.id FROM ${tokenTable} NATURAL JOIN test_other`,
     /view main\.test_natural depends on the affected table/, 'DROP VIEW test_natural'],
   ['a TEMP NATURAL JOIN view', {},
-    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE TEMP VIEW test_natural AS SELECT t.id FROM main.${tokenTable} AS t NATURAL JOIN main.test_other`,
+    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE TEMP VIEW test_natural AS SELECT ${tokenTable}.id FROM main.${tokenTable} NATURAL JOIN main.test_other`,
     /view temp\.test_natural depends on the affected table/, 'DROP VIEW temp.test_natural'],
   ['a trigger on another table that writes the tracker', {},
     `CREATE TRIGGER test_tracker_writer AFTER INSERT ON parent BEGIN UPDATE ${tracker} SET version = 9; END`,
@@ -104,6 +114,11 @@ const refusals = [
   ['an incoming foreign key that already lacks a unique parent key', {},
     `CREATE TABLE test_bad_child (ref TEXT REFERENCES ${tokenTable}(legacy_id))`,
     /foreign key on main\.test_bad_child already has no unique parent key/, 'DROP TABLE test_bad_child'],
+  ['a correlated subquery that an added column would capture', {},
+    `CREATE TABLE test_outer (id TEXT, test_extra TEXT);
+     CREATE VIEW test_correlated AS SELECT id FROM test_outer WHERE EXISTS (SELECT 1 FROM ${tokenTable} WHERE test_extra = 'test-selected')`,
+    /view main\.test_correlated binds the added column main\.\S+\.test_extra/, 'DROP VIEW test_correlated',
+    withToken({ fields: { test_extra: { type: 'string' } } })],
   // Changes the empty copy cannot prove against existing rows.
   ['a required new column', {}, '', /planned column main\.\S+\.test_required is required or has a default/, '',
     withToken({ fields: { test_required: { type: 'string', required: true } } })],
@@ -179,6 +194,14 @@ test('the inverse restores a replaced partial unique index in an attachment', as
   f.db.exec(`INSERT INTO ${f.target} (id, legacy_id) VALUES ('test-outside', 'test-legacy')`);
   assert.throws(() => f.db.exec(`INSERT INTO ${f.target} (id, legacy_id, grant_id) VALUES ('test-inside', 'test-legacy', 'test-grant')`),
     /UNIQUE constraint/);
+});
+
+test('refuses a Drizzle column whose name runtime casing could change', async (t) => {
+  const f = plannerFixture(t);
+  const before = f.catalog();
+  await assert.rejects(f.plan(withToken({ fields: { testExtra: { type: 'string' } } }), drizzleAdapter({ testExtra: text() })),
+    /Drizzle column testExtra of oauth_provider_tokens infers its name from the key/);
+  assert.equal(f.catalog(), before);
 });
 
 test('refuses a configured placement ID that is not a nonempty UTF-8 string', async (t) => {

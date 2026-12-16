@@ -25,14 +25,16 @@ export const tracker = '_superfunctions_schema_versions';
 /** A 255-character non-ASCII placement index ID. */
 export const indexId = 'é'.repeat(255);
 export const auth = { namespace, version: 4, tables: [tokenSchema], placementIndexId: indexId };
-const adapter = {
+/** A Drizzle adapter whose token table has the given extra columns. */
+export const drizzleAdapter = (columns = {}) => ({
   type: 'drizzle',
   drizzle: {
     dialect: 'sqlite',
-    schema: { oauth_provider_tokens: sqliteTable(tokenTable, { id: text('id').primaryKey(), marker: text(markerColumn) }) },
+    schema: { oauth_provider_tokens: sqliteTable(tokenTable, { id: text('id').primaryKey(), marker: text(markerColumn), ...columns }) },
     schemaVersionsTable: sqliteTable(tracker, { namespace: text('namespace').primaryKey(), version: integer('version') }),
   },
-};
+});
+const adapter = drizzleAdapter();
 
 /**
  * A disposable SQLite database at AuthFn v3 with foreign keys on. The token table carries an unrelated
@@ -68,8 +70,8 @@ export function plannerFixture(t, { attachment, marker = '', strict = 'STRICT' }
   const catalog = () => JSON.stringify(['main', 'temp', ...attachment ? [attachment] : []].map((name) =>
     db.prepare(`SELECT type, name, tbl_name, sql FROM "${name}".sqlite_schema ORDER BY type, name`).all()));
   const version = () => db.prepare(`SELECT version FROM "${schema}".${tracker}`).get().version;
-  const plan = async (library = auth) =>
-    planSQLiteAuthFnUpgrade(db, adapter, library, await resolveSQLiteAuthFnTarget(db, adapter, library, version()));
+  const plan = async (library = auth, using = adapter) =>
+    planSQLiteAuthFnUpgrade(db, using, library, await resolveSQLiteAuthFnTarget(db, using, library, version()));
   return { db, schema, target, catalog, version, plan };
 }
 
