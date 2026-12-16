@@ -4,7 +4,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { requestedProxySettings } from "@devfn/ports";
+import { requestedProxySettings, scanListenerState } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController, proxyPreflight, renderCaddyfile, resolveProxySettings, type ProxyRoute } from "../src/index.js";
 
@@ -58,6 +58,9 @@ async function failingCaddy(): Promise<void> {
   process.env.PATH = `${toolsDir}${path.delimiter}${original.PATH ?? ""}`;
 }
 
+/** Whether OS listener inspection reports this process as the holder of a port; some hosts (a container without lsof) cannot. */
+const inspectsHolder = async (port: number): Promise<boolean> => (await scanListenerState(false)).listeners.some((listener) => listener.port === port && listener.pid === process.pid);
+
 const route = (overrides: Partial<ProxyRoute> = {}): Omit<ProxyRoute, "updatedAt"> =>
   ({ id: "app", instanceId: "app", hostname: "app.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", ...overrides });
 
@@ -108,10 +111,12 @@ describe("proxy port settings", () => {
   it("names the holder pid in the ownership conflict when listener inspection can read it", async () => {
     const stateDir = await stateDirectory();
     await failingCaddy();
-    process.env.DEVFN_PROXY_ADMIN_PORT = String(await holdPort());
+    const held = await holdPort();
+    process.env.DEVFN_PROXY_ADMIN_PORT = String(held);
     const error = await new CaddyProxyController(stateDir).assertActivationReady([{ ...route(), updatedAt: "now" }], "app").catch((failure: unknown) => failure) as Error;
     expect(error).toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
-    expect(error.message).toMatch(new RegExp(`held by pid ${process.pid}\\b`));
+    expect(error.message).toContain(`port ${held}`);
+    if (await inspectsHolder(held)) expect(error.message).toMatch(new RegExp(`held by pid ${process.pid}\\b`));
   });
 
   it("uses a running DevFn Caddy's recorded ports and refuses differing settings until it stops", async () => {
@@ -153,7 +158,7 @@ describe("proxy preflight (doctor)", () => {
     process.env.DEVFN_PROXY_HTTP_PORT = String(http);
     process.env.DEVFN_PROXY_HTTPS_PORT = String(https);
     const diagnostics = await proxyPreflight(stateDir);
-    expect(diagnostics.filter((item) => item.code === "DEVFN_PROXY_ADMIN_PORT_CONFLICT")).toEqual([expect.objectContaining({ severity: "error", details: expect.objectContaining({ port: admin, pid: process.pid, setting: "DEVFN_PROXY_ADMIN_PORT" }) })]);
+    expect(diagnostics.filter((item) => item.code === "DEVFN_PROXY_ADMIN_PORT_CONFLICT")).toEqual([expect.objectContaining({ severity: "error", details: expect.objectContaining({ port: admin, setting: "DEVFN_PROXY_ADMIN_PORT", ...(await inspectsHolder(admin) ? { pid: process.pid } : {}) }) })]);
     expect(diagnostics.filter((item) => item.code === "DEVFN_PROXY_LISTENER_PORT_CONFLICT").map((item) => item.details?.port).sort()).toEqual([http, https].sort());
     expect(diagnostics.every((item) => item.severity === "error")).toBe(true);
     // A profile without TLS routes needs no HTTPS listener.
@@ -169,6 +174,7 @@ describe("proxy preflight (doctor)", () => {
     expect(await proxyPreflight(stateDir)).toEqual([]);
     // The test process stands in for DevFn's Caddy: recorded as owner and holding the admin port.
     const held = await holdPort();
+    if (!await inspectsHolder(held)) return;
     await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: { adminPort: held, httpPort: http, httpsPort: https } }));
     process.env.DEVFN_PROXY_ADMIN_PORT = String(held);
     expect(await proxyPreflight(stateDir)).toEqual([expect.objectContaining({ code: "DEVFN_PROXY_PORT_OWNED", severity: "info", details: expect.objectContaining({ port: held }) })]);

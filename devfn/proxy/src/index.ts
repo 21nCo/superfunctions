@@ -8,7 +8,7 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { connectionRefused, defaultProxySettings, effectiveProxySettings, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
+import { bindProbe, connectionRefused, defaultProxySettings, effectiveProxySettings, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -138,9 +138,9 @@ export async function proxyPreflight(stateDir: string, options: { tls?: boolean;
   for (const { port, kind, setting } of checks) {
     const holders = listeners.filter((listener) => listener.protocol === "tcp" && listener.port === port);
     const foreign = holders.filter((listener) => !running || listener.pid !== owner?.pid);
-    // A holder that inspection cannot see still answers on the admin port.
-    const unseenAdmin = kind === "admin" && !running && !holders.length && await fetch(`http://127.0.0.1:${port}/config/`, { signal: AbortSignal.timeout(1000) }).then(() => true).catch(() => false);
-    if (foreign.length || unseenAdmin) {
+    // A holder that inspection cannot see still refuses the bind. Only a refused bind of a port no recorded DevFn Caddy holds counts.
+    const unseenHolder = !running && !holders.length && await bindProbe(port, "tcp", "127.0.0.1") === "occupied";
+    if (foreign.length || unseenHolder) {
       const first = foreign[0];
       diagnostics.push({ code: kind === "admin" ? "DEVFN_PROXY_ADMIN_PORT_CONFLICT" : "DEVFN_PROXY_LISTENER_PORT_CONFLICT", severity: "error",
         message: `The ${kind === "admin" ? "Caddy admin" : "proxy listener"} port ${port} is held by another process${describeHolder(listeners, port)}. DevFn never takes over a Caddy it did not start; set ${setting} to choose another port.`,

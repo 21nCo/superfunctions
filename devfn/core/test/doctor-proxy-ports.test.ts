@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
 import { validateDevFnConfig } from "@devfn/config";
+import { scanListenerState } from "@devfn/ports";
 import { DevFnOrchestrator } from "../src/index.js";
 
 const SETTINGS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
@@ -40,7 +41,7 @@ it("doctor reports foreign admin and listener port holders of a proxy profile, a
   process.env.DEVFN_PROXY_HTTPS_PORT = String(https);
   const result = await new DevFnOrchestrator().doctor({ config: proxied, root, stateDir });
   expect(result.ok).toBe(false);
-  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: "DEVFN_PROXY_ADMIN_PORT_CONFLICT", severity: "error", details: expect.objectContaining({ port: admin, pid: process.pid }) }));
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: "DEVFN_PROXY_ADMIN_PORT_CONFLICT", severity: "error", details: expect.objectContaining({ port: admin, ...((await scanListenerState(false)).listeners.some((listener) => listener.port === admin && listener.pid === process.pid) ? { pid: process.pid } : {}) }) }));
   expect(result.diagnostics.filter((item) => item.code === "DEVFN_PROXY_LISTENER_PORT_CONFLICT").map((item) => (item.details as { port: number }).port).sort()).toEqual([http, https].sort());
   const without = await new DevFnOrchestrator().doctor({ config: plain, root, stateDir });
   expect(without.diagnostics.map((item) => item.code).filter((code) => code.startsWith("DEVFN_PROXY_"))).toEqual([]);
