@@ -376,7 +376,7 @@ class WorkflowEngine:
         completed = len([e for e in executions if e.get("status") == "completed"])
         failed = len([e for e in executions if e.get("status") == "failed"])
 
-        avg_duration = 0
+        avg_duration: float = 0
         if executions:
             durations = [e.get("duration", 0) for e in executions if e.get("duration")]
             if durations:
