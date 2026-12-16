@@ -301,8 +301,12 @@ async def test_keyed_assertion_and_errors_keep_password_material_private() -> No
     routed = await route_through_gateway("keyed", url=url)
     assert routed["response"].status == 200
     decoded = base64.urlsafe_b64decode(routed["assertion"].split(".")[0] + "==").decode("utf-8")
-    body_digest = b64(hashlib.sha256(PASSWORD_BODY.encode("utf-8")).digest())
-    for material in (PASSWORD, RESET_TOKEN, "password/reset", body_digest):
+    # The unkeyed body digest a v1 assertion would carry for PASSWORD_BODY. The legacy gateway
+    # computes it below, which keeps this precomputed value tied to the fixture body.
+    legacy_digest = "L6iEnpY8jVz0wj8QXCkp8uzffUEPCw4Kg65RIJQx51U"
+    legacy = await route_through_gateway("legacy", url=url)
+    assert legacy["payload"]["bodySha256"] == legacy_digest
+    for material in (PASSWORD, RESET_TOKEN, "password/reset", legacy_digest):
         assert material not in decoded
     assert "path" not in routed["payload"]
     assert "bodySha256" not in routed["payload"]
@@ -319,7 +323,7 @@ async def test_keyed_assertion_and_errors_keep_password_material_private() -> No
     assert refused.status == 401
     assert effects == []
     observed = json.dumps([refused.body, refused.headers])
-    for material in (PASSWORD, "test-changed-password", RESET_TOKEN, body_digest, routed["payload"]["requestMac"]):
+    for material in (PASSWORD, "test-changed-password", RESET_TOKEN, legacy_digest, routed["payload"]["requestMac"]):
         assert material not in observed
 
 
