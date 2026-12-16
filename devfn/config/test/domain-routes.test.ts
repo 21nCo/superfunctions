@@ -31,6 +31,11 @@ it("accepts an exact registered hostname only for a domain route without a host 
   expect(() => validateDevFnConfig(config({ domain: "*.example.test", exact: true }))).toThrow(/concrete registered domain/);
   expect(() => validateDevFnConfig(config({ domain: "Local.Example.test", exact: true }))).toThrow(/concrete registered domain/);
   expect(() => validateDevFnConfig(config({ domain: "local.example.test", exact: "yes" }))).toThrow(/exact/);
+  // Other worktrees fall back to the route key as the alias label, so it must be DNS-safe.
+  const keyed = (key: string) => ({ ...config({}), hostnames: { [key]: { target: "app", domain: "local.example.test", exact: true } } });
+  expect(() => validateDevFnConfig(keyed("my_app"))).toThrow(/host label/);
+  expect(() => validateDevFnConfig(keyed("a".repeat(41)))).toThrow(/host label/);
+  expect(() => validateDevFnConfig(keyed("my-app"))).not.toThrow();
 });
 
 it("rejects ambiguous URL paths and deceptive localhost policy suffixes", () => {

@@ -732,7 +732,6 @@ function validateReferences(config: DevFnConfig): void {
   }
   for (const [name, spec] of Object.entries(config.hostnames ?? {})) {
     if (spec.domain) {
-      if (spec.exact) continue;
       const label = spec.host ?? name;
       if (label.length > 40 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) {
         fail(`hostnames.${name} requires a registered-domain host label of at most 40 DNS-safe characters.`, `hostnames.${name}${spec.host ? ".host" : ""}`);

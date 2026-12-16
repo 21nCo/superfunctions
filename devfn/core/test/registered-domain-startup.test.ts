@@ -28,6 +28,11 @@ import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
 import { DevFnOrchestrator, domainAliases, readReceipt, registeredRouteHostnames, resolveInstanceIdentity, writeReceipt } from "../src/index.js";
 
+/** A one-process fixture manifest whose proxied routes are the given hostnames. */
+const serverConfig = (hostnames: Record<string, unknown>) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
+  processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 10_000 } } },
+  profiles: { default: { processes: ["app"], proxy: true } }, hostnames });
+
 it.each(["internal", "certificate"] as const)("keeps a registered %s route ready through status and retry", async (tls) => {
   const parent = await mkdtemp(path.join(tmpdir(), "devfn-registered-up-"));
   const root = path.join(parent, "repo");
@@ -35,11 +40,7 @@ it.each(["internal", "certificate"] as const)("keeps a registered %s route ready
   const toolsDir = path.join(parent, "tools");
   const originalPath = process.env.PATH;
   const orchestrator = new DevFnOrchestrator();
-  const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
-    processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"],
-      health: { type: "http", port: "app", timeoutMs: 10_000 } } },
-    profiles: { default: { processes: ["app"], proxy: true } },
-    hostnames: { app: { target: "app", domain: "dev.example.test", host: "app" } } });
+  const config = serverConfig({ app: { target: "app", domain: "dev.example.test", host: "app" } });
   try {
     execFileSync("git", ["init", root], { stdio: "ignore" });
     await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
@@ -263,10 +264,7 @@ it("serves a registered FQDN verbatim beside a generated .localhost route on one
   const toolsDir = path.join(parent, "tools");
   const originalPath = process.env.PATH;
   const orchestrator = new DevFnOrchestrator();
-  const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
-    processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 10_000 } } },
-    profiles: { default: { processes: ["app"], proxy: true } },
-    hostnames: { app: { target: "app", domain: "local.example.test", exact: true }, mock: { target: "app", tls: "internal" } } });
+  const config = serverConfig({ app: { target: "app", domain: "local.example.test", exact: true }, mock: { target: "app", tls: "internal" } });
   try {
     execFileSync("git", ["init", root], { stdio: "ignore" });
     await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
