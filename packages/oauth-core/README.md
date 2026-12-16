@@ -68,8 +68,11 @@ default root-token and HTTP-status behavior.
 
 ## Browser-safe redaction
 
-`redactOAuthValue` removes OAuth and session credentials from values before
-they reach logs, reports or analytics. Browser code imports it from the
+`redactOAuthValue` masks recognized credential fields and patterns (such as
+`token`, `state`, `…Token`, `…Secret` and credential URL parameters) in values
+before they reach logs, reports or analytics. It does not mask a bare `code`
+field, so omit an OAuth callback's `code` before logging the object. Browser
+code imports it from the
 `@superfunctions/oauth-core/redaction` subpath, whose import graph contains no
 Node built-in (the root entry also loads the `node:crypto` PKCE and state
 helpers):
