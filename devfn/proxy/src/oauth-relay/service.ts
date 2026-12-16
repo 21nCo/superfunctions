@@ -268,7 +268,7 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
     await reconcileRelayRoute(input.stateDir, proxy, current);
     if (current.status === "running") {
       const service = current.service!;
-      if (service.hostname !== hostname || service.domain !== registration.domain || service.projectId !== registration.projectId || service.repositoryIdentity !== registration.repositoryIdentity) {
+      if (service.hostname !== hostname || service.domain !== registration.domain || service.projectId !== registration.projectId || service.repositoryIdentity !== registration.repositoryIdentity || service.origin !== origin) {
         throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `A relay already serves ${service.origin}; stop it before serving another origin.`);
       }
       // Only a relay that still holds its claim and backend lease is reused;

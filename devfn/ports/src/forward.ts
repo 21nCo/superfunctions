@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 /** Where `devfn forward-443 install` writes its packet-filter anchor (macOS). */
 export const FORWARD_ANCHOR_FILE = "/etc/pf.anchors/com.superfunctions.devfn";
-/** Overrides the anchor file location, for tests and unusual installs. */
+/** Overrides the anchor file location, on any platform, for tests and unusual installs. */
 export const FORWARD_ANCHOR_FILE_ENV = "DEVFN_FORWARD_ANCHOR_FILE";
 
 export interface ForwardDetection {
@@ -17,8 +17,10 @@ export interface ForwardDetection {
  * forward is installed, not that pf currently enforces it.
  */
 export function installedForwardTarget(options: ForwardDetection = {}): number | undefined {
-  if ((options.platform ?? process.platform) !== "darwin") return undefined;
-  const file = (options.env ?? process.env)[FORWARD_ANCHOR_FILE_ENV] || FORWARD_ANCHOR_FILE;
+  const override = (options.env ?? process.env)[FORWARD_ANCHOR_FILE_ENV];
+  // The forward exists only on macOS, unless a test or an unusual install names the anchor file explicitly.
+  if (!override && (options.platform ?? process.platform) !== "darwin") return undefined;
+  const file = override || FORWARD_ANCHOR_FILE;
   let text: string;
   try { text = (options.read ?? ((path) => readFileSync(path, "utf8")))(file); }
   catch { return undefined; }
