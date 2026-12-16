@@ -350,6 +350,13 @@ test("the SvelteKit quickstart's offline client follows the live session, sends 
 
   assert.throws(() => options.getAuthHeaders(), /account changed/);
 
+  // An app that updates its session object in place: still not this client's account.
+  session = signedIn;
+  Object.assign(signedIn, { userId: "user-c", tenantId: "tenant-3", accessToken: "test-token-c" });
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
+  assert.deepEqual(offline.partition, { serviceId: "app", principal: userA });
+  assert.equal(offline.getAuthHeaders(userA), null);
+
   session = null;
   assert.equal(offline.currentPrincipal(), null);
   assert.throws(() => options.getAuthHeaders(), /account changed/);

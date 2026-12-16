@@ -101,6 +101,8 @@ import { createFileFnClient } from "@filefn/client";
 type LocalSession = { userId: string; tenantId?: string; accessToken: string };
 
 export function createFilefnClient(signedIn: LocalSession, readSession: () => LocalSession | null) {
+  // Copied now, so a session object your app later updates in place cannot change them.
+  const { userId, tenantId } = signedIn;
   const client = createFileFnClient({
     baseUrl: "/filefn",
     // Online requests authenticate only as this client's user, with no cookies
@@ -109,7 +111,7 @@ export function createFilefnClient(signedIn: LocalSession, readSession: () => Lo
     credentials: "omit",
     getAuthHeaders: (): Record<string, string> => {
       const session = readSession();
-      if (session?.userId !== signedIn.userId || session.tenantId !== signedIn.tenantId) {
+      if (session?.userId !== userId || session.tenantId !== tenantId) {
         throw new Error("Signed-in account changed: create a new FileFn client");
       }
       return { Authorization: `Bearer ${session.accessToken}` };
@@ -117,7 +119,7 @@ export function createFilefnClient(signedIn: LocalSession, readSession: () => Lo
     offline: {
       enabled: true,
       // Replays are pinned to this user and tenant, as the server resolves them.
-      partition: { serviceId: "app", principal: { kind: "user", principalId: signedIn.userId, tenantId: signedIn.tenantId } },
+      partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
       // The live session (another tab may have switched it), not the captured one.
       currentPrincipal: () => {
         const session = readSession();
